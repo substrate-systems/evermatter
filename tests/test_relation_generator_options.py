@@ -29,6 +29,7 @@ from exomem import (
     freshness,
     review_ids,
     semantic_contract,
+    write_intake,
 )
 
 NOTES = "Knowledge Base/Notes/Insights"
@@ -136,7 +137,7 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
     assert refused["error"]["candidates"] == [o["key"] for o in item["options"][:5]]
     # The refused accept is kept for a later redeem, so the reply says where the input is, not that nothing was kept.
     assert refused["error"]["message"].startswith("Not saved:")
-    assert "Your input is kept as exomem://queued-write/" in refused["error"]["message"]
+    assert f"Your input is kept as {write_intake.REF_PREFIX}" in refused["error"]["message"]
     assert (vault / person).read_bytes() == before
 
 

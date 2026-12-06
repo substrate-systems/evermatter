@@ -370,11 +370,6 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             primary_paths=moved,
             facts=facts,
             registry=registry,
-            unresolved=scan.unresolved,
-            today_paths=[
-                *(item.path for item in inventory.managed if item.markdown),
-                *outside_markdown,
-            ],
         )
         marks["alternatives"] = time.monotonic()
         part_folders = {

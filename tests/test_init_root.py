@@ -240,6 +240,23 @@ def test_a_forced_overlay_of_a_root_vault_keeps_root_and_creates_a_vault_defined
     assert not (vault / KB).exists()
 
 
+def test_a_forced_overlay_of_a_root_vault_with_a_linked_registry_names_the_file_to_fix(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The registry read refuses a linked file, and `init --force` ended in a traceback that named no file."""
+    vault = tmp_path / "linked"
+    init.init_vault(vault, initialize_state=False, vault_layout="root")
+    elsewhere = tmp_path / "homes-elsewhere.yaml"
+    elsewhere.write_text("schema_version: 1\nentries: {}\n", encoding="utf-8")
+    (vault / "_Schema" / "homes.yaml").unlink(missing_ok=True)
+    (vault / "_Schema" / "homes.yaml").symlink_to(elsewhere)
+
+    assert _init_main(["--vault", str(vault), "--force"]) == 1
+
+    refusal = capsys.readouterr().err
+    assert "`_Schema/homes.yaml`" in refusal and "note-types" not in refusal
+
+
 def test_a_new_cell_starts_nested_until_cloud_adopts_root_and_a_root_vault_is_recognised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

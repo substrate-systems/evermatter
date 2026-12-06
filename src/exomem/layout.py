@@ -179,7 +179,9 @@ def _read_record_at(root: Path, rel: str) -> LayoutRecord | None:
             raise LayoutError(
                 "LAYOUT_RECORD_UNREADABLE",
                 f"{rel} cannot be read: {error.strerror or error}.",
-                f"Make {rel} a readable file, or remove it.",
+                # Never offer removal: init would write a new record without the old one's unmanaged entries.
+                f"Make {rel} readable again: restore it from a backup, or correct the permissions of the file "
+                "and of the folders that hold it.",
             ) from error
     return _parse_record(stored.decode("utf-8", errors="replace"), rel, root)
 
@@ -529,6 +531,47 @@ def load_registry(vault_root: Path) -> Registry:
     areas.update(_area_name(home.folder) for home in home_set.homes)
     areas.discard("")
     return Registry(basis, frozenset(areas), tuple(findings))
+
+
+def registry_read_error(vault_root: Path) -> LayoutError:
+    """The error for a vault whose note-type or home registry `load_registry` could not read, naming the files to fix.
+
+    A registry read refuses a file that is a link, has a second name or cannot be opened. Each registry is
+    read again on its own, so the error names only the files that fail; when neither fails alone, it names both.
+    """
+    root = Path(vault_root)
+    named: list[tuple[str, str]] = []
+    failed: list[tuple[str, str]] = []
+    for spec, pack, located, holds in (
+        (note_types.SPEC, note_types.PACK, note_types.overlay_path, "note types"),
+        (homes.SPEC, homes.PACK, homes.registry_path, "homes"),
+    ):
+        try:
+            name = f"`{located(root).relative_to(root).as_posix()}`"
+        except Exception:  # noqa: BLE001 - the error still names the file when its own lookup fails
+            name = f"the schema folder's `{pack}`"
+        named.append((name, holds))
+        try:
+            vocabulary_registry.load(spec, root)
+        except vault.PathGuardError:
+            failed.append((name, holds))
+        except Exception:  # noqa: BLE001 - status and doctor build this error; another failure names no file
+            pass
+    files = failed or named
+    listed = " and ".join(name for name, _holds in files)
+    if len(files) == 1:
+        message = f"{listed} cannot be read as a regular file."
+        remedy = (
+            f"Make {listed} a regular, readable file: replace a link with the file it points to, or fix its "
+            f"permissions. Keep the file, which holds your own {files[0][1]}."
+        )
+    else:
+        message = f"{listed} cannot be read as regular files."
+        remedy = (
+            f"Make {listed} each a regular, readable file: replace a link with the file it points to, or fix "
+            "its permissions. Keep each file, which holds your own note types or homes."
+        )
+    return LayoutError("LAYOUT_REGISTRY_UNREADABLE", message, remedy)
 
 
 class AreaLookup(Protocol):

@@ -496,7 +496,7 @@ def test_linked_store_rows_release_their_distinct_targets_in_one_batch(store, mo
         title = f"Source {number}"
         # A packed read of the unselected details can exceed SQLite's result cap and split to single rows.
         store.append_record(CID, item={"title": title, "links": links, "detail": "Details " * 3_000}, why="Record links")
-        expected[title] = links
+        expected[title] = [context_refs.emitted(ref), "Notes/Unwritten"]  # a read emits either spelling in the current scheme
 
     release = RowLabels._release
     batches = []

@@ -51,7 +51,7 @@ MAX_MOTIVATION_BUDGET = 256
 MAX_EVIDENCE = 16
 #: Planning bounds `motivation` at 16 the same way, and for the same reason.
 MAX_MOTIVATION = 16
-#: A well-formed `exomem://memory/<uuid>` is 52 characters. The cap only stops
+#: A well-formed `evermatter://memory/<uuid>` is 56 characters. The cap only stops
 #: a directly-edited item from making the reader echo an unbounded string.
 MAX_MOTIVATION_REFERENCE = 128
 ROLES = planning.EVIDENCE_ROLES

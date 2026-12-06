@@ -190,7 +190,7 @@ def test_slow_component_can_return_after_canonical_success_with_exact_custody(
     elif component is derived_receipts.DerivedComponent.WRITE_ADVISORY:
         assert terminal["advisory_sync"] == "pending"
         assert terminal["advisory_result_ref"].startswith(
-            "exomem://write-advisory-result/"
+            "evermatter://write-advisory-result/"
         )
     else:
         assert terminal["derived_sync"] == "pending"
@@ -345,7 +345,7 @@ def test_observed_failure_and_completion_survive_acknowledgement_expiry(
         "component": "resolver", "state": "failed", "code": "component_failed",
     } in terminal["diagnostics"]["derived_components"]
     assert terminal["advisory_sync"] == "pending"
-    assert terminal["advisory_result_ref"].startswith("exomem://write-advisory-result/")
+    assert terminal["advisory_result_ref"].startswith("evermatter://write-advisory-result/")
 
 
 def test_settled_component_snapshot_never_invokes_timed_wait(
@@ -620,7 +620,7 @@ def test_one_session_binds_exactly_one_advisory_result_ref(
     assert prepares[1]["advisory_target_rel_path"] is None
     assert prepares[1]["advisory_target_fingerprint"] is None
     assert terminal["advisory_result_ref"].startswith(
-        "exomem://write-advisory-result/"
+        "evermatter://write-advisory-result/"
     )
 
 
@@ -693,7 +693,7 @@ def test_rolled_back_batch_does_not_burn_the_session_advisory_claim(
     )
     assert terminal["advisory_sync"] == "completed"
     assert terminal["advisory_result_ref"].startswith(
-        "exomem://write-advisory-result/"
+        "evermatter://write-advisory-result/"
     )
 
 
@@ -821,7 +821,7 @@ def test_governed_multi_write_batch_names_its_single_target(
     )
     assert terminal["advisory_sync"] == "completed"
     assert terminal["advisory_result_ref"].startswith(
-        "exomem://write-advisory-result/"
+        "evermatter://write-advisory-result/"
     )
 
 
