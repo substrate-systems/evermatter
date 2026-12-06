@@ -2868,7 +2868,7 @@ def test_image_admission_runtime_admits_cells_with_image_verification_down(
     unqualified = _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY)
 
     # Creation: a new cell's namespace and StatefulSet, as cellctl writes them.
-    new_cell = "eeeeeeeeeeeeeeee"
+    new_cell = "ffffffffffffffff"  # unseeded: cccc, dddd and eeee belong to earlier cases on this cluster
 
     def new_cell_statefulset(image: str) -> dict[str, Any]:
         return manifests.render_statefulset(replace(cellctl_cell.spec(image), cell_id=new_cell))
