@@ -307,7 +307,7 @@ Expected result: the first line reads `Raised the cell image floor from A to X.Y
 removed images and admits the kept ones`. A `warning:` line names an image below the new floor that the control
 database can start a cell on: the fleet `cell_image`, a desired image, the rollout's last good image, or the last
 image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line that says the targets are unknown
-means the database read failed, so none of those images was checked. A `note:` line names an image that the record
+means the database read failed, so none of those images was checked. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
 never held, which admission already refuses.
 
 When the first line starts with `Refused`, the command changed nothing. Each listed item names its next action.

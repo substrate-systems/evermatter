@@ -371,20 +371,25 @@ def raise_floor(argv: list[str], runner: Runner, *, sleep: Callable[[float], Non
         raise Stop("settings", f"{args.floor}: write the floor as X.Y.Z without a v prefix, for example 1.4.0")
     new_floor = release(args.floor)
 
-    # Step 1: the review runs with the platform's configured minimum, which the record already meets.
+    # Step 1: the live record, and the platform's configured minimum for the warning below.
     manifest = run(runner, "review", ["helm", "get", "manifest", RELEASE, "--namespace", PLATFORM_NAMESPACE]).stdout
     minimum = configured_cell_image_floor(manifest)
     if not minimum:
         raise Stop("review", "the live platform sets no CELLCTL_MINIMUM_QUALIFIED_RELEASE, so it does not use the "
                              "qualification record")
-    with contextlib.redirect_stdout(io.StringIO()) as review_output:
-        review_cell_image_qualification(runner, ROOT, minimum)
-    diagnostics = [line for line in review_output.getvalue().splitlines() if line]
-
-    # Step 2: the removed set, then the census.
     record = read_json(runner, "record", [
         "kubectl", "get", "cellimagequalification/current", "-n", RECORD_NAMESPACE, "-o", "json", "--request-timeout=5s"])
     old_floor, images = record["spec"]["floor"], dict(record["spec"]["images"])
+    # The review takes the record's own floor as its minimum. With the configured minimum it would refuse the repair
+    # of a record that an older etcd snapshot restored below that minimum. It still proves the live policies.
+    with contextlib.redirect_stdout(io.StringIO()) as review_output:
+        review_cell_image_qualification(runner, ROOT, old_floor)
+    diagnostics = [line for line in review_output.getvalue().splitlines() if line]
+    if new_floor < release(minimum):
+        diagnostics.append(f"warning: the floor {args.floor} stays below the configured minimum {minimum}. The next "
+                           f"platform upgrade will stop until you raise the floor to {minimum} or higher.")
+
+    # Step 2: the removed set, then the census.
     if args.probe:
         if new_floor != release(old_floor) or args.probe in images:
             raise Stop("settings", f"--probe needs the floor that the record holds ({old_floor}) and an image that the "

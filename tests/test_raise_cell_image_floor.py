@@ -328,11 +328,26 @@ def test_each_kind_is_listed_once_however_many_cells_run(cluster: Cluster) -> No
     assert all("--chunk-size=500" in call for call in cluster.calls if "statefulsets" in call)
 
 
-def test_the_review_receives_the_configured_minimum_not_the_new_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_record_restored_below_the_configured_minimum_is_raised_to_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An etcd snapshot restore can leave the record below the platform's configured minimum (1.2.0 in MANIFEST).
     seen = []
     monkeypatch.setattr(rcf, "review_cell_image_qualification", lambda runner, checkout, minimum: seen.append(minimum))
-    raise_to(Cluster(), "1.3.0")
-    assert seen == ["1.2.0"]
+    cluster = Cluster()
+    cluster.record["spec"]["floor"] = "1.1.0"
+    code, lines = raise_to(cluster, "1.2.0")
+    assert code == 0
+    assert seen == ["1.1.0"], "the review must accept the record that it exists to repair"
+    assert cluster.patches[0]["spec"]["floor"] == "1.2.0"
+    assert not [line for line in lines if line.startswith("warning:")]
+
+
+def test_a_floor_below_the_configured_minimum_is_raised_with_a_warning(cluster: Cluster) -> None:
+    cluster.record["spec"]["floor"] = "1.0.0"
+    code, lines = raise_to(cluster, "1.1.0")
+    assert code == 0
+    assert [line for line in lines if line.startswith("warning:")] == [
+        "warning: the floor 1.1.0 stays below the configured minimum 1.2.0. The next platform upgrade will stop until "
+        "you raise the floor to 1.2.0 or higher."]
 
 
 def test_the_first_output_line_is_the_outcome(cluster: Cluster, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
