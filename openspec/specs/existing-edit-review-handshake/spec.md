@@ -29,7 +29,7 @@ Existing-page validation SHALL return the exact transition fingerprint under `re
 
 ### Requirement: Review Intent Is Non-Circular During Validation
 
-A validation-only existing edit carrying `relation_disposition="reviewed_none"` and a non-empty `relation_review_reason` SHALL validate all other transition and governance constraints without requiring or comparing `relation_review_hash`. Where a link review applies to the page, the corresponding commit MUST bind the decision to the validated transition fingerprint, which the server derives from the `transition_token` the call carries, so a commit that omits the hash SHALL commit; a supplied review hash MUST exactly equal that fingerprint, and only a present, wrong hash yields `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`. Where no link review applies, such as an entity page, the review fields SHALL be ignored and no refusal follows.
+A validation-only existing edit with `relation_disposition="reviewed_none"` and a non-empty `relation_review_reason` SHALL validate every other constraint without requiring or comparing `relation_review_hash`. Where a link review applies, a commit that carries the `transition_token` of its validation SHALL NOT require that hash, because the server derives it from the token. A hash that the commit does send MUST equal it; only a wrong one yields `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`.
 
 #### Scenario: Validation omits the unknown review hash
 - **WHEN** a client validates an otherwise valid edit with reviewed-none intent and no `relation_review_hash`
@@ -40,7 +40,7 @@ A validation-only existing edit carrying `relation_disposition="reviewed_none"` 
 - **THEN** the write is refused with `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`
 
 #### Scenario: Commit omits the review hash
-- **WHEN** a client commits reviewed-none intent with a reason, a validated `transition_token` and no `relation_review_hash` to a page that takes a link review
+- **WHEN** a client commits reviewed-none intent with a reason, the `transition_token` of its validation and no `relation_review_hash` to a page that takes a link review
 - **THEN** the write commits with the decision bound to the validated transition
 
 #### Scenario: Commit to a page that takes no review omits the review hash
