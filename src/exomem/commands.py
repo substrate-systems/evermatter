@@ -6044,28 +6044,28 @@ def op_note(
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
 
-    Six note types:
+    Six note types (the folders sit under `Notes/` in a `nested` vault):
     - `research-note`: project-scoped findings. `project` REQUIRED.
-      → `Notes/Research/<Project>/<slug>.md`
+      → `Research/<Project>/<slug>.md`
     - `insight`: cross-cutting claim. Optional `projects` (plural).
-      → `Notes/Insights/<slug>.md`
+      → `Insights/<slug>.md`
     - `failure`: documented failure mode. Optional `projects`, optional
       `severity` ∈ {minor, moderate, serious, critical}.
-      → `Notes/Failures/<slug>.md`
+      → `Failures/<slug>.md`
     - `pattern`: reusable cross-cutting pattern. Optional `projects`,
       optional `pattern_type` ∈ {architectural, workflow, prompting,
       governance, pedagogical}.
-      → `Notes/Patterns/<slug>.md`
+      → `Patterns/<slug>.md`
     - `experiment`: hypothesis + protocol. `domain`, `started` (YYYY-MM-DD),
       and `duration` (e.g. "30 days", "ongoing") REQUIRED. Optional
       `hypothesis`, `n` (default 1), `concluded`, `outcome`.
-      → `Notes/Experiments/<domain>/YYYY-MM-<slug>.md`
+      → `Experiments/<domain>/YYYY-MM-<slug>.md`
     - `production-log`: creative artifact log. `medium` REQUIRED (e.g.
       "Posts", "Articles"). Optional `recorded`, `published`, `host`,
       `editor`, `projects`. Status enum is richer: {planned, recorded,
       edited, published, reflected, dropped, archived}; defaults to
       `planned`.
-      → `Notes/Productions/<medium>/YYYY-MM-<slug>.md`
+      → `Productions/<medium>/YYYY-MM-<slug>.md`
 
     For each `sources:` wikilink, appends this note's wikilink to that
     source's `ingested_into:` frontmatter (maintaining the source→note graph).

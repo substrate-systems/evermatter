@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from exomem import catalogue_prewarm as prewarm
-from exomem import freshness, lexstore, privacy_log, reserved_paths, source_custody
+from exomem import freshness, init, kbdir, lexstore, privacy_log, reserved_paths, source_custody
 from exomem.log_events import JsonLinesFormatter
 
 
@@ -355,3 +355,21 @@ def test_backup_exclusions_cover_the_registry_families_without_excluding_vault_n
             assert any(fnmatch.fnmatchcase("/data/host/.local/state/exomem/state/vault-key/" + name, pattern)
                        for pattern in CATALOGUE_BACKUP_EXCLUDES)
             assert not any(fnmatch.fnmatchcase("/data/vault/" + name, pattern) for pattern in CATALOGUE_BACKUP_EXCLUDES)
+
+
+def test_the_build_marks_a_root_vaults_pages_as_managed(tmp_path):
+    """The build runs in a process of its own. Unbound, it read a `root` vault as `nested` and catalogued every page
+    as outside the managed root; the catalogue identity is the same either way, so boot adoption served it."""
+    vault = tmp_path / "flat"
+    init.init_vault(vault, vault_layout="root")
+    kbdir.unbind()  # the build's process has resolved no vault
+
+    _store, path = _stage(vault)
+
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        flags = dict(conn.execute("SELECT path, in_kb FROM pages"))
+    finally:
+        conn.close()
+    assert flags["index.md"] == 1
+    assert set(flags.values()) == {1}

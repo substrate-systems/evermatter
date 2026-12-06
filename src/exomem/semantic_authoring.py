@@ -17,7 +17,7 @@ from typing import Any
 
 from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
-AUTHORING_CONTRACT_VERSION = 12
+AUTHORING_CONTRACT_VERSION = 13
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
 
 #: What the compact bootstrap core serves about page status. It leaves out the migration note for a
@@ -201,7 +201,7 @@ def _build_portable_categories() -> dict[str, Any]:
                 "- id: commit-to-morning-training\n"
                 "- tags: health\n"
                 "- relations: supports: "
-                "[[Notes/Health/Morning training]]\n"
+                "[[Morning training]]\n"
                 "\n"
                 "Commit to a fixed 6am training block on weekdays so consistency "
                 "compounds and health stays the durable lens for this decision.\n"

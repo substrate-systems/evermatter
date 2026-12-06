@@ -137,8 +137,8 @@ def test_shipped_contract_embeddings_are_canonical_and_public_safe() -> None:
         assert concise not in text, f"{path} copies the canonical contract"
         assert workflow_skills.AUTHORING_REFERENCE in text, f"{path} does not link the canonical contract"
 
-    # The embedded examples keep governed-relative wikilinks portable.
-    assert "[[Notes/Health/Morning training]]" in concise
+    # The embedded examples use a short wikilink, which resolves in either vault layout.
+    assert "[[Morning training]]" in concise
 
     # The authoritative, provenance-based gate proves public safety without
     # encoding any maintainer name, vault, or private-token denylist here.
