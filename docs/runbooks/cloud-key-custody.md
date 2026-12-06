@@ -38,6 +38,18 @@ The key custodian creates each per-cell key and each purge key. `cellctl` cannot
 Until D3 is in force, `cellctl` can render a Job that reads the Secret, so it can reach a cell's key by that route.
 No other credential can create or delete a key.
 
+## Scope the staging keys
+
+B2 keys are immutable. The first `cell-data` apply after the staging prefix change replaces `exomem-cell-data-cellctl-staging` and creates `exomem-cell-data-executor-staging`. Until step 4, `cellctl` holds a deleted key, so its exports and imports fail. Do these steps together, outside a backup window.
+
+1. Plan the cell-data root. Expect one replaced staging key and one new staging key, and nothing else you did not intend.
+2. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file>`
+3. Store `cellctl_staging_application_key_id` and `cellctl_staging_application_key` where `cellctl`'s staging credential lives, replacing the old values.
+4. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets), then restart `cellctl`.
+5. In the `cell-data` account, replace the old staging key ID in `pinned_key_ids` with the new one, and add `executor_staging_application_key_id`.
+
+Expected result: an export from a running cell completes, and the key watcher reports no unpinned key.
+
 ## Pin the media keys
 
 The key watcher reports a key or a bucket setting that its pinned set does not list. The set is the GitHub
