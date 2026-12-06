@@ -892,12 +892,19 @@ A successful covered save SHALL look up its target key in its own scope with one
 
 ### Requirement: Target keys come from results and arguments
 
-A Records save's target key SHALL be the result's collection id with its item key. Another operation's target key SHALL come from its declared target fields. A kept or queued row's target key SHALL be computed from its arguments when the row is written. When the item key cannot be derived, the row SHALL keep only its target collection. A successful save SHALL write to the intake only on a match. A process with no intake store SHALL make no intake lookup.
+A Records save's target key SHALL be the result's collection id with its item key. Another operation's SHALL come from its declared target fields. A kept row's key SHALL come from its arguments when it is written, a queued row's when its replay fails. When the item key cannot be derived, the row SHALL keep only its target collection. A successful save SHALL write to the intake only on a match. A process with no intake store SHALL make no intake lookup.
 
 #### Scenario: A kept row without a target key is not superseded
 
 - **WHEN** a kept row's arguments give no target key
 - **THEN** only a redeem or a dismissal closes it
+
+#### Scenario: A later save closes a queued save whose replay failed
+
+- **WHEN** a queued note save fails in its replay with nothing committed
+- **AND** the same login then saves a note with the same title and it commits
+- **THEN** the failed save leaves `unsettled_writes` and its receipt says a later save wrote the same target
+- **AND** a failed save whose outcome is not known stays open
 
 #### Scenario: A save on a machine with no intake store makes no lookup
 
