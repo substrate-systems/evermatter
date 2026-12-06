@@ -36,6 +36,8 @@ class HintsPolicy:
     generation_tokens: int
     term_max_characters: int
     max_terms: int
+    #: The newest rows the name catalogue reads from one vocabulary; older rows never reach a prompt.
+    vocabulary_rows: int
 
 
 @cache
@@ -51,6 +53,7 @@ def hints_policy() -> HintsPolicy:
         generation_tokens=int(spec.get("decoding", {}).get("max_new_tokens", 0)),
         term_max_characters=int(hints.get("term_max_characters", 0)),
         max_terms=int(hints.get("max_terms", 0)),
+        vocabulary_rows=int(hints.get("vocabulary_rows", 0)),
     )
 
 

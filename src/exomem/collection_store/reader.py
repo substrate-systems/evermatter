@@ -237,6 +237,26 @@ class _Selecting:
                 return leading
         return self.select(legacy.normalize(columns_available=(), limit=1), lead=limit).leading_row_ids
 
+    def newest_row_ids(self, limit: int) -> tuple[int, ...]:
+        """The released rows created last, newest first: at most ``limit``, whatever the collection's size.
+
+        A row id is assigned at insert and an item row is never deleted (schema 19), so a higher row id is a
+        later created row. An update or a revive keeps the row's id, so a rewritten row keeps its place.
+        The current-row index serves the descending walk, which stops at ``limit``.
+        """
+        admitted = self.admitted
+        admitted.check()
+        session = admitted.session
+        charge = admitted.visible_count is None or session.queued_records  # as the scan charges its rows
+        rows = session.connection.execute(
+            f"SELECT i.row_id FROM {admitted.items} i WHERE i.collection_id=? AND {admitted.membership_sql} "  # noqa: S608 - admitted relation and predicate, bound values
+            "ORDER BY i.row_id DESC LIMIT ?",
+            (admitted.collection_id, min(limit, session._visits_remaining() + 1) if charge else limit),
+        ).fetchall()
+        if charge:
+            session.charge_visits(len(rows))
+        return tuple(row_id for (row_id,) in rows)
+
     def records(self, row_ids: Sequence[int]) -> record_formats.AdapterSnapshot:
         """The records of ``row_ids`` in that order, built as the whole read builds each one.
 

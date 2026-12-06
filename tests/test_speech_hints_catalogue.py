@@ -13,12 +13,19 @@ import time
 from pathlib import Path
 
 import pytest
+from test_collection_store_s1_gate import LATER
+from test_collection_store_service import CID, call
+from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
+from test_collection_store_summary import sqlite_text
+from test_collection_store_writer import manifest_path, manifest_text
 
 from exomem import (
     commands,
     freshness,
     media_jobs,
+    media_models,
     preserve,
+    speech_hints,
     speech_hints_catalogue,
     structured_collections,
 )
@@ -26,6 +33,7 @@ from exomem.cli_ops import OpError
 from exomem.epistemic_graph import EpistemicGraphIndex
 from exomem.governance import egress
 from exomem.governance import policy as governance_policy
+from exomem.query_engine import runtime as query_runtime
 from exomem.vault import parse_frontmatter
 
 WHY = "testing speech hints"
@@ -133,6 +141,37 @@ def test_a_row_the_validator_would_refuse_is_skipped_and_counted(vault: Path) ->
     entry = next(entry for entry in doc["vocabularies"] if entry["title"] == "Lexicon")
     assert entry["skipped"] == 1
     assert [row["term"] for row in entry["terms"]] == ["Vantor"]
+
+
+def test_a_vocabulary_longer_than_the_bound_gives_only_its_newest_rows(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    shipped = media_models.model_spec
+
+    def two_rows(kind: str) -> dict:
+        spec = shipped(kind)
+        return {**spec, "hints": {**spec["hints"], "vocabulary_rows": 2}} if kind == "speech" else spec
+
+    monkeypatch.setattr(media_models, "model_spec", two_rows)
+    speech_hints.hints_policy.cache_clear()  # the policy is read once per process
+    request.addfinalizer(speech_hints.hints_policy.cache_clear)
+    _vocabulary(vault)
+    item = next(path for path in _item_files(vault) if path.name != "_collection.md")
+    collection_id = parse_frontmatter(item.read_text(encoding="utf-8"))[0].get("collection_id")
+    item.with_name("bad-term.md").write_text(
+        f"---\ntype: record\ncollection_id: {collection_id}\n"
+        "record_id: b8d391a5-c2dc-4e79-b57b-6b2bbcaefd65\nschema_version: 1\n"
+        f'term: "{"t" * 70}"\n---\n',
+        encoding="utf-8",
+    )
+    _add_term(vault, "Kestrel")
+    _add_term(vault, "Mu 630")
+
+    entry = speech_hints_catalogue.build(vault)["vocabularies"][0]
+
+    # The invalid row is older than the two read, so it is neither offered nor counted.
+    assert [row["term"] for row in entry["terms"]] == ["Mu 630", "Kestrel"]
+    assert (entry["skipped"], entry["rows_read"]) == (0, 2)
 
 
 def test_status_reports_the_vocabulary_and_its_skipped_count(vault: Path) -> None:
@@ -540,3 +579,139 @@ def test_the_serving_threads_catalogue_follows_a_term_written_after_it_started(
         assert _eventually(lambda: published_terms() == ["Mu 630", "Vantor"]), published_terms()
     finally:
         speech_hints_catalogue.stop()
+
+
+# --- vocabularies the collection store holds ----------------------------------------------------------------------
+
+#: Summary collection C of the store service fixture, declared a speech vocabulary over its `title` field.
+STORE_VOCABULARY = sqlite_text(
+    manifest_text().replace("lifecycle: active\n", "lifecycle: active\nspeech_hints: {term: title}\n")
+)
+
+
+def _store_terms(doc: dict | None) -> list[str]:
+    return sorted(
+        row["term"]
+        for entry in (doc or {}).get("vocabularies", [])
+        if entry["collection"] == CID
+        for row in entry["terms"]
+    )
+
+
+@pytest.mark.parametrize("service", [STORE_VOCABULARY], ids=["store-vocabulary"], indirect=True)
+def test_the_maintainer_thread_reads_a_vocabulary_the_store_holds(service, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(speech_hints_catalogue, "_POLL_SECONDS", 0.05)
+
+    speech_hints_catalogue.start(service.root)
+    try:
+        assert _eventually(lambda: _store_terms(speech_hints_catalogue.load(service.root)) == ["Canonical"])
+    finally:
+        speech_hints_catalogue.stop()
+
+
+@pytest.mark.parametrize("service", [STORE_VOCABULARY], ids=["store-vocabulary"], indirect=True)
+def test_a_store_vocabulary_too_large_for_one_whole_read_still_gives_its_terms(
+    service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call(service.root, "record_memory", action="append", collection=CID, item={"title": "Kestrel"},
+         item_key=LATER, why=WHY)
+    # One row fewer than C holds: a whole read of C is now refused, as one past 100,000 rows is.
+    monkeypatch.setitem(query_runtime.PROFILES["interactive"], "max_row_visits", 1)
+
+    entry = next(
+        entry for entry in speech_hints_catalogue.build(service.root)["vocabularies"] if entry["collection"] == CID
+    )
+
+    assert "unreadable" not in entry
+    assert sorted(row["term"] for row in entry["terms"]) == ["Canonical", "Kestrel"]
+
+
+@pytest.mark.parametrize("service", [STORE_VOCABULARY], ids=["store-vocabulary"], indirect=True)
+def test_a_store_vocabulary_longer_than_the_bound_gives_its_last_added_terms_to_the_prompt(
+    service, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    shipped = media_models.model_spec
+
+    def two_rows(kind: str) -> dict:
+        spec = shipped(kind)
+        return {**spec, "hints": {**spec["hints"], "vocabulary_rows": 2}} if kind == "speech" else spec
+
+    monkeypatch.setattr(media_models, "model_spec", two_rows)
+    speech_hints.hints_policy.cache_clear()  # the policy is read once per process
+    request.addfinalizer(speech_hints.hints_policy.cache_clear)
+    # The fixture's "Canonical" holds the lowest key and the term added last the highest: key order leaves it out.
+    call(service.root, "record_memory", action="append", collection=CID, item={"title": "Kestrel"},
+         item_key=LATER, why=WHY)
+    call(service.root, "record_memory", action="append", collection=CID, item={"title": "Vantor"},
+         item_key="ffffffff-ffff-4fff-bfff-ffffffffffff", why=WHY)
+
+    doc = speech_hints_catalogue.build(service.root)
+    recording_key = speech_hints_catalogue.disclosure_key(service.root, manifest_path())
+    resolved = speech_hints_catalogue.resolve(doc, {}, recording_key)
+    packed = speech_hints.pack_terms(resolved.terms, 1, lambda text: text.split(","))  # room for one term
+
+    entry = next(entry for entry in doc["vocabularies"] if entry["collection"] == CID)
+    assert [row["term"] for row in entry["terms"]] == ["Vantor", "Kestrel"]
+    assert [term.term for term in packed.applied] == ["Vantor"]
+
+
+@pytest.mark.parametrize("service", [STORE_VOCABULARY], ids=["store-vocabulary"], indirect=True)
+def test_a_store_row_write_reaches_the_next_update_with_no_file_event(service) -> None:
+    root = service.root
+    freshness.clear()
+    freshness.seed(root, "vault", [
+        (str(path), freshness.stat_signature(path))
+        for path in root.rglob("*.md")
+        if freshness.scopes_for(root, path)[1]
+    ])
+    try:
+        speech_hints_catalogue.rebuild(root)
+        assert _store_terms(speech_hints_catalogue.load(root)) == ["Canonical"]
+
+        call(root, "record_memory", action="append", collection=CID, item={"title": "Kestrel"},
+             item_key=LATER, why=WHY)
+        speech_hints_catalogue.update(root)
+
+        assert _store_terms(speech_hints_catalogue.load(root)) == ["Canonical", "Kestrel"]
+    finally:
+        freshness.clear()
+
+
+# --- the channel prior follows a change incrementally -------------------------------------------------------------
+
+
+def test_a_note_change_updates_the_entity_it_links_and_leaves_every_other_entity_as_published(
+    vault: Path, live_vault
+) -> None:
+    vantor = _entity(vault, "Vantor")
+    kestrel = _entity(vault, "Kestrel")
+    source = _preserved(vault, "first.mp3")
+    _note(vault, source, vantor)
+    other = vault / "Knowledge Base" / "Notes" / "other.md"
+    other.write_text(
+        "---\ntype: research-note\nstatus: active\ncreated: 2026-11-20\nupdated: 2026-11-20\n"
+        f'sources:\n  - "[[{source.removesuffix(".md")}]]"\n---\n\n# Other\n\n'
+        f"Mentions [[{kestrel.removesuffix('.md')}]].\n",
+        encoding="utf-8",
+    )
+    live_vault()
+    EpistemicGraphIndex(vault).rebuild_all()
+    speech_hints_catalogue.rebuild(vault)
+    published = speech_hints_catalogue.load(vault)
+    # A title only a whole rebuild would overwrite: it shows whether the update read Kestrel again.
+    marked = next(entry for entry in published["entities"] if entry["path"] == kestrel)
+    marked["title"] = "Kestrel as published"
+    speech_hints_catalogue.publish(vault, published)
+
+    later = vault / "Knowledge Base" / "Notes" / "later.md"
+    later.write_text(other.read_text(encoding="utf-8").replace("Kestrel", "Vantor").replace("Other", "Later"),
+                     encoding="utf-8")
+    _changed(vault, later)
+    EpistemicGraphIndex(vault).rebuild_all()
+    speech_hints_catalogue.update(vault)
+    updated = {entry["path"]: entry for entry in speech_hints_catalogue.load(vault)["entities"]}
+
+    assert [note["path"] for note in updated[vantor]["notes"]] == [
+        "Knowledge Base/Notes/compiled.md", "Knowledge Base/Notes/later.md"
+    ]
+    assert updated[kestrel] == marked

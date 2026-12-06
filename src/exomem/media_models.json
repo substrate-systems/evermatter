@@ -213,12 +213,13 @@
       ]
     },
     "hints": {
-      "revision": "hints-policy-2",
-      "source": "openai/whisper v20250625 decoding.py: prompt tokens and generated tokens share one context window, so each engine's hints budget (max_tokens in its own block: decoding for ONNX, faster_whisper) must leave the decoder the whole generation allowance after the prompt's own tokens (previous-text, start, language and task); faster-whisper cuts hotwords at 223 tokens, which a budget below that never reaches; the term bound and the per-recording list bound are this deployment's choice",
+      "revision": "hints-policy-3",
+      "source": "openai/whisper v20250625 decoding.py: prompt tokens and generated tokens share one context window, so each engine's hints budget (max_tokens in its own block: decoding for ONNX, faster_whisper) must leave the decoder the whole generation allowance after the prompt's own tokens (previous-text, start, language and task); faster-whisper cuts hotwords at 223 tokens, which a budget below that never reaches; the term bound and the per-recording list bound are this deployment's choice; vocabulary_rows bounds the newest rows the name catalogue reads from each vocabulary, a few times the terms one prompt holds, so withheld and invalid rows still leave a full prompt",
       "context_tokens": 448,
       "prompt_tokens": 4,
       "term_max_characters": 64,
-      "max_terms": 32
+      "max_terms": 32,
+      "vocabulary_rows": 200
     },
     "metadata_files": [
       "config.json",
