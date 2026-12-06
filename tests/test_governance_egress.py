@@ -1807,6 +1807,29 @@ def test_annotate_page_strips_provenance_naming_a_withheld_item(vault: Path) -> 
     assert RESTRICTED_PATH not in str(out)
 
 
+def test_a_raw_read_never_names_a_page_that_the_read_withheld(vault: Path) -> None:
+    """A full release cleans the page's frontmatter, but its raw text is the whole file: a reader
+    who may not see a note that the page cites in `sources` gets no raw text, and the owner's raw
+    read stays exact."""
+    target = vault / OPEN_PATH
+    cited = target.read_text(encoding="utf-8").replace(
+        "sources: []", f'sources: ["[[{RESTRICTED_PATH.removesuffix(".md")}]]"]', 1
+    )
+    target.write_text(cited, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+
+    with request_scope(_external()):
+        shown = commands.op_get(vault, path=OPEN_PATH, include_raw=True)
+    with request_scope(owner_principal()):
+        owner = commands.op_get(vault, path=OPEN_PATH, include_raw=True)
+
+    assert "sources" not in shown["frontmatter"]
+    assert RESTRICTED_STEM not in json.dumps(shown, default=str)
+    assert owner["content"] == cited
+
+
 # --------------------------------------------------------------------------
 # Reverse provenance — `ingested_into` (release-gate task 4)
 #

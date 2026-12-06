@@ -346,15 +346,60 @@ CI SHALL run the authorizer in record mode and fail on a protected read outside 
 - **THEN** SQLite refuses the statement with an error
 - **AND** no row reaches the reader
 
-### Requirement: A schema-walk registry classifies every table of a guarded file
+### Requirement: A schema-walk registry classifies every table of the store file
 
-The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. One registry in code SHALL map each table to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
+The guard SHALL cover the vault store database file and no sidecar file. One registry in code SHALL map each table of the store file to governed or trusted views, or exclude it with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
 
 #### Scenario: CI fails on a table with no registry entry
 
 - **WHEN** a migrated store holds a table that the registry does not list, whatever its columns
 - **THEN** the schema-walk check fails and names the table
 - **AND** a table in a sidecar file that no batch has added is not walked
+
+### Requirement: A sidecar reader takes the page cut
+
+A sidecar file that a batch adds SHALL get its own registry and the same schema-walk check. Its registry SHALL classify each table as cut at a floor or excluded with a reason. A filtering caller's reader of that file SHALL apply the request's page cut instead of an authorizer.
+
+#### Scenario: A sidecar reader cuts withheld pages before it ranks
+
+- **WHEN** a filtering caller's semantic or activation read reaches the embedding sidecar, the working-set index or the context catalogue
+- **THEN** the reader applies the request's page cut before any top-k, count or ranking statistic
+- **AND** a passage search serves only a caller with whole-namespace content authority, so no caller with a withheld page ranks passages
+
+#### Scenario: A new sidecar table needs a registry entry
+
+- **WHEN** a sidecar file that a batch added holds a table that its registry does not list
+- **THEN** the schema-walk check fails and names the table
+
+### Requirement: A restricted request takes one page cut per floor
+
+A filtering caller's store-mode request SHALL decide each stored page by membership in one page cut per floor (D9). A kept cut SHALL serve only while every input it was read from is unchanged.
+
+#### Scenario: A kept cut is read again after any input changes
+
+- **WHEN** one input of a kept cut changes, such as a commit, a scope-set pass, a policy edit or another caller term
+- **THEN** the next request reads the cut again instead of reusing it
+
+#### Scenario: A stored page costs no release decision of its own
+
+- **WHEN** a filtering caller's `find`, unit lane, activation or listing reads pages that the store holds
+- **THEN** no stored page is decided one by one before the terminal postfilter
+
+### Requirement: A restricted caller reads the generated listings without withheld pages
+
+A filtering caller SHALL read a generated listing without entries that name a withheld page or no page, with counts of released pages only, under the hash of that text (D9).
+
+#### Scenario: A withheld page leaves no trace in a restricted caller's listing
+
+- **WHEN** a restricted caller reads the top index, whose recent activity names a withheld page as inline code, and its Notes counts include withheld pages
+- **THEN** the answer holds no entry for the withheld page and counts only released pages
+- **AND** it holds no entry that names a folder holding only withheld pages, in backticks or as plain text
+- **AND** its hash differs from the stored listing's, so a write that guards on it does not overwrite the stored listing
+
+#### Scenario: A moved page's old name stays out
+
+- **WHEN** a listing entry names a page under a name that no page answers to any more
+- **THEN** a restricted caller's listing omits the entry
 
 ### Requirement: StoreSnapshot methods read by their use
 

@@ -43,6 +43,9 @@ REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
 #: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
 SCOPE_PASS = "vault_store_scope_pass"
+#: How many batches the scope-set pass has run. A batch writes scope-set rows and moves no revision, so a memo of what
+#: the page views read keys on this count beside the revision (``governed_views.page_cut``).
+SCOPE_ROWS = "vault_store_scope_rows"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
 #: that this build derives; its pass creates the objects and derives every page, and only then
@@ -75,7 +78,7 @@ OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
-    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION,
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
     name_mention_pass.ENTITY_NAMES,
 )
 
@@ -187,9 +190,10 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     kinds and labels when they interpret the stored headings (`semantic_index.current_parent_index_state`,
     `semantic_contract.enrich_page_state`). So a put of a semantic-language overlay that changes only
     kind or label heading data (`semantic_language_registry.overlay_heading_change`) leaves every row
-    as a full pass would derive it. Any other overlay source, a delete or move of a language overlay,
-    unreadable bindings, and a language change beside the headings keep the pass. Call it inside the
-    commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
+    as a full pass would derive it. A put that only registers new keys of label registries
+    (`_registers_labels_only`) changes none either. Any other overlay source, a delete or move of an
+    overlay, unreadable bindings, and a language change beside the headings keep the pass. Call it inside
+    the commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
     """
     from .. import semantic_language_registry
 
@@ -201,8 +205,12 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     if languages is None:
         return True
     for rel in sources:
-        if rel not in languages or rel not in puts:
+        if rel not in puts:
             return True
+        if rel not in languages:
+            if not _registers_labels_only(tx, root, rel, puts[rel]):
+                return True
+            continue
         row = tx.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
         try:
             before = None if row is None else bytes(row[0]).decode("utf-8")
@@ -212,6 +220,38 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
         if semantic_language_registry.overlay_heading_change(before, after) is None:
             return True
     return False
+
+
+def _registers_labels_only(tx: Connection, root: Path, rel: str, put: bytes) -> bool:
+    """Whether the put of the overlay at ``rel`` only adds keys to registries that hold labels.
+
+    A registry that promotes with ``auto-register`` holds labels, which no derived row reads by key,
+    so a key that no entry held before can change none. Every registry that stores its entries in
+    ``rel`` must be of that kind, and each must keep every entry it had exactly as it was: a rename,
+    a removal, an edit of an attribute or an alias, or a text that no registry can read keeps the
+    pass. The decision reads the registries' own entries, so no key or name is listed here.
+    """
+    from ..vocabulary import instances, registry, registry_specs
+
+    try:
+        specs = [
+            matched for spec in registry_specs().values()
+            if (matched := instances.match_overlay(root, spec, rel)) is not None
+        ]
+        if not specs or any(spec.promotion != "auto-register" for spec in specs):
+            return False
+        row = tx.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
+        before = None if row is None else bytes(row[0]).decode("utf-8")
+        after = put.decode("utf-8")
+        added = False
+        for spec in specs:
+            old, new = registry.effective_entries(spec, before), registry.effective_entries(spec, after)
+            if any(new.get(key) != entry for key, entry in old.items()):
+                return False
+            added = added or len(new) > len(old)
+        return added
+    except Exception:  # noqa: BLE001 - an overlay that cannot be compared keeps the pass: it costs time, never correctness
+        return False
 
 
 def record_overlay_change(tx: Connection, revision: int) -> None:
@@ -361,7 +401,7 @@ def settle(root: Path, writer) -> str:
             for row in tx.execute(
                 # Published unowned rows need the same generation; the importer still discovers unseen files.
                 "SELECT path FROM store_pages WHERE path > ?1 "
-                "UNION SELECT path FROM pages WHERE path > ?1 "
+                f"UNION SELECT path FROM {lexstore.lexical_source(tx, 'pages')} WHERE path > ?1 "
                 "UNION SELECT path FROM identities WHERE path > ?1 ORDER BY path LIMIT ?2",
                 (found, BATCH_PAGES),
             )

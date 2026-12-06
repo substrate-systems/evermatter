@@ -1013,6 +1013,11 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                     unverified.append("caption")
                 else:
                     row["caption"] = recorded
+            if "tables" in item:
+                if (tables := _tables_projection(item["tables"])) is None:
+                    unverified.append("tables")
+                else:
+                    row["tables"] = tables
             if "cite" in item:
                 # The wikilink that text about the kept original carries to cite it.
                 if string(item["cite"], limit=2048):
@@ -2665,6 +2670,16 @@ def _related_pages_projection(leaf: Any) -> list[Any] | None:
     return None
 
 
+def _tables_projection(value: Any) -> dict[str, Any] | None:
+    """A reply's `tables` section as `table_calls` builds it, or None when it does not read as one.
+
+    The section is bounded where it is built (`table_calls.MAX_LISTED` tables, `FILING_FILES` files), so it passes whole.
+    """
+    if isinstance(value, Mapping) and isinstance(value.get("text"), str) and len(value["text"]) <= 2048:
+        return dict(value)
+    return None
+
+
 def _is_adoption_leaf(leaf: Any) -> bool:
     """Whether the leaf is an Adoption Studio call's reply, which carries its run's id."""
     return isinstance(leaf, Mapping) and isinstance(leaf.get("run_id"), str) and leaf["run_id"].startswith("adr-")
@@ -2968,6 +2983,9 @@ def project_terminal(
             {key: leaf[key] for key in ("duplicate_of", "fields_not_applied", "same_url", "duplicate_check_unavailable")
              if key in leaf}
         )
+    if isinstance(leaf, Mapping) and "tables" in leaf and (tables := _tables_projection(leaf["tables"])) is not None:
+        # A saved data file's tables, or a filing run's: the agent decides from them whether to keep rows as Records.
+        compact["tables"] = tables
     if isinstance(leaf, Mapping) and isinstance(leaf.get("sensitivity"), Mapping):
         # The classes the page records, from a write or from the earlier copy a repeat found, and what governs who
         # reads them now; built by `sensitivity_classes.report`.

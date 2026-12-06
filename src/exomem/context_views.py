@@ -573,12 +573,19 @@ def _world(
             among = catalogue.entries()
             # Every entry is decided here, and each read of the view decides them all again.
             egress.reserve_decision_memo(len(among))
-        # A page the collection store owns is decided on the store thread. Naming every entry to the command
-        # first lets the first such decision answer all of them in one store request, not one per entry.
-        published_admission.announce(entry.path for entry in among if entry.path)
+        visible = caller.visible
+        cut = None if visible is None else egress.request_caller_cut(catalogue.vault_root, visible, caller.purpose)
+        # The caller's cut decides an entry path or plan ref on a page that the store holds by set membership (D9);
+        # every other path keeps the caller's own decision.
+        sees = visible if cut is None else egress.CutRelease(cut, visible)
+        # A page the collection store owns is decided on the store thread. Naming every entry that the cut leaves
+        # to the command first lets the first such decision answer all of them in one store request, not one per entry.
+        published_admission.announce(
+            entry.path for entry in among if entry.path and (cut is None or not cut.decides(entry.path))
+        )
         entries = [
             entry for entry in among
-            if _admits(entry, caller.visible)
+            if _admits(entry, sees)
             # A project anchor is the project registry's entry: its title is the registry's folder.
             and (caller.projects_admitted or entry.anchor_kind != working_set_index.PROJECT_ANCHOR_KIND)
         ]
@@ -1569,7 +1576,8 @@ def _activation_packet(
                 stance_block = stance.compile_block(
                     root, caller, catalogue=catalogue, known_generation=known_stance,
                 ) if stance.enabled() else None
-            except Exception:  # noqa: BLE001 - optional stance must leave the map available
+            except Exception as exc:  # noqa: BLE001 - optional stance must leave the map available
+                log.debug("stance block unavailable: %r", exc)
                 stance_block = stance._empty("unavailable") if stance.enabled() else None  # noqa: SLF001
         available_chars = max_chars
         # Task invalidation keeps its fixed share even when no complete slice line fits.

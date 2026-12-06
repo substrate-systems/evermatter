@@ -2524,18 +2524,32 @@ def op_bootstrap(
     #
     # Inside the command's own disclosure boundary: this aggregates across pages,
     # so the release plane has to decide every path before anything is counted.
+    due_stage = "bootstrap.due_state"
     due_block: dict | None = None
+    budget = request_budget_module.current()
+    check = request_budget_module.current_checkpoint()
+    if check is None and budget is not None:
+        check = request_budget_module.ReadCheckpoint(budget)
     try:
         from . import due_state as due_state_module
 
-        with egress_module.disclosure_boundary(vault_root, "bootstrap"):
-            due_block = due_state_module.served(vault_root)
+        if not request_budget_module.skipped_at_deadline(due_stage):
+            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                request_budget_module.checkpoint()
+                due_block = due_state_module.served(vault_root)
+                request_budget_module.checkpoint()
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
+    except request_budget_module.ReadBudgetExhausted:
+        if budget is None:
+            raise
+        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
+        due_block = None
+        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
     try:
@@ -2607,6 +2621,8 @@ def op_bootstrap(
             due_state_module.mark_emitted(due_block, vault_root=vault_root)
         except Exception:  # noqa: BLE001 — a ledger write never breaks a bootstrap
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
+    if budget is not None and (budget_block := budget.as_response_block()) is not None:
+        result = {**result, "budget": budget_block}
     return result
 
 
@@ -8542,7 +8558,14 @@ def _op_activate_context_body(
             # The resolver weighs a name against every anchor it is given, so a restricted caller is given
             # only the anchors it may see: a withheld namesake must not turn a visible anchor into a question.
             reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
-            visible_rows = anchor_rows if reader_view is None else tuple(row for row in anchor_rows if reader_view(row.path))
+            # The caller's cut decides an anchor on a page that the store holds by set membership (D9).
+            cut = None if reader_view is None else egress_module.request_caller_cut(
+                vault_root, caller.visible, caller.purpose
+            )
+            visible_rows = anchor_rows if reader_view is None else tuple(
+                row for row in anchor_rows
+                if (cut.admits(row.path, reader_view) if cut is not None else reader_view(row.path))
+            )
             # Cooperative stage checks leave time for the map's mandatory guard; a synchronous stage can overrun.
             # Task discovery leaves its own reserve around this call when it runs after the slice.
             with request_budget_module.leaving(request_budget_module.ACTIVATION_STAGE_RESERVE_SECONDS):
@@ -10314,6 +10337,11 @@ def op_capture_source(
         if source_redaction_warnings:
             source["warnings"] = [*source_redaction_warnings, *(source.get("warnings") or [])]
         out = {"source": source, "text_only": True}
+        if isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True:
+            from . import table_calls
+
+            if (tables := table_calls.text_reply(vault_root, content)) is not None:
+                out["tables"] = tables
         if custody_only is True:
             out["custody_only"] = True
         if source_identity is not None:

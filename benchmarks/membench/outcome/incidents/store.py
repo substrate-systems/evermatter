@@ -10,7 +10,8 @@ stay files, as the product's tests keep theirs beside the store.
 
 A unit may instead start from a copied vault whose store already exists (the vault suite's working copy). The owner's
 offline ``exomem collections adopt-local`` then admits that store at the unit's coordinator, as it admits a copied
-vault on a replaced coordinator.
+vault on a replaced coordinator, and ``exomem store-mode migrate --apply`` moves the copy into store mode, as the
+live service serves it.
 
 The operator credential reaches the owner's offline commands alone, never the server or the agent. Everything lives
 under the unit's own state root, and the coordinator stops when the unit ends.
@@ -135,12 +136,39 @@ class StoreUnit:
             f"adopt-local did not admit the collection store in {ADOPT_ROUNDS} rounds: {rounds}"
         )
 
+    def activate_store(self, vault: Path, arm_env: Mapping[str, str] | None = None) -> dict:
+        """Move a copied vault into store mode through the owner's migration; a refusal raises.
+
+        ``store-mode migrate --apply`` stages the pages, verifies the staged rows against the files and
+        the derived state, and installs them under the writer lease, recording ``vault-store-v1`` in the
+        state manifest itself — the route the live service's vault entered store mode by. Runs with the
+        service stopped. Returns the migration's result and its seconds.
+        """
+        started = time.monotonic()
+        result = self._owner(
+            "moving the vault into store mode",
+            vault,
+            arm_env,
+            "migrate",
+            "--apply",
+            "--why",
+            "serve the outcome suite's working copy in store mode, as the live service does",
+            group="store-mode",
+        )
+        return {**result, "seconds": round(time.monotonic() - started, 1)}
+
     def _owner(
-        self, doing: str, vault: Path, arm_env: Mapping[str, str] | None, command: str, *args: str
+        self,
+        doing: str,
+        vault: Path,
+        arm_env: Mapping[str, str] | None,
+        command: str,
+        *args: str,
+        group: str = "collections",
     ) -> dict:
-        """One owner's offline ``exomem collections`` command under the operator credential; returns its JSON."""
+        """One owner's offline ``exomem <group> <command>`` under the operator credential; returns its JSON."""
         done = subprocess.run(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
-            [sys.executable, "-m", "exomem", "collections", command, "--vault", str(vault), *args],
+            [sys.executable, "-m", "exomem", group, command, "--vault", str(vault), *args],
             env={
                 **child_env(self.root, self.arm, self.environment(arm_env)),
                 OPERATOR_ENV: self.operator,

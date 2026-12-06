@@ -125,7 +125,8 @@ def costs(sessions: list[dict], interrupted: int, cap_usd: float) -> dict:
 
 
 def servings(run_dir: Path) -> dict[str, list[dict]]:
-    """Each arm's server starts: their timings, the files each start changed, and any fault."""
+    """Each arm's server starts: their timings, the recall states each settled with, the files each
+    start changed, and any fault."""
     out = {}
     for path in sorted(run_dir.glob("arms/*/serving.jsonl")):
         out[path.parent.name] = [
@@ -133,6 +134,8 @@ def servings(run_dir: Path) -> dict[str, list[dict]]:
                 "start_seconds": call.get("start_seconds"),
                 "warm_seconds": call.get("warm_seconds"),
                 "search_warm_seconds": call.get("search_warm_seconds"),
+                "recall_settle_seconds": call.get("recall_settle_seconds"),
+                "recall_states": call.get("recall_states"),
                 "start_changed_files": len(call.get("start_changed") or []),
                 "fault": call.get("fault"),
             }
@@ -262,6 +265,22 @@ def _partial_note(totals: dict, cap_usd: float) -> str:
     return f"; {' and '.join(notes)}, so these sums are partial" if notes else ""
 
 
+def _settle_say(call: dict) -> str:
+    """The recall settle's part of a server-start line: its seconds and the states it settled with.
+
+    Calls recorded before the settle wait keep neither field, so the line keeps their earlier shape.
+    """
+    settle = call.get("recall_settle_seconds")
+    if settle is None:
+        return ""
+    states = ", ".join(
+        f"{name} {state}"
+        for name, state in (call.get("recall_states") or {}).items()
+        if state is not None
+    )
+    return f", then recall blocks {settle} s" + (f" as {states}" if states else "")
+
+
 def _graph_notes(report: dict) -> list[str]:
     notes = [
         f"Arm {arm}: the link graph changed after the server settled for {len(a['graph_moved'])} cases "
@@ -343,7 +362,8 @@ def markdown(report: dict) -> str:
         for n, call in enumerate(calls, 1):
             lines.append(
                 f"Arm {arm} server start {n}: {call['start_seconds']} s "
-                f"(recall {call['warm_seconds']} s, then search {call['search_warm_seconds']} s), "
+                f"(recall {call['warm_seconds']} s, then search {call['search_warm_seconds']} s"
+                f"{_settle_say(call)}), "
                 f"{call['start_changed_files']} files changed by the start"
                 + (f"; fault: {call['fault']}" if call["fault"] else "")
                 + "."
