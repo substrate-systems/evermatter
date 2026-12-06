@@ -30,6 +30,7 @@ import os
 import struct
 import subprocess
 import tempfile
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -334,13 +335,24 @@ class OcrReading:
         spans: list[tuple[int, int]] = []
         cursor = 0
         for word in self.words:
-            while cursor < len(self.text) and self.text[cursor].isspace():
+            previous_end = cursor
+            while cursor < len(self.text) and _is_gap(self.text[cursor]):
                 cursor += 1
             if not self.text.startswith(word.text, cursor):
                 return None
-            spans.append((cursor, cursor + len(word.text)))
+            # A mark right before the word belongs to it, so withholding the word withholds its mark.
+            start = cursor
+            while start > previous_end and not self.text[start - 1].isspace():
+                start -= 1
+            spans.append((start, cursor + len(word.text)))
             cursor += len(word.text)
-        return spans if not self.text[cursor:].strip() else None
+        return spans if all(_is_gap(ch) for ch in self.text[cursor:]) else None
+
+
+def _is_gap(ch: str) -> bool:
+    """Whether `ch` separates words: a space, or a format mark such as the RTL mark that
+    Tesseract writes before an Arabic-script word in its text but not in its word list."""
+    return ch.isspace() or unicodedata.category(ch) == "Cf"
 
 
 def _without_spans(text: str, spans: list[tuple[int, int]]) -> str:
@@ -364,7 +376,7 @@ def _without_spans(text: str, spans: list[tuple[int, int]]) -> str:
                 cursor += 1
         pieces.append(text[cursor:end])
         remaining = "".join(pieces).rstrip()
-        if remaining or not line.strip():
+        if not all(_is_gap(ch) for ch in remaining) or not line.strip():
             lines.append(remaining)
         offset = end + 1
     # A paragraph that lost every line leaves two blank lines side by side.

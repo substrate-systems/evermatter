@@ -3175,7 +3175,10 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
-        "artifact": "Run `evermatter warm` to fetch the served Cyrillic artifact now; otherwise the reader fetches it for the first picture that needs it.",
+        "artifact": (
+            "Run `evermatter warm` to fetch the served artifact now; otherwise the reader fetches it for the first picture "
+            f"that needs it. If this host cannot reach the served-model release, set {variable} to name only the scripts that run."
+        ),
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
     }
