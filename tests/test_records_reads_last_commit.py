@@ -2010,11 +2010,19 @@ def test_a_read_whose_units_keep_leaving_no_writer_answers_that_no_writer_was_re
         # when an idle release follows every unit at once.
         return None if reader_gate.current() is not None else admit(deadline)
 
+    look = server._snapshot_writer_admitted
+
+    def no_writer_inside_the_slot(**kwargs):
+        # A look from inside the read's slot finds the lease released too, as its admission there does.
+        return False if reader_gate.current() is not None else look(**kwargs)
+
     with monkeypatch.context() as no_writer, pytest.raises(OpError) as refused:
         units = counted_units(server, no_writer)
         if finds_no_writer == "the look after a unit":
             # Work on the store thread may reopen a retired writer, so retiring it cannot hold this.
             no_writer.setattr(server, "_snapshot_writer_admitted", lambda **look: False)
+        else:
+            no_writer.setattr(server, "_snapshot_writer_admitted", no_writer_inside_the_slot)
         no_writer.setattr(manager, "admit_snapshot_read", released_inside_the_slot)
         call(root, "record_memory", **QUERY)
 

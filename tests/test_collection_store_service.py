@@ -4945,7 +4945,15 @@ def test_a_boundary_holder_s_store_reads_are_not_queued_behind_maintenance_waiti
     assert refusals == []
     assert elapsed < boundary_wait  # unfixed, the first read waited out its whole budget behind the tick
     page = service.root / manifest_path().replace("_collection.md", "Items/_summary.md")
-    _until(lambda: "2 committed rows" in page.read_text())
+
+    def published():
+        # A republish moves the old page aside before it links the new one, so a read can find no page.
+        try:
+            return "2 committed rows" in page.read_text()
+        except FileNotFoundError:
+            return False
+
+    _until(published)
 
 
 @contextmanager

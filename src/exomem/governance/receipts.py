@@ -1614,6 +1614,7 @@ def _admitted_receipt_writer(
     one attempt, so it never holds that thread.
     """
     pause = store._LOCK_PAUSE_SECONDS[0]
+    kept_out = False
     while True:
         try:
             with ExitStack() as attempt:
@@ -1625,11 +1626,17 @@ def _admitted_receipt_writer(
         except store.GovernanceStoreBusy:
             if check is None or check.queued:
                 raise
+            kept_out = True
             time.sleep(max(0.0, min(pause, check.budget.deadline - time.monotonic())))
             if time.monotonic() >= check.budget.deadline:
                 raise  # the lock outlasted the read: it reports the lock, never a deadline met mid-attempt
             pause = min(2 * pause, store._LOCK_PAUSE_SECONDS[1])
             continue
+        except request_budget.ReadBudgetExhausted:
+            if kept_out:
+                # The deadline met the next attempt before it reached the lock again: the lock kept the read out.
+                raise store.GovernanceStoreBusy() from None
+            raise
         with admitted:
             yield conn
         return
