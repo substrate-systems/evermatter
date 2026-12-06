@@ -135,3 +135,13 @@ A run is partial, and decides nothing, when any of these holds: a case missing o
     - Every base-code run of the decision run names the same base commit, and every product run names the commit under test. A run that names another commit, or whose `code` shows uncommitted changes under `src/` (`src_dirty` not false), makes its arm partial (section 10).
 
     Reason: the commit under test decodes per window itself, so a stand-in run on it adds the harness's resume and rule on top of the product's. Every development stand-in run used the base code, but no run header recorded which. Added 2026-12-05, before any held-out case is built.
+17. Where each arm runs. The run changes as follows:
+    - The GPU arms run on a local GPU, one at a time, as section 8 states, each admitted first and run at the lowest CPU and I/O priority.
+    - The CPU arms (S0-cpu, P-cpu, O0 and O1) and task 1.1c run on a GitHub-hosted runner, in the speech-languages `workflow_dispatch` job of `.github/workflows/heavy-media.yml`, at a fixed thread count.
+    - Every CPU arm of one case runs in the same job, so each per-case comparison reads one machine. A dispatch may hold a subset of the cases, and the run joins the run files of its dispatches. A case whose CPU arms ran in different jobs makes the CPU arms partial (section 10).
+    - Each CPU run header records the runner's CPU model, its logical CPU count and the thread count. A ratio of CPU seconds (section 9, amendment 14) is computed per case first, then summarised over the cases.
+    - The job builds the held-out set with the harness's own build step. Its manifest sha256 must equal the manifest of the GPU arms (section 8, step 2); otherwise the CPU arms are partial.
+    - The job uploads its run files as a workflow artifact with a short retention. This run spends the held-out set (section 10), so a later reader of the artifact cannot tune a decided candidate on it.
+    - A CPU result holds for the runner's CPU. The eval-runs record names that CPU and states that other CPUs can differ.
+
+    Reason: a hosted runner gives the CPU arms a machine that no other job uses during the run, and no hosted runner has a GPU. Added 2026-12-06, before any held-out case is built.
