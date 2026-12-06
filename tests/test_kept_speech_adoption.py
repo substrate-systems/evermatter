@@ -161,6 +161,21 @@ def test_a_transcribed_recording_keeps_its_transcript_and_parts_when_its_folder_
     assert applied["apply_result"]["kept_speech"]["filled"] == 1
 
 
+def test_a_kept_transcript_queues_the_comparison_of_its_text(
+    vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch, long_transcripts: None
+) -> None:
+    """Kept text bypasses the media ledger's result transaction, so its settlement queues the comparison
+    with the transcripts that the vault holds as files (match-standalone-transcripts D3)."""
+    binary, old_page = _transcribed(owner, monkeypatch, "interview.m4a", lines=40)
+    _stage(vault, binary, old_page)
+
+    _planned, applied = _adopt(vault)
+
+    page = applied["outcomes"][f"{STAGE}/{binary.name}"]["target_path"]
+    job = media_jobs.MediaJobStore(vault).get_by_binary(vault / page.removesuffix(".md"))
+    assert job is not None and job.do_match and not job.do_ocr
+
+
 def _stored_pages(vault: Path) -> list[Path]:
     """The Source pages of the vault, without the part pages that belong to one."""
     pages = (vault / "Knowledge Base" / "Sources").rglob("*.md")
@@ -315,7 +330,8 @@ def test_a_later_window_fills_the_pending_source_of_a_recording_with_its_transcr
     assert _whole(vault, source) == _whole(owner, old_page)
     assert _fields(source)["speakers"] == _fields(old_page)["speakers"]
     assert _stored_pages(vault) == pages  # no text Source holds the old page
-    assert media_jobs.MediaJobStore(vault).counts()["pending"] == 0
+    # The only work left is the comparison of the kept text with filed transcripts: no speech job.
+    assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
     _assert_a_repeat_writes_nothing(vault, binary, old_page)
 
 
@@ -445,7 +461,8 @@ def test_the_result_of_a_job_that_was_running_while_a_later_window_kept_the_tran
 
     assert cell_text not in _whole(vault, source) and _whole(vault, source) == _whole(owner, old_page)
     assert not _prior_pages(source)
-    assert media_jobs.MediaJobStore(vault).counts()["pending"] == 0
+    # The only work left is the comparison of the kept text with filed transcripts: no speech job.
+    assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
 
 
 def test_a_page_is_held_not_filed_as_text_while_the_duplicate_index_cannot_answer_and_pairs_when_it_can(
@@ -501,9 +518,10 @@ def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_k
     stored_audio = vault / applied["outcomes"][f"{STAGE}/{audio.name}"]["artifact_path"]
     stored_video = vault / applied["outcomes"][f"{STAGE}/{video.name}"]["artifact_path"]
     ledger = media_jobs.MediaJobStore(vault)
-    assert ledger.get_by_binary(stored_audio) is None  # acknowledged, no job
+    kept = ledger.get_by_binary(stored_audio)
+    assert kept is not None and not kept.do_ocr and kept.do_match  # only the comparison of its kept text, no speech job
     job = ledger.get_by_binary(stored_video, media_type="video")
-    assert job is not None and job.do_clip and not job.do_ocr and ledger.counts()["pending"] == 1
+    assert job is not None and job.do_clip and not job.do_ocr and ledger.counts()["pending"] == 2
 
     media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
@@ -602,7 +620,8 @@ def test_a_page_whose_recording_is_in_an_earlier_window_that_is_not_applied_yet_
     assert applied["outcomes"][f"_Imports/{page_window}/{audio_page.name}"]["kept_speech"]["outcome"] == "filled"
     assert _whole(vault, source) == _whole(owner, audio_page)
     assert [page for page in _stored_pages(vault) if page not in pages] == [source]
-    assert media_jobs.MediaJobStore(vault).counts()["pending"] == 0
+    # The only work left is the comparison of the kept text with filed transcripts: no speech job.
+    assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
 
 
 def test_a_page_with_no_recording_in_its_series_files_as_text_and_the_plan_counts_the_reason(

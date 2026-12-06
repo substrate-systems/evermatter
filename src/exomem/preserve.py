@@ -2089,13 +2089,17 @@ def sidecar_extraction_writes(
         inherited=metadata,
         date_iso=temporal.stamp(temporal.now()),
     )
-    content = render_sidecar_extraction(
+    from . import transcript_links
+
+    # `text_from` names the transcript that supplied the text a page holds, so new text clears it;
+    # a supplied transcript's own publication sets it again (`prior_extraction.extraction_writes`).
+    content = transcript_links.without_text_from(render_sidecar_extraction(
         before,
         text=pieces[0],
         parts=parts.layout(sidecar_path, pieces),
         identity_check=document_identity.after_extraction(metadata, pieces[0]),
         **fields,
-    )
+    ))
     write = PlannedWrite(
         path=sidecar_path,
         content=content,

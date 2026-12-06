@@ -365,7 +365,7 @@ def settle(
     one keeps its result while the page's goes to a prior page. Every write is one batch guarded by the Source page's
     content hash, and only the speech stage of a waiting job ends.
     """
-    from . import extraction_parts, preserve, prior_extraction, speech_attach, temporal
+    from . import extraction_parts, preserve, prior_extraction, speech_attach, temporal, transcript_links
 
     def unit(commit: Callable[[Any], None]) -> Settled:
         current = speech_attach.resolve(vault, recording)
@@ -407,11 +407,11 @@ def settle(
         parts = extraction_parts.plan(
             vault, current.sidecar, pieces, inherited=parse_frontmatter(before)[0], date_iso=date_iso
         )
-        content = preserve.render_kept_extraction(
+        content = transcript_links.without_text_from(preserve.render_kept_extraction(
             before, field_lines=kept.field_lines, text=pieces[0],
             parts=extraction_parts.layout(current.sidecar, pieces), prior_extractions=links,
             extraction_replaced_at=replaced_at,
-        )
+        ))
         source = PlannedWrite(current.sidecar, content, expected_hash=content_hash(before), guard=guard)
         commit((source, *writes, *parts.writes))
         if parts.surplus:
@@ -422,6 +422,10 @@ def settle(
         )
 
     try:
-        return speech_attach.commit_under_guard(vault, commit_guard, "adoption_kept_speech_commit", unit)
+        settled = speech_attach.commit_under_guard(vault, commit_guard, "adoption_kept_speech_commit", unit)
     except media_processing.MediaProcessingError as error:
         raise Refused(error.code, str(error)) from error
+    if settled.outcome in {FILLED, REPLACED}:
+        current = speech_attach.resolve(vault, recording)
+        transcript_links.queue_comparison(vault, current.binary, current.sidecar, current.media_type, kept.text)
+    return settled

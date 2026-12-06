@@ -443,7 +443,12 @@ def attach(
             prior_extraction=links[-1] if replacing and links else None, speech_job=stage,
         )
 
-    return commit_under_guard(vault, commit_guard, "media_attach_speech_commit", unit)
+    replied = commit_under_guard(vault, commit_guard, "media_attach_speech_commit", unit)
+    if replied.get("outcome") in {"attached", "replaced"}:
+        from . import transcript_links
+
+        transcript_links.queue_comparison(vault, source.binary, source.sidecar, source.media_type, text)
+    return replied
 
 
 def attached_earlier(content: str, digest: str) -> bool:

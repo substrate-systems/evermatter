@@ -69,3 +69,7 @@ dump only reads state. Signal the worker pid itself: `systemctl kill -s USR1` al
   `/health/ready` with 503 until the repair proves the catalogue. A cell has
   one replica, so it has no endpoint meanwhile and its clients get 503. Write
   through the cell's MCP connector instead, and keep any exec read-only.
+- **Restore a stored original with the offer Job, never a write into the vault.** The restore
+  runbook's "Restore one original" runs a Job that mounts only the host root and keeps one copy in
+  fixity's private state; the serving cell's next fixity pass installs it. A direct write into
+  the vault is the out-of-process writer above.

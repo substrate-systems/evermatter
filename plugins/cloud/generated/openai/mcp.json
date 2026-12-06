@@ -1,9 +1,9 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
-    "exomem": {
+    "evermatter": {
       "type": "streamable-http",
-      "url": "https://exomem.substratesystems.io/mcp"
+      "url": "https://mcp.evermatter.ai/mcp"
     }
   }
 }

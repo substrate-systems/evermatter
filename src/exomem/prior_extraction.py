@@ -11,8 +11,8 @@ pass ever picks it up. The sidecar lists these pages in `prior_extractions`.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import extraction_parts, lifecycle_statuses, memory_refs, preserve, speaker_names, temporal
@@ -261,6 +261,7 @@ def extraction_writes(
     attached_digest: str | None = None,
     given_names: list[dict[str, str]] | None = None,
     speech_tracks: tuple[Track, ...] | None = None,
+    links: Mapping[str, object] | None = None,
 ) -> tuple[tuple[PlannedWrite, ...], tuple[Path, ...]]:
     """The writes for a finished extraction, and the part pages to retire once they commit.
 
@@ -274,7 +275,44 @@ def extraction_writes(
     carries the replaced extraction's other names to the new labels by overlap, and the page
     lists the names that no label took (`speaker_names.carry`).
     `speech_tracks` is the declaration of tracks that a request gave this extraction; the sidecar records it.
+    `links` are the link fields of a transcript that supplied `text` (`transcript_links.matched_fields`): the
+    sidecar takes them in the same write as the text, so the text never stands without its source.
     """
+    writes, surplus = _extraction_writes(
+        vault_root, sidecar_path, before, guard, binary_path=binary_path, text=text, engine=engine,
+        speakers=speakers, speaker_verification=speaker_verification, diarize=diarize, attempts=attempts,
+        asr=asr, ocr=ocr, capture=capture, reprocessing=reprocessing, attached_digest=attached_digest,
+        given_names=given_names, speech_tracks=speech_tracks,
+    )
+    if links:
+        from . import transcript_links
+
+        writes = (replace(writes[0], content=transcript_links.with_fields(str(writes[0].content), links)), *writes[1:])
+    return writes, surplus
+
+
+def _extraction_writes(
+    vault_root: Path,
+    sidecar_path: Path,
+    before: str,
+    guard: PathGuard,
+    *,
+    binary_path: Path,
+    text: str,
+    engine: str,
+    speakers: list[dict] | None,
+    speaker_verification: str | None,
+    diarize: bool | None,
+    attempts: int | None,
+    asr: AsrFacts | None,
+    ocr: OcrFacts | None,
+    capture: CaptureFacts | None,
+    reprocessing: bool,
+    attached_digest: str | None,
+    given_names: list[dict[str, str]] | None,
+    speech_tracks: tuple[Track, ...] | None,
+) -> tuple[tuple[PlannedWrite, ...], tuple[Path, ...]]:
+    """`extraction_writes` without link fields."""
     from . import media_processing
 
     fields: dict[str, object] = dict(

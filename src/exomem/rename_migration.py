@@ -5,9 +5,8 @@ nothing here runs unasked. The user runs it to adopt the new names. It changes o
 setup wrote: the server key in Claude Code and Codex, the managed instruction block and the
 explicit checkpoint bindings. Both clients store a URL (HTTP) server's sign-in under its key, so
 renaming one can sign the user out once; the command prints the sign-in step for each. A URL that
-points at Evermatter Cloud keeps its key, because the Cloud plugin's address changes in a later
-release and one rename now would sign that user in twice. A rule or hook the user wrote stays as
-it is and is listed.
+points at the old Evermatter Cloud address also moves to the current one in the same step, so
+that user signs in once. A rule or hook the user wrote stays as it is and is listed.
 """
 
 from __future__ import annotations
@@ -21,12 +20,6 @@ from pathlib import Path
 from . import client_config, cloud_address, prominence, setup_wizard
 from . import install_hook as hook_module
 from . import install_skill as install_module
-
-#: Said for each Cloud URL registration that this command leaves under its old key.
-_CLOUD_KEPT = (
-    "kept `{old}` for {url}: it moves with the Cloud plugin's address change, "
-    "so you sign in once"
-)
 
 
 def _sign_in_line(client: str) -> str:
@@ -52,6 +45,7 @@ def _migrate_claude_servers(
     }
     old_key, new_key = client_config.LEGACY_SERVER_NAME, client_config.SERVER_NAME
     to_rename: dict[str, dict] = {}
+    moved_scopes: set[str] = set()
     for scope, servers in scopes.items():
         old = servers.get(old_key) if isinstance(servers, dict) else None
         if not isinstance(old, dict):
@@ -61,8 +55,9 @@ def _migrate_claude_servers(
                 f"claude-{scope}",
                 f"[skipped: holds both `{old_key}` and `{new_key}`; remove the one you do not use]",
             )
-        elif "url" in old and cloud_address.is_cloud_url(str(old["url"])):
-            report(f"claude-{scope}", f"[skipped: {_CLOUD_KEPT.format(old=old_key, url=old['url'])}]")
+        elif "url" in old and cloud_address.moved(str(old["url"])) != old["url"]:
+            to_rename[scope] = {**old, "url": cloud_address.moved(str(old["url"]))}
+            moved_scopes.add(scope)
         else:
             to_rename[scope] = old
     others = _other_project_registrations(user_config, project_dir)
@@ -118,7 +113,8 @@ def _migrate_claude_servers(
             else:
                 report(f"claude-{scope}", f"[failed: {failure}; restored the previous registration]")
             continue
-        report(f"claude-{scope}", f"[done] renamed to `{new_key}` in {file.name}")
+        moved_to = f", address now {entry['url']}" if scope in moved_scopes else ""
+        report(f"claude-{scope}", f"[done] renamed to `{new_key}` in {file.name}{moved_to}")
         if "url" in entry:
             print_fn(_sign_in_line("claude"))
         if scope == "project":
@@ -158,12 +154,14 @@ def _migrate_codex_server(*, codex_home: Path, which_fn, print_fn, report) -> No
         report("codex", f"[failed: {exc}]")
         return
     skipped = {
-        "kept": _CLOUD_KEPT.format(old=client_config.LEGACY_SERVER_NAME, url=outcome.get("url")),
         "current": f"no `{client_config.LEGACY_SERVER_NAME}` server in {path.name}",
         "conflict": f"{path.name} holds both `{client_config.LEGACY_SERVER_NAME}` and "
         f"`{client_config.SERVER_NAME}`; remove one by hand",
         "manual": f"the `{client_config.LEGACY_SERVER_NAME}` server in {path.name} is not a plain "
         "table; rename it by hand",
+        "manual-url": f"the `{client_config.LEGACY_SERVER_NAME}` server's url in {path.name} is not a "
+        f"plain double-quoted string; rename it to `{client_config.SERVER_NAME}` and set its url to "
+        f"{cloud_address.MCP_URL} by hand",
     }
     if outcome["action"] in skipped:
         report("codex", f"[skipped: {skipped[outcome['action']]}]")

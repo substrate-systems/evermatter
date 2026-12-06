@@ -484,6 +484,8 @@ def reconcile_media(
             text = _read_sidecar_text(vault, stored.sidecar_path)
             if text is not None and has_completed_transcript(text, media_type=media_type):
                 _retire_completed_ocr(vault, binary, stored.sidecar_path, media_type)
+                if request is None:
+                    _undo_supplied_text(vault, stored.sidecar_path)
                 if enqueue_preview:
                     media_previews.enqueue(vault, binary, expected_sha256=stored.binary_sha256)
                 return ReconcileResult(media_type, "completed", stored.sidecar_path, None)
@@ -802,6 +804,8 @@ def reconcile_media(
             media_previews.enqueue(vault, binary, expected_sha256=provenance.sha256)
         elif preview_intent_written:
             result = replace(result, preview_intent_sha256=provenance.sha256)
+    if result is not None and result.state == "completed" and request is None:
+        _undo_supplied_text(vault, sidecar)
     if early:
         return result
 
@@ -811,6 +815,16 @@ def reconcile_media(
 
         media_store.enqueue_offload(vault, binary)
     return result
+
+
+def _undo_supplied_text(vault: Path, sidecar: Path) -> None:
+    """The reconciliation's check for an edit made in the file: a removed link that supplied the text queues
+    the recording's own transcription (`transcript_links.queue_undo`)."""
+    from . import transcript_links
+
+    content = _read_sidecar_text(vault, sidecar)
+    if content is not None:
+        transcript_links.queue_undo(vault, sidecar.relative_to(vault).as_posix(), content)
 
 
 def reconcile_all_media(
@@ -838,7 +852,7 @@ def reconcile_all_media(
     if originals.binding_for(vault) is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault)
+        media_store.enqueue_offloads(vault, limit=limit)
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
@@ -2068,6 +2082,9 @@ def _render_pending_sidecar(
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
         rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        from . import transcript_links
+
+        rendered = transcript_links.with_kept_links(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (

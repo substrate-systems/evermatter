@@ -2335,6 +2335,29 @@ class _DamagedGraphDestination(NamedTuple):
     epoch: graph_sync.GraphPublicationEpoch
 
 
+def _adopted_checkpoint_current(
+    vault_root: Path, stored: freshness.RecallFreshnessCheckpoint | None
+) -> bool:
+    """Whether a sidecar's foreign checkpoint was adopted here and nothing changed since.
+
+    A restart inherits a sidecar stamped by the previous process. Once this
+    process proved and adopted that checkpoint, an empty complete delta from it
+    to the live position means the sidecar is exactly current. Reading it this
+    way leaves the shared sidecar unwritten, so another process on the same
+    vault keeps its own lineage.
+    """
+    if stored is None or freshness.adopted_recall_origin(vault_root, "vault", stored) is None:
+        return False
+    delta = freshness.recall_delta_since_live(vault_root, "vault", stored)
+    return (
+        delta is not None
+        and delta.complete
+        and not delta.changed
+        and not delta.deleted
+        and not delta.requires_source_proof
+    )
+
+
 @dataclass(frozen=True)
 class CarriedStartupGraph:
     """Sealed topology for the normal watcher's new seed generation."""
@@ -2764,7 +2787,11 @@ def derive_row_tables(vault_root: Path, conn: sqlite3.Connection) -> int:
     """
     # The resolver comes from those rows, not from the state root's sidecar: a sidecar that trails
     # the files would resolve the links of this cold pass the way it resolved them before.
-    entries = conn.execute("SELECT path, title FROM pages WHERE in_vault = 1").fetchall()
+    from . import lexstore
+
+    entries = conn.execute(
+        f"SELECT path, title FROM {lexstore.lexical_source(conn, 'pages')} WHERE in_vault = 1"
+    ).fetchall()
     resolver = vault_module.WikilinkResolver.from_entries(vault_root, entries)
     return EpistemicGraphIndex(vault_root)._derive_pages(conn, resolver)
 
@@ -4765,11 +4792,18 @@ class EpistemicGraphIndex:
             current = current and graph_sync_current
         if current and require_current_projection and values.get(_READ_BARRIER_KEY) is not None:
             current = False
+        adopted_current = False
         if current and require_current_projection:
             if bounded_checkpoint is not None:
                 current_checkpoint = bounded_checkpoint
-                # Enrichment trusts only the exact checkpoint this process published.
-                if live_only and stored_checkpoint != bounded_checkpoint:
+                # Enrichment trusts only the exact checkpoint this process published,
+                # or an inherited one it adopted that no change has moved past since.
+                adopted_current = (
+                    live_only
+                    and stored_checkpoint != bounded_checkpoint
+                    and _adopted_checkpoint_current(self.vault_root, stored_checkpoint)
+                )
+                if live_only and stored_checkpoint != bounded_checkpoint and not adopted_current:
                     conn.close()
                     return None
                 current_identity = (
@@ -4800,7 +4834,9 @@ class EpistemicGraphIndex:
             # canonical source bytes and resolver topology directly before
             # trusting the derived sidecar.  Live readers at the exact stored
             # checkpoint retain the event-maintained fast path.
-            exact_live_checkpoint = (
+            # An adopted checkpoint with an empty complete delta is the same proof,
+            # so a live-only read never starts the cold source proof for it.
+            exact_live_checkpoint = adopted_current or (
                 stored_checkpoint is not None
                 and current_checkpoint is not None
                 and (live_only or freshness.recall_is_live(self.vault_root, "vault"))
@@ -13220,6 +13256,8 @@ def family_proposal(
     A page qualifies when it authors or receives such an edge, or when a raw target of one could
     resolve to it at any wikilink lookup stage. Selected interpretation then decides each unit.
     """
+    from . import lexstore
+
     registry = relation_registry.load_registry(vault_root)
     relation, bound = _family_relation_predicate(
         registry, families, semantic_index.Interpretations(vault_root)
@@ -13249,7 +13287,8 @@ def family_proposal(
     for axis, keys in sorted(stages.items()):
         # Lookup axes are the normalizer's closed protocol, never authored SQL identifiers.
         pages.update(str(path) for (path,) in conn.execute(
-            f"SELECT path FROM wikilink_keys WHERE {axis}_key IN (SELECT value FROM json_each(?))",
+            f"SELECT path FROM {lexstore.lexical_source(conn, 'wikilink_keys')} "
+            f"WHERE {axis}_key IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(keys), ensure_ascii=False),),
         ))
     return "u.parent_path IN (SELECT value FROM json_each(?))", [
@@ -13302,7 +13341,8 @@ def stored_family_edges(
         registry, lookups.by_family, view.interpretations, behaviours
     )
     named = conn.execute(
-        "SELECT path, title FROM pages WHERE path IN (SELECT value FROM json_each(?))",
+        f"SELECT path, title FROM {lexstore.lexical_source(conn, 'pages')} "
+        "WHERE path IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(pages)),),
     ).fetchall()
     dependency_keys = sorted(
@@ -13363,6 +13403,7 @@ def stored_family_edges(
             allowed=view.allowed,
             proofs=view._family_target_proofs,
             check=view._check,
+            released=released,
         )
     except TimeoutError as error:
         raise find_module.RetrievalIndexWarming(site="catalog_proof_incomplete") from error
@@ -19414,6 +19455,41 @@ def _frontmatter_source_candidates(page) -> list[dict[str, Any]]:
         }
         for target in _frontmatter_links(page.frontmatter.get(field))
     ]
+
+
+def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> set[str] | None:
+    """The pages among `rel_paths` that some page names in its frontmatter `field`.
+
+    None while the graph cannot say. The core pack binds the field to a relation and a
+    direction, so the named page is one end of each edge that the field projects
+    (`_page_level_edges`). Only that field's edges count, whatever else links the pages.
+    """
+    binding = relation_registry.core_registry().frontmatter_fields().get(field)
+    if binding is None:
+        return set()
+    named_end = "src_key" if binding.direction == "reverse" else "dst_key"
+    keys = {_file_key(rel): rel for rel in rel_paths}
+    conn = EpistemicGraphIndex(vault_root)._open_read_snapshot(require_current_projection=False)
+    if conn is None:
+        return None
+    try:
+        found: set[str] = set()
+        ordered = sorted(keys)
+        edges = trusted_source(conn, "graph_edges")
+        for start in range(0, len(ordered), 500):
+            batch = ordered[start : start + 500]
+            found.update(
+                keys[str(row[0])]
+                for row in conn.execute(
+                    f"SELECT DISTINCT {named_end} FROM {edges} "  # noqa: S608
+                    f"WHERE {named_end} IN ({_marks(batch)}) "
+                    "AND origin = 'frontmatter' AND source_anchor = ?",
+                    (*batch, field),
+                )
+            )
+        return found
+    finally:
+        conn.close()
 
 
 def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str, Any]]:
