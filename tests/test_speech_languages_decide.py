@@ -208,3 +208,26 @@ def test_arm_resources_per_hour_and_peak():
     assert res["peak_rss_mib"] == 1500.0
     assert run.arm_resources({}) == {"wall_s_per_audio_h": None, "cpu_s_per_audio_h": None,
                                     "peak_rss_mib": None}
+
+
+def test_the_o1_arm_decodes_with_both_onnx_switches_on_and_o0_with_the_shipped_policy(monkeypatch):
+    """The shipped ONNX policy detects once per file, so an O1 that only asked for the mode would decode like O0."""
+    from exomem import media_models, onnx_asr_runtime
+
+    monkeypatch.setattr(onnx_asr_runtime, "_backend", None)  # `get_backend` builds a fresh one under the shipped policy
+    shipped = media_models.model_spec("speech")["decoding"]
+    assert shipped["per_window"] is False and shipped["continue_single_timestamp"] is False
+
+    o0 = run.OnnxSession(None, run.ARMS["O0"].onnx_decoding)
+    o1 = run.OnnxSession(None, run.ARMS["O1"].onnx_decoding)
+
+    assert o0.backend.supports_per_window is False
+    assert not onnx_asr_runtime.continuation_enabled(o0.spec["decoding"])
+    assert "policy_override" not in o0.describe()
+    assert o1.backend.supports_per_window is True
+    assert onnx_asr_runtime.continuation_enabled(o1.spec["decoding"])
+    # The run header names what the arm switched on, and the shipped policy is untouched afterwards.
+    assert o1.describe()["policy_override"] == {
+        "decoding": {"per_window": True, "continue_single_timestamp": True}
+    }
+    assert media_models.model_spec("speech")["decoding"]["per_window"] is False

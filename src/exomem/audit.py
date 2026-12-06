@@ -3761,13 +3761,14 @@ def _check_unprocessed_sources(
             continue
 
         failing = coverage.failing
-        fix = (
+        uncompiled_fix = (
             "Promote a pending derivative to a live status through a governed "
             "edit once its claims are reviewed, or call "
             "`propose_compilation(sources=[this])` for a draft note skeleton "
             "and compile via `note` (the back-ref updates automatically). "
             "Otherwise mark archived or delete."
         )
+        fix = uncompiled_fix
         headline = "Source is not compiled"
         if failing:
             reasons = ", ".join(sorted({item.reason for item in failing}))
@@ -3779,6 +3780,9 @@ def _check_unprocessed_sources(
                     "text through a governed edit; do not create a new note — the edit's "
                     "`updated` stamp clears the reason."
                 )
+                if len(outdated) < len(failing):
+                    # Revising the outdated note leaves the other derivatives' reasons standing: give their remedy too.
+                    fix = f"{fix} For the other derivatives: {uncompiled_fix}"
             if len(outdated) == len(failing):
                 # Every note that compiles it is live; the Source text moved on after its last edit.
                 headline = "Source's compiled note is outdated"

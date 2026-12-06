@@ -145,3 +145,10 @@ A run is partial, and decides nothing, when any of these holds: a case missing o
     - A CPU result holds for the runner's CPU. The eval-runs record names that CPU and states that other CPUs can differ.
 
     Reason: a hosted runner gives the CPU arms a machine that no other job uses during the run, and no hosted runner has a GPU. Added 2026-12-06, before any held-out case is built.
+18. The ONNX switches ship off. The run changes as follows:
+    - The commit under test sets `decoding.per_window` and `decoding.continue_single_timestamp` to false in its ONNX speech policy, so its default ONNX decode equals the base commit's.
+    - O1 decodes the commit under test with both switches set to true for the run, through the policy that the product loads, as P-A1R sets `switch_probability`. Its run header records the override. O0 stays the base commit's default.
+    - Gate O no longer holds the merge of this change. It decides a later change that sets both switches to true. That change cites this run's eval-runs record and needs no new held-out set when O1 passes here.
+    - Section 10 applies to O1 as before.
+
+    Reason: the ONNX engine decodes with int8 arithmetic whose results differ between CPU architectures, and no held-out measurement has yet shown that the per-window ONNX decode holds on each architecture that Cloud runs. Gate O is that measurement. Added 2026-12-06, before any held-out case is built.

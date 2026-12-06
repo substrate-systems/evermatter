@@ -114,10 +114,10 @@
     "vad_min_samples": 576,
     "decoding": {
       "revision": 3,
-      "per_window": true,
-      "continue_single_timestamp": true,
+      "per_window": false,
+      "continue_single_timestamp": false,
       "revision_without_continuation": 2,
-      "source": "openai/whisper v20250625 transcribe.py seek and ApplyTimestampRules, decoding.py defaults; the single-timestamp seek continues at the timestamp, per the per-window detection change; per_window switches the per-window language detection and continue_single_timestamp the continuation, and with either false the engine decodes as it did before this change (revision_without_continuation labels the decoding without the continuation)",
+      "source": "openai/whisper v20250625 transcribe.py seek and ApplyTimestampRules, decoding.py defaults; the single-timestamp seek continues at the timestamp, per the per-window detection change; per_window switches the per-window language detection and continue_single_timestamp the continuation, and with either false the engine decodes as it did before this change (revision_without_continuation labels the decoding without the continuation); both ship false, so the default ONNX decode is the one before this change, until the held-out run's ONNX gate turns them on",
       "max_new_tokens": 224,
       "temperatures": [
         0.0,

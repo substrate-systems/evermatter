@@ -36,7 +36,7 @@ Downstream, a reprocess keeps the old text on a superseded `.prior-N` page, but 
 
 ### 1. Detect per window on each engine's own windows
 
-Per-window detection becomes the default on faster-whisper and on the ONNX engine. Each engine keeps its own windows and runs detection on the encoder output it already computes for decoding. There is no second encoder pass and no second chunking.
+Per-window detection becomes the default on faster-whisper. On the ONNX engine it is built behind the policy switch `decoding.per_window`, and its continuation (decision 10) behind `decoding.continue_single_timestamp`; both ship set to false until gate O of the held-out run shows that the per-window ONNX decode holds; its int8 arithmetic differs between CPU architectures, and gate O decides the later change that sets them to true. Each engine keeps its own windows and runs detection on the encoder output it already computes for decoding. There is no second encoder pass and no second chunking.
 
 - **faster-whisper.** The product passes `multilingual=True` unless a request, a pin or the configuration names one language. Both decoding paths then detect per window.
 - **ONNX.** `_recognize` already detects when it receives no language. The transcribe loop stops carrying the first window's token forward, so every spoken window detects for itself. Each window's language is kept in the resume record, so a resumed run keeps the languages of the windows it already decoded. The ONNX engine iterates on the development set. Its default changes only if per-window detection with the continuation of decision 10 passes the held-out decision run's ONNX gate against today's default, for accuracy and for CPU cost per hour of audio.

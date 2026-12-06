@@ -499,7 +499,17 @@ def test_a_source_with_an_outdated_note_and_a_missing_one_keeps_a_detail_that_is
 
     assert "no live note compiles it" not in finding.detail
     assert "1 note(s) to revise in place" in finding.detail and "plus 1 missing derivative(s)" in finding.detail
-    assert "in place" in finding.proposed_fix
+    # Both reasons get their remedy: revising the outdated note leaves the missing derivative unfixed.
+    assert "in place" in finding.proposed_fix and "propose_compilation" in finding.proposed_fix
+
+
+def test_a_source_whose_notes_are_all_outdated_offers_only_the_in_place_remedy(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, stamp="2026-12-05T12:00:00Z", derivatives=["Notes/Insights/old-note"])
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-11-20")
+
+    (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
+
+    assert "in place" in finding.proposed_fix and "propose_compilation" not in finding.proposed_fix
 
 
 def test_a_bare_date_updated_counts_older_than_a_same_day_stamp(vault: Path) -> None:
@@ -548,23 +558,23 @@ def fresh_speech_policy():
     media_processing._speech_policy.cache_clear()
 
 
-def test_an_onnx_transcript_offers_the_check_only_while_the_policy_detects_per_window(
+def test_an_onnx_transcript_offers_the_check_only_when_the_policy_detects_per_window(
     vault: Path, monkeypatch: pytest.MonkeyPatch, fresh_speech_policy: None
 ) -> None:
-    """With `decoding.per_window` off the engine reads one language per file, so a `check_languages` reprocess fails."""
+    """The shipped policy has `decoding.per_window` off, so the engine reads one language per file and a `check_languages` reprocess fails."""
     _speech_source(vault, SOURCE_REL, engine="onnx-asr:test")
     (finding,) = _audit(vault, "single_language_transcript", SOURCE_REL)
-    assert "check_languages" in finding.proposed_fix
+    assert "check_languages" not in finding.proposed_fix
+    assert media_processing.LANGUAGE_REVIEW_ACTIONS["language"] in finding.proposed_fix
 
     spec = copy.deepcopy(media_models.model_spec("speech"))
-    spec["decoding"]["per_window"] = False
+    spec["decoding"]["per_window"] = True
     real = media_models.model_spec
     monkeypatch.setattr(media_models, "model_spec", lambda kind: spec if kind == "speech" else real(kind))
     media_processing._speech_policy.cache_clear()
 
     (finding,) = _audit(vault, "single_language_transcript", SOURCE_REL)
-    assert "check_languages" not in finding.proposed_fix
-    assert media_processing.LANGUAGE_REVIEW_ACTIONS["language"] in finding.proposed_fix
+    assert "check_languages" in finding.proposed_fix
 
 
 def _review_fields(**more: object) -> dict:

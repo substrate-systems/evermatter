@@ -127,17 +127,13 @@ EOF
 make_standin
 
 # --- GPU decodes, amendment-12 order ---------------------------------------------------
-GPU_ORDER_BASE=(A0 A1 A1R A1RHS OracleRouting OracleIsolated)
-GPU_ORDER_PRODUCT=(P P-A1R P-A1)
-run_arm "$STANDIN" A0 A0 cuda
-run_arm "$WORKTREE" P P cuda
-run_arm "$WORKTREE" P-A1R P-A1R cuda
-run_arm "$WORKTREE" P-A1 P-A1 cuda
-run_arm "$STANDIN" A1 A1 cuda
-run_arm "$STANDIN" A1R A1R cuda
-run_arm "$STANDIN" A1RHS A1RHS cuda
-run_arm "$STANDIN" OracleRouting OracleRouting cuda
-run_arm "$STANDIN" OracleIsolated OracleIsolated cuda
+# The order lives here once; the product arms (P, P-A1R, P-A1) run from the checkout under test,
+# every other arm from the stand-in copy of the base code.
+GPU_ORDER=(A0 P P-A1R P-A1 A1 A1R A1RHS OracleRouting OracleIsolated)
+for label in "${GPU_ORDER[@]}"; do
+    case $label in P | P-*) repo=$WORKTREE ;; *) repo=$STANDIN ;; esac
+    run_arm "$repo" "$label" "$label" cuda
+done
 
 # --- second draws (section 8 step 4) ---------------------------------------------------
 for label in A0 P A1 A1R; do

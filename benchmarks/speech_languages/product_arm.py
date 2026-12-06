@@ -10,7 +10,9 @@ P-A1R and P-A1 are the same product decode under an in-process policy override
 set to 0, and for P-A1 also `tail_rounds` 0. `media_models.json` is never edited.
 
 O0 and O1 call the product's ONNX backend (`OnnxWhisperBackend.transcribe`), on CPU:
-O0 with `multilingual=False` (today's ONNX default), O1 per window.
+O0 with `multilingual=False` (the engine's default), O1 per window. The shipped ONNX policy
+detects once per file, so O1 turns `decoding.per_window` and `decoding.continue_single_timestamp`
+on through the same in-process policy patch, and its run header records that override.
 
 Each arm's window records come from the product's own detections: for faster-whisper,
 the `_WindowDetections` items the decode creates (their seek and round), plus the
@@ -24,11 +26,13 @@ from __future__ import annotations
 from bisect import bisect_right
 
 
-def _policy_patch(overrides):
+def _policy_patch(overrides, section=("faster_whisper", "detection")):
     """Wrap `media_models.model_spec` so the speech policy the product loads carries `overrides`.
 
-    The patch sits on the module the product imports (`exomem.media_models`); the returned
-    spec is a deep copy, so the JSON data and any other caller's spec are untouched.
+    `section` names the policy dict the overrides update: the faster-whisper detection settings
+    by default, `("decoding",)` for the ONNX engine's switches. The patch sits on the module the
+    product imports (`exomem.media_models`); the returned spec is a deep copy, so the JSON data
+    and any other caller's spec are untouched.
     """
     import copy
 
@@ -40,7 +44,10 @@ def _policy_patch(overrides):
         spec = original(kind)
         if kind == "speech":
             spec = copy.deepcopy(spec)
-            spec["faster_whisper"]["detection"].update(overrides)
+            target = spec
+            for key in section:
+                target = target[key]
+            target.update(overrides)
         return spec
 
     def restore():
@@ -365,8 +372,12 @@ ARM_O0 = (
     "the product's ONNX backend on CPU with multilingual=False (today's ONNX default)",
     lambda session, case, audio: decode_onnx(session, case, audio, multilingual=False),
 )
+# What O1 switches on: the shipped policy has both off, and an O1 that passed only `multilingual=True`
+# would raise on the engine that detects once per file.
+O1_DECODING = {"per_window": True, "continue_single_timestamp": True}
 ARM_O1 = (
     "O1",
-    "the product's ONNX backend on CPU, per-window detection with the single-timestamp continuation",
+    "the product's ONNX backend on CPU with decoding.per_window and continue_single_timestamp switched on in-process: "
+    "per-window detection with the single-timestamp continuation",
     lambda session, case, audio: decode_onnx(session, case, audio, multilingual=True),
 )

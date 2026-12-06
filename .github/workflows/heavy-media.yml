@@ -76,6 +76,8 @@ jobs:
     # against its baseline on one machine.
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'speech-cpu'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     concurrency:
       group: speech-cpu
       cancel-in-progress: false

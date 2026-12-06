@@ -2,7 +2,7 @@
 
 ### Requirement: Each Decoding Window Is Transcribed In Its Own Language
 
-When no request, pin or configured language names a language, an engine that supports it SHALL detect the language in every decoding window, on the encoder output that decoding computes, and SHALL decode that window in the detected language. faster-whisper and the ONNX engine SHALL detect per window. Another engine SHALL detect once per file and SHALL record `asr_language_mode: single`. The speech stage SHALL transcribe and SHALL NOT translate.
+When no request, pin or configured language names a language, an engine that supports it SHALL detect the language in every decoding window, on the encoder output that decoding computes, and SHALL decode that window in the detected language. faster-whisper SHALL detect per window. Another engine SHALL detect once per file and SHALL record `asr_language_mode: single`. The speech stage SHALL transcribe and SHALL NOT translate.
 
 #### Scenario: A recording switches language part-way
 
@@ -93,9 +93,19 @@ When a batched decoding window's last decoded segment ends more than the policy'
 - **WHEN** a resumed tail's last segment would end after its window's speech ends
 - **THEN** that segment ends where the window's speech ends
 
+### Requirement: The ONNX Engine Follows Its Per-Window Switch
+
+The ONNX engine SHALL detect per window when its policy's `decoding.per_window` is true, and once per file when it is false. Both ONNX switches SHALL ship set to false.
+
+#### Scenario: The shipped ONNX policy
+
+- **WHEN** the ONNX engine transcribes a recording under the shipped policy
+- **THEN** it detects the language once per file
+- **AND** the sidecar records `asr_language_mode: single`
+
 ### Requirement: The ONNX Loop Continues After A Single-Timestamp Ending
 
-When an ONNX decoding window ends on a single timestamp before the window's end, the transcribe loop SHALL continue from that timestamp, and the next window SHALL detect its own language. When continuing would make no progress, the loop SHALL advance by the whole window.
+When the ONNX policy's `decoding.continue_single_timestamp` is true and an ONNX decoding window ends on a single timestamp before the window's end, the transcribe loop SHALL continue from that timestamp, and the next window SHALL detect its own language. When continuing would make no progress, the loop SHALL advance by the whole window.
 
 #### Scenario: A window that stops at a language change keeps its second part
 

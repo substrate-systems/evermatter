@@ -90,16 +90,16 @@ HALF_BATCH=$(( CPU_BATCH / 2 ))
 [ "$HALF_BATCH" -ge 1 ] || die "cpu_batch_size $CPU_BATCH has no half"
 
 ids_in_dir() { # cases-dir -> all case ids, or the --only restriction of them
-    "$PY" -c "import sys; sys.path.insert(0, '$STANDIN_BENCH'); import run
+    ONLY="$ONLY" "$PY" -c "import os, sys; sys.path.insert(0, '$STANDIN_BENCH'); import run
 cases, _ = run.load_cases(run.Path('$1'))
-only = set('''$ONLY'''.split())
+only = set(os.environ['ONLY'].split())  # a dispatch input: read here, never pasted into the source
 print(' '.join(sorted(c.case_id for c in cases if not only or c.case_id in only)))"
 }
 scope_in_dir() { # cases-dir -> the amendments 14-15 scope ids (or all ids), restricted by ONLY
-    "$PY" -c "import sys; sys.path.insert(0, '$STANDIN_BENCH'); import run
+    ONLY="$ONLY" "$PY" -c "import os, sys; sys.path.insert(0, '$STANDIN_BENCH'); import run
 cases, _ = run.load_cases(run.Path('$1'))
 ids = run.cpu_scope_ids(cases, '$1') or [c.case_id for c in cases]
-only = set('''$ONLY'''.split())
+only = set(os.environ['ONLY'].split())  # a dispatch input: read here, never pasted into the source
 print(' '.join(sorted(cid for cid in ids if not only or cid in only)))"
 }
 tag_of() { echo -n "$1" | sha256sum | cut -c1-8; }
@@ -107,7 +107,8 @@ tag_of() { echo -n "$1" | sha256sum | cut -c1-8; }
 run_arm() { # bench arm label cases-dir ids extra...
     local bench=$1 arm=$2 label=$3 dir=$4 ids=$5; shift 5
     [ -n "$ids" ] || { log "$label on $(basename "$dir"): nothing in scope, skipping"; return; }
-    local out="$RUNS/$(basename "$dir")-$label-$(tag_of "$ids").jsonl"
+    local out
+    out="$RUNS/$(basename "$dir")-$label-$(tag_of "$ids").jsonl"
     log "run $arm as $label on $(basename "$dir") [$ids]"
     "$PY" -I "$bench/run.py" run --arm "$arm" --label "$label" --cases "$dir" \
         --out "$out" --device cpu --threads "$THREADS" --only $ids "$@"
@@ -137,10 +138,13 @@ done
 "$PY" -I "$BENCH/run.py" decide --runs $RUN_FILES --summary "$RUNS"/*-score.json \
     --expect-base "$BASE" --expect-product "$HEAD" --out "$RUNS/decision.json" \
     > "$RUNS/decision.md" 2>&1 || true
-python3 - "$RUNS/suite.json" <<EOF
-import json, sys
-json.dump({"case_set": "$CASE_SET", "only": "$ONLY" or None, "threads": $THREADS,
-           "cpu_batch_size": $CPU_BATCH, "half_batch_size": $HALF_BATCH,
-           "head": "$HEAD", "base": "$BASE"}, open(sys.argv[1], "w"), indent=1)
+# The dispatch inputs reach Python through the environment, never pasted into its source.
+CASE_SET="$CASE_SET" ONLY="$ONLY" THREADS="$THREADS" CPU_BATCH="$CPU_BATCH" HALF_BATCH="$HALF_BATCH" \
+    HEAD="$HEAD" BASE="$BASE" python3 - "$RUNS/suite.json" <<'EOF'
+import json, os, sys
+env = os.environ
+json.dump({"case_set": env["CASE_SET"], "only": env["ONLY"] or None, "threads": int(env["THREADS"]),
+           "cpu_batch_size": int(env["CPU_BATCH"]), "half_batch_size": int(env["HALF_BATCH"]),
+           "head": env["HEAD"], "base": env["BASE"]}, open(sys.argv[1], "w"), indent=1)
 EOF
 log "runs and decision under $RUNS"

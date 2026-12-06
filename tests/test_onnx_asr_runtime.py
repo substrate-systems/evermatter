@@ -438,8 +438,31 @@ def test_a_lone_timestamp_at_the_window_start_advances_the_whole_window():
     assert plan.seek == WINDOW
 
 
-def _multilingual_backend(monkeypatch, detections):
-    """A resumable backend whose `_recognize` returns scripted detections; the loop's own choices are what run."""
+def _policy(monkeypatch, *, per_window, continue_single_timestamp):
+    """The ONNX decoding switches set as given, through the loader every backend built after this reads."""
+    import copy
+
+    from exomem import media_models
+
+    real = media_models.model_spec
+
+    def spec(kind):
+        value = copy.deepcopy(real(kind))
+        if kind == "speech":
+            value["decoding"].update(per_window=per_window, continue_single_timestamp=continue_single_timestamp)
+        return value
+
+    monkeypatch.setattr(media_models, "model_spec", spec)
+
+
+def _multilingual_backend(monkeypatch, detections, *, shipped_policy=False):
+    """A resumable backend whose `_recognize` returns scripted detections; the loop's own choices are what run.
+
+    The shipped policy leaves per-window detection off, so the backend turns both mechanisms on, unless the
+    test asks for the shipped policy.
+    """
+    if not shipped_policy:
+        _policy(monkeypatch, per_window=True, continue_single_timestamp=True)
     backend, window = _resumable_backend(monkeypatch, [])
     backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
     backend._language_ids = {"en": 50259, "et": ESTONIAN}
@@ -572,6 +595,7 @@ def test_a_record_made_in_the_other_mode_is_not_resumed(monkeypatch, vault):
     assert _json.loads(path.read_text())["per_window"] is False
 
     again = []
+    _policy(monkeypatch, per_window=True, continue_single_timestamp=True)
     backend, _window = _resumable_backend(monkeypatch, again)
     segments, _label = backend.transcribe(audio, vault_root=vault, multilingual=True)
     list(segments)  # a window decoded in another mode does not carry over
@@ -579,33 +603,35 @@ def test_a_record_made_in_the_other_mode_is_not_resumed(monkeypatch, vault):
     assert again == [0, window, 2 * window]
 
 
-def test_the_speech_policy_ships_both_onnx_mechanisms_on() -> None:
+def test_the_speech_policy_ships_both_onnx_mechanisms_off_until_the_held_out_gate_turns_them_on() -> None:
     from exomem import media_models
 
     decoding = media_models.model_spec("speech")["decoding"]
 
-    assert decoding["per_window"] is True
-    assert decoding["continue_single_timestamp"] is True
+    assert decoding["per_window"] is False
+    assert decoding["continue_single_timestamp"] is False
     assert decoding["revision"] == 3 and decoding["revision_without_continuation"] == 2
 
 
-def test_with_per_window_off_the_engine_detects_once_per_file_and_refuses_the_per_window_mode(monkeypatch, vault):
-    """Off restores the engine before per-window detection: the first spoken window's language serves the whole file."""
+def test_by_default_the_engine_detects_once_per_file_and_refuses_the_per_window_mode(monkeypatch, vault):
+    """The shipped policy is the engine before per-window detection: the first spoken window's language serves the whole file."""
+    from exomem.asr_facts import AsrFacts
     from exomem.extract import MultilingualUnsupported
 
     audio = _recording(vault)
     backend, _window, calls = _multilingual_backend(
-        monkeypatch, [(50259, 0.95), (ESTONIAN, 0.4), (ESTONIAN, 0.97)]
+        monkeypatch, [(50259, 0.95), (ESTONIAN, 0.4), (ESTONIAN, 0.97)], shipped_policy=True
     )
-    backend.spec["decoding"]["per_window"] = False
 
     assert backend.supports_per_window is False
     with pytest.raises(MultilingualUnsupported):
         backend.transcribe(audio, vault_root=vault, multilingual=True)
-    segments, _label = backend.transcribe(audio, vault_root=vault)
+    report = AsrFacts()
+    segments, _label = backend.transcribe(audio, vault_root=vault, report=report)
 
     assert [segment.language for segment in segments] == ["en", "en", "en"]
     assert calls == [None, 50259, 50259]
+    assert report.language_mode == "single"  # the sidecar's asr_language_mode, as mlx-whisper records it
     with pytest.raises(MultilingualUnsupported):
         backend.detect_windows(audio, vault_root=vault)
 
@@ -635,12 +661,20 @@ def test_with_the_continuation_off_a_lone_timestamp_skips_the_window_as_before()
     assert skipped.segments == continued.segments
 
 
-def test_with_the_continuation_off_the_decoding_carries_the_previous_revision(monkeypatch, vault):
+def test_by_default_the_decoding_carries_the_previous_revision(monkeypatch, vault):
     audio = _recording(vault)
     backend, _window = _resumable_backend(monkeypatch, [])
-    _segments, on_label = backend.transcribe(audio, vault_root=vault)
-    backend.spec["decoding"]["continue_single_timestamp"] = False
-    _segments, off_label = backend.transcribe(audio, vault_root=vault)
 
-    assert on_label.endswith(":decoding-3")
-    assert off_label.endswith(":decoding-2")
+    _segments, label = backend.transcribe(audio, vault_root=vault)
+
+    assert label.endswith(":decoding-2")
+
+
+def test_with_the_continuation_on_the_decoding_carries_the_new_revision(monkeypatch, vault):
+    audio = _recording(vault)
+    _policy(monkeypatch, per_window=False, continue_single_timestamp=True)
+    backend, _window = _resumable_backend(monkeypatch, [])
+
+    _segments, label = backend.transcribe(audio, vault_root=vault)
+
+    assert label.endswith(":decoding-3")

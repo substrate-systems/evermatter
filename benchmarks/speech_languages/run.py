@@ -959,12 +959,22 @@ class OnnxSession:
     by `run --threads` before this session loads.
     """
 
-    def __init__(self, threads: int | None = None):
+    def __init__(self, threads: int | None = None, decoding_override: dict | None = None):
         sys.path.insert(0, str(REPO / "src"))
         from exomem import extract, onnx_asr_runtime
 
         self.extract, self.onnx = extract, onnx_asr_runtime
-        self.backend = onnx_asr_runtime.get_backend()
+        self.decoding_override = decoding_override
+        if decoding_override:
+            # The backend binds the policy at construction, so it is built under the patch; it stays out of the
+            # process-wide `get_backend` singleton, which keeps the shipped policy.
+            restore = product_arm._policy_patch(decoding_override, ("decoding",))
+            try:
+                self.backend = onnx_asr_runtime.OnnxWhisperBackend()
+            finally:
+                restore()
+        else:
+            self.backend = onnx_asr_runtime.get_backend()
         self.spec = self.backend.spec
         self.threads = threads
         self.device = "cpu"
@@ -979,6 +989,7 @@ class OnnxSession:
             "chunk_seconds": self.spec.get("chunk_seconds"),
             "policy_revision": self.policy["revision"],
             "policy": self.policy,
+            **({"policy_override": {"decoding": dict(self.decoding_override)}} if self.decoding_override else {}),
             "forced_batched": False,
             "forced_sequential": False,
             "switch_probability": None,
@@ -1018,6 +1029,7 @@ class Arm:
     switch: str | None = None  # the language switch rule on every window, "causal" or "lookahead" (needs a tail-resume arm)
     product: bool = False  # the product's own decode: it runs on the commit under test, never from a stand-in copy
     onnx: bool = False  # the ONNX backend's session (CPU): an OnnxSession, not a faster-whisper Session
+    onnx_decoding: dict | None = None  # ONNX `decoding` switches the arm turns on in-process; its run header records them
 
 
 def decode_whole_file(multilingual: bool, resume: dict | None = None,
@@ -1084,7 +1096,7 @@ ARMS = {
         Arm(*product_arm.ARM_A1R, product=True),
         Arm(*product_arm.ARM_A1, product=True),
         Arm(*product_arm.ARM_O0, onnx=True),
-        Arm(*product_arm.ARM_O1, product=True, onnx=True),
+        Arm(*product_arm.ARM_O1, product=True, onnx=True, onnx_decoding=product_arm.O1_DECODING),
     )
 }
 ARM_ALIASES = {"Oracle": "OracleIsolated"}  # the arm's first name; run files written under it still score
@@ -1263,7 +1275,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             fail("--threads takes a positive whole number")
         os.environ["EXOMEM_CPU_THREADS"] = str(args.threads)  # read when the engine loads, product's own mechanism
     if arm.onnx:
-        session = OnnxSession(args.threads)
+        session = OnnxSession(args.threads, arm.onnx_decoding)
     else:
         session = Session(args.device, args.model, args.batch_size, args.force_batched, args.chunk_seconds,
                           args.force_sequential, switch_probability, args.threads)
