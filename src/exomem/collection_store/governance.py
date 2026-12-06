@@ -362,6 +362,8 @@ class SummaryRelease:
     released: int
     held: tuple[tuple[CanonicalSubject, Decision], ...]
     snapshot: str
+    #: The release varies by row, so its decisions visited each of the collection's rows.
+    varies: bool = False
 
     @property
     def complete(self) -> bool:
@@ -1982,7 +1984,9 @@ class OperationAuthorization:
     def _materialize_summary_release(self, cid, selection, memo):
         from ..query_engine import runtime
 
-        # A summary counts every row it visits, including on the ordinary snapshot route.
+        # A summary counts every row it visits, including on the ordinary snapshot route. A release that varies by row
+        # visits each row again for its decision. That pass, and the read that returns the rows, reuse the count, so
+        # the read pays one visit for each row (design D11).
         query = runtime.records_deadline()
         if selection.derived_rows is not None:
             rows = selection.derived_rows
@@ -1995,12 +1999,12 @@ class OperationAuthorization:
                 (cid, query.remaining_record_visits(limit) + 1),
             ).fetchone()[0]
             query.charge_record_visits(rows, limit)
+            query.summary_rows[cid] = rows
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
         else:
-            runtime.charge_queued_record_visits(rows)
             released = visited = 0
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
                                        include_held=False)) as stream:
@@ -2018,7 +2022,7 @@ class OperationAuthorization:
         if released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
-                                 rows, released, selection.held, "")
+                                 rows, released, selection.held, "", varies=selection.uniform_rows_complete is None)
         release = replace(release, snapshot=selection.container if release.complete else visible.hexdigest())
         self.summary_memo = {memo: release}
         return release
@@ -2375,10 +2379,11 @@ class OperationAuthorization:
         if head is not None:  # Its manifest is withheld from this caller.
             self.refuse_manifest(head[0])
         if not complete:
-            from ..query_engine.runtime import current_queued_checkpoint
+            from ..query_engine.runtime import records_deadline
 
-            if current_queued_checkpoint() is not None:
-                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows.
+            if records_deadline() is not None:
+                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows,
+                # under the Records row-visit allowance (design D11).
                 manifest = self.manifest_subject(cid)
                 if self.decision(manifest).level < 6:
                     self.refuse()
@@ -3425,7 +3430,7 @@ class OperationAuthorization:
             QueryLimits,
             charge_queued_record_visits,
             current_deadline,
-            current_queued_checkpoint,
+            records_deadline,
             records_refusal,
         )
         limits = QueryLimits()
@@ -3447,6 +3452,10 @@ class OperationAuthorization:
                 "QUERY_TIMEOUT", f"summary rows exceed one bounded read ({expired.message}); "
                 "page them with a collection query", {"timeout_ms": deadline.cpu_ms, "wall_ms": deadline.wall_ms})
 
+        # A release that varies by row charged each of the collection's rows to this Records read once, as its
+        # decisions visited them. The payload pass and the typed values add nothing more (design D11).
+        records = records_deadline()
+        paid = release.varies and records is not None and records.summary_rows.pop(cid, None) is not None
         rows = []
         if release.released and self.conn.execute("SELECT derived FROM collections WHERE collection_id=?",
                                                   (cid,)).fetchone()[0]:
@@ -3456,10 +3465,11 @@ class OperationAuthorization:
             raise refused("a whole-collection row read", repair="read its rows with a collection query: "
                           + capabilities.active_call_text("record_memory", {"action": "query", "query": {"version": 1}}))
         if release.released:
-            charge_queued_record_visits(release.rows)
+            if not paid:
+                charge_queued_record_visits(release.rows)
             uniform = release.released == release.rows
-            batch_subjects = not uniform and query is not None and current_queued_checkpoint() is not None
-            if batch_subjects:
+            batch_subjects = not uniform and records is not None
+            if batch_subjects and not paid:
                 # The filtered payload pass revisits canonical policy metadata for each row.
                 charge_queued_record_visits(release.rows)
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
@@ -3478,7 +3488,7 @@ class OperationAuthorization:
                     rows.extend(batch)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
-        if current_queued_checkpoint() is not None:
+        if records is not None and not paid:
             from . import typed_storage
 
             charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
