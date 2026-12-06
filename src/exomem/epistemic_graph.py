@@ -2787,7 +2787,11 @@ def derive_row_tables(vault_root: Path, conn: sqlite3.Connection) -> int:
     """
     # The resolver comes from those rows, not from the state root's sidecar: a sidecar that trails
     # the files would resolve the links of this cold pass the way it resolved them before.
-    entries = conn.execute("SELECT path, title FROM pages WHERE in_vault = 1").fetchall()
+    from . import lexstore
+
+    entries = conn.execute(
+        f"SELECT path, title FROM {lexstore.lexical_source(conn, 'pages')} WHERE in_vault = 1"
+    ).fetchall()
     resolver = vault_module.WikilinkResolver.from_entries(vault_root, entries)
     return EpistemicGraphIndex(vault_root)._derive_pages(conn, resolver)
 
@@ -13252,6 +13256,8 @@ def family_proposal(
     A page qualifies when it authors or receives such an edge, or when a raw target of one could
     resolve to it at any wikilink lookup stage. Selected interpretation then decides each unit.
     """
+    from . import lexstore
+
     registry = relation_registry.load_registry(vault_root)
     relation, bound = _family_relation_predicate(
         registry, families, semantic_index.Interpretations(vault_root)
@@ -13281,7 +13287,8 @@ def family_proposal(
     for axis, keys in sorted(stages.items()):
         # Lookup axes are the normalizer's closed protocol, never authored SQL identifiers.
         pages.update(str(path) for (path,) in conn.execute(
-            f"SELECT path FROM wikilink_keys WHERE {axis}_key IN (SELECT value FROM json_each(?))",
+            f"SELECT path FROM {lexstore.lexical_source(conn, 'wikilink_keys')} "
+            f"WHERE {axis}_key IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(keys), ensure_ascii=False),),
         ))
     return "u.parent_path IN (SELECT value FROM json_each(?))", [
@@ -13334,7 +13341,8 @@ def stored_family_edges(
         registry, lookups.by_family, view.interpretations, behaviours
     )
     named = conn.execute(
-        "SELECT path, title FROM pages WHERE path IN (SELECT value FROM json_each(?))",
+        f"SELECT path, title FROM {lexstore.lexical_source(conn, 'pages')} "
+        "WHERE path IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(pages)),),
     ).fetchall()
     dependency_keys = sorted(
@@ -13395,6 +13403,7 @@ def stored_family_edges(
             allowed=view.allowed,
             proofs=view._family_target_proofs,
             check=view._check,
+            released=released,
         )
     except TimeoutError as error:
         raise find_module.RetrievalIndexWarming(site="catalog_proof_incomplete") from error
