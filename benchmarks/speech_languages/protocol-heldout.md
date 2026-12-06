@@ -148,7 +148,7 @@ A run is partial, and decides nothing, when any of these holds: a case missing o
 18. The ONNX switches ship off. The run changes as follows:
     - The commit under test sets `decoding.per_window` and `decoding.continue_single_timestamp` to false in its ONNX speech policy, so its default ONNX decode equals the base commit's.
     - O1 decodes the commit under test with both switches set to true for the run, through the policy that the product loads, as P-A1R sets `switch_probability`. Its run header records the override. O0 stays the base commit's default.
-    - Gate O no longer holds the merge of this change. It decides a later change that sets both switches to true. That change cites this run's eval-runs record and needs no new held-out set when O1 passes here.
+    - Gate O no longer holds the merge of this change. It decides a later change that sets both switches to true. That change cites this run's eval-runs record and needs no new held-out set when O1 passes here on every CPU architecture that Cloud runs: this run's O0 and O1 on the amd64 hosted runner, and the same two arms on an arm64 runner, with the same thread count and the same held-out manifest.
     - Section 10 applies to O1 as before.
 
     Reason: the ONNX engine decodes with int8 arithmetic whose results differ between CPU architectures, and no held-out measurement has yet shown that the per-window ONNX decode holds on each architecture that Cloud runs. Gate O is that measurement. Added 2026-12-06, before any held-out case is built.
