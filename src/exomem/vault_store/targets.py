@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
-from contextlib import ExitStack
 from pathlib import Path
 from typing import NamedTuple
 
@@ -85,15 +84,9 @@ class InboundCheck(NamedTuple):
     links: list[vault.InboundLink]
     unimported: list[vault.InboundLink]
     bound: frozenset[str]
-    #: The links that the calling restricted writer may count and name, read through its governed
-    #: views (``released_inbound``) at the same snapshot; None where the caller keeps the per-link
-    #: filter: the owner, a file outside the store's rows, or a view that does not decide by page.
-    released: list[vault.InboundLink] | None = None
 
 
-def inbound_links(
-    vault_root: Path, rels: Iterable[str], *, governed: bool = False
-) -> dict[str, InboundCheck]:
+def inbound_links(vault_root: Path, rels: Iterable[str]) -> dict[str, InboundCheck]:
     """The links to each stored page in ``rels``: the store's inbound rows, then each file that the
     store holds no rows for, read off the disk.
 
@@ -108,16 +101,7 @@ def inbound_links(
     the rows name: the commit binds the same rule (``write.check``) and refuses a link from a page
     outside it. A folder's pages share one read of the rows and one walk of the disk, so the cost
     grows with the links and not with the pages times the vault.
-
-    With ``governed``, a restricted caller whose governed views decide by page also gets ``released``:
-    its owned linking pages come from ``released_inbound`` at the same snapshot, as in a vault without
-    its withheld pages, so no owned link is decided one by one. ``bound`` stays the owner-wide set,
-    because the commit compares it with every row. Pass it only when the caller's own release view
-    (``egress.restricted_release_filter``) is the one that decides the links, never another principal's.
     """
-    from ..governance import egress
-    from ..graph_released import governed_reads
-
     root = Path(vault_root)
     targets = list(dict.fromkeys(rels))
     if not targets:
@@ -128,16 +112,8 @@ def inbound_links(
         for form in vault._inbound_target_forms(rel)[1:]:
             reached.setdefault(form, set()).add(rel)
     unimported: dict[str, list[vault.InboundLink]] = {rel: [] for rel in targets}
-    released: dict[str, list[vault.InboundLink]] | None = None
-    with ExitStack() as scope:
-        # `governed_reads` is False for the owner, a file-mode vault, a bound writer and while admission rows are
-        # behind (D9): those keep the per-link filter of `visible_links`.
-        visible = egress.restricted_release_filter(root) if governed else None
-        governed = visible is not None and scope.enter_context(governed_reads(root))
-        view = scope.enter_context(read.snapshot(root))
+    with read.snapshot(root) as view:
         links = vault.store_inbound_wikilinks(view.connection, targets)
-        if governed:
-            released = vault.store_inbound_wikilinks(view.connection, targets, visible, governed_root=root)
         # The rows answer for each stored page, so the walk leaves out their files unstatted: it
         # lists only what the store holds no page for.
         held = view.page_paths()
@@ -159,19 +135,13 @@ def inbound_links(
             raw, _guard = vault._read_bounded_guarded_snapshot(root, source, path.lstat().st_size)
         except (OSError, vault.PathGuardError):
             continue
-        # A file outside the store's rows keeps its own release check (D9): one decision for each such file.
-        shown = released is not None and not owned and visible(source)
         for line, context, target in vault._scan_wikilinks(raw.decode("utf-8", errors="replace")):
             for rel in reached.get(vault._inbound_bucket_key(target), ()):
                 if rel != source:
-                    link = vault.InboundLink(source, line, context, target)
-                    (unimported if owned else links)[rel].append(link)
-                    if shown:
-                        released[rel].append(link)
-    return {
-        rel: InboundCheck(links[rel], unimported[rel], bound[rel], None if released is None else released[rel])
-        for rel in targets
-    }
+                    (unimported if owned else links)[rel].append(
+                        vault.InboundLink(source, line, context, target)
+                    )
+    return {rel: InboundCheck(links[rel], unimported[rel], bound[rel]) for rel in targets}
 
 
 def visible_links(
@@ -183,20 +153,13 @@ def visible_links(
     orphans it as ``force_orphan`` would, and the owner's audit reports it. An unimported file has
     no policy, and the store's filter withholds it from every reader, so to a restricted caller it
     is absent: no count, no path. Only the owner counts it.
-    A check read with ``governed`` already holds its released links, so this decides none of them.
     """
     from ..governance import egress
 
+    visible = egress.restricted_release_filter(vault_root)
     owner = caller_is_owner(vault_root)
-    visible = None
-    if any(check.released is None for check in checks.values()):
-        visible = egress.restricted_release_filter(vault_root)
     return {
-        rel: (
-            check.released
-            if check.released is not None
-            else [link for link in check.links if visible is None or visible(link.path)]
-        )
+        rel: [link for link in check.links if visible is None or visible(link.path)]
         + (check.unimported if owner else [])
         for rel, check in checks.items()
     }

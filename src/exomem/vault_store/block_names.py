@@ -85,9 +85,7 @@ def replace_page(tx: Connection, path: str, raw_summary: str | None) -> None:
 
 def derive_catalogue(tx: Connection) -> None:
     """Fill the projection once, during migration, from the verified catalogue."""
-    pages = tx.execute(
-        f"SELECT path, structure_json FROM {trusted_views.source(tx, 'pages')} WHERE structure_json IS NOT NULL"
-    )
+    pages = tx.execute("SELECT path, structure_json FROM pages WHERE structure_json IS NOT NULL")
     _insert(tx, (entry for path, summary in pages for entry in rows(path, summary)))
     tx.execute(
         "INSERT INTO store_unit_block_conflicts "

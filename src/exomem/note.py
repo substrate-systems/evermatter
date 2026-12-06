@@ -773,7 +773,6 @@ def _legacy_note(
                 # passes — overlap them. The server already encodes from
                 # several threads (worker pool, watcher), so this introduces
                 # no new concurrency class.
-                import contextvars
                 from concurrent.futures import ThreadPoolExecutor
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
@@ -786,9 +785,7 @@ def _legacy_note(
                         existing_links=existing_links,
                         limit=6,
                     )
-                    # The sweep runs in the request's context, so a filtering writer's page cut
-                    # leaves the pages it may not see out of the sweep's top-n (D9).
-                    fut_cos = pool.submit(contextvars.copy_context().run, _cosines)
+                    fut_cos = pool.submit(_cosines)
                     cosines = fut_cos.result()
                     corpus_suggestions = [s.as_dict() for s in fut_sugg.result()]
             else:

@@ -1303,12 +1303,8 @@ def direct_residue(
         lexical = _query_path(
             tables.lexical,
             (
-                (f"SELECT 1 FROM {trusted_views.source(tables.lexical, 'pages')} WHERE path = ? LIMIT 1", rels),
-                (
-                    f"SELECT 1 FROM {trusted_views.source(tables.lexical, 'semantic_units')} "
-                    "WHERE parent_path = ? LIMIT 1",
-                    rels,
-                ),
+                ("SELECT 1 FROM pages WHERE path = ? LIMIT 1", rels),
+                ("SELECT 1 FROM semantic_units WHERE parent_path = ? LIMIT 1", rels),
             ),
         )
         refs = _query_path(
@@ -1758,11 +1754,7 @@ def _restored_derivatives_exact(operation: LifecycleOperation) -> bool:
             lexical_exists = tables.view is not None or Path(tables.lexical).exists()
             if lexical_exists:
                 checks.append(
-                    _all_rows(
-                        tables.lexical,
-                        f"SELECT 1 FROM {trusted_views.source(tables.lexical, 'pages')} WHERE path = ? LIMIT 1",
-                        markdown,
-                    )
+                    _all_rows(tables.lexical, "SELECT 1 FROM pages WHERE path = ? LIMIT 1", markdown)
                 )
             if graph_enabled:
                 checks.append(
