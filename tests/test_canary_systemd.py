@@ -224,7 +224,8 @@ def test_missing_environment_file_is_unconfigured_and_the_doctor_names_why(insta
 def test_last_execution_with_missing_credential_remains_unconfigured(installed):
     installed.configuration["report_file"].write_text(json.dumps({"failure": "missing-token"}))
     installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
-    assert monitor.status(unit_dir=installed.units, now=110)["state"] == "unconfigured"
+    observed = monitor.status(unit_dir=installed.units, now=110)
+    assert (observed["state"], observed["refusal"]) == ("unconfigured", "the observer has no token")
 
 
 def test_an_installed_canary_whose_cases_name_retired_tools_fails_the_doctor_and_names_the_tools(

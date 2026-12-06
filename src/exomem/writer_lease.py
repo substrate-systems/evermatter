@@ -177,9 +177,10 @@ _IDEMPOTENCY_WAIT_SECONDS = 5.0
 _IDEMPOTENCY_POLL_INTERVAL_SECONDS = 0.025
 _IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS = 10.0
 _FOREGROUND_CLAIM_READ_SECONDS = 0.05
-#: How long the exclusive inventory sample keeps the domains it won while it waits for the next one. A
-#: busy domain is held by a short reader or by a long owner; this is long enough to outwait readers and
-#: short enough that the owners of the won domains do not wait out a long holder.
+#: How long the exclusive inventory sample keeps the domains it won while it waits for the next lock. A
+#: busy lock is held by a short reader or by a long owner; this is long enough to outwait readers and
+#: short enough that the owners of the won domains do not wait out a long holder. It is a chosen bound,
+#: not a measured one: a miss costs one release and a wait alone, never a refusal.
 _HELD_DOMAIN_WAIT_SECONDS = 0.25
 _COMMITTED_FAILURE_MESSAGE = "The batch workspace cleanup is incomplete."
 _COMMITTED_FAILURE_REMEDIATION = (
@@ -6751,28 +6752,29 @@ class LeaseManager:
             return
 
         if exclusive:
-            # Take the domains in sorted order, each within a short wait, and keep what is won. A
-            # sample that released every domain at each busy one missed its deadline while readers
-            # kept domains busy. A domain still busy after that wait has a long holder: release the
-            # won domains, so their owners run, wait for it alone, then take the domains again in
-            # order. Nothing waits long while it holds a domain, so no cycle forms. The gate comes
-            # last: a name changer only tries locks while it holds one, and a domain-only owner
-            # never asks for the gate.
+            # Take the domains in sorted order and then the gate, each within a short wait, and keep
+            # what is won. A sample that released every domain at each busy one missed its deadline
+            # while readers kept domains busy. A lock still busy after that wait has a long holder:
+            # release the won domains, so their owners run, wait for it alone, then take the locks
+            # again in order. Nothing waits long while it holds a domain, the gate included, so no
+            # cycle forms and no domain owner waits out another scan's gate. The gate comes last: a
+            # name changer only tries locks while it holds one, and a domain-only owner never asks
+            # for the gate.
             with ExitStack() as domains_stack, ExitStack() as gate_stack:
+                sequence = [*domain_locks, ("gate", gate)]
                 index = 0
-                while index < len(domain_locks):
-                    domain, mutation = domain_locks[index]
+                while index < len(sequence):
+                    label, mutation = sequence[index]
+                    stack = gate_stack if mutation is gate else domains_stack
                     patience = min(_HELD_DOMAIN_WAIT_SECONDS, max(0.0, deadline - time.monotonic()))
-                    if domains_stack.enter_context(
-                        mutation.try_hold(wait_seconds=patience, **hold_args(domain))
-                    ):
+                    if stack.enter_context(mutation.try_hold(wait_seconds=patience, **hold_args(label))):
                         index += 1
                         continue
+                    # The gate is last, so a miss leaves it unheld and only the domains go.
                     domains_stack.close()
-                    wait_alone(domains_stack, mutation, domain)
-                    domains_stack.close()
+                    wait_alone(stack, mutation, label)
+                    stack.close()
                     index = 0
-                enter(gate_stack, gate, "gate")
                 generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
                 if allow_domain_reads:
                     # Every name changer enters through the gate and keeps its domain

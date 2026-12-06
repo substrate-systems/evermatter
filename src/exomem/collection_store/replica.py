@@ -1311,6 +1311,14 @@ class _Publisher:
             result.require().close()
         return result.error is None
 
+    def has_entries(self, leaf):
+        """Whether the prefixed directory ``leaf`` still holds a name; an unreadable one counts as holding."""
+        result = self.filesystem.parent((self.relative / leaf).as_posix(), access="read")
+        if result.error is not None:
+            return result.error.code != "MISSING"
+        with result.require() as workspace, closing(self.filesystem.iter_names(workspace)) as names:
+            return next(names, None) is not None
+
     def kept_workspaces(self):
         """The workspaces that hold publication: each prefixed directory that keeps a name after the empty ones go.
 
@@ -1328,6 +1336,9 @@ class _Publisher:
         """
         verdict = _recorded_hold(self.metadata.get(_HELD))
         if verdict is None or self.pending_raw is not None or self.workspace_directories() != verdict["names"]:
+            return
+        # An owner can empty a held entry and keep its folder; the next attempt then removes it.
+        if not all(self.has_entries(leaf) for leaf in verdict["names"]):
             return
         current, version = self.file(connection.STORE_FILENAME), None
         if current is not None:

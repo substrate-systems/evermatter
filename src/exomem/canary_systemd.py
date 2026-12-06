@@ -297,7 +297,7 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
             return {**base, "state": "not-measuring"}
         # missing-token is the canary protocol's explicit configuration outcome.
         if report.get("failure") == "missing-token":
-            return {**base, "state": "unconfigured"}
+            return {**base, "state": "unconfigured", "refusal": "the observer has no token"}
         # invalid-cases is the canary protocol's outcome for a case file the observer refused to load.
         if report.get("failure") == "invalid-cases":
             return {**base, "state": "invalid-cases"}
@@ -573,7 +573,11 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
     python = environment / "bin" / "python"
     # A failed move removes only an environment that this run created.
     created = not os.path.lexists(environment)
-    uv = resolve_uv()
+    try:
+        uv = resolve_uv()
+    except RuntimeError:
+        # resolve_uv's message is fixed, but only this adapter's own text may reach status output.
+        raise _Refusal("uv is not installed") from None
     try:
         # A retry reuses the environment that an interrupted run left; uv pip repairs it.
         _run(

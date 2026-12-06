@@ -155,6 +155,27 @@ def test_empty_prefixed_folders_and_stray_files_do_not_hold_publication(store):
     assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
 
 
+def test_publication_resumes_once_an_owner_empties_a_held_folder(store):
+    """The held retry compared folder names only, so a folder whose owner deleted its files but kept
+    the folder held publication until the replica itself changed."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    held = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in held:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    _commit(writer)
+    assert _publish(root, writer).status == "held"
+    (held[0] / "stage.sqlite").unlink()
+    expected = _commit(writer)
+
+    resumed = _publish(root, writer)
+
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    assert not held[0].exists()
+
+
 def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, monkeypatch):
     """A held publication retries each minute for as long as the entries stay. Hashing the whole replica
     each time reads it end to end every minute; skipping the hash after the replica changed would hide

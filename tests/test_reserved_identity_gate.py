@@ -326,6 +326,38 @@ def test_a_scanner_waiting_for_a_later_domain_does_not_hold_the_earlier_ones(
     assert not scan.is_alive()
 
 
+def test_a_scanner_waiting_for_the_gate_does_not_hold_its_domains(tmp_path: Path, vault: Path) -> None:
+    """A scanner that kept its domains while it waited for the gate made a domain read wait out
+    another scan's whole gate hold, where it had run at once before."""
+    manager = _manager(tmp_path)
+    gate_held, release_gate = threading.Event(), threading.Event()
+
+    def reading_scan() -> None:
+        # Like the identity fallback walk: it holds the gate and lets domain readers through.
+        with manager.reserved_identity_guard(
+            vault, domains={"claims-store"}, exclusive=True, allow_domain_reads=True,
+            advance_generation=False,
+        ):
+            gate_held.set()
+            release_gate.wait(TIMEOUT_SECONDS * 2)
+
+    holder = threading.Thread(target=reading_scan, daemon=True)
+    scan = threading.Thread(target=lambda: _scan_domains(manager, vault, {"claims-store"}), daemon=True)
+    holder.start()
+    try:
+        assert gate_held.wait(PROMPT_SECONDS)
+        scan.start()
+        time.sleep(0.2)  # The scan has taken claims-store, if it ever would, and waits for the gate.
+        reader_wait = _seconds_to_enter(manager, vault, "claims-store", advance=False)
+        assert reader_wait < PROMPT_SECONDS
+        assert scan.is_alive(), "the scanner must still wait, or the reader proved nothing"
+    finally:
+        release_gate.set()
+        holder.join(TIMEOUT_SECONDS)
+    scan.join(TIMEOUT_SECONDS)
+    assert not scan.is_alive()
+
+
 def _scan_domains(manager: LeaseManager, vault: Path, domains: set[str]) -> None:
     with manager.reserved_identity_guard(vault, domains=domains, exclusive=True, advance_generation=False):
         pass

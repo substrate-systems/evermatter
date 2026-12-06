@@ -969,7 +969,7 @@ def atomic_rename(
             rollback=rollback,
         )
     except OpError as error:
-        raise LifecycleError(error.code, error.message) from error
+        raise LifecycleError(error.code, error.message, error.details) from error
     except (ValueError, reserved_paths.ReservedPathLeafError) as error:
         code = getattr(error, "code", "IO_REFUSED")
         if code == "CROSS_DEVICE":
@@ -992,7 +992,7 @@ def atomic_rename(
             _fsync_directory(destination.parent)
         _checkpoint("recovery_moved" if recovery else "deletion_moved")
     except LifecycleError as exc:
-        raise _PostRenameDurabilityError(exc.code, exc.reason) from exc
+        raise _PostRenameDurabilityError(exc.code, exc.reason, exc.details) from exc
     except OSError as exc:
         raise _PostRenameDurabilityError(
             "LIFECYCLE_PATH_UNSAFE", "lifecycle durable directory fsync failed"
