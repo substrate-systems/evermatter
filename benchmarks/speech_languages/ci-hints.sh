@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# The speech vocabulary hints evaluation, or the catalogue timing, on a GitHub-hosted runner
+# (heavy-media.yml, suite speech-hints). Benches and evals run on GitHub Actions, not on local
+# machines. Not for local use.
+#
+# Usage: ci-hints.sh RUNS_DIR
+#   RUNS_DIR receives the run files, the pack report, the score and suite.json; the workflow
+#   uploads it as the speech-hints-runs artifact.
+#
+# Environment (defaults in brackets):
+#   WORKTREE   checkout under test                          [this script's repository]
+#   CASE_SET   hints-dev | hints-timing                     (required)
+#   ENGINE     faster-whisper | onnx                        (required for hints-dev; hints.py checks the name)
+#   ONLY       space-separated case ids or call ids; builds and decodes only those. Shard by whole
+#              calls: the catalogue layer reads a call's earlier excerpts from the same run.
+#   THREADS    fixed CPU thread count                       [4]
+#   MODEL      faster-whisper model name                    [large-v3]
+#   DECODE_MINUTES  stop decoding after this long, then score what ran [320]
+#   ROOT       corpus cache, FLEURS cache and built cases   [/tmp/speech-hints]
+#   PY         python with the media extra                  [$WORKTREE/.venv/bin/python]
+#   XDG_STATE_HOME                                          [$RUNS_DIR/xdg-state]
+#
+# hints-dev builds the development cases of hints-dev.json (never the held-out list), writes the
+# packing report (no decode), decodes every arm of every case on the chosen engine, and scores.
+# hints-timing times the catalogue's full build and one incremental update at the load target
+# (scripts/measure-speech-hints-catalogue.py); it needs no engine and no audio.
+set -euo pipefail
+
+RUNS=${1:?"usage: ci-hints.sh RUNS_DIR"}
+WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
+CASE_SET=${CASE_SET:?"set CASE_SET to hints-dev or hints-timing"}
+ENGINE=${ENGINE:-}
+ONLY=${ONLY:-}
+THREADS=${THREADS:-4}
+MODEL=${MODEL:-large-v3}
+DECODE_MINUTES=${DECODE_MINUTES:-320}
+ROOT=${ROOT:-/tmp/speech-hints}
+PY=${PY:-"$WORKTREE/.venv/bin/python"}
+export XDG_STATE_HOME=${XDG_STATE_HOME:-$RUNS/xdg-state}
+BENCH="$WORKTREE/benchmarks/speech_languages"
+
+log() { echo "[ci-hints $(date +%H:%M:%S)] $*"; }
+die() { echo "[ci-hints] $*" >&2; exit 1; }
+
+mkdir -p "$RUNS"
+HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
+# The dispatch inputs reach Python through the environment, never pasted into its source.
+write_suite() {
+    CASE_SET="$CASE_SET" ENGINE="$ENGINE" ONLY="$ONLY" THREADS="$THREADS" MODEL="$MODEL" HEAD="$HEAD" \
+        python3 - "$RUNS/suite.json" <<'EOF'
+import json, os, sys
+env = os.environ
+json.dump({"case_set": env["CASE_SET"], "engine": env["ENGINE"] or None, "only": env["ONLY"] or None,
+           "threads": int(env["THREADS"]), "model": env["MODEL"], "head": env["HEAD"]}, open(sys.argv[1], "w"), indent=1)
+EOF
+}
+
+case "$CASE_SET" in
+    hints-timing)
+        log "catalogue timing at the load target"
+        "$PY" -I "$WORKTREE/scripts/measure-speech-hints-catalogue.py" --out "$RUNS/catalogue-timing.json"
+        write_suite
+        log "timing under $RUNS"
+        exit 0 ;;
+    hints-dev) ;;
+    *) die "unknown CASE_SET $CASE_SET" ;;
+esac
+
+[ -n "$ENGINE" ] || die "set ENGINE for hints-dev"
+read -r -a ONLY_IDS <<< "$ONLY"
+CASES="$ROOT/cases/hints-dev"
+SHARD=$(echo -n "$ONLY" | sha256sum | cut -c1-8)
+
+if [ ! -f "$CASES/manifest.json" ]; then
+    log "build the development cases"
+    "$PY" -I "$BENCH/hints.py" build --out "$CASES" --cache "$ROOT/cache" --fleurs-root "$ROOT/fleurs" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+fi
+
+log "packing report for $ENGINE"
+"$PY" -I "$BENCH/hints.py" pack --cases "$CASES" --engine "$ENGINE" --model "$MODEL" --threads "$THREADS" \
+    --out "$RUNS/pack-$ENGINE-$SHARD.json" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+
+# A shard that overruns still ships and scores what it decoded: the run file is appended per decode.
+log "decode on $ENGINE (stops after $DECODE_MINUTES minutes)"
+timeout "${DECODE_MINUTES}m" "$PY" -I "$BENCH/hints.py" run --cases "$CASES" --engine "$ENGINE" --model "$MODEL" \
+    --threads "$THREADS" --out "$RUNS/hints-$ENGINE-$SHARD.jsonl" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"} \
+    || log "the decode ended early (status $?); the score below covers what ran"
+
+[ -f "$RUNS/hints-$ENGINE-$SHARD.jsonl" ] || die "no run file was written"
+"$PY" -I "$BENCH/hints.py" score --cases "$CASES" --runs "$RUNS/hints-$ENGINE-$SHARD.jsonl" \
+    --out "$RUNS/score-$ENGINE-$SHARD.json" || log "the score step failed; the run file is the evidence"
+write_suite
+log "runs and score under $RUNS"

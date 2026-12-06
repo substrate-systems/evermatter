@@ -1,0 +1,219 @@
+{
+ "name": "hints-dev",
+ "split": "dev",
+ "description": "Development set of the speech vocabulary hints evaluation. `calls` and `pool_calls` come from `hints_corpus.py plan`; the rest is written by hand.",
+ "corpus": {
+  "repo": "revdotcom/speech-datasets",
+  "revision": "c05ab6fd8b4b627d123c922a22a39e993dd37635",
+  "dataset": "earnings21"
+ },
+ "labels": "hints-labels.json",
+ "selection": {
+  "seed": 20261206,
+  "min_seconds": 20,
+  "max_seconds": 90,
+  "min_words_per_second": 1.0,
+  "max_words_per_second": 5.0,
+  "target_seconds": 3600,
+  "per_call_seconds": 600
+ },
+ "distractors": {
+  "seed": 20261207,
+  "per_case": 80
+ },
+ "calls": {
+  "4330115": [
+   6,
+   10,
+   14,
+   21,
+   29,
+   32,
+   33,
+   34,
+   35,
+   36
+  ],
+  "4346818": [
+   0,
+   5,
+   10,
+   11,
+   18,
+   20,
+   27,
+   32,
+   35,
+   36,
+   42,
+   43
+  ],
+  "4361631": [
+   6
+  ],
+  "4364366": [
+   0,
+   1,
+   3,
+   4,
+   5,
+   6,
+   8,
+   9,
+   10,
+   11,
+   13,
+   14,
+   15
+  ],
+  "4366522": [
+   0,
+   4,
+   6,
+   9,
+   11,
+   13,
+   14,
+   16
+  ],
+  "4383161": [
+   0,
+   1,
+   3,
+   4,
+   11,
+   12,
+   19,
+   20,
+   27,
+   28,
+   31,
+   33,
+   34
+  ],
+  "4385388": [
+   0,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   16,
+   18,
+   23,
+   24,
+   26
+  ],
+  "4389907": [
+   1,
+   4,
+   15
+  ],
+  "4392809": [
+   0,
+   7,
+   9,
+   12,
+   15,
+   18,
+   20
+  ],
+  "4394084": [
+   0,
+   1,
+   2,
+   7,
+   9,
+   26
+  ]
+ },
+ "pool_calls": [
+  "4341191",
+  "4344338",
+  "4344866",
+  "4346923",
+  "4359732",
+  "4359971",
+  "4360366",
+  "4360717",
+  "4363614",
+  "4365024",
+  "4366302",
+  "4366429",
+  "4366893",
+  "4367318",
+  "4367535",
+  "4368670",
+  "4374910",
+  "4384683",
+  "4384744",
+  "4384964",
+  "4385072",
+  "4385939",
+  "4386541",
+  "4387865",
+  "4397800",
+  "4397829"
+ ],
+ "language_cases": {
+  "recipes": "recipes-dev.json",
+  "terms": {
+   "min_characters": 7,
+   "max_terms": 12
+  },
+  "cases": [
+   {
+    "case": "dev-sustained-et-en",
+    "terms_language": "en"
+   },
+   {
+    "case": "dev-sustained-ru-en",
+    "terms_language": "ru"
+   },
+   {
+    "case": "dev-rapid-et-en",
+    "terms_language": "en"
+   },
+   {
+    "case": "dev-rapid-ru-en",
+    "terms_language": "ru"
+   },
+   {
+    "case": "dev-minority-et-en-1",
+    "terms_language": "et"
+   },
+   {
+    "case": "dev-minority-et-ru-3",
+    "terms_language": "ru"
+   },
+   {
+    "case": "dev-quiet-et-en",
+    "terms_language": "en"
+   },
+   {
+    "case": "dev-mono-et",
+    "terms_language": "et"
+   }
+  ],
+  "noise_cases": [
+   "dev-noise-white-only",
+   "dev-noise-pink-only"
+  ]
+ },
+ "channels": {
+  "seed": 20261208,
+  "sizes": [
+   1,
+   5,
+   20
+  ],
+  "vault_pages": [
+   100,
+   1000,
+   5000
+  ]
+ }
+}

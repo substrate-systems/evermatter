@@ -15,6 +15,12 @@ the arms before the product changes.
 | `recipes-dev.json` | 27 development cases (FLEURS `dev` split), four of them switching into languages the model detects with low confidence. Iterate against these |
 | `recipes-heldout.json` | 32 held-out cases (FLEURS `test` split, language pairs that dev does not use, including one close pair, two switches into languages the model may detect with low confidence, and three long one-language recordings) |
 | `recipes-mono-long.json` | 6 development cases of about ten minutes each, one language per case (category `monolingual_long`, FLEURS `dev` split, languages that held-out does not use). Build with `--out <root>/cases/mono-long` |
+| `hints.py` | The hints dimension (see "Hints dimension" below): `build`, `pack`, `run`, `score`, `pool` |
+| `hints-dev.json` | The hints development set: the corpus pin, the selected calls and turns, the seeds, the FLEURS language cases and the channel sizes |
+| `hints-heldout.json` | The held-out call list. Nothing in this directory reads or builds it; the held-out protocol does, once |
+| `hints-labels.json` | Which corpus entity labels count as a name, and each one's category |
+| `hints_corpus.py`, `hints_vault.py`, `hints_score.py` | Corpus cutting, synthetic vaults and scoring for `hints.py`. `hints_corpus.py plan` rewrites the call lists |
+| `ci-hints.sh` | The hints evaluation and the catalogue timing on a GitHub-hosted runner |
 
 Python standard library, numpy and the checkout's own environment (faster-whisper, ctranslate2,
 `huggingface_hub`). The harness adds no dependency. Nothing here ships in the wheel.
@@ -25,6 +31,12 @@ Python standard library, numpy and the checkout's own environment (faster-whispe
   revision `70bb2e84b976b7e960aa89f1c648e09c59f894dd`. `build` downloads only the files a recipe needs,
   under `/tmp/speech-languages/fleurs/`. No audio is committed.
 - The noise is generated from the recipe's seed.
+- The hints term cases use Earnings-21 (`revdotcom/speech-datasets`), pinned at revision
+  `c05ab6fd8b4b627d123c922a22a39e993dd37635`. The repository's `LICENSE.md` states that its transcripts and
+  associated text are CC BY-SA 4.0, and that statement does not cover the audio. `hints.py build` downloads
+  only the files a recipe needs, under a cache outside the repository. No audio or transcript is committed.
+- The Earnings-22 files of the same repository carry number-type entity tags only, so they hold no names
+  and the hints cases do not use them.
 - faster-whisper and the Whisper model weights are MIT licensed.
 - The reference text is the FLEURS `transcription` column, which is source truth. The harness never takes
   an expected value from a model's output.
@@ -199,6 +211,80 @@ and `"wer": false` for a script without word spaces. A noise part names `kind` (
 
 Selection is seeded and never reuses a source utterance. FLEURS translates each sentence into every
 language, so a case never takes one sentence id twice.
+
+## Hints dimension (speech vocabulary hints)
+
+This dimension measures one question for both engines: do vocabulary hints keep a name spelled right
+without costing the rest of the transcript? It follows design decision 7 of the change
+`add-speech-vocabulary-hints`. `hints.py` runs the product's own decode with hints passed to it. It
+re-implements neither packing nor decoding.
+
+**Cases.** `hints.py build` writes the same case format as `run.py` (16 kHz mono WAV and a `truth.json` per
+case, plus a manifest) with a `hints` block in each truth file.
+
+- *Term cases* are whole speaker turns of 20 to 90 seconds from Earnings-21 that hold at least one tagged name.
+  The transcripts have no token timestamps, so a turn is cut where the diarization turn is. A call's
+  diarization turns map to its transcript's speaker runs in order. A call is used only when the turn counts
+  and the speakers agree. Reference text and true terms come from the transcript tokens, and no model aligns,
+  cuts or keys a case.
+- A name is a token run that the corpus tags with a label listed in `hints-labels.json`: organisation,
+  product, person and place. Number, money, date and percent labels are never terms. The label file maps
+  `FAC`, the corpus's facility label, to a place; change that file to change the reading.
+- *Distractors* are names from other calls, drawn with a fixed seed. The key is the tagged tokens. The corpus's
+  `oracle_list.txt` is never used.
+- *Language cases* are bilingual cases of this directory's FLEURS recipes, with terms in one of the two
+  languages. *Negative cases* give a full budget of distractors on speech and on noise.
+- Development and held-out calls are split by call with a fixed seed. `hints.py` builds the development set
+  only. It refuses the held-out list.
+
+**Arms.** In the product's order: no hints; the true terms as the recording's own hints; the true terms then
+distractors up to the budget; distractors only. Arms whose prompts pack identically share one decode.
+`hints.py pack` reports how many true terms survive packing, from the order and the tokenizer, without a decode.
+
+**Automatic layer.** The catalogue arms use synthetic vaults of 100, 1,000 and 5,000 Entity pages built
+through the product's catalogue code from the name tags of all calls, with channels of 1, 5 and 20 calls. The
+channel prior comes from notes that link only the names a no-hints decode of the call's earlier excerpts spelled
+right. The call's later excerpts are the test cases. Arms: no hints, catalogue prior, oracle. A vault holds at
+most the distinct names the corpus offers, so a requested size above that pool is capped, and the run file
+records both sizes.
+
+**Measures.** Error rate on hinted-term occurrences; error rate on other words; insertions of unspoken terms
+over each vault's whole catalogue; windows that reach the generation limit, per language; per-region character
+error rate where the region's language differs from the terms'; wrong-language share; main-window languages
+(these must not change); continuation-window language changes (reported). `score` writes per-case rows and
+per-arm summaries with Wilson intervals and paired differences against the no-hints arm. It decides nothing.
+A failed, skipped or missing decode keeps its own state in the rows and never counts as zero.
+
+**Limits to read the numbers with.**
+
+- CTranslate2 stops after half of `max_length` generated tokens whatever the prompt length, so the faster-whisper
+  generation limit is that half. The ONNX limit is its decoding policy's `max_new_tokens`.
+- The ONNX engine's windows follow the transcript, so the arms' windows differ. `score` counts a main window
+  with no twin in the no-hints decode as `unmatched`, never as unchanged.
+- A catalogue-layer case needs its call's earlier excerpts in the same run file. Shard a dispatch by whole
+  calls; `hints.py run` records a `skip` for a later excerpt whose earlier ones did not run.
+- `score` takes the run files of one engine, shards included. `pool` joins score files across shards and engines.
+- Non-test members of a channel link their true names in the synthetic notes, which is optimistic for the prior.
+
+**Run it.** Decoding runs on a GitHub-hosted runner, not on a local machine.
+
+1. Dispatch one shard per engine. Pass call ids in `only`:
+   `gh workflow run heavy-media.yml --ref <branch> -f suite=speech-hints -f cases=hints-dev -f engine=faster-whisper -f only="<call ids>"`
+2. Repeat with `-f engine=onnx` for the ONNX engine.
+3. Download each `speech-hints-runs-*` artifact. It holds the pack report, the run file, `score-*.json` and `suite.json`.
+4. Pool the shards: `.venv/bin/python -I benchmarks/speech_languages/hints.py pool --scores <score files> --out pooled.json`
+
+   The command prints one line per engine, kind and arm, and refuses a case that two shards both hold.
+
+To build and score locally, run `hints.py build --out <dir>` then `hints.py score --cases <dir> --runs <run files>
+--out <score>`. `build` caches the corpus under `/tmp/speech-languages/earnings21`.
+
+**Catalogue timing (task 2.5).** `cases=hints-timing` runs `scripts/measure-speech-hints-catalogue.py` as a mode of
+the same job. It builds an invented vault of 5,000 Entity pages and a Records store collection of 100,000 rows
+that declares a vocabulary. It times the catalogue's full build and one incremental update after each of three
+changes (a page, a row, a note link), and it reports the longest hold of the write boundary in each phase against
+the design's p99 bound of 0.5 s. A result file records, per update, whether it patched the catalogue or fell back to
+a full build, and whether the change reached it.
 
 ## Known limits
 

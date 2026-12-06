@@ -13,12 +13,15 @@ on:
         options:
           - media-e2e
           - speech-cpu
+          - speech-hints
       cases:
         description: >-
           speech-cpu case set: dev-smoke (two short dev cases, always under the
           job timeout), dev-cpu (the development counterparts of amendments 14-15),
           or heldout (for the section 8 driver's dispatch only — it builds the
-          held-out set)
+          held-out set). speech-hints case set: hints-dev (the hints development
+          cases on `engine`) or hints-timing (the catalogue's build and update timing
+          at the load target; ignores `engine` and `only`)
         required: false
         type: choice
         default: dev-smoke
@@ -26,21 +29,32 @@ on:
           - dev-smoke
           - dev-cpu
           - heldout
+          - hints-dev
+          - hints-timing
+      engine:
+        description: "speech-hints, hints-dev: the engine that decodes (faster-whisper uses the product's CPU configuration, onnx its pinned artifact)"
+        required: false
+        type: choice
+        default: faster-whisper
+        options:
+          - faster-whisper
+          - onnx
       only:
         description: >-
           speech-cpu: restrict every arm to these space-separated case ids; splits a
-          case set over several dispatches, which `decide` merges into one draw
+          case set over several dispatches, which `decide` merges into one draw.
+          speech-hints: case ids or call ids; shard by whole calls
         required: false
         default: ""
       threads:
-        description: "speech-cpu: fixed CPU thread count for every arm"
+        description: "speech-cpu and speech-hints: fixed CPU thread count for every arm"
         required: false
         default: "4"
 
 jobs:
   media-e2e:
     name: real OCR, PDF, ASR, CLIP, and video
-    if: github.event_name == 'schedule' || inputs.suite != 'speech-cpu'
+    if: github.event_name == 'schedule' || (inputs.suite != 'speech-cpu' && inputs.suite != 'speech-hints')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -133,4 +147,55 @@ jobs:
         with:
           name: speech-cpu-runs
           path: /tmp/speech-languages/runs/
+          retention-days: 30
+
+  speech-hints:
+    name: speech vocabulary hints evaluation and catalogue timing
+    # One job for both engines and for the catalogue timing, so each shard's figures come from one machine
+    # type. Its own group: it never queues behind, or cancels, the speech-cpu decision run.
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'speech-hints'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: speech-hints
+      cancel-in-progress: false
+    timeout-minutes: 355 # under GitHub's 360; `only` keeps a dispatch beneath it
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        timeout-minutes: 9
+        run: scripts/ci-apt-install.sh ffmpeg
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Cache model downloads and corpus files
+        uses: actions/cache@v4
+        with:
+          # large-v3 and the ONNX artifact land under ~/.cache/huggingface; the corpus and FLEURS
+          # downloads under /tmp/speech-hints. cases/ is not cached, so a dispatch never sees a stale build.
+          path: |
+            ~/.cache/huggingface
+            /tmp/speech-hints/cache
+            /tmp/speech-hints/fleurs
+          key: speech-hints-${{ hashFiles('benchmarks/speech_languages/hints-*.json', 'benchmarks/speech_languages/recipes-*.json', 'uv.lock') }}
+          restore-keys: speech-hints-
+      - name: Install the media extra
+        run: uv sync --frozen --extra media
+      - name: Run the hints evaluation or the catalogue timing
+        env:
+          CASE_SET: ${{ inputs.cases }}
+          ENGINE: ${{ inputs.engine }}
+          ONLY: ${{ inputs.only }}
+          THREADS: ${{ inputs.threads }}
+          XDG_STATE_HOME: /tmp/speech-hints/xdg-state
+        run: benchmarks/speech_languages/ci-hints.sh /tmp/speech-hints/runs
+      - name: Upload run files and score
+        # after a timeout the completed decodes still ship as evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speech-hints-runs-${{ inputs.cases }}-${{ inputs.engine }}
+          path: /tmp/speech-hints/runs/
           retention-days: 30

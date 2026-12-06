@@ -1,0 +1,122 @@
+{
+ "name": "hints-heldout",
+ "split": "heldout",
+ "description": "Held-out set of the speech vocabulary hints evaluation: calls and turn numbers only. The tools here refuse it; the held-out protocol builds it once, after the development gates are fixed.",
+ "corpus": {
+  "repo": "revdotcom/speech-datasets",
+  "revision": "c05ab6fd8b4b627d123c922a22a39e993dd37635",
+  "dataset": "earnings21"
+ },
+ "labels": "hints-labels.json",
+ "selection": {
+  "seed": 20261206,
+  "min_seconds": 20,
+  "max_seconds": 90,
+  "min_words_per_second": 1.0,
+  "max_words_per_second": 5.0,
+  "target_seconds": 3600,
+  "per_call_seconds": 600
+ },
+ "calls": {
+  "4320211": [
+   0,
+   4,
+   5,
+   8,
+   11,
+   14,
+   18,
+   19,
+   23,
+   25,
+   38,
+   44,
+   55
+  ],
+  "4360674": [
+   0,
+   3,
+   4,
+   5,
+   11,
+   12,
+   13,
+   14,
+   18,
+   20,
+   21,
+   23,
+   31
+  ],
+  "4365948": [
+   0,
+   1,
+   4,
+   5,
+   11,
+   12,
+   13,
+   14,
+   16,
+   20,
+   29,
+   31,
+   32
+  ],
+  "4375653": [
+   0,
+   1,
+   11,
+   18,
+   19,
+   20,
+   22,
+   25,
+   29
+  ],
+  "4382825": [
+   0,
+   3,
+   6,
+   7,
+   8,
+   9,
+   14,
+   15,
+   16,
+   17,
+   19,
+   20,
+   33
+  ],
+  "4384198": [
+   0,
+   1,
+   5,
+   6,
+   7,
+   10,
+   11,
+   12,
+   13,
+   14,
+   17
+  ],
+  "4387332": [
+   0,
+   6,
+   8,
+   18,
+   20,
+   24
+  ],
+  "4387383": [
+   1,
+   39,
+   40,
+   42,
+   46,
+   51
+  ]
+ }
+}

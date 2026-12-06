@@ -722,6 +722,8 @@ class Decoded:
     chunks: list[dict]
     capture_check: dict
     windows: list[dict] = dataclasses.field(default_factory=list)
+    #: One entry per decode attempt of the hints evaluation (product arms only): language, prompt and generated tokens.
+    generation: list[dict] = dataclasses.field(default_factory=list)
 
 
 def _window_record(kind: str, record: dict, items: list[dict], file_language: dict,
@@ -1177,6 +1179,7 @@ def run_case(session: Session, arm: Arm, label: str, case: Case) -> dict:
             decoding=decoded.decoding, file_language=decoded.file_language, speech_seconds=decoded.speech_seconds,
             capture_check=decoded.capture_check, segments=decoded.segments, captures=decoded.captures,
             chunks=decoded.chunks, windows=decoded.windows,
+            **({"generation": decoded.generation} if decoded.generation else {}),
         )
     except Exception as error:  # noqa: BLE001 - one failed case is recorded and stays in the denominator
         # The innermost frames say where it failed, so a failed case is diagnosed from its record, not a rerun.

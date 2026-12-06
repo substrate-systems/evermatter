@@ -1,0 +1,11 @@
+{
+  "description": "Earnings-21 entity labels that count as a name, and the category each one gets. Labels not listed here (numbers, money, dates, percents and the other kinds) are never a hint term. FAC is the corpus's label for buildings, airports and other facilities; it is read as a place.",
+  "labels": {
+    "ORG": "organisation",
+    "PRODUCT": "product",
+    "PERSON": "person",
+    "GPE": "place",
+    "LOC": "place",
+    "FAC": "place"
+  }
+}

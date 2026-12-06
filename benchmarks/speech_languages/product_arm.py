@@ -95,6 +95,59 @@ def _observe_windows(extract, observed):
     return restore
 
 
+def _observe_generation(extract, calls):
+    """Record each CTranslate2 `generate` call of one decode: the window's language, prompt length and generated length.
+
+    The model `_get_whisper` returns is swapped, for the decode only, for a shallow copy whose `.model`
+    notes every `generate` and delegates it unchanged. The hints evaluation reads the notes for windows
+    that reach the generation limit. The language comes from the prompt's own language token, so a
+    window needs no mapping to the detection records.
+    """
+    import copy
+
+    real_getter = extract._get_whisper
+
+    class GenerateNotes:
+        def __init__(self, real, tokenizer):
+            self._real, self._tokenizer = real, tokenizer
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def generate(self, encoder_output, prompts, *args, **kwargs):
+            results = self._real.generate(encoder_output, prompts, *args, **kwargs)
+            start = self._tokenizer.token_to_id("<|startoftranscript|>")
+            for prompt, result in zip(prompts, results, strict=True):
+                starts = [index for index, token_id in enumerate(prompt) if token_id == start]
+                token = self._tokenizer.id_to_token(prompt[starts[-1] + 1]) if starts else None
+                limit = kwargs.get("max_length")
+                calls.append(
+                    {
+                        "language": token[2:-2] if token and token.startswith("<|") else None,
+                        "prompt_tokens": len(prompt),
+                        "generated": len(result.sequences_ids[0]),
+                        # CTranslate2 stops Whisper after max_length // 2 generated tokens whatever the prompt's
+                        # length (measured at 17, 45 and 95 prompt tokens), so `max_length - len(prompt)` would
+                        # overstate the room and a window would never read as having reached it.
+                        "limit": None if limit is None else int(limit) // 2,
+                    }
+                )
+            return results
+
+    def noted():
+        model = real_getter()
+        observed = copy.copy(model)
+        observed.model = GenerateNotes(model.model, model.hf_tokenizer)
+        return observed
+
+    extract._get_whisper = noted
+
+    def restore():
+        extract._get_whisper = real_getter
+
+    return restore
+
+
 def _product_windows(session, report, decoding, records, observed) -> list[dict]:
     """One window record per `_WindowDetections` item, with VAD speech in file time.
 
@@ -193,7 +246,8 @@ def _product_windows(session, report, decoding, records, observed) -> list[dict]
     return windows
 
 
-def decode_product(session, case, audio, policy_patch=None):
+def decode_product(session, case, audio, policy_patch=None, hints=(), generation=False):
+    """The product decode. `hints` are ranked `HintTerm`s the backend packs; `generation` notes each window's token counts."""
     import run
 
     extract = session.extract
@@ -203,14 +257,20 @@ def decode_product(session, case, audio, policy_patch=None):
     per_window = forced is None and getattr(backend, "supports_per_window", False)
     report = extract.AsrFacts()
     observed = {"detections": [], "clips": None, "metas": None}
+    generated: list[dict] = []
     restore_windows = _observe_windows(extract, observed)
     restore_policy = _policy_patch(policy_patch) if policy_patch else None
+    restore_generation = _observe_generation(extract, generated) if generation else None
+    # The keyword is passed only with terms: a stand-in copy's base product code takes no `hints`.
+    extra = {"hints": hints} if hints else {}
     try:
         segments, _engine = backend.transcribe(
-            case.wav, language=forced, multilingual=per_window, report=report
+            case.wav, language=forced, multilingual=per_window, report=report, **extra
         )
         seg_list = list(segments)
     finally:
+        if restore_generation is not None:
+            restore_generation()
         if restore_policy is not None:
             restore_policy()
         restore_windows()
@@ -250,11 +310,12 @@ def decode_product(session, case, audio, policy_patch=None):
     }
     windows = _product_windows(session, report, report.decoding, records, observed)
     return run.Decoded(
-        records, file_language, report.decoding or "none", report.speech_seconds, [], [], check, windows
+        records, file_language, report.decoding or "none", report.speech_seconds, [], [], check, windows,
+        generated,
     )
 
 
-def decode_onnx(session, case, audio, *, multilingual: bool):
+def decode_onnx(session, case, audio, *, multilingual: bool, hints=(), generation=False):
     """The product's ONNX backend on CPU: O0 with `multilingual=False`, O1 per window.
 
     `backend._recognize` is wrapped for the decode so each spoken window's seek, length,
@@ -276,9 +337,11 @@ def decode_onnx(session, case, audio, *, multilingual: bool):
         return result
 
     backend._recognize = noted
+    # The keyword is passed only with terms: a stand-in copy's base product code takes no `hints`.
+    extra = {"hints": hints} if hints else {}
     try:
         segments, _engine = backend.transcribe(
-            case.wav, language=None, multilingual=multilingual, report=report
+            case.wav, language=None, multilingual=multilingual, report=report, **extra
         )
         seg_list = list(segments)
     finally:
@@ -349,8 +412,19 @@ def decode_onnx(session, case, audio, *, multilingual: bool):
         "top3": None,
         "forced": False,
     }
+    # `_recognize` returns the generated tokens without the end token; `max_new_tokens` is the engine's own limit.
+    limit = int(backend.spec["decoding"]["max_new_tokens"])
+    generated = (
+        [
+            {"language": backend._language_code(out[0]), "generated": len(out[2]), "limit": limit}
+            for _seed, _length, out in seen
+            if len(out) == 6
+        ]
+        if generation
+        else []
+    )
     return run.Decoded(
-        records, file_language, "onnx", report.speech_seconds, [], [], check, windows
+        records, file_language, "onnx", report.speech_seconds, [], [], check, windows, generated
     )
 
 
