@@ -2840,7 +2840,12 @@ def test_image_admission_runtime_admits_cells_with_image_verification_down(
         done = _run(["docker", "exec", "--interactive", k3s, *argv], input_text=stdin, check=False)
         return upgrade.Completed(done.returncode, done.stdout, done.stderr)
 
-    upgrade.verify_cell_writes_need_no_verifier(run_in_k3s, ROOT)
+    def run_on_host(argv: list[str], cwd: Path | None, stdin: str | None) -> Any:
+        # The container has no uv, so the cell label render runs on the host.
+        done = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, text=True, check=False)
+        return upgrade.Completed(done.returncode, done.stdout, done.stderr)
+
+    upgrade.verify_cell_writes_need_no_verifier(run_in_k3s, ROOT, run_on_host)
 
     # The record qualifies A and U, and leaves P out. The floor cannot be lowered, so an earlier test's record is replaced.
     apply = _apply_admission_manifest(k3s)

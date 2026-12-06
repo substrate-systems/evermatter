@@ -27,6 +27,10 @@ class BundleRefused(Exception):
     """The bundle does not prove the claim. The reason names what failed."""
 
 
+class ShareSpent(Exception):
+    """The candidate's share of the run's deadline is gone; the next run tries again."""
+
+
 def _process_home() -> Path:
     global _PROCESS_HOME
     if _PROCESS_HOME is None:
@@ -69,7 +73,7 @@ def verify_bundle(gh: str, claim: Claim, bundle: bytes, deadline: float | None =
     home = _process_home()
     timeout = GH_TIMEOUT_SECONDS if deadline is None else min(GH_TIMEOUT_SECONDS, deadline - time.monotonic())
     if timeout <= 0:
-        raise BundleRefused("the candidate's share of the run is spent")
+        raise ShareSpent("the candidate's share of the run is spent")
     with tempfile.TemporaryDirectory(prefix="bundle-", dir=home) as work:
         bundle_file = Path(work) / "bundle.json"
         bundle_file.write_bytes(bundle)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -192,6 +193,8 @@ class Recorded:
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
         (self.checkout / pu.IMAGE_ADMISSION_PROFILE).parent.mkdir(parents=True, exist_ok=True)
         (self.checkout / pu.IMAGE_ADMISSION_PROFILE).write_text((ROOT / pu.IMAGE_ADMISSION_PROFILE).read_text())
+        # The qualification and verifier policies ship in the tag like everything else under infra/.
+        shutil.copytree(ROOT / "infra/image-admission", self.checkout / "infra/image-admission")
 
     def _render_platform(self) -> str:
         manifest = self.new_manifest
@@ -230,13 +233,13 @@ class Recorded:
                     0, "infra/contracts/active-secret-registry-v1.json\n" if self.secret_changed else "")
             case "git":
                 return pu.Completed(0)
-            case "uv" if "-c" in argv:
-                # The cell label render runs for real against the repository's own cellctl sources.
+            case "uv" if "cellctl.cell_labels" in argv:
+                # The cell label render runs for real; the materialized checkout has no project
+                # file, so the repository's own cellctl project stands in for the tag's.
+                uv = shutil.which("uv") or str(ROOT / ".uvbin" / "uv")
                 result = subprocess.run(
-                    [sys.executable, "-c", argv[argv.index("-c") + 1]],
-                    capture_output=True, text=True, check=False,
-                    env={**os.environ, "PYTHONPATH": os.pathsep.join(
-                        [str(ROOT / "infra/cellctl/src"), str(ROOT / "infra/key-custodian/src")])})
+                    [uv, "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
+                    cwd=ROOT / "infra/cellctl", capture_output=True, text=True, check=False)
                 return pu.Completed(result.returncode, result.stdout, result.stderr)
             case "uv":
                 return pu.Completed(0)
@@ -464,7 +467,7 @@ QUALIFIED_MANIFEST = NEW_MANIFEST.replace("          image: cellctl@sha256:2222"
             - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
               value: '0.223.0'""")
 
-VERIFIER_MANIFEST = QUALIFIED_MANIFEST + """\
+VERIFIER_CRONJOB = """\
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -486,6 +489,8 @@ spec:
                 - --family=cloud
                 - --predicate-type=https://example.invalid/family/v1
 """
+VERIFIER_MANIFEST = QUALIFIED_MANIFEST + VERIFIER_CRONJOB
+VERIFIER_WITHOUT_FLOOR_MANIFEST = NEW_MANIFEST + VERIFIER_CRONJOB
 # The two repositories the rendered CronJob above is told to check.
 VERIFIER_REPOSITORIES = ["ghcr.io/fixture/cell", "ghcr.io/example/old"]
 VERIFIER_RECORD = {"floor": "0.223.0", "images": {FIXTURE_IMAGE: "0.223.0"}}
@@ -527,6 +532,33 @@ def test_a_repository_set_missing_a_configured_repository_stops_the_upgrade() ->
 
     with pytest.raises(pu.Stop, match="does not list ghcr.io/example/old"):
         pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_the_repository_limit_is_proved_when_no_floor_is_configured(tmp_path: Path, capsys) -> None:
+    """Defect: the check sat inside the floor review, so a release without `operatorDeploy.minimumRelease`
+    would still run the verifier CronJob against a set nobody proved."""
+    admission_gets = ("cellimagequalification/current", "cellimagerepositoryset/current",
+                      "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+
+    def run_with(repositories: list[str] | None) -> tuple[int, Recorded]:
+        _, installed_kubectl = installed_qualification(VERIFIER_RECORD, repositories=repositories)
+        recorded = Recorded(tmp_path, new_manifest=VERIFIER_WITHOUT_FLOOR_MANIFEST)
+
+        def runner(argv, cwd, stdin):
+            if argv[:2] == ["kubectl", "get"] and argv[2] in admission_gets:
+                return installed_kubectl(argv, cwd, stdin)
+            return recorded(argv, cwd, stdin)
+
+        return pu.platform_upgrade([TAG], env_for(tmp_path), runner), recorded
+
+    result, runner = run_with(VERIFIER_REPOSITORIES)
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+    result, runner = run_with(None)
+    assert result == 1
+    assert "cellimagerepositoryset/current is missing" in capsys.readouterr().err
+    assert runner.mutating() == []
 
 
 def webhook_configuration(name: str, *rules: tuple[list[str], list[str]], kind: str = "ValidatingWebhookConfiguration",

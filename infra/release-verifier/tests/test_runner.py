@@ -14,7 +14,7 @@ from releaseverifier.cli import main
 from releaseverifier.record import Record
 from releaseverifier.registry import Registry
 from releaseverifier.runner import run_once, seed_entries
-from releaseverifier.verify import Pair, Settings
+from releaseverifier.verify import Pair, Pending, Settings, verify_digest
 
 from .conftest import (
     BUILDER,
@@ -26,7 +26,7 @@ from .conftest import (
     WORKFLOW,
     FakeGh,
     FakeWorld,
-    ls_refs,
+    advertisement,
     statement_json,
 )  # fmt: skip
 
@@ -59,7 +59,7 @@ def _settings(gh: FakeGh) -> Settings:
 def _world(*tags: str) -> FakeWorld:
     """A release repository at v1.2.3 (plus `tags`), with 1.2.3's image and family bundle published."""
     world = FakeWorld()
-    world.advertisement = ls_refs({f"refs/tags/v{tag}": COMMIT for tag in ("1.2.3", *tags)})
+    world.advertisement = advertisement({f"refs/tags/v{tag}": COMMIT for tag in ("1.2.3", *tags)})
     world.publish("1.2.3-cloud", DIGEST, b'{"bundle":"1.2.3"}')
     return world
 
@@ -94,7 +94,7 @@ def test_a_release_whose_gh_verification_fails_is_named_refused_and_nothing_is_p
 def test_a_release_whose_image_or_bundle_is_not_published_yet_is_pending_and_the_run_succeeds(gh: FakeGh) -> None:
     """Defect: a tag exists before its image and attestation, and the quiet window fails the Job every five minutes."""
     world = FakeWorld()
-    world.advertisement = ls_refs({"refs/tags/v1.2.3": COMMIT, "refs/tags/v1.2.4": COMMIT, "refs/tags/v1.2.5": COMMIT})
+    world.advertisement = advertisement({"refs/tags/v1.2.3": COMMIT, "refs/tags/v1.2.4": COMMIT, "refs/tags/v1.2.5": COMMIT})
     world.publish("1.2.4-cloud", DIGEST)  # image present, family bundle absent; v1.2.3 and v1.2.5 have no image
     api = FakeApi()
 
@@ -197,7 +197,7 @@ def test_seed_mode_returns_the_entries_a_release_earns_and_never_calls_the_clust
 def test_seed_mode_with_nothing_verified_exits_nonzero(gh: FakeGh, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     """Defect: the seed prints an empty object and exits 0, and the operator seeds a record with no entries."""
     world = FakeWorld()
-    world.advertisement = ls_refs({"refs/tags/v1.2.3": COMMIT})
+    world.advertisement = advertisement({"refs/tags/v1.2.3": COMMIT})
     monkeypatch.setattr("releaseverifier.cli.new_client", world.client)
     required = ["--repository", f"{REPOSITORY}={BUILDER}", "--workflow", WORKFLOW, "--family", FAMILY,
                 "--predicate-type", PREDICATE, "--gh", str(gh.path)]
@@ -263,6 +263,20 @@ def test_a_run_past_its_deadline_leaves_every_candidate_pending(gh: FakeGh) -> N
                            deadline=time.monotonic() - 1)
 
     assert (summary.pending, summary.exit_code) == (1, 0)
+    assert not gh.was_called()
+
+
+def test_a_candidate_whose_share_runs_out_at_the_gh_call_is_pending_not_refused(
+    gh: FakeGh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a spent share counts as a refusal, so a merely slow run reports a failed proof and
+    sends the operator to Sigstore's status page."""
+    monkeypatch.setattr(attestation, "GH_TIMEOUT_SECONDS", -1)
+    world = _world()
+    with world.client() as client:
+        outcome = verify_digest(Registry(client), PAIRS[0], DIGEST, "1.2.3", COMMIT, _settings(gh))
+
+    assert isinstance(outcome, Pending)
     assert not gh.was_called()
 
 

@@ -90,47 +90,6 @@ CELL_WRITE_RESOURCES = (("", "pods"), ("apps", "statefulsets"), ("batch", "jobs"
 # Kyverno rewrites its webhook rules some seconds after the policies change, so the check polls within this bound.
 WEBHOOK_REWRITE_SECONDS = 120.0
 WEBHOOK_POLL_SECONDS = 5.0
-# The label sets a cell write can carry, rendered by the release's own cellctl rather than listed here.
-# The snippet prints {"objects": [...], "namespaces": [...]}: the labels of every manifest a cell Pod
-# template, StatefulSet or Job is built with, and of each cell namespace shape.
-CELL_LABELS_SNIPPET = """\
-import json
-
-from cellctl.manifests import (
-    CellManifestSpec,
-    ResourceSettings,
-    render_backup_job,
-    render_catalogue_build_job,
-    render_cell_manifests,
-    render_cell_namespace,
-    render_prepare_job,
-)
-
-spec = CellManifestSpec(
-    cell_id="0" * 16,
-    image="example.invalid/cell@sha256:" + "0" * 64,
-    replicas=1,
-    read_only=False,
-    hold_kind="backup",
-    hold_started_at="2026-01-01T00:00:00+00:00",
-    catalogue_build_resources=ResourceSettings(),
-)
-documents = render_cell_manifests(spec) + [
-    render_cell_namespace(spec.cell_id, media_edge_access=True),
-    render_backup_job(spec, bucket_name="backups", endpoint="http://10.0.0.1"),
-    render_prepare_job(spec, node="node", image=spec.image),
-    render_catalogue_build_job(spec, deadline_seconds=300, node="node"),
-]
-objects, namespaces = [], []
-for document in documents:
-    metadata = document["metadata"]
-    entry = {"name": metadata["name"], "labels": metadata.get("labels") or {}}
-    (namespaces if document["kind"] == "Namespace" else objects).append(entry)
-    template = (document.get("spec") or {}).get("template", {}).get("metadata") or {}
-    if template.get("labels"):
-        objects.append({"name": metadata["name"], "labels": template["labels"]})
-print(json.dumps({"objects": objects, "namespaces": namespaces}))
-"""
 # The namespace the qualification record and the repository set live in (infra/image-admission).
 RELEASE_POLICY_NAMESPACE = "exomem-release-policy"
 
@@ -293,11 +252,11 @@ def webhook_rule_selects(rule: dict, group: str, resource: str) -> bool:
 
 
 def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
-    """The label sets a cell write can carry, rendered by the release's own cellctl: the object labels of
-    each manifest a cell Pod template, StatefulSet or Job is built with, and each cell namespace's labels
-    plus the `kubernetes.io/metadata.name` label the API server matches on during admission."""
+    """The label sets a cell write can carry, rendered by the release's own cellctl (`cell_labels` holds
+    the enumeration of cell writes): every object and pod template's labels, and each cell namespace's
+    labels plus the `kubernetes.io/metadata.name` label the API server matches on during admission."""
     result = run(runner, "verify",
-                 ["uv", "run", "--frozen", "python", "-c", CELL_LABELS_SNIPPET],
+                 ["uv", "run", "--frozen", "python", "-m", "cellctl.cell_labels"],
                  cwd=checkout / "infra/cellctl")
     try:
         rendered = json.loads(result.stdout)
@@ -358,12 +317,16 @@ def cell_write_webhook_rules(runner: Runner, profile: dict, label_sets: dict) ->
             if webhook_rule_selects(rule, group, resource)]
 
 
-def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path) -> None:
+def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path,
+                                        render_runner: Runner | None = None) -> None:
     """With the independent image floor the API server's own policies admit a cell write, so no rule of
     Kyverno's may be able to stop a cell Pod, StatefulSet or Job. A webhook that stays registered fails
-    closed when Kyverno or its registry is down, and then every cell create and upgrade stops."""
+    closed when Kyverno or its registry is down, and then every cell create and upgrade stops.
+
+    `render_runner` runs the cell label render (it needs `uv` in the checkout's cellctl project, which a
+    sandboxed kubectl runner does not have); it defaults to `runner` in production."""
     profile = json.loads((checkout / IMAGE_ADMISSION_PROFILE).read_text(encoding="utf-8"))
-    label_sets = cell_write_label_sets(runner, checkout)
+    label_sets = cell_write_label_sets(render_runner or runner, checkout)
     deadline = time.monotonic() + WEBHOOK_REWRITE_SECONDS
     while rules := cell_write_webhook_rules(runner, profile, label_sets):
         if time.monotonic() >= deadline:
@@ -441,7 +404,12 @@ def review_release_verifier_repositories(runner: Runner, step: str, verifier: di
     listed = runner(["kubectl", "get", "cellimagerepositoryset/current", "-n", RELEASE_POLICY_NAMESPACE,
                      "-o", "json", "--request-timeout=5s"], None, None)
     if listed.returncode != 0:
-        raise Stop(step, f"cellimagerepositoryset/current is missing; {remedy}")
+        if "not found" in listed.stderr.lower():
+            raise Stop(step, f"cellimagerepositoryset/current is missing; {remedy}")
+        # A wrong stop costs one operator rerun; a missed check would let an unlimited verifier
+        # append any image.
+        raise Stop(step, "could not read cellimagerepositoryset/current "
+                         f"({listed.stderr.strip() or listed.stdout.strip()}); fix the cause and rerun the upgrade")
     try:
         repositories = json.loads(listed.stdout)["spec"]["repositories"]
     except (ValueError, KeyError, TypeError) as error:
@@ -451,14 +419,8 @@ def review_release_verifier_repositories(runner: Runner, step: str, verifier: di
         raise Stop(step, f"cellimagerepositoryset/current does not list {', '.join(missing)}; {remedy}")
 
 
-def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str, rendered: str | None = None) -> None:
-    step = "cell-image-qualification"
-    directory = checkout / "infra/image-admission"
-    filenames = ["qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"]
-    verifier = release_verifier_job(rendered) if rendered is not None else None
-    if verifier is not None:
-        # The verifier's repository policy and binding are admin-applied by hand, like the record.
-        filenames += ["release-verifier-policy.yaml", "release-verifier-policy-binding.yaml"]
+def review_admission_files(runner: Runner, step: str, directory: Path, filenames: list[str]) -> None:
+    """The live admission policies and bindings named by `filenames` must equal the release's copies."""
     for filename in filenames:
         for expected in yaml.safe_load_all((directory / filename).read_text(encoding="utf-8")):
             name, kind = expected["metadata"]["name"], expected["kind"]
@@ -474,6 +436,23 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
                 if (status.get("observedGeneration") != actual["metadata"].get("generation")
                         or checking is None or checking.get("expressionWarnings")):
                     raise Stop(step, f"The API server has not accepted the current {name} policy.")
+
+
+def review_release_verifier(runner: Runner, checkout: Path, step: str, verifier: dict) -> None:
+    """The verifier's repository policy and binding are admin-applied by hand, like the record, and its
+    repository set must list every repository it checks — a limit the deploy identity cannot widen."""
+    directory = checkout / "infra/image-admission"
+    review_admission_files(runner, step, directory,
+                           ["release-verifier-policy.yaml", "release-verifier-policy-binding.yaml"])
+    review_release_verifier_repositories(runner, step, verifier)
+
+
+def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str, rendered: str | None = None) -> None:
+    step = "cell-image-qualification"
+    directory = checkout / "infra/image-admission"
+    filenames = ["qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"]
+    verifier = release_verifier_job(rendered) if rendered is not None else None
+    review_admission_files(runner, step, directory, filenames)
     record = json.loads(run(runner, step, [
         "kubectl", "get", "cellimagequalification/current", "-n", RELEASE_POLICY_NAMESPACE,
         "-o", "json", "--request-timeout=5s",
@@ -490,7 +469,7 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
         raise Stop(step, "The live record sets the backup retention floor, so the release must render "
                          "cellOperations.enforcePodTemplates on.")
     if verifier is not None:
-        review_release_verifier_repositories(runner, step, verifier)
+        review_release_verifier(runner, checkout, step, verifier)
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
 
 
@@ -722,6 +701,10 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         review_cell_image_qualification(runner, checkout, minimum, new_manifest)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
+    elif (verifier := release_verifier_job(new_manifest)) is not None:
+        # The verifier's repository limit is admin-applied like the record, so the upgrade proves it
+        # whenever the release renders the CronJob — a floor need not be configured for that.
+        review_release_verifier(runner, checkout, "cell-image-qualification", verifier)
     review_cellctl_seccomp_node(runner, new_manifest)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",

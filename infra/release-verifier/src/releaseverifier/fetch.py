@@ -37,8 +37,6 @@ def fetch(
     cap: int,
     method: str = "GET",
     headers: dict[str, str] | None = None,
-    content: bytes | None = None,
-    follow_redirects: bool | None = None,
     deadline: float | None = None,
 ) -> Fetched:
     """Read `url` within its byte cap and deadline. `deadline` is a `time.monotonic` timestamp that
@@ -47,10 +45,7 @@ def fetch(
     read_deadline = READ_DEADLINE_SECONDS if deadline is None else min(READ_DEADLINE_SECONDS, deadline - started)
     if read_deadline <= 0:
         raise FetchError(f"{method} {url}: the candidate's share of the run is spent")
-    stream = client.stream(
-        method, url, headers=headers, content=content,
-        **({"follow_redirects": follow_redirects} if follow_redirects is not None else {}),
-    )
+    stream = client.stream(method, url, headers=headers)
     try:
         with stream as response:
             body = bytearray()

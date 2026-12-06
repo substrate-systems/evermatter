@@ -458,7 +458,7 @@ The verifier is a root of trust for which images run: an entry in the record can
 
 Two residuals remain, and the operator can contest both.
 - A stolen `release-verifier` token can still append an old digest from a listed repository under a newer version label. The record's policy checks only that the label is at or above the floor, not that the digest belongs to that release. A later floor raise keeps such an entry, because its label is above the new floor. The repository list narrows which repository the entry comes from and nothing else.
-- The repository limit exists only once the operator applies the binding. The chart renders the CronJob without checking for it. An etcd snapshot from before the policy brings back a cluster without it, so any `ghcr.io` repository is open to the verifier again until the operator re-applies the list, policy and binding, as `cloud-node-loss.md` says.
+- The repository limit exists only once the operator applies the binding. The upgrade review now stops whenever a release renders the CronJob and the set is missing or lacks a configured repository. An etcd snapshot from before the policy still brings back a cluster without it, so any `ghcr.io` repository is open to the verifier again until the operator re-applies the list, policy and binding, as `cloud-node-loss.md` says.
 
 Keep the qualification record and its policies outside application and workload-chart rollback. The platform publishes the next qualified image before any cell moves to it. `cellctl` reads one qualification snapshot per reconciliation pass and leaves an unqualified desired release pending before drain. The admission policy repeats the decisive check independently of `cellctl`.
 
