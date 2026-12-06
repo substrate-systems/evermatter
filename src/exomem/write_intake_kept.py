@@ -695,6 +695,7 @@ def _because(not_kept: str) -> str:
 
 _RESEND = "Send the save again with the correction."
 _NOT_CONFIRMED_LEAD = "Not confirmed:"
+_QUEUED_LEAD = "Not confirmed yet:"
 _FULL_ON_PERSONAL = ("Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
                      "vault's host.")
 _UNAVAILABLE = "Evermatter could not keep your input this time."
@@ -1089,7 +1090,7 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     keeping = keep_with_files(Path(vault_root), replace(attempt, ending=True))
     # The check names what the caller titled, not the page or collection the save targets: that target exists, so
     # "check whether it is there" would send the agent to look at the wrong thing (`Capture.title` falls back to it).
-    mark(error, keeping, unconfirmed=_title(leaf) or "the change", inferred=inferred)
+    mark(error, keeping, unconfirmed=titled(leaf) or "the change", inferred=inferred)
 
 
 #: The index of the call digests of queued saves that failed, so a save that lands finds its own earlier failure. It is
@@ -1298,19 +1299,21 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
         log.warning("an abandoned request's input could not be kept", exc_info=True)
 
 
-def _title(leaf: Mapping[str, Any]) -> str | None:
+def titled(leaf: Mapping[str, Any]) -> str | None:
+    """The title the sender gave, never the note or collection a save targets (`Capture.title` falls back to it)."""
     title = leaf.get("title")
     return title if isinstance(title, str) and title.strip() else None
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
-         fill: str | None = None, partly: tuple[int, int] | None = None) -> None:
+         fill: str | None = None, partly: tuple[int, int] | None = None, queued: bool = False) -> None:
     """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`).
 
     `unconfirmed` names the save whose outcome nobody knows. Its reply leads "Not confirmed:", tells the agent to check
     before it sends again, and gives no redeem: the save may already have landed. `fill` names the redeem override
     that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
-    files of a partly saved capture, of all its files: its reply leads "Partly saved:".
+    files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
+    accepted and has not run: its reply leads "Not confirmed yet:" and says it will apply.
     """
     from . import write_intake
 
@@ -1331,6 +1334,15 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         return
     if getattr(error, "busy_answer", False):
         _mark_busy(error, keeping, fill)
+        return
+    if queued and keeping.intake_id is not None:
+        ref = write_intake.ref_for(keeping.intake_id)
+        error.kept_lead = _QUEUED_LEAD  # type: ignore[attr-defined]
+        error.kept = {"ref": ref}  # type: ignore[attr-defined]
+        error.kept_fate = (  # type: ignore[attr-defined]
+            f"Your save is queued as {ref} and will apply. Read its receipt with that reference once the login can be "
+            "checked.")
+        error.kept_diagnostics = {"kept_state": write_intake.QUEUED, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         return
     if unconfirmed is not None:
         error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]

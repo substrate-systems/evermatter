@@ -5447,11 +5447,44 @@ def test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wro
     refusal = cli_ops.error_dict(unchecked.value)
     assert refusal["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
     assert refusal["kept"] == {"ref": ref}
-    assert refusal["kept_lead"] == "Not confirmed:" and ref in refusal["fate"]
+    # A save that only queued has not run: the reply says it is queued, not that its outcome is unknown.
+    assert refusal["kept_lead"] == "Not confirmed yet:" and ref in refusal["fate"]
+    assert refusal["kept_diagnostics"]["kept_state"] == "queued"
     # The reference is the receipt's own: it reads and settles once the issuer answers.
     issuer["login"] = auth_sessions.OriginLogin.VALID
     assert _wait_for_state(vault, ref, "applied")["state"] == "applied"
     assert len(_pages_titled(vault, "Queued save 92")) == 1
+
+
+def test_a_queued_edit_whose_login_check_fails_is_told_queued_and_names_no_path_to_check(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the refusal that named an accepted edit's receipt said "Check whether <the note's path> is there" and
+    marked the save outcome unknown, though a save that only queued behind a busy boundary has not run."""
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    issuer = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: issuer["login"])
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    with _Hold(holder, vault), write_intake.receipt_delivery() as delivery:
+        ref = _send(_command("edit_memory"), vault, {
+            "path": page, "why": "A source corrected the cohort steps.",
+            "operation": {"kind": "replace_string", "old_string": "1%, 5%, 25%, 100%",
+                          "new_string": "1%, 10%, 50%, 100%"},
+        }, principal=sender)["queued_write"]["ref"]
+        issuer["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._StatusUnavailable) as unchecked:
+            delivery.check_release(sender, has_unsettled=False)
+
+    refusal = cli_ops.error_dict(unchecked.value)
+    assert refusal["kept"] == {"ref": ref}
+    assert refusal["kept_lead"] == "Not confirmed yet:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
+    assert ref in refusal["fate"] and "will apply" in refusal["fate"]
+    assert "Check whether" not in refusal["fate"] and page not in refusal["fate"]
+    issuer["login"] = auth_sessions.OriginLogin.VALID
+    assert _wait_for_state(vault, ref, "applied")["state"] == "applied"
 
 
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(

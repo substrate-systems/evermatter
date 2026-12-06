@@ -132,7 +132,12 @@ def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm
         # The release check cannot confirm the login either, and its refusal names the same receipt.
         with pytest.raises(write_intake._StatusUnavailable) as unchecked:
             delivery.check_release(sender, has_unsettled=False)
-        assert cli_ops.error_dict(unchecked.value)["kept"] == {"ref": ref}
+        refusal = cli_ops.error_dict(unchecked.value)
+        assert refusal["kept"] == {"ref": ref}
+        # Its request ran past the ceiling, so the save may have run: the reply says to check, with no path to name.
+        assert refusal["kept_lead"] == "Not confirmed:"
+        assert refusal["kept_diagnostics"]["kept_state"] == "outcome_unknown"
+        assert "Check whether the change is there" in refusal["fate"]
         release.set()
         _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
     finally:

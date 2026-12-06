@@ -2950,6 +2950,7 @@ class Admission:
     def _accept(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
                 hold_head: bool = False) -> dict[str, Any]:
         """Write the receipt. `hold_head` starts it with its commit unconfirmed no more: its own request settles it."""
+        from . import write_intake_kept
         from .governance.principal import effective_principal
 
         principal = effective_principal()
@@ -2962,7 +2963,9 @@ class Admission:
                                                                      hold_head=hold_head))
         # The receipt is this caller's own: it was inserted here, or an earlier row of the same login answered.
         ref = (receipt.get("queued_write") or {}).get("ref")
-        saved = (ref.removeprefix(REF_PREFIX), _stored_title(self.arguments, self.command) or "this save") if ref else None
+        # Only a save that settles through an earlier claim may have run; any other accepted save is queued.
+        saved = (ref.removeprefix(REF_PREFIX), write_intake_kept.titled(self.arguments),
+                 settles_through is not None) if ref else None
         if saved is not None and (delivery := _RECEIPT_DELIVERY.get()) is not None:
             delivery.accepted_save = saved
         try:
@@ -3643,9 +3646,9 @@ class ReceiptDelivery:
     #: The reply's save notice names failed saves; this is the notice without the names, which the
     #: transport puts in its place when its final login check cannot release them.
     notice_without_names: str | None = None
-    #: The receipt (intake id, label) that this request wrote for its own save. A refusal of the login check
-    #: that follows names it, so the sender can read the receipt once the login can be checked.
-    accepted_save: tuple[str, str] | None = None
+    #: The receipt (intake id, title, whether the save may have run) that this request wrote for its own save. A
+    #: refusal of the login check that follows names it, so the sender can read the receipt once the login can be checked.
+    accepted_save: tuple[str, str | None, bool] | None = None
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
@@ -4392,15 +4395,21 @@ def status_unavailable(*, write: bool = False, accepted: bool = True) -> _Status
     )
 
 
-def _name_receipt(error: _StatusUnavailable, intake_id: str, title: str) -> _StatusUnavailable:
+def _name_receipt(error: _StatusUnavailable, intake_id: str, title: str | None, ran: bool) -> _StatusUnavailable:
     """Put the receipt that a save already has on the refusal of the login check that followed it.
 
     The sender wrote that receipt in this request, so it may read its reference again once the login can
     be checked. Only a refusal that the save's own request raises names it, never a lookup or a resend.
+    A save that only queued has not run, so it says it is queued. One that may have run says to check its
+    target, named by the title that the sender gave: its path would send the agent to a note that exists anyway.
     """
     from . import write_intake_kept
 
-    write_intake_kept.mark(error, write_intake_kept.Keeping(intake_id), unconfirmed=title)
+    keeping = write_intake_kept.Keeping(intake_id)
+    if ran:
+        write_intake_kept.mark(error, keeping, unconfirmed=title or "the change")
+    else:
+        write_intake_kept.mark(error, keeping, queued=True)
     return error
 
 
