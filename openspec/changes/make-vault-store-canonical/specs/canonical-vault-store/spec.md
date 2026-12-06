@@ -64,11 +64,6 @@ A governed write in store mode SHALL commit every file it changes, one audit row
 - **THEN** the receipt intent and the tombstone are written under the governance folder before the transaction, and the receipt settles after it from the store's rows and the vector and CLIP sidecars
 - **AND** reconcile settles a kill on either side of the transaction from the store, never from the Markdown projection
 
-#### Scenario: An active catalog publication follows the transaction that it names
-- **WHEN** a store-mode delete, move or recovery runs on a vault with an active governance catalog publication
-- **THEN** the catalog change is prepared before the writer's validation returns, the change and its log entry commit in one transaction, and the catalog publishes after it
-- **AND** a publication that fails after the transaction reports the catalog publication as uncertain
-
 ### Requirement: Derived rows follow their page's derivation intent
 In store mode, the store thread SHALL derive the rows of each path that a derivation intent names, from its stored bytes or its unowned file, with the code that file mode uses. Each transaction SHALL take whole revisions in order, up to 32 pages unless one revision holds more, delete their intents, re-derive the graph rows of pages whose links they re-resolve, and advance the store revision. The store thread SHALL derive due intents before other work, without the vault mutation boundary.
 
@@ -497,6 +492,24 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 - **THEN** the service starts and serves page reads from the store before its writer migrates the store
 - **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
+### Requirement: Store mode admits no enrolled governance catalog
+Store mode SHALL admit no vault whose governance store is at schema v4, the schema that holds an enrolled catalog, because nothing repairs a catalog publication that fails after a store commit. `store-mode migrate` SHALL refuse such a vault at its preflight, and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. Only a readable v4 store SHALL refuse. On an admitted vault, no store-mode write SHALL prepare or publish a catalog.
+
+#### Scenario: The migration refuses a vault with an enrolled catalog
+- **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault whose governance store is at schema v4
+- **THEN** the migration refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
+- **AND** the vault stays in file mode and no vault byte changes
+
+#### Scenario: A start refuses to serve a store-mode vault with an enrolled catalog
+- **WHEN** the service starts on a store-mode vault whose governance store is at schema v4
+- **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
+- **AND** the refusal names `store-mode rollback` first and `governance-schema downmigrate` as a destructive alternative
+
+#### Scenario: A vault with a v3 policy is admitted
+- **WHEN** a store-mode vault's governance store is at schema v3 and a policy restricts a page that a write trashes
+- **THEN** the vault starts and the trash commits
+- **AND** the trash prepares and publishes no catalog
+
 ### Requirement: A change to the schema overlay settles the registry state in the background
 In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
 
@@ -614,7 +627,11 @@ The case-collision check SHALL ignore paths a move or deletion in the same commi
 - **AND** the first page keeps its name
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, and the governance catalog gate is met, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+
+#### Scenario: The default waits for the governance catalog gate
+- **WHEN** every other gate holds while store mode still refuses a vault with an enrolled governance catalog
+- **THEN** no release makes store mode the default until the catalog change lifts that refusal or the owner decides to flip it while such a vault stays in file mode
 
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes

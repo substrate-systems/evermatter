@@ -1225,6 +1225,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
                 details={"held": {"since": hold["since"], "entries": entries,
                                   "source": "the last publication attempt"}},
             )
+    no_folder = False
     try:
         with os.scandir(parent) as found:
             workspaces = sorted(
@@ -1232,7 +1233,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
                 if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
             )
     except FileNotFoundError:
-        workspaces = []
+        workspaces, no_folder = [], True
     except OSError as error:
         return _check(
             "collection_replica_workspaces", "warn",
@@ -1242,6 +1243,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         )
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
+        if not _has_entries(workspace):
+            continue  # Publication removes an empty folder at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1
@@ -1256,6 +1259,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     if unknown is not None:
         details["hold"] = "unknown"
         notes.append(f"Whether publication is held is unknown: the collection store cannot be read ({unknown}).")
+    if no_folder and not notes:
+        return None  # A vault without collections has no staging folders to report on.
     if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
@@ -1271,12 +1276,23 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. No process removes them, and publication holds while "
+                  f"{_bytes_text(kept)}. Publication removes only empty folders, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
+
+
+def _has_entries(folder: Path) -> bool:
+    """Whether ``folder`` still holds a name; an unreadable folder counts as holding, so doctor lists it."""
+    try:
+        with os.scandir(folder) as found:
+            return next(found, None) is not None
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _entry_bytes(path: Path) -> int | None:
@@ -4796,7 +4812,9 @@ def _check_recall_canary() -> DoctorCheck:
         if state in ("failed", "old-success-after-failed-execution", "invalid-cases")
         else "warn"
     )
-    message = f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor."
+    # The adapter names what refused when it cannot read its configuration, without private values.
+    refusal = f" ({observed['refusal']})" if observed.get("refusal") else ""
+    message = f"Read-only MCP canary: {state}{refusal}. Delivery reaches the local unit, journal and doctor."
     remedy = "Inspect the independent observer with python -m exomem.canary_systemd status."
     if state == "invalid-cases":
         from .recall_canary import CASE_TOOLS

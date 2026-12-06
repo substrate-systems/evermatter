@@ -34,6 +34,7 @@ from . import (
     find_corpus,
     foreground_priority,
     freshness,
+    kind_move,
     lifecycle_statuses,
     memory_refs,
     memory_schema,
@@ -1061,6 +1062,14 @@ def _route_name(path: str, basis: note_types.Basis | None = None) -> str | None:
     return below[0]
 
 
+def compiled_route_name(path: str, basis: note_types.Basis | None = None) -> str | None:
+    """The casefolded area folder that holds this page path, or None where the vault's router selects none.
+
+    `basis` names the vault, so a `root` vault routes its top-level areas and a `nested` one routes `Notes/<Name>`.
+    """
+    return _route_name(path, basis)
+
+
 def _type_basis(page: SemanticPageState) -> note_types.Basis:
     return page.type_basis or note_types.Basis(None)
 
@@ -1131,11 +1140,14 @@ def compiled_intent(page: SemanticPageState) -> bool:
 
 # Turning a compiled note into a non-compiled kind fails both ways: the new type
 # is refused in the old folder, and the old type is refused in the new folder.
-_RETYPE_ACROSS_FOLDERS = (
-    "If the new kind of page is not a compiled type (for example an entity), each "
-    "half of the change is refused alone: create the page in the folder for that "
-    "kind and retire this one."
-)
+def _retype_across_folders() -> str:
+    """The move that changes a page's kind, spelled for the surface serving this call."""
+    move = kind_move.move_call("<from>", kind_move.NEW_KIND_PATH, {"type": "entity", "entity_type": "<type>"})
+    return (
+        "To change the page's kind, change its folder and its fields in one move: "
+        f"{move}, where `fields` sets the new kind, as `type: entity` and `entity_type` do for an "
+        "entity."
+    )
 
 
 def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | None:
@@ -1164,7 +1176,7 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
                 "Set a compiled `type:` (shipped: "
                 + ", ".join(item.key for item in note_types.shipped(note_types.compiled))
                 + ") or move the document outside that canonical compiled destination. "
-                + _RETYPE_ACROSS_FOLDERS
+                + _retype_across_folders()
             ),
             governed_element_identity=("compiled_intent", "type"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),
@@ -1195,7 +1207,7 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
             remediation=(
                 f"Move the document {move} or use "
                 "a non-compiled type appropriate to this destination. "
-                + _RETYPE_ACROSS_FOLDERS
+                + _retype_across_folders()
             ),
             governed_element_identity=("compiled_intent", "destination"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),
@@ -2660,6 +2672,21 @@ def _resident_corpus_entry(
     return None
 
 
+def corpus_is_resident(vault_root: Path) -> bool:
+    """Whether a corpus context for this vault is already resident, so a build over it refreshes it and starts none.
+
+    It proves the configuration that the context was built under, not that no page changed since.
+    `borrow_published_corpus` proves currency, and needs a live watcher.
+    """
+    root = Path(vault_root)
+    return corpus_context_cache_enabled() and _resident_corpus_entry(
+        root,
+        _corpus_cache_key(root),
+        relation_registry.core_registry(),
+        semantic_language_registry.core_registry(),
+    ) is not None
+
+
 def _published_corpus_entry(
     root: Path,
     cache_key: tuple[str, str],
@@ -2713,6 +2740,14 @@ def _store_resident_entry(
         if bound_writer(root) is not None:
             share.proof = (root, entry)
     return entry
+
+
+def _bound_release_cache(root: Path):
+    """The bound store writer's release cache, or None where no store writer is bound."""
+    from .collection_store.preview import bound_writer
+
+    writer = bound_writer(root)
+    return None if writer is None else writer.handle.release_cache
 
 
 def borrow_published_corpus(vault_root: Path) -> PublishedCorpusSnapshot | None:
@@ -5274,7 +5309,15 @@ def build_corpus_context_with_census(
             if prospective is not None and not selection.applied_prospective:
                 return context, census
         # A filter decides every page: as one set, under one snapshot.
+        cache = None if visible is None else _bound_release_cache(root)
+        decided = None if cache is None else (cache.view_decisions, cache.view_hits)
         admitted = None if visible is None else egress.admitted(visible, context.pages, kept=True)
+        if cache is not None:
+            # Which saves still decide collection views again, and why, as the desktop reads it.
+            log.info(
+                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s kept_key=%s",
+                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
+            )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
         # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
         # test is whether this caller sees every page; any other caller re-parses its own.
@@ -7811,6 +7854,54 @@ def _sides_outside(
     return outside
 
 
+#: The finding code of an edge outside its relation's declared endpoints.
+ENDPOINT_MISMATCH_CODE = "endpoint_mismatch"
+
+
+class _LazyEntityTypes:
+    """The vault's entity types, read on the first edge that declares endpoints."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self._root = vault_root
+        self._types: Any = None
+
+    def get(self) -> Any:
+        if self._types is None:
+            self._types = entity_type_registry(self._root)
+        return self._types
+
+
+def sides_outside_endpoints(
+    page: SemanticPageState,
+    corpus: SemanticCorpusContext,
+    fact: RelationFact,
+    types: _LazyEntityTypes | None = None,
+) -> list[str]:
+    """The sides of one edge `page` authors that sit outside its relation's declared endpoints.
+
+    An edge whose relation declares none, or whose target this writer cannot resolve, has none.
+    """
+    if (
+        fact.canonical_relation is None
+        or fact.target_status != "resolved"
+        or fact.resolved_target_path is None
+    ):
+        return []
+    registry = corpus.registry_for(fact.authored_path)
+    endpoints = registry.endpoints_of(fact.canonical_relation)
+    if endpoints is None:
+        return []
+    loaded = (types or _LazyEntityTypes(corpus.vault_root)).get()
+    subject, target = fact_endpoints(page, corpus, fact)
+    sides = _sides_outside(endpoints, subject, target, loaded)
+    definition = registry.definition(fact.canonical_relation)
+    # A symmetric relation reads the same either way round, so it fits in either orientation.
+    if sides and definition is not None and definition.direction == "symmetric":
+        if not _sides_outside(endpoints, target, subject, loaded):
+            return []
+    return sides
+
+
 def _endpoint_findings(
     page: SemanticPageState, corpus: SemanticCorpusContext
 ) -> list[ContractFinding]:
@@ -7820,31 +7911,14 @@ def _endpoint_findings(
     question open, is not judged, so a withheld target reads like an absent one.
     """
     findings: list[ContractFinding] = []
-    types: Any = None
+    types = _LazyEntityTypes(corpus.vault_root)
     for fact in writer_authored_facts(page, corpus):
-        if (
-            fact.canonical_relation is None
-            or fact.target_status != "resolved"
-            or fact.resolved_target_path is None
-        ):
-            continue
-        registry = corpus.registry_for(fact.authored_path)
-        endpoints = registry.endpoints_of(fact.canonical_relation)
-        if endpoints is None:
-            continue
-        types = types or entity_type_registry(corpus.vault_root)
-        subject, target = fact_endpoints(page, corpus, fact)
-        sides = _sides_outside(endpoints, subject, target, types)
-        definition = registry.definition(fact.canonical_relation)
-        # A symmetric relation reads the same either way round, so it fits in either orientation.
-        if sides and definition is not None and definition.direction == "symmetric":
-            if not _sides_outside(endpoints, target, subject, types):
-                sides = []
+        sides = sides_outside_endpoints(page, corpus, fact, types)
         if not sides:
             continue
         findings.append(
             ContractFinding(
-                code="endpoint_mismatch",
+                code=ENDPOINT_MISMATCH_CODE,
                 severity="warning",
                 path=page.path,
                 span=None,
@@ -7852,7 +7926,7 @@ def _endpoint_findings(
                     f"relation {fact.canonical_relation!r}: the {' and '.join(sides)} page is "
                     "outside the endpoints the relation declares"
                 ),
-                remediation=relation_quality_advisory("endpoint_mismatch")["remediation"],
+                remediation=relation_quality_advisory(ENDPOINT_MISMATCH_CODE)["remediation"],
                 governed_element_identity=("relations", fact.identity),
                 resolved_rule=("relations", fact.canonical_relation, "endpoints"),
             )

@@ -101,6 +101,10 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
 )
 
 
+#: The managed-root folder that holds every entity page, one sub-folder per entity type.
+ENTITIES_FOLDER = "Entities"
+
+
 def _reserved_facet_name(name: str) -> bool:
     """Whether a facet cannot take `name`.
 
@@ -572,7 +576,7 @@ def observed_extension_ids(vault_root: Path) -> frozenset[str]:
     from .governance import connector_boundary
 
     connector_boundary.require_global_observation(vault_root)
-    entities = managed_root(Path(vault_root)) / "Entities"
+    entities = managed_root(Path(vault_root)) / ENTITIES_FOLDER
     registry = load_entity_types(vault_root)
     observed: set[str] = set()
     if not entities.is_dir():

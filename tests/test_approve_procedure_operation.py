@@ -50,6 +50,9 @@ from exomem.governance import egress, principal
 from exomem.governance.authorization_request import CredentialRule, credential_rule
 
 STRANGER = principal.RequestPrincipal(audience_id="principal:person-a", surface="mcp")
+# The ref a result gives for the page. The ledger keeps a procedure under its bare id, so a result
+# builds its ref afresh in the emitted scheme, whichever scheme the caller passed.
+EMITTED_REF = f"evermatter://memory/{REF_ID}"
 
 
 @pytest.fixture
@@ -116,12 +119,12 @@ def test_an_approve_leads_with_a_sentence_and_the_listing_then_reads_it_approved
     assert answer["user_summary"].startswith("Approved this version of the procedure.")
     assert "error" not in answer
     assert answer["changes"] == {"summary": "This is the first approval of this page."}
-    assert answer["diagnostics"]["ref"] == REF
+    assert answer["diagnostics"]["ref"] == EMITTED_REF
     assert answer["diagnostics"]["entry_id"] in entry_names(vault)
     shown = listing(mcp)
     assert shown["outcome"] == "1 procedure with approval entries: 1 approved, 0 stale, 0 unapproved."
     assert [(row["ref"], row["path"], row["verdict"]) for row in shown["approvals"]] == [
-        (REF, rel, "approved")
+        (EMITTED_REF, rel, "approved")
     ]
     assert shown["findings"] == []
     assert shown["approvals"][0]["latest_entry"]["principal"] == "owner"
@@ -261,7 +264,7 @@ def test_a_page_that_repeats_its_id_is_refused_with_the_fix_for_that_condition(v
     refused = approve(mcp, REF, facts_of(vault, first).version)
 
     assert refused["error"]["code"] == "APPROVE_PROCEDURE_INELIGIBLE"
-    assert "Give the copy one identity key, exomem_id," in refused["error"]["message"]
+    assert "Give the copy one identity key, evermatter_id," in refused["error"]["message"]
     assert not ref_directory(vault).exists()
 
 
@@ -288,7 +291,7 @@ def test_a_page_that_the_owner_cannot_read_in_full_reads_as_absent(vault, mcp, m
 @pytest.mark.parametrize(
     ("arguments", "fix"),
     [
-        (["--action", "approve", "--ref", "not-a-ref", "--expected-version", "a"], "exomem://memory/<uuid>"),
+        (["--action", "approve", "--ref", "not-a-ref", "--expected-version", "a"], "evermatter://memory/<uuid>"),
         (["--action", "approve", "--ref", REF], "pass its content_hash as expected_version"),
         (["--action", "revoke"], "Pass the procedure page's ref"),
         (["--action", "quarantine", "--expected-version", "a"], "Remove expected_version"),
@@ -485,7 +488,8 @@ def test_quarantine_moves_a_damaged_entry_aside_and_the_listing_stops_reporting_
     after = listing(mcp)
     idle = call(mcp, "approve_procedure", {"kind": "quarantine"})
 
-    assert [(item["ref"], item["kind"]) for item in before["findings"]] == [(REF, "unreadable")]
+    findings = [(item["ref"], item["kind"]) for item in before["findings"]]
+    assert findings == [(EMITTED_REF, "unreadable")]
     assert before["outcome"].endswith(" 1 finding needs your attention.")
     assert moved["user_summary"].startswith("Moved 1 unreadable entry aside.")
     assert [row["file"] for row in moved["diagnostics"]["moved_aside"]] == ["1" * 32]
@@ -511,7 +515,7 @@ def test_approvals_checked_with_another_key_read_foreign_until_quarantined_and_a
 
     assert foreign["approvals"][0]["verdict"] == "unapproved"
     assert [(item["ref"], item["kind"]) for item in foreign["findings"]] == [
-        (REF, "foreign_or_tampered")
+        (EMITTED_REF, "foreign_or_tampered")
     ]
     assert moved["user_summary"].startswith("Moved 1 foreign or tampered entry aside.")
     assert again["diagnostics"]["appended"] is True

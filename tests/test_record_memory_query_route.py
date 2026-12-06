@@ -46,7 +46,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
 import exomem
-from exomem import commands, records, server, vault
+from exomem import commands, context_refs, memory_refs, records, server, vault
 from exomem.cli_ops import OpError
 from exomem.collection_store import authority
 from exomem.collection_store.preview import preview_store
@@ -351,6 +351,25 @@ def test_a_link_to_a_page_the_caller_cannot_read_never_shows_and_cannot_filter_o
                         ({**rows, "order_by": [{"field": "related"}]}, "order_by[0].field")):
             error = refusal(store, "record_memory", who, action="query", collection=SUMMARY_CID, query=raw)
             assert (error["code"], error["at"]) == ("QUERY_FIELD_UNAVAILABLE", at)
+
+
+def test_rows_that_link_one_page_in_either_scheme_form_one_group_under_the_current_ref(store):
+    """An earlier release stored a page's ref in the old scheme and a later write names the page in the new one.
+    Grouped by the link, the page split into two groups, and one group showed the old scheme."""
+    handbook = "44444444-4444-4444-8444-444444444444"
+    fields = {"id": "{type: string, required: true}", "related": "{type: link}"}
+    store.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
+    target = store.root / "Knowledge Base/Notes/Soil handbook.md"
+    target.parent.mkdir(parents=True)
+    target.write_text(f"---\nexomem_id: {handbook}\ntitle: Soil handbook\n---\n# Soil handbook\n")
+    for key, scheme in ((KEY, context_refs.STORED_SCHEME), (OTHER, context_refs.SCHEME)):
+        store.append_record(SUMMARY_CID, item={"id": scheme, "related": f"{scheme}://memory/{handbook}"},
+                            item_key=key, why="observe")
+    by_link = {"version": 1, "group_by": [{"field": "related"}], "aggregates": {"rows": {"op": "count"}}}
+
+    groups = query(store, by_link, collection=SUMMARY_CID)["groups"]
+
+    assert groups == [{"related": f"{memory_refs.REF_PREFIX}{handbook}", "rows": 2}]
 
 
 def test_only_a_reduction_that_reads_a_link_leaves_its_ready_rollup(store):

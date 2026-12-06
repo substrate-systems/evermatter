@@ -480,6 +480,7 @@ def preflight(vault_root: Path) -> dict:
         raise OpError("VAULT_STORE_ALREADY_ACTIVE", "this vault is already in store mode")
     # Its replica says another state root holds the store: a second migration would fork the pages.
     availability.require_no_store_elsewhere(vault_root)
+    availability.require_no_governance_catalog(vault_root)
     _require_sidecars(vault_root)
     skipped: list[ownership.Skipped] = []
     owned = Counter(

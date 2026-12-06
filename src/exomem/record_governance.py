@@ -47,6 +47,7 @@ from .collection_store.preview import (
     require_file_collection,
     selected_writer,
 )
+from .collection_store.types import reference_fields
 from .governance import egress, scrubber
 from .governance.principal import OWNER_AUDIENCE, effective_principal, invocation_served
 from .kbdir import managed_join, managed_split
@@ -1308,6 +1309,9 @@ class _LinkProjector:
     authorize_paths: Callable[[Iterable[str]], Mapping[str, bool]] | None = None
     # The link values `prime_links` has primed, so that projecting each row primes only what is new.
     primed: set[str] = dataclass_field(default_factory=set)
+    # The fields that hold a reference to another item (`types.reference_fields`), which a row shows in the current
+    # scheme as it shows a link's refs; `create` sets them from the manifest.
+    references: frozenset[str] = frozenset()
 
     @classmethod
     def create(
@@ -1342,7 +1346,8 @@ class _LinkProjector:
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
                    visible_path, cold_index, row_label=row_label,
                    link_text=LinkText(root) if link_text is None else link_text,
-                   authorize_paths=authorize_paths if visible_path is None else None)
+                   authorize_paths=authorize_paths if visible_path is None else None,
+                   references=frozenset() if manifest is None else reference_fields(manifest))
 
     def _borrow_index(self) -> None:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
@@ -1571,6 +1576,8 @@ class _LinkProjector:
             if name not in projected:
                 continue
             value = self._project_value(projected[name], spec, name)
+            if name in self.references:
+                value = context_refs.emitted_values(value)
             if value is None or (spec.type == "array" and not value):
                 projected.pop(name)
             else:
@@ -1692,6 +1699,9 @@ class _LinkProjector:
         back as saved, so a saved value never reads as lost. Every other reader, and every child-table
         column, gets nothing, so a withheld page reads exactly like a missing one. A value withheld for want
         of the index stays withheld for every reader.
+
+        A ref comes back in the current scheme (`context_refs.emitted`), whichever scheme it was stored in, so
+        rows, group keys and aggregates that name one page agree on its spelling.
         """
         if not self.carries_links(spec):
             return value
@@ -1704,7 +1714,7 @@ class _LinkProjector:
         if spec.type != "link" or type(value) is not str:
             return value
         if self._allowed(value):
-            return value
+            return context_refs.emitted(value)
         if value.strip() in self.unchecked_values:
             if holder is not None and (self.corpus_coming or self.walk_stopped_short):
                 self.unchecked.add(holder)
@@ -1713,8 +1723,9 @@ class _LinkProjector:
         # projector with no row labeller cannot check is text like any other value that did not resolve.
         if type(holder) is int or self.link_text is None or not self.link_text.allowed():
             return None
-        self.link_text.held.add(value.strip())
-        return value
+        shown = context_refs.emitted(value)
+        self.link_text.held.add(shown.strip())
+        return shown
 
     def _allowed(self, value: str) -> bool:
         raw = value.strip()
@@ -1863,16 +1874,8 @@ class _LinkProjector:
         return False
 
     def _names_file(self, key: str) -> bool:
-        """Whether the explicit link key `key` names a Markdown file, as the target check reads it.
-
-        A path-shaped link resolves without the index. This lets the resolver follow a path that a
-        moved page left to the live page whose lineage records it.
-        """
-        try:
-            vault.resolve_under_vault(self.root, f"{key}.md", must_exist=True, must_be_file=True)
-        except vault.VaultPathError:
-            return False
-        return True
+        """Whether the explicit link key `key` names a Markdown file, as the target check reads it."""
+        return vault.names_markdown_file(self.root, key)
 
     def _remember(self, target: str, allowed: bool) -> bool:
         if target in self.verdicts:
@@ -2065,7 +2068,8 @@ def query_collection_and_links(
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
-                    raise connection.RecordsSnapshotIneligible("restricted_caller")
+                    # A release that differs by row reads by the ordinary path on this same commit.
+                    raise connection.RecordsSnapshotIneligible("restricted_release", beside=True)
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
@@ -2451,7 +2455,8 @@ def _saved_view_filter_links_are_authorized(
     if spec.type == "link":
         if isinstance(value, list | tuple):
             return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
-        return links._project_value(value, spec, holder) == value
+        # A filter value in either scheme is authorized as the value a read of it shows.
+        return links._project_value(value, spec, holder) == context_refs.emitted(value)
     if spec.type == "array" and spec.items is not None:
         if isinstance(value, list | tuple):
             return all(

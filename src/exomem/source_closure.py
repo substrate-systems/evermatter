@@ -18,9 +18,10 @@ PUBLIC_SOURCE_VALUE_BYTES = 256
 UNRESOLVED_CODE = "UNRESOLVED_SOURCE_CITATION"
 UNRESOLVED_MESSAGE = "one or more explicit sources do not resolve to captured material"
 UNRESOLVED_REMEDIATION = (
-    "Capture the original material as governed Source or Evidence, then retry the "
-    "unchanged derived write with that governed reference; otherwise remove the "
-    "unsupported citation explicitly."
+    "Capture the original material as a governed Source or Evidence first, then retry the unchanged "
+    "write. Cite a page saved a moment ago by the path its save reply names (`cite_as` after "
+    "save_source), not by its title: a title can fail until search catches up. Otherwise remove the "
+    "unsupported citation."
 )
 
 _EXTERNAL_LOCATOR = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
@@ -167,12 +168,25 @@ def locate(
         else:
             if _EXTERNAL_LOCATOR.match(target):
                 return None
-            canonical, warning = vault.normalize_wikilink(
-                target,
-                root,
-                resolver=resolver,
-                strict=True,
-            )
+            try:
+                canonical, warning = vault.normalize_wikilink(
+                    target,
+                    root,
+                    resolver=resolver,
+                    strict=True,
+                )
+            except vault.UnresolvedWikilinkError:
+                if "/" not in target:
+                    raise
+                # A page saved a moment ago may not be in the resolver's derived rows yet. A path
+                # names its file without them, as the link check in `record_governance` reads it.
+                canonical, warning = vault.normalize_wikilink(
+                    target,
+                    root,
+                    resolver=resolver,
+                    targeted_namespace_contains=lambda key: vault.names_markdown_file(root, key),
+                    strict=True,
+                )
             if warning:
                 return None
             relative = canonical.split("#", 1)[0].removesuffix(".md") + ".md"

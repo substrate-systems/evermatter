@@ -1,8 +1,9 @@
 """The short id of a page: its shape, how it is minted, and how a guard compares one.
 
-A short id is `<7 base32 of exomem_id>.<4 base32 of the content hash>`. The head names the page and
-survives edits and moves. The tail names one version of its bytes. A page without `exomem_id` takes a
-hash of its path as its head, which goes stale when the page moves.
+A short id is `<7 base32 of the page identity>.<4 base32 of the content hash>`. The head names the
+page and survives edits and moves. The tail names one version of its bytes. A page without an
+identity (`evermatter_id`, or `exomem_id` on an older page) takes a hash of its path as its head,
+which goes stale when the page moves.
 
 This module holds only the format, so that the leaf writers (`edit`) and the resolver
 (`page_names`) share one spelling without importing each other.
