@@ -182,7 +182,7 @@ def offer(request: dict[str, str], vault: Path, *, seconds: float = OFFER_SECOND
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="exomem cell-original-offer", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="evermatter cell-original-offer", allow_abbrev=False)
     parser.add_argument("--request-dir", type=Path, default=REQUEST_DIR)
     parser.add_argument("--vault", type=Path, default=VAULT)
     args = parser.parse_args(argv)

@@ -76,6 +76,8 @@ JOB_FLAGS: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- closed ma
     "markdown-originals": (),
     "path-variants": (),
     "reconcile": ("rebuild_graph",),
+    "rewrite-identity": (),
+    "rollback-identity": (),
 }
 JOB_MODES = frozenset(JOB_FLAGS)
 #: Marks a preview in a row's flags. It is a flag, not a column, because the dedupe key already includes
@@ -503,6 +505,7 @@ _UNKNOWN = "outcome_unknown"
 _PLANNED = "planned"
 IDENTITY_ISSUE = "identity_issue"  # a page with a duplicate or malformed exomem_id
 SKIPPED_PAGE = "skipped"  # a page the plan passes over; its value is the reason
+BODY_NAMES_KEY = "body_names_key"  # a page whose body names the key that the plan changes
 
 
 def _totals(conn: sqlite3.Connection, run_id: str | None = None) -> dict[str, dict[str, int]]:
