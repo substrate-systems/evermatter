@@ -254,8 +254,8 @@ def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Pa
     assert "unsettled_writes" not in block
     assert _kept_rows(vault) == [("kept", 1, 0)]
     reviewed = write_intake.read(vault, ref)  # the owner's review, on the vault's host
-    assert reviewed["user_summary"] == ("Not saved: a later save wrote the same target. "
-                                        "This save's input was not kept.")
+    assert reviewed["user_summary"] == ("Replaced: a later save wrote the same target, so nothing is left to do "
+                                        "for this one. Its input was not kept.")
     assert "redeem" not in reviewed["queued_write"]
 
 

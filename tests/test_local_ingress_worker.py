@@ -123,6 +123,18 @@ def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> ExomemSe
     )
 
 
+@pytest.fixture(autouse=True)
+def short_exact_lookup_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Time the transport around an exact lookup with a short round.
+
+    Every refusal waits its whole round and these checks answer at once, so the real round would only push the
+    tests past their own waits. `tests/test_write_intake.py` pins the real round.
+    """
+    from exomem import write_intake_access
+
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.95)
+
+
 @pytest.fixture
 def managed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
     """A worker whose manager gave it the proof, claimed as the worker entry does."""
@@ -723,6 +735,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         metrics,
         server_rest,
         write_intake,
+        write_intake_access,
         writer_lease,
     )
 
@@ -731,6 +744,8 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     unreadable = revoked = seeded = False
     withhold_lookup = False
     withhold_delivery = revoke_delivery = False
+    # One round per lookup: the answer for a login that cannot be verified is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     dispatched = []
     revalidate = auth_sessions.origin_login_state_sync
     lookup_sequence = write_intake._exact_reference_sequence
@@ -1315,6 +1330,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         call_ledger,
         metrics,
         write_intake,
+        write_intake_access,
         write_intake_notice,
         writer_lease,
     )
@@ -1367,6 +1383,8 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
             counters.append(labels["outcome"])
         inc_counter(name, labels, value)
 
+    # One round: this test's issuer stays unreadable, and the request has 3 s.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     monkeypatch.setattr(write_intake, "authoritative_reference_request", occupy_workers_after_authentication)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
@@ -1536,6 +1554,8 @@ async def test_exact_receipt_refuses_retryably_at_cutoff_while_initial_host_chec
 
     monkeypatch.setattr(connector_boundary, "release_view", stall_host)
     monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
+    # One round per lookup: the cutoff of a single round is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     ref = write_intake.ref_for("c" * 32)
     headers = {"authorization": f"Bearer {real_worker.local_token}"}
     arguments = {"mode": "queued-write", "ref": ref}
