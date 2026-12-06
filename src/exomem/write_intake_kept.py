@@ -695,7 +695,6 @@ def _because(not_kept: str) -> str:
 
 _RESEND = "Send the save again with the correction."
 _NOT_CONFIRMED_LEAD = "Not confirmed:"
-_QUEUED_LEAD = "Not confirmed yet:"
 _FULL_ON_PERSONAL = ("Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
                      "vault's host.")
 _UNAVAILABLE = "Evermatter could not keep your input this time."
@@ -1313,7 +1312,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     before it sends again, and gives no redeem: the save may already have landed. `fill` names the redeem override
     that the agent fills with the row's current id (`Capture.fill`). `partly` counts the stored
     files of a partly saved capture, of all its files: its reply leads "Partly saved:". `queued` marks a save that is
-    accepted and has not run: its reply leads "Not confirmed yet:" and says it will apply.
+    accepted and has not run: its reply says it is queued and will apply, with the queued state.
     """
     from . import write_intake
 
@@ -1337,7 +1336,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         return
     if queued and keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept_lead = _QUEUED_LEAD  # type: ignore[attr-defined]
+        error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
         error.kept = {"ref": ref}  # type: ignore[attr-defined]
         error.kept_fate = (  # type: ignore[attr-defined]
             f"Your save is queued as {ref} and will apply. Read its receipt with that reference once the login can be "

@@ -5448,7 +5448,7 @@ def test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wro
     assert refusal["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
     assert refusal["kept"] == {"ref": ref}
     # A save that only queued has not run: the reply says it is queued, not that its outcome is unknown.
-    assert refusal["kept_lead"] == "Not confirmed yet:" and ref in refusal["fate"]
+    assert refusal["kept_lead"] == "Not confirmed:" and ref in refusal["fate"]
     assert refusal["kept_diagnostics"]["kept_state"] == "queued"
     # The reference is the receipt's own: it reads and settles once the issuer answers.
     issuer["login"] = auth_sessions.OriginLogin.VALID
@@ -5480,7 +5480,7 @@ def test_a_queued_edit_whose_login_check_fails_is_told_queued_and_names_no_path_
 
     refusal = cli_ops.error_dict(unchecked.value)
     assert refusal["kept"] == {"ref": ref}
-    assert refusal["kept_lead"] == "Not confirmed yet:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
+    assert refusal["kept_lead"] == "Not confirmed:" and refusal["kept_diagnostics"]["kept_state"] == "queued"
     assert ref in refusal["fate"] and "will apply" in refusal["fate"]
     assert "Check whether" not in refusal["fate"] and page not in refusal["fate"]
     issuer["login"] = auth_sessions.OriginLogin.VALID
