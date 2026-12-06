@@ -122,7 +122,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
 # measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# The speech `hints` terms on the `save_source`, `save_evidence` and `upload_files` file handles, and the vocabulary
+# declaration `new_collection.speech_hints` on `add_record`, added 621 B on 2026-12-06 (add-speech-vocabulary-hints):
+# the wire measures 36,928 B, and the total and those four ceilings round up to 10.
+TOTAL_BUDGET = 36_930
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -130,7 +133,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1580,
+    "add_record": 1720,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1030,
@@ -159,14 +162,14 @@ TOOL_CEILINGS: dict[str, int] = {
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B.
     "save_episode": 1610,
-    "save_evidence": 1650,
-    "save_source": 1850,
+    "save_evidence": 1780,
+    "save_source": 2000,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
+    "upload_files": 1960,  # the declared Evidence `filename` (declared-upload-allowance)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

@@ -1,0 +1,153 @@
+"""A claimed speech job resolves its hint terms from its sidecar and the published catalogue.
+
+The jobs, sidecars, published catalogue and worker are real; the speech model is a stand-in. The worker does not hand
+the terms to an engine yet, so each case reads what the claim resolved.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from exomem import (
+    commands,
+    extract,
+    media_jobs,
+    media_processing,
+    media_worker,
+    preserve,
+    speech_hints_catalogue,
+)
+
+WHY = "testing speech hints"
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A speech model that returns one line for any recording."""
+    monkeypatch.setattr(
+        extract,
+        "extract_text",
+        lambda path, *, media_type, **_options: extract.ExtractResult(
+            text="[0:00] One voice.", media_type=media_type, engine="stand-in+timed"
+        ),
+    )
+
+
+def _recording(vault: Path, name: str, *, scope: str = "Rental", hints: list[str] | None = None) -> Path:
+    """A preserved recording with a queued job; returns its binary."""
+    held = preserve.preserve_bytes(
+        vault, scope=scope, category="audio", filename=name, data=b"stand-in recording bytes"
+    )
+    options = {} if hints is None else {"hints": hints}
+    commands.op_process_media(vault, path=held.path, operation="process", **options)
+    return vault / held.path
+
+
+def _vocabulary(vault: Path, title: str, term: str, *, match: dict | None = None) -> None:
+    declaration = {"term": "term", **({"match": match} if match else {})}
+    commands.op_record_memory(
+        vault, "append", collection=title, item={"term": term}, why=WHY,
+        new_collection={"natural_key": ["term"], "speech_hints": declaration},
+    )
+
+
+def _publish(vault: Path) -> None:
+    """What the serving process does after a vault change."""
+    speech_hints_catalogue.publish(vault, speech_hints_catalogue.build(vault))
+
+
+def _claim(vault: Path) -> tuple[media_worker.MediaWorker, object, str]:
+    job = media_jobs.MediaJobStore(vault).claim_next()
+    assert job is not None, "no job was queued"
+    return media_worker.MediaWorker(vault, execution_mode="inline"), job, job.sidecar_path.read_text(encoding="utf-8")
+
+
+def _resolved(vault: Path) -> speech_hints_catalogue.ResolvedHints:
+    worker, job, content = _claim(vault)
+    resolved = worker._resolve_speech_hints(job, content)  # noqa: SLF001 - the claim's resolution, which engines read next
+    assert resolved is not None
+    return resolved
+
+
+def test_a_claimed_job_ranks_its_own_terms_then_matching_then_unscoped_vocabularies_and_skips_other_channels(
+    vault: Path,
+) -> None:
+    _vocabulary(vault, "Rental names", "Jarn", match={"tags": ["rental"]})
+    _vocabulary(vault, "Studio names", "Elsewhere", match={"tags": ["studio"]})
+    _vocabulary(vault, "Every recording", "Kestrel")
+    _recording(vault, "call.mp3", hints=["Vantor"])
+    _publish(vault)
+
+    resolved = _resolved(vault)
+
+    assert [(term.term, term.source) for term in resolved.terms] == [
+        ("Vantor", "recording"), ("Jarn", "vocabulary"), ("Kestrel", "vocabulary"),
+    ]
+    assert resolved.state == "ok"
+
+
+def test_a_term_added_while_jobs_wait_reaches_the_jobs_claimed_after_the_write(vault: Path) -> None:
+    _vocabulary(vault, "Every recording", "Kestrel")
+    _recording(vault, "first.mp3")
+    _recording(vault, "second.mp3")
+    _publish(vault)
+    before = _resolved(vault)
+
+    commands.op_record_memory(
+        vault, "append", collection="Every recording", item={"term": "Mu 630"}, why=WHY
+    )
+    _publish(vault)
+    after = _resolved(vault)
+
+    assert before.strings == ("Kestrel",)
+    assert after.strings == ("Mu 630", "Kestrel")
+
+
+def test_a_reprocess_without_hints_decodes_with_the_terms_the_recording_declared(
+    vault: Path, engine: None
+) -> None:
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    worker, job, _content = _claim(vault)
+    worker._process(job)  # noqa: SLF001 - one claimed job, as the loop runs it
+    media_jobs.MediaJobStore(vault).complete(job)
+
+    commands.op_process_media(vault, path=binary.relative_to(vault).as_posix(), operation="reprocess")
+
+    resolved = _resolved(vault)
+    assert [(term.term, term.source) for term in resolved.terms] == [("Vantor", "recording")]
+
+
+def test_new_bytes_keep_the_declared_terms(vault: Path) -> None:
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    media_jobs.MediaJobStore(vault).claim_next()  # the first job is claimed and left unfinished
+
+    binary.write_bytes(b"the same call, re-exported")
+    media_processing.reconcile_media(vault, binary)
+
+    sidecar = binary.with_name(binary.name + ".md")
+    assert preserve.speech_hints_pin(sidecar.read_text(encoding="utf-8")) == ["Vantor"]
+
+
+@pytest.mark.parametrize(
+    "published",
+    [b"not a catalogue", json.dumps({"format": 1, "digest": "d", "vocabularies": [3], "entities": []}).encode()],
+    ids=["unparsable-file", "catalogue-that-cannot-be-ranked"],
+)
+def test_an_unreadable_catalogue_leaves_the_recording_terms_and_does_not_stop_the_transcript(
+    vault: Path, engine: None, published: bytes
+) -> None:
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    speech_hints_catalogue.snapshot_path(vault).parent.mkdir(parents=True, exist_ok=True)
+    speech_hints_catalogue.snapshot_path(vault).write_bytes(published)
+    worker, job, content = _claim(vault)
+
+    resolved = worker._resolve_speech_hints(job, content)  # noqa: SLF001 - the claim's resolution
+    worker._process(job)  # noqa: SLF001 - one claimed job, as the loop runs it
+
+    assert resolved is not None and resolved.state == "vocabulary_unreadable"
+    assert resolved.strings == ("Vantor",)
+    sidecar = binary.with_name(binary.name + ".md")
+    assert "One voice." in preserve.extracted_text(sidecar.read_text(encoding="utf-8"))

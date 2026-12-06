@@ -2848,6 +2848,7 @@ def test_process_media_shows_memory_blocked_work_only_as_waiting(vault: Path) ->
         "jobs",
         "errors",
         "index_refresh",
+        "speech_hints",
     }
     assert status["counts"][media_jobs.PENDING] == 1
     [job] = status["jobs"]

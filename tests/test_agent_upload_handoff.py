@@ -321,9 +321,10 @@ def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vaul
 def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     upload_env, tmp_path, monkeypatch, capsys,
 ):
+    from test_governance_receipts import _write_restricting_policy
+
     from exomem import reserved_paths, source_imports, upload_handoff, upload_sessions
     from exomem.governance import lifecycle
-    from test_governance_receipts import _write_restricting_policy
 
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
@@ -698,6 +699,96 @@ def test_an_upload_whose_tracks_cannot_be_read_is_refused_and_stores_nothing(upl
     assert refusal in json.dumps(refused)
     assert not list(vault.rglob("recording.m4a*"))
     assert not media_jobs.job_store_path(vault).exists() or media_jobs.MediaJobStore(vault).next_pending() is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("save_evidence", {"scope": "Test", "category": "Audio"}), ("save_source", {"title": "Recording", "source_kind": "session"})],
+    ids=["evidence", "source"],
+)
+def test_an_uploaded_recording_keeps_the_hint_terms_its_file_handle_declares(upload_env, tool, arguments, monkeypatch):
+    # The public file handle refuses a field it does not list, so the declaration must reach the save through it.
+    import types
+
+    from fastmcp import Client
+
+    from exomem import extract, media_jobs, preserve, server
+
+    vault, who, *_ = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    engine = types.SimpleNamespace(supports_hints=False, family="stand-in")
+    monkeypatch.setattr(extract, "get_transcriber", lambda: engine)
+    data = b"held audio bytes"
+    lane = tool.removeprefix("save_")
+    ticket = _prepare(upload_env, data, lane=lane)
+    uploaded = _post(upload_env, ticket, data, filename="recording.m4a", lane=lane)
+    assert uploaded.status_code == 201, uploaded.text
+    file = {**uploaded.json()["file"], "hints": ["Vantor", "Mu 630"]}
+
+    async def run():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return (await client.call_tool(tool, {**arguments, "files": [file]})).structured_content
+
+    [stored] = asyncio.run(run())["files"]
+    assert stored["outcome"] == "stored", stored
+    queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / stored["stored_path"])
+    assert queued is not None
+    assert preserve.speech_hints_pin(queued.sidecar_path.read_text()) == ["Vantor", "Mu 630"]
+    assert any("Hint terms are off" in warning for warning in stored["warnings"]), stored
+
+
+@pytest.mark.parametrize(
+    ("hints", "refusal"),
+    [(["x" * 65], "64 characters"), ([], "reprocess with hints: []")],
+    ids=["overlong-term", "empty"],
+)
+def test_an_upload_whose_hint_terms_cannot_be_read_is_refused_and_stores_nothing(upload_env, monkeypatch, hints, refusal):
+    from exomem import commands, media_jobs
+
+    vault, who, *_ = upload_env
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    data = b"held audio bytes"
+    ticket = _prepare(upload_env, data, lane="evidence")
+    uploaded = _post(upload_env, ticket, data, filename="recording.m4a", lane="evidence")
+    assert uploaded.status_code == 201, uploaded.text
+    file = {**uploaded.json()["file"], "hints": hints}
+
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(vault, scope="Test", category="Audio", files=[file])
+
+    [refused] = result["files"]
+    assert refused["outcome"] == "failed", refused
+    assert refusal in json.dumps(refused)
+    assert not list(vault.rglob("recording.m4a*"))
+    assert not media_jobs.job_store_path(vault).exists() or media_jobs.MediaJobStore(vault).next_pending() is None
+
+
+def test_a_held_zip_kept_as_its_members_takes_no_hint_terms(upload_env, monkeypatch):
+    import io
+    import zipfile
+
+    from exomem import commands
+
+    vault, who, *_ = upload_env
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("export/day.json", "{}")
+    data = buffer.getvalue()
+    ticket = _prepare(upload_env, data, lane="evidence")
+    uploaded = _post(upload_env, ticket, data, filename="export.zip", lane="evidence")
+    assert uploaded.status_code == 201, uploaded.text
+    file = {**uploaded.json()["file"], "hints": ["Vantor"]}
+
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(
+            vault, scope="Test", category="Exports", files=[file], archive="members"
+        )
+
+    [refused] = result["files"]
+    assert refused["outcome"] == "failed" and "hints" in json.dumps(refused), refused
+    assert not list(vault.rglob("day.json*"))
 
 
 @pytest.mark.parametrize("override", [None, True])

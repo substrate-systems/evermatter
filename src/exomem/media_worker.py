@@ -1062,9 +1062,12 @@ class MediaWorker:
         recording_key = speech_hints_catalogue.disclosure_key(
             self._vault_root, self._rel(job.sidecar_path)
         )
-        resolved = speech_hints_catalogue.resolve(
-            _speech_hints_cache.current(self._vault_root), frontmatter or {}, recording_key
-        )
+        catalogue = _speech_hints_cache.current(self._vault_root)
+        try:
+            resolved = speech_hints_catalogue.resolve(catalogue, frontmatter or {}, recording_key)
+        except Exception:  # noqa: BLE001 - a catalogue that parses but cannot be ranked must not stop transcription
+            log.warning("speech hints for %s: the catalogue could not be ranked", job.binary_path.name, exc_info=True)
+            resolved = speech_hints_catalogue.resolve(None, frontmatter or {}, recording_key)
         if resolved.state != "ok" or resolved.withheld or resolved.terms:
             log.info(
                 "speech hints for %s: %d terms, %d withheld, state %s",

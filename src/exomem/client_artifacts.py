@@ -1558,12 +1558,18 @@ def _stored_outcome(
             }
         )
         source_result_attribution.bind(outcome, (payload.get("ref"),))
-    if artifact.hints is not None:
-        from . import speech_hints
-
-        if (note := speech_hints.hints_off_note()) is not None:
-            outcome.setdefault("warnings", []).append(note)
+    _note_hints_off(outcome, artifact)
     return outcome
+
+
+def _note_hints_off(outcome: dict[str, object], artifact: StagedArtifact) -> None:
+    """Add the reply line that says the configured speech engine applies no hint terms, when the file declared some."""
+    if artifact.hints is None:
+        return
+    from . import speech_hints
+
+    if (note := speech_hints.hints_off_note()) is not None:
+        outcome.setdefault("warnings", []).append(note)
 
 
 def _name_tables(vault_root: Path, outcome: dict[str, object], artifact: StagedArtifact) -> None:
@@ -1661,7 +1667,8 @@ def _capture_source_adoption(
                 outcomes[selected_index] = _failed(artifact.file_id, error)
                 return _finish_adoption(outcomes)
             outcomes[selected_index] = _replayed_outcome(
-                receipt.receipt, diarize=artifact.diarize, tracks=artifact.tracks, source_refs=(receipt.source_ref,)
+                receipt.receipt, diarize=artifact.diarize, tracks=artifact.tracks,
+                hints=artifact.hints, source_refs=(receipt.source_ref,),
             )
             return _finish_adoption(outcomes)
 
@@ -2269,6 +2276,7 @@ def _commit_staged_sources(
                 }
                 if transcript:
                     outcomes[index]["transcription"] = {"state": "recorded", "page": payload["path"]}
+                _note_hints_off(outcomes[index], artifact)
                 _name_tables(vault_root, outcomes[index], artifact)
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])
@@ -2533,8 +2541,8 @@ def preserve_artifacts(
                 from . import write_intake_pins
                 from .held_uploads import is_held_reference
 
-                if file.get("diarize") is not None or file.get("tracks") is not None:
-                    raise SafeFetchError("INVALID_FILE", "archive=members takes no speaker-label choice or tracks")
+                if any(file.get(field) is not None for field in ("diarize", "tracks", "hints")):
+                    raise SafeFetchError("INVALID_FILE", "archive=members takes no speaker-label choice, tracks or hints")
                 # A kept save's pinned file is the held upload that its refused call sent.
                 if not (is_held_reference(file["download_url"])
                         or write_intake_pins.is_handle(file["download_url"])):
@@ -2676,6 +2684,7 @@ def preserve_artifacts(
                     outcomes[index]["document_container"] = dict(payload["document_container"])
                 if isinstance(payload.get("sensitivity"), Mapping):
                     sensitivity_reports.append(payload["sensitivity"])
+                _note_hints_off(outcomes[index], artifact)
                 if transcription:
                     outcomes[index]["transcription"] = {
                         "state": "recorded",

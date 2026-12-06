@@ -1,81 +1,34 @@
-"""Speech hint terms: the recording's own declaration, the name catalogue and claim-time ranking.
+"""Speech hint terms: vocabularies, the name catalogue and claim-time ranking.
 
-The request surface pins `speech_hints` on the recording's sidecar; a Records collection may declare
-`speech_hints` and become a term vocabulary; the serving process publishes one catalogue snapshot the
-worker resolves at claim. Every candidate except the recording's own terms passes the disclosure rule
-against the recording; withheld names are counted, never named.
+A Records collection may declare `speech_hints` and become a term vocabulary; the serving process publishes
+one catalogue snapshot the worker resolves at claim. Every candidate except the recording's own terms passes
+the disclosure rule against the recording; withheld names are counted, never named. The recording's own
+declaration is tested in `tests/test_speech_hints_request.py`.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
 
-from exomem import commands, media_jobs, preserve, speech_hints_catalogue, structured_collections
+from exomem import (
+    commands,
+    freshness,
+    media_jobs,
+    preserve,
+    speech_hints_catalogue,
+    structured_collections,
+)
 from exomem.cli_ops import OpError
 from exomem.epistemic_graph import EpistemicGraphIndex
+from exomem.governance import egress
+from exomem.governance import policy as governance_policy
 from exomem.vault import parse_frontmatter
 
 WHY = "testing speech hints"
-
-
-# --- the sidecar declaration -------------------------------------------------------------------------------------
-
-
-def _recorded(vault: Path, name: str) -> tuple[str, Path]:
-    binary = vault / "Knowledge Base" / "Evidence" / "Recordings" / name
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_bytes(b"stand-in recording bytes")
-    relative = binary.relative_to(vault).as_posix()
-    commands.op_process_media(vault, path=relative, operation="process")
-    return relative, binary.with_name(binary.name + ".md")
-
-
-def _hints_pin(sidecar: Path) -> object:
-    return preserve.speech_hints_pin(sidecar.read_text(encoding="utf-8"))
-
-
-def test_process_media_pins_the_declared_terms_on_the_sidecar(vault: Path) -> None:
-    relative, sidecar = _recorded(vault, "call.mp3")
-
-    commands.op_process_media(vault, path=relative, operation="reprocess", hints=["Vantor", "Mu 630"])
-
-    assert _hints_pin(sidecar) == ["Vantor", "Mu 630"]
-    assert media_jobs.MediaJobStore(vault).next_pending() is not None
-
-
-def test_reprocess_without_hints_keeps_the_pin_and_an_empty_list_clears_it(vault: Path) -> None:
-    relative, sidecar = _recorded(vault, "call.mp3")
-    commands.op_process_media(vault, path=relative, operation="reprocess", hints=["Vantor"])
-
-    commands.op_process_media(vault, path=relative, operation="reprocess")
-    assert _hints_pin(sidecar) == ["Vantor"]
-
-    commands.op_process_media(vault, path=relative, operation="reprocess", hints=[])
-    assert _hints_pin(sidecar) is None
-
-
-def test_an_empty_declaration_on_process_names_reprocess_as_the_way_to_clear_it(vault: Path) -> None:
-    relative, sidecar = _recorded(vault, "call.mp3")
-    page = sidecar.read_bytes()
-
-    with pytest.raises(OpError) as refused:
-        commands.op_process_media(vault, path=relative, operation="process", hints=[])
-
-    assert "reprocess it with hints: []" in json.dumps(refused.value.as_public_dict())
-    assert sidecar.read_bytes() == page
-
-
-def test_an_overlong_or_multiline_term_refuses_before_anything_is_written(vault: Path) -> None:
-    relative, sidecar = _recorded(vault, "call.mp3")
-    page = sidecar.read_bytes()
-
-    for term in ("x" * 65, "one\ntwo"):
-        with pytest.raises(OpError):
-            commands.op_process_media(vault, path=relative, operation="reprocess", hints=[term])
-    assert sidecar.read_bytes() == page
 
 
 # --- vocabulary collections --------------------------------------------------------------------------------------
@@ -119,6 +72,19 @@ def test_a_row_whose_term_is_invalid_is_refused_by_the_write_path(vault: Path) -
         commands.op_record_memory(
             vault, "update", collection="Lexicon", item={"term": "two\nlines"}, why=WHY,
         )
+
+
+def test_a_bulk_write_with_one_invalid_term_writes_no_row(vault: Path) -> None:
+    _vocabulary(vault)
+    before = _item_files(vault)
+
+    with pytest.raises(OpError):
+        commands.op_record_memory(
+            vault, "bulk_upsert", collection="Lexicon", why=WHY,
+            rows=[{"item": {"term": "Kestrel"}}, {"item": {"term": "x" * 65}}],
+        )
+
+    assert _item_files(vault) == before
 
 
 def test_build_reads_the_vocabulary_newest_row_first(vault: Path) -> None:
@@ -287,6 +253,25 @@ def test_an_unreadable_snapshot_keeps_the_recording_terms_and_marks_the_state() 
     assert resolved.state == "vocabulary_unreadable"
 
 
+def test_a_zero_hint_budget_marks_the_engine_as_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Policy `speech.hints.max_tokens: 0` — the reply note and the engine state say hints are off."""
+    from exomem import speech_hints
+
+    monkeypatch.setattr(
+        speech_hints,
+        "hints_policy",
+        lambda: speech_hints.HintsPolicy(
+            max_tokens=0, context_tokens=0, generation_tokens=0,
+            term_max_characters=64, max_terms=32,
+        ),
+    )
+
+    assert speech_hints.engine_hints_state() == "disabled"
+    assert speech_hints.hints_off_note() is not None
+
+
 # --- the channel prior over the real graph ------------------------------------------------------------------------
 
 
@@ -346,25 +331,218 @@ def test_an_entity_marked_name_mentions_skip_never_enters_the_catalogue(vault: P
     assert _resolve_for(vault, second).terms == ()
 
 
-def test_a_page_moved_into_a_restricted_scope_is_withheld_from_that_channel(vault: Path) -> None:
-    """Spec scenario: an Entity page that moves into a restricted scope leaves the usable names."""
+SCOPE_IDS = ("01ARZ3NDEKTSV4RRFFQ69G5FC9", "01ARZ3NDEKTSV4RRFFQ69G5FCA")
+
+
+def _scope(vault: Path, name: str, *paths: str) -> Path:
+    """Declare a governance scope over the given path globs and drop the policy memos."""
+    directory = vault / "Knowledge Base" / "_Governance" / "scopes"
+    directory.mkdir(parents=True, exist_ok=True)
+    written = directory / f"{name}.yaml"
+    written.write_text(
+        f"governance_version: 1\nid: {SCOPE_IDS[len(list(directory.glob('*.yaml'))) - 1]}\n"
+        f"paths: {json.dumps(list(paths))}\n",
+        encoding="utf-8",
+    )
+    governance_policy._CACHE.clear()  # noqa: SLF001 - the policy loader memoises by file signature
+    egress.clear_decision_memo()
+    return written
+
+
+def _family(vault: Path) -> tuple[str, str]:
+    """A person's Entity page linked by a note compiled from the first recording; returns the entity and the
+    sidecar of a later recording in the same family."""
     entity_rel = _entity(vault, "Vantor")
     _note(vault, _preserved(vault, "first.mp3"), entity_rel)
     EpistemicGraphIndex(vault).rebuild_all()
+    return entity_rel, _preserved(vault, "second.mp3")
+
+
+def _published_resolve(vault: Path, sidecar_rel: str) -> speech_hints_catalogue.ResolvedHints:
+    """What a worker resolves from the catalogue file on disk, as a claim does."""
+    frontmatter = parse_frontmatter((vault / sidecar_rel).read_text(encoding="utf-8"))[0]
+    key = speech_hints_catalogue.disclosure_key(vault, sidecar_rel)
+    return speech_hints_catalogue.resolve(speech_hints_catalogue.load(vault), frontmatter, key)
+
+
+@pytest.fixture
+def live_vault(vault: Path):
+    """The vault's change feed, seeded with the files that exist, as the serving process seeds it."""
+    freshness.clear()
+
+    def seed() -> None:
+        # The same membership the freshness walk applies, so the feed reconciles to what it was seeded with.
+        entries = [
+            (str(path), freshness.stat_signature(path))
+            for path in vault.rglob("*.md")
+            if freshness.scopes_for(vault, path)[1]
+        ]
+        freshness.seed(vault, "vault", entries)
+
+    seed.vault = vault  # type: ignore[attr-defined]
+    yield seed
+    freshness.clear()
+
+
+def _changed(vault: Path, *paths: Path) -> None:
+    freshness.on_files_changed(vault, changed=paths)
+
+
+def test_a_page_in_another_governance_scope_than_the_recording_is_withheld_and_counted(vault: Path) -> None:
+    _entity_rel, second = _family(vault)
+    _scope(vault, "restricted", "**/Entities/People/Vantor.md")  # after the pages: a scope also guards writes
+
+    resolved = _resolve_for(vault, second)
+
+    assert resolved.terms == () and resolved.withheld == 1
+
+
+def test_a_page_that_moves_into_a_restricted_scope_is_withheld_on_the_next_resolve_after_the_update(
+    vault: Path, live_vault
+) -> None:
+    _entity_rel, second = _family(vault)
+    live_vault()
+    EpistemicGraphIndex(vault).rebuild_all()  # the graph's own freshness is the live feed's, as in the serving process
+    speech_hints_catalogue.rebuild(vault)
+    assert _published_resolve(vault, second).strings == ("Vantor",)
+
+    _scope(vault, "restricted", "**/Entities/People/Vantor.md")
+    speech_hints_catalogue.update(vault)
+
+    resolved = _published_resolve(vault, second)
+    assert resolved.terms == () and resolved.withheld == 1
+
+
+def test_a_page_the_access_policy_excludes_is_never_offered(vault: Path, live_vault) -> None:
+    _entity_rel, second = _family(vault)
+    live_vault()
+    EpistemicGraphIndex(vault).rebuild_all()
+    speech_hints_catalogue.rebuild(vault)
+    assert _published_resolve(vault, second).strings == ("Vantor",)
+
+    config = vault / "Knowledge Base" / "_access.yaml"
+    config.write_text("excluded:\n  - Entities/People\n", encoding="utf-8")
+    speech_hints_catalogue.update(vault)
+
+    resolved = _published_resolve(vault, second)
+    assert resolved.terms == () and "Vantor" not in repr(resolved)
+
+
+def test_a_read_write_entity_page_and_an_append_only_recording_in_the_same_scope_match(vault: Path) -> None:
+    _entity_rel, second = _family(vault)
+    _scope(vault, "family", "**/Entities/People/Vantor.md", "**/Notes/compiled.md", "**/Evidence/Rental/**")
+
+    resolved = _resolve_for(vault, second)
+
+    assert resolved.strings == ("Vantor",) and resolved.withheld == 0
+
+
+# --- the published catalogue follows the vault --------------------------------------------------------------------
+
+
+def test_a_vocabulary_row_under_other_readers_than_the_recording_is_withheld_and_counted(vault: Path) -> None:
+    _vocabulary(vault)
     second = _preserved(vault, "second.mp3")
+    _scope(vault, "restricted", "**/Lexicon/**")
 
-    before = _resolve_for(vault, second)
-    governance = vault / "Knowledge Base" / "_Governance" / "scopes"
-    governance.mkdir(parents=True, exist_ok=True)
-    (governance / "restricted.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC9\npaths: ["**/Entities/People/Vantor.md"]\n',
-        encoding="utf-8",
-    )
-    from exomem.governance import egress, policy
+    resolved = _resolve_for(vault, second)
 
-    policy._CACHE.clear()
-    egress.clear_decision_memo()
-    after = _resolve_for(vault, second)
+    assert resolved.terms == () and resolved.withheld >= 1
 
-    assert before.strings == ("Vantor",)
-    assert after.terms == () and after.withheld == 1
+
+def test_the_update_after_a_row_write_publishes_the_new_term_under_a_new_digest(vault: Path, live_vault) -> None:
+    _vocabulary(vault)
+    live_vault()
+    speech_hints_catalogue.rebuild(vault)
+    before = speech_hints_catalogue.load(vault)
+
+    _add_term(vault, "Mu 630")
+    _changed(vault, *_item_files(vault))
+    speech_hints_catalogue.update(vault)
+    after = speech_hints_catalogue.load(vault)
+
+    assert [row["term"] for row in after["vocabularies"][0]["terms"]] == ["Mu 630", "Vantor"]
+    assert after["digest"] != before["digest"]
+
+
+def test_an_update_after_a_change_the_catalogue_cannot_reach_keeps_the_published_digest(
+    vault: Path, live_vault
+) -> None:
+    _vocabulary(vault)
+    live_vault()
+    speech_hints_catalogue.rebuild(vault)
+    before = speech_hints_catalogue.load(vault)
+
+    unrelated = vault / "Knowledge Base" / "Evidence" / "Rental" / "audio" / "later.mp3"
+    unrelated.parent.mkdir(parents=True, exist_ok=True)
+    unrelated.write_bytes(b"stand-in recording bytes")
+    _changed(vault, unrelated)
+    speech_hints_catalogue.update(vault)
+
+    assert speech_hints_catalogue.load(vault)["digest"] == before["digest"]
+
+
+def test_a_catalogue_built_before_the_graph_exists_says_so_and_recovers_on_the_next_update(
+    vault: Path, live_vault
+) -> None:
+    entity_rel = _entity(vault, "Vantor")
+    _note(vault, _preserved(vault, "first.mp3"), entity_rel)
+    live_vault()
+    speech_hints_catalogue.rebuild(vault)
+    first = speech_hints_catalogue.status_section(speech_hints_catalogue.load(vault))
+
+    EpistemicGraphIndex(vault).rebuild_all()
+    speech_hints_catalogue.update(vault)
+    later = speech_hints_catalogue.status_section(speech_hints_catalogue.load(vault))
+
+    assert (first["channel_state"], first["channel_prior"]) == ("unavailable", 0)
+    assert (later["channel_state"], later["channel_prior"]) == ("current", 1)
+
+
+def test_a_graph_that_cannot_be_read_during_an_update_keeps_the_names_already_published(
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entity_rel, _second = _family(vault)
+    live_vault()
+    EpistemicGraphIndex(vault).rebuild_all()
+    speech_hints_catalogue.rebuild(vault)
+    assert [entry["title"] for entry in speech_hints_catalogue.load(vault)["entities"]] == ["Vantor"]
+
+    monkeypatch.setattr(EpistemicGraphIndex, "_open_read_snapshot", lambda self: None)
+    note = vault / "Knowledge Base" / "Notes" / "compiled.md"
+    note.write_text(note.read_text(encoding="utf-8") + "\nOne more line.\n", encoding="utf-8")
+    _changed(vault, note)
+    speech_hints_catalogue.update(vault)
+
+    assert [entry["title"] for entry in speech_hints_catalogue.load(vault)["entities"]] == ["Vantor"]
+
+
+def _eventually(condition) -> bool:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_the_serving_threads_catalogue_follows_a_term_written_after_it_started(
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speech_hints_catalogue, "_POLL_SECONDS", 0.05)
+    _vocabulary(vault)
+    live_vault()
+    speech_hints_catalogue.start(vault)
+    try:
+        assert _eventually(lambda: speech_hints_catalogue.load(vault) is not None)
+
+        _add_term(vault, "Mu 630")
+        _changed(vault, *_item_files(vault))
+
+        def published_terms() -> list[str]:
+            doc = speech_hints_catalogue.load(vault)
+            return [row["term"] for entry in (doc or {}).get("vocabularies", []) for row in entry["terms"]]
+
+        assert _eventually(lambda: published_terms() == ["Mu 630", "Vantor"]), published_terms()
+    finally:
+        speech_hints_catalogue.stop()

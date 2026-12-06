@@ -439,6 +439,8 @@ def attempt(
             original = directory / f"{index}.original"
             if (tracks := metadata.get("tracks")) is not None:
                 metadata["tracks"] = tuple(Track(**track) for track in tracks)
+            if (hints := metadata.get("hints")) is not None:
+                metadata["hints"] = tuple(hints)  # JSON gives a list back; the staged field is a tuple
             artifact = StagedArtifact(path=original, **metadata)
             source = held.enter_context(_open_original(original))
             stage = held.enter_context(upload_stage.stage(

@@ -7,7 +7,7 @@ it, the note's disclosure key and the family tags and project of the Sources the
 
 The serving process publishes the snapshot as one file with a digest (`publish`); a worker keeps
 the last complete catalogue until a new file lands whole (`load`, `SnapshotCache`). Builds run
-only in the serving process's background (`maintain`-thread `start`): a full build at start, then
+only in the serving process's background (`start`'s maintainer thread): a full build at start, then
 on each vault generation change the sections the changed paths can reach — collection trees and
 manifests for `vocabularies`, any other managed page for `entities`, `_Governance` for every
 stored disclosure key. The consumer checkpoint lives in a sibling file, so the published
@@ -37,6 +37,8 @@ _CHECKPOINT_FILENAME = "speech-hints-catalogue.checkpoint"
 _FORMAT = 1
 _SCOPE = "vault"
 
+#: The `channel` mark of a catalogue built while the graph could not be read.
+_CHANNEL_UNAVAILABLE = "unavailable"
 #: How often the maintainer asks the event index whether anything moved: one integer read.
 _POLL_SECONDS = 5.0
 #: Every this many polls the maintainer rebuilds whole: the catch-all for a dead event feed,
@@ -98,11 +100,26 @@ def build(vault_root: Path) -> dict[str, Any]:
     doc: dict[str, Any] = {
         "format": _FORMAT,
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+        # Taken before any disclosure key is read: a policy change mid-build then shows at the next poll.
+        "policy": policy_stamp(vault_root),
         "vocabularies": _vocabulary_section(vault_root),
         **_channel_section(vault_root),
     }
     doc["digest"] = _digest(doc)
     return doc
+
+
+def policy_stamp(vault_root: Path) -> str:
+    """The identity of the policies that decide every stored disclosure key.
+
+    The access policy (`excluded`) and the governance scopes live in YAML, which the freshness
+    event feed (Markdown only) never names, so a change to either is seen by this stamp and not
+    by a changed-path delta. Both fingerprints are cached on file signatures: one stat each.
+    """
+    from . import access
+    from .governance import policy as governance_policy
+
+    return f"{access.policy_fingerprint(vault_root)}:{governance_policy.load(vault_root).fingerprint}"
 
 
 def _digest(doc: Mapping[str, Any]) -> str:
@@ -190,7 +207,7 @@ def _channel_section(vault_root: Path) -> dict[str, Any]:
     index = epistemic_graph.EpistemicGraphIndex(vault_root)
     conn = index._open_read_snapshot()  # noqa: SLF001 - the graph's read transaction, opened as its other readers open it
     if conn is None:
-        return {"entities": [], "channel": "unavailable"}
+        return {"entities": [], "channel": _CHANNEL_UNAVAILABLE}
     try:
         nodes_table = epistemic_graph.trusted_source(conn, "graph_nodes")
         edges_table = epistemic_graph.trusted_source(conn, "graph_edges")
@@ -203,7 +220,7 @@ def _channel_section(vault_root: Path) -> dict[str, Any]:
         ).fetchall()
     except sqlite3.Error:
         log.warning("speech hints catalogue: the graph could not be read", exc_info=True)
-        return {"entities": [], "channel": "unavailable"}
+        return {"entities": [], "channel": _CHANNEL_UNAVAILABLE}
     finally:
         conn.close()
 
@@ -400,13 +417,13 @@ def _write_checkpoint(vault_root: Path, checkpoint: Any) -> None:
 class SnapshotCache:
     """A worker's held catalogue: re-read only when the published file's identity changed.
 
-    The file's `(mtime_ns, size)` is the cheap probe; a changed probe re-reads and re-parses.
+    The file's `(path, mtime_ns, size)` is the cheap probe; a changed probe re-reads and re-parses.
     An absent or unparsable file is the `vocabulary_unreadable` state, never an exception —
     a snapshot that cannot be read must not stop transcription.
     """
 
     def __init__(self) -> None:
-        self._probe: tuple[int, int] | None = None
+        self._probe: tuple[str, int, int] | None = None
         self._doc: dict[str, Any] | None = None
 
     def current(self, vault_root: Path) -> dict[str, Any] | None:
@@ -416,10 +433,13 @@ class SnapshotCache:
         except OSError:
             self._probe, self._doc = None, None
             return None
-        probe = (info.st_mtime_ns, info.st_size)
+        # The path is part of the identity: one process-wide cache must never hand one vault's catalogue to another.
+        probe = (str(path), info.st_mtime_ns, info.st_size)
         if probe != self._probe:
-            self._doc = load_document(path.read_bytes())
-            self._probe = probe
+            try:
+                self._doc, self._probe = load_document(path.read_bytes()), probe
+            except OSError:
+                self._doc, self._probe = None, None  # unreadable now; the next claim tries again
         return self._doc
 
 
@@ -537,8 +557,13 @@ def _recording_only(frontmatter: Mapping[str, Any], *, state: str) -> ResolvedHi
 def _match_holds(
     declared: Mapping[str, frozenset[str]], facets: Mapping[str, frozenset[str]]
 ) -> bool:
-    """Every declared predicate key holds when its folded values meet the sidecar's."""
-    return all(facets.get(key, frozenset()) & allowed for key, allowed in declared.items())
+    """Whether a vocabulary's `match` holds for the sidecar's facets, by the `claims.match` evaluator."""
+    from . import collection_claims
+
+    target = collection_claims.RoutingTarget(
+        collection="", title="", claims=frozenset(), natural_key=(), match=declared
+    )
+    return collection_claims.matched_predicates(target, facets) is not None
 
 
 def _channel_terms(
@@ -597,6 +622,7 @@ def status_section(doc: Mapping[str, Any] | None) -> dict[str, Any]:
         "built_at": doc.get("built_at"),
         "vocabularies": len(doc.get("vocabularies") or ()),
         "channel_prior": len(doc.get("entities") or ()),
+        "channel_state": "unavailable" if doc.get("channel") == _CHANNEL_UNAVAILABLE else "current",
         "skipped_terms": [
             {
                 "collection": entry.get("collection"),
@@ -609,8 +635,124 @@ def status_section(doc: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def rebuild(vault_root: Path) -> None:
+    """Build the whole catalogue and publish it; a failed build leaves the previous catalogue serving."""
+    from . import freshness
+
+    try:
+        # The checkpoint is taken before the build reads, so a change mid-build lands inside
+        # the span the next consumer delta reports rather than being silently adopted.
+        checkpoint = freshness.consumer_checkpoint(vault_root, _SCOPE)
+        publish(vault_root, build(vault_root))
+        if checkpoint is not None:
+            _write_checkpoint(vault_root, checkpoint)
+    except Exception:  # noqa: BLE001 - a failed build leaves the previous catalogue serving
+        log.warning("speech hints catalogue build failed", exc_info=True)
+
+
+def update(vault_root: Path) -> None:
+    """Rebuild only what the vault changes since the last publication can reach.
+
+    Changed Markdown paths name the vocabulary and Entity sections to rebuild; a moved policy stamp
+    recomputes every stored disclosure key. A missing catalogue or checkpoint, or a delta the event
+    feed cannot bridge, means a full build.
+    """
+    from . import freshness
+
+    held = load(vault_root)
+    checkpoint = _read_checkpoint(vault_root)
+    if held is None or checkpoint is None:
+        rebuild(vault_root)
+        return
+    delta = freshness.delta_since(vault_root, _SCOPE, checkpoint)
+    if not delta.complete:
+        rebuild(vault_root)
+        return
+    vocab_roots = _collection_roots(vault_root)
+    sections = {
+        kind
+        for path in (*delta.changed, *delta.deleted)
+        if (kind := _classify(_rel(vault_root, path), vocab_roots)) is not None
+    }
+    stamp = policy_stamp(vault_root)
+    if stamp != held.get("policy"):
+        sections.add("policy")
+    if held.get("channel") == _CHANNEL_UNAVAILABLE:
+        sections.add("channel")  # the graph was unreadable at the last build: read it again now
+    if not sections:
+        _write_checkpoint(vault_root, delta.to)
+        return
+    if "policy" in sections:
+        held["policy"] = stamp
+        _refresh_disclosures(vault_root, held)
+    if "vocab" in sections:
+        held["vocabularies"] = _vocabulary_section(vault_root)
+    if "channel" in sections:
+        channel = _channel_section(vault_root)
+        # A graph that cannot be read right now keeps the names already known rather than erasing them.
+        if channel.get("channel") != _CHANNEL_UNAVAILABLE or not held.get("entities"):
+            held.pop("channel", None)
+            held.update(channel)
+    held["built_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+    held["digest"] = _digest(held)
+    try:
+        publish(vault_root, held)
+        _write_checkpoint(vault_root, delta.to)
+    except OSError:
+        log.warning("speech hints catalogue publish failed", exc_info=True)
+
+
+def _rel(vault_root: Path, path: str) -> str:
+    try:
+        return Path(path).resolve().relative_to(Path(vault_root).resolve()).as_posix()
+    except ValueError:
+        return ""
+
+
+def _collection_roots(vault_root: Path) -> set[str]:
+    """The directories or files whose change means a vocabulary may have changed."""
+    from . import structured_collections
+
+    roots: set[str] = set()
+    try:
+        for manifest in structured_collections.discover_collections(vault_root):
+            roots.add(manifest.path)
+            source = getattr(manifest.storage, "source", None)
+            if source:
+                roots.add(str(source))
+    except Exception:  # noqa: BLE001 - missing roots only widen the rebuild below
+        roots.add("")
+    return roots
+
+
+def _classify(rel: str, vocab_roots: set[str]) -> str | None:
+    """Which section a changed vault path can reach, or None."""
+    if not rel:
+        return None
+    if rel.rpartition("/")[2] == "_collection.md" or any(
+        rel == root or rel.startswith(root.rstrip("/") + "/") for root in vocab_roots
+    ):
+        return "vocab"
+    from . import kbdir
+
+    if rel.endswith(".md") and kbdir.is_in_managed_root(rel):
+        return "channel"
+    return None
+
+
+def _refresh_disclosures(vault_root: Path, doc: dict[str, Any]) -> None:
+    """Recompute every stored disclosure key after a governance policy change."""
+    for entry in doc.get("vocabularies") or ():
+        for row in entry.get("terms") or ():
+            row["d"] = disclosure_key(vault_root, str(row.get("row") or ""))
+    for entry in doc.get("entities") or ():
+        entry["d"] = disclosure_key(vault_root, str(entry.get("path") or ""))
+        for note in entry.get("notes") or ():
+            note["d"] = disclosure_key(vault_root, str(note.get("path") or ""))
+
+
 class _Maintainer:
-    """Rebuilds the sections a vault change can reach; never a request-path cost."""
+    """The serving process's loop: a full build at start, then `update` when the vault's generation or the policy stamp moves."""
 
     def __init__(self, vault_root: Path, stop: threading.Event) -> None:
         self.vault_root = Path(vault_root)
@@ -620,117 +762,30 @@ class _Maintainer:
     def run(self) -> None:
         from . import freshness
 
-        try:
-            self._full_build()
-            last_generation = freshness.generation(self.vault_root, _SCOPE)
-            while not self.stop.wait(_POLL_SECONDS):
-                self.polls += 1
+        rebuild(self.vault_root)
+        last_generation = freshness.generation(self.vault_root, _SCOPE)
+        last_stamp = self._stamp()
+        while not self.stop.wait(_POLL_SECONDS):
+            self.polls += 1
+            try:
                 generation = freshness.generation(self.vault_root, _SCOPE)
-                if generation is not None and generation != last_generation:
-                    last_generation = generation
-                    self._refresh()
-                elif generation is None and self.polls % _RESWEEP_POLLS == 0:
-                    self._full_build()
-                elif self.polls % _RESWEEP_POLLS == 0:
-                    self._refresh()
-        except Exception:  # noqa: BLE001 - the catalogue thread dying silently leaves stale hints
-            log.warning("speech hints catalogue maintainer stopped on an error", exc_info=True)
+                stamp = self._stamp()
+                resweep = self.polls % _RESWEEP_POLLS == 0
+                if generation is None:
+                    if resweep or stamp != last_stamp:
+                        rebuild(self.vault_root)
+                elif generation != last_generation or stamp != last_stamp or resweep:
+                    update(self.vault_root)
+                last_generation, last_stamp = generation, stamp
+            except Exception:  # noqa: BLE001 - one failed poll must not end the loop that keeps hints current
+                log.warning("speech hints catalogue poll failed", exc_info=True)
 
-    def _full_build(self) -> None:
-        from . import freshness
-
+    def _stamp(self) -> str | None:
         try:
-            # The checkpoint is taken before the build reads, so a change mid-build lands inside
-            # the span the next consumer delta reports rather than being silently adopted.
-            checkpoint = freshness.consumer_checkpoint(self.vault_root, _SCOPE)
-            publish(self.vault_root, build(self.vault_root))
-            if checkpoint is not None:
-                _write_checkpoint(self.vault_root, checkpoint)
-        except Exception:  # noqa: BLE001 - a failed build leaves the previous catalogue serving
-            log.warning("speech hints catalogue build failed", exc_info=True)
-
-    def _refresh(self) -> None:
-        """Rebuild only what the changed paths can reach; a bridge failure means a full build."""
-        from . import freshness
-
-        held = load(self.vault_root)
-        checkpoint = _read_checkpoint(self.vault_root)
-        if held is None or checkpoint is None:
-            self._full_build()
-            return
-        delta = freshness.delta_since(self.vault_root, _SCOPE, checkpoint)
-        if not delta.complete:
-            self._full_build()
-            return
-        vocab_roots = self._collection_roots()
-        sections = {
-            kind
-            for path in (*delta.changed, *delta.deleted)
-            if (kind := self._classify(self._rel(path), vocab_roots)) is not None
-        }
-        if not sections:
-            _write_checkpoint(self.vault_root, delta.to)
-            return
-        if "policy" in sections:
-            self._refresh_disclosures(held)
-        if "vocab" in sections:
-            held["vocabularies"] = _vocabulary_section(self.vault_root)
-        if "channel" in sections:
-            held.update(_channel_section(self.vault_root))
-        held["built_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
-        held["digest"] = _digest(held)
-        try:
-            publish(self.vault_root, held)
-            _write_checkpoint(self.vault_root, delta.to)
-        except OSError:
-            log.warning("speech hints catalogue publish failed", exc_info=True)
-
-    def _rel(self, path: str) -> str:
-        try:
-            return Path(path).resolve().relative_to(Path(self.vault_root).resolve()).as_posix()
-        except ValueError:
-            return ""
-
-    def _collection_roots(self) -> set[str]:
-        """The directories or files whose change means a vocabulary may have changed."""
-        from . import structured_collections
-
-        roots: set[str] = set()
-        try:
-            for manifest in structured_collections.discover_collections(self.vault_root):
-                roots.add(manifest.path)
-                source = getattr(manifest.storage, "source", None)
-                if source:
-                    roots.add(str(source))
-        except Exception:  # noqa: BLE001 - missing roots only widen the rebuild below
-            roots.add("")
-        return roots
-
-    def _classify(self, rel: str, vocab_roots: set[str]) -> str | None:
-        """Which section a changed vault path can reach, or None."""
-        if not rel:
+            return policy_stamp(self.vault_root)
+        except Exception:  # noqa: BLE001 - an unreadable policy is seen again at the next poll
+            log.warning("speech hints catalogue could not read the policy stamp", exc_info=True)
             return None
-        if rel.split("/", 1)[0] == "_Governance":
-            return "policy"
-        if rel.rpartition("/")[2] == "_collection.md" or any(
-            rel == root or rel.startswith(root.rstrip("/") + "/") for root in vocab_roots
-        ):
-            return "vocab"
-        from . import kbdir
-
-        if rel.endswith(".md") and kbdir.is_in_managed_root(rel):
-            return "channel"
-        return None
-
-    def _refresh_disclosures(self, doc: dict[str, Any]) -> None:
-        """Recompute every stored disclosure key after a governance policy change."""
-        for entry in doc.get("vocabularies") or ():
-            for row in entry.get("terms") or ():
-                row["d"] = disclosure_key(self.vault_root, str(row.get("row") or ""))
-        for entry in doc.get("entities") or ():
-            entry["d"] = disclosure_key(self.vault_root, str(entry.get("path") or ""))
-            for note in entry.get("notes") or ():
-                note["d"] = disclosure_key(self.vault_root, str(note.get("path") or ""))
 
 
 _thread: threading.Thread | None = None
