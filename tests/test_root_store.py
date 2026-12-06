@@ -143,7 +143,7 @@ def test_index_counts_come_from_the_store_in_a_root_vault(stored_root: Path) -> 
     with store_read.snapshot(stored_root) as view:
         sources_index = view.page("Sources/index.md").body.decode()
         top_index = view.page("index.md").body.decode()
-    assert "|Articles]] — captured web/PDF content (4)" in sources_index
+    assert "\n- Articles — captured web/PDF content (4)" in sources_index
     assert "- Sources: 6 (articles: 4, books: 1, sessions: 1)" in top_index
 
 
