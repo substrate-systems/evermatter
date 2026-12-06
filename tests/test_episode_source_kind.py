@@ -307,7 +307,7 @@ def test_existing_kinds_render_byte_identically() -> None:
     )
 
     assert article == (
-        "---\ntype: source\nexomem_id: 0123456789abcdef0123456789abcdef\n"
+        "---\ntype: source\nevermatter_id: 0123456789abcdef0123456789abcdef\n"
         "title: Harbor Lamp purchase\nsource_type: article\ndomain: equipment\n"
         "projects: [project-alpha]\ncaptured: 2026-05-18T09:12:33Z\n"
         'url: "https://example.com/lamp"\ntags: [lamp, harbor]\ningested_into: []\n'
@@ -315,7 +315,7 @@ def test_existing_kinds_render_byte_identically() -> None:
         "## Capture\n\nBody text.\n"
     )
     assert session == (
-        "---\ntype: source\nexomem_id: fedcba9876543210fedcba9876543210\n"
+        "---\ntype: source\nevermatter_id: fedcba9876543210fedcba9876543210\n"
         "title: Scope session\nsource_type: session\ncaptured: 2026-05-18\n"
         "tags: []\ningested_into: []\n---\n\n# Scope session\n\n## Capture\n\n"
         "Pasted conversation.\n"

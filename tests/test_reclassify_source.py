@@ -465,7 +465,9 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
                             damaged = receipt.read_bytes()
                             assert damaged.startswith(b"{}\n"), damaged[:120]
                             receipt.write_bytes(damaged[len(b"{}\n"):])
-            assert untampered is not None and rejected.get("is_error"), rejected
+            assert untampered is not None, rejected
+            code = rejected.get("error", {}).get("code")
+            assert code == "AUTHORIZATION_CHANGED_BEFORE_RESULT", rejected
             assert "result" not in rejected and "entries" not in rejected
             prepare_epoch = graph_sync.prepare_rename_epoch
             prior_graph = graph_sync.read_floor(vault), graph_sync.read_checkpoint(vault)

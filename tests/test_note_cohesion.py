@@ -353,11 +353,11 @@ _VALID = {
     "units": 14,
     "step_units": 14,
     "next_step_units": 21,
-    "ref": "exomem://review/0123456789abcdef01234567",
+    "ref": f"{review_state.REVIEW_PREFIX}0123456789abcdef01234567",
     "fingerprint": "0123456789abcdef01234567",
     "id": review_ids.item_id(
         {
-            "ref": "exomem://review/0123456789abcdef01234567",
+            "ref": f"{review_state.REVIEW_PREFIX}0123456789abcdef01234567",
             "fingerprint": "0123456789abcdef01234567",
         }
     ),

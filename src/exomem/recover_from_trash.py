@@ -27,9 +27,9 @@ import logging
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import (
     graph_sync,
@@ -101,6 +101,8 @@ class RecoverResult:
 class RecoverError(Exception):
     code: str
     reason: str
+    # A busy identity domain's retry details, kept from the lifecycle refusal; empty for any other.
+    details: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -473,7 +475,7 @@ def _recover_from_trash_local(
                     ],
                 )
             except lifecycle.LifecycleError as error:
-                raise RecoverError(code=error.code, reason=error.reason) from error
+                raise RecoverError(code=error.code, reason=error.reason, details=error.details) from error
             except graph_sync.GraphLifecycleEpochSetupError as error:
                 raise RecoverError(
                     code="GRAPH_SYNC_EPOCH_FAILED",
@@ -505,6 +507,7 @@ def _recover_from_trash_local(
                     raise RecoverError(
                         code=error.code,
                         reason=error.reason,
+                        details=error.details,
                     ) from error
                 try:
                     graph_transition.publish_checkpoint()
@@ -591,7 +594,7 @@ def _recover_from_trash_local(
                 restored_paths=[],
             )
         except lifecycle.LifecycleError as error:
-            raise RecoverError(code=error.code, reason=error.reason) from error
+            raise RecoverError(code=error.code, reason=error.reason, details=error.details) from error
         except graph_sync.GraphLifecycleEpochSetupError as error:
             raise RecoverError(
                 code="GRAPH_SYNC_EPOCH_FAILED",
@@ -640,6 +643,7 @@ def _recover_from_trash_local(
             raise RecoverError(
                 code=e.code,
                 reason=e.reason,
+                details=e.details,
             ) from e
         except RecoverError:
             try:
@@ -1084,7 +1088,7 @@ def _restore_destination(
     try:
         lifecycle.assert_not_protected(vault_root, restore_rel)
     except lifecycle.LifecycleError as error:
-        raise RecoverError(code=error.code, reason=error.reason) from error
+        raise RecoverError(code=error.code, reason=error.reason, details=error.details) from error
 
     # The destination must not be inside the trash (recovery, not re-trashing).
     restore_below = managed_split(restore_rel)

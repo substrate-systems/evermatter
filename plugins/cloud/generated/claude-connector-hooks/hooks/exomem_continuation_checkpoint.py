@@ -62,7 +62,7 @@ MEMORY_CITATION_GUIDANCE = (
     "expose the raw canonical ref by default; add the current vault-relative "
     "path for clarity or disambiguation, or use the path or file name as the "
     "visible fallback when the title is unusable; keep the canonical "
-    "exomem://memory/<uuid> ref for tool arguments, durable machine state, "
+    "evermatter://memory/<uuid> ref for tool arguments, durable machine state, "
     "and machine-readable automation; show it only when the user explicitly "
     "asks for it or the identifier itself is being inspected or debugged; "
     "do not embed the canonical ref as a Markdown link target; use a plain "

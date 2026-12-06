@@ -25,6 +25,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pytest
 import test_vault_store_read_write as read_write
 from hard_kill import KILLED, kill_self
@@ -34,6 +35,7 @@ from test_vault_store_migration import RELEASED, vault  # noqa: F401
 from exomem import (
     delete_directory,
     delete_file,
+    embeddings,
     extraction_parts,
     move_file,
     recover_from_trash,
@@ -70,16 +72,17 @@ def _record(root: Path, rel: str) -> write.BinaryRecord:
     return write.BinaryRecord(rel, hashlib.sha256(raw).hexdigest(), len(raw))
 
 
-def build_folder(root: Path, writer: CollectionWriter, case: str) -> None:
+def build_folder(root: Path, writer: CollectionWriter, case: Case) -> None:
     """A folder of one stored page, a recorded binary, a binary that nothing imported and a dot
     folder holding one part of the page's extraction, each with bytes of this case alone."""
-    folder = folder_of(case)
+    name = case.name
+    folder = folder_of(name)
     plan = f"{folder}/Plan.md"
     chart = f"{folder}/chart.bin"
     (root / folder / "drafts").mkdir(parents=True)
-    (root / chart).write_bytes(f"chart of {case}".encode())
-    (root / folder / "drafts/sketch.bin").write_bytes(f"sketch of {case}".encode())
-    body = f"---\ntitle: Plan {case}\ntype: note\n---\n# Plan {case}\n\nThe works plan.\n"
+    (root / chart).write_bytes(f"chart of {name}".encode())
+    (root / folder / "drafts/sketch.bin").write_bytes(f"sketch of {name}".encode())
+    body = f"---\ntitle: Plan {name}\ntype: note\n---\n# Plan {name}\n\nThe works plan.\n"
     write.commit(
         writer,
         write.StoreChange(
@@ -91,14 +94,14 @@ def build_folder(root: Path, writer: CollectionWriter, case: str) -> None:
     )
     part = root / extraction_parts.part_path(Path(plan), 2)
     part.parent.mkdir(parents=True)
-    part.write_text(f"the second part of {case}\n", encoding="utf-8")
+    part.write_text(f"the second part of {name}\n", encoding="utf-8")
 
 
-def build_binary(root: Path, writer: CollectionWriter, case: str) -> None:
+def build_binary(root: Path, writer: CollectionWriter, case: Case) -> None:
     """A folder that holds one recorded binary and nothing else."""
-    chart = f"{folder_of(case)}/chart.bin"
+    chart = case.binary()
     (root / chart).parent.mkdir(parents=True)
-    (root / chart).write_bytes(f"chart of {case}".encode())
+    (root / chart).write_bytes(f"chart of {case.name}".encode())
     write.commit(
         writer,
         write.StoreChange(
@@ -107,16 +110,17 @@ def build_binary(root: Path, writer: CollectionWriter, case: str) -> None:
     )
 
 
-def build_artifact(root: Path, writer: CollectionWriter, case: str) -> None:
+def build_artifact(root: Path, writer: CollectionWriter, case: Case) -> None:
     """A paired artifact: a recorded binary, the stored page that names it, and a dot folder that
     holds one part of the page's extraction."""
-    folder = folder_of(case)
-    report = f"{folder}/report.bin"
+    name = case.name
+    folder = folder_of(name)
+    report = case.binary()
     (root / folder).mkdir(parents=True)
-    (root / moved_folder_of(case)).mkdir(parents=True)
-    (root / report).write_bytes(f"report of {case}".encode())
+    (root / moved_folder_of(name)).mkdir(parents=True)
+    (root / report).write_bytes(f"report of {name}".encode())
     page = (
-        f"---\ntitle: Report {case}\ntype: note\nevidence_file: {report}\n---\n# Report {case}\n"
+        f"---\ntitle: Report {name}\ntype: note\nevidence_file: {report}\n---\n# Report {name}\n"
     )
     write.commit(
         writer,
@@ -129,7 +133,7 @@ def build_artifact(root: Path, writer: CollectionWriter, case: str) -> None:
     )
     part = root / extraction_parts.part_path(Path(f"{report}.md"), 2)
     part.parent.mkdir(parents=True)
-    part.write_text(f"the second part of {case}\n", encoding="utf-8")
+    part.write_text(f"the second part of {name}\n", encoding="utf-8")
 
 
 def govern(root: Path, cases: list[str]) -> None:
@@ -208,12 +212,19 @@ def reconcile(root: Path) -> str:
 @dataclass(frozen=True, slots=True)
 class Case:
     """One write of one case, killed at ``kill``. ``kind`` names the write: ``trash folder``,
-    ``recover folder``, ``trash file`` or ``move artifact``."""
+    ``recover folder``, ``trash file`` or ``move artifact``. ``suffix`` is the extension of the
+    binary that a ``trash file`` or ``move artifact`` writes."""
 
     name: str
     kind: str
     kill: str
     slot: str | None = None
+    suffix: str = ".bin"
+
+    def binary(self, folder: str | None = None) -> str:
+        """The binary that a ``trash file`` or ``move artifact`` writes, in ``folder`` or the case's own."""
+        stem = "chart" if self.kind == "trash file" else "report"
+        return f"{folder or folder_of(self.name)}/{stem}{self.suffix}"
 
     def arguments(self) -> dict:
         """The ``manage_memory_file`` arguments of this write, as a caller sends it."""
@@ -224,11 +235,11 @@ class Case:
         if self.kind == "recover folder":
             return {"operation": "recover", "trash_path": self.slot}
         if self.kind == "trash file":
-            return {"operation": "delete", "path": f"{folder}/chart.bin", "confirm": True,
+            return {"operation": "delete", "path": self.binary(), "confirm": True,
                     "force_orphan": True}
         if self.kind == "move artifact":
-            return {"operation": "move", "old_path": f"{folder}/report.bin",
-                    "new_path": f"{moved_folder_of(self.name)}/report.bin"}
+            return {"operation": "move", "old_path": self.binary(),
+                    "new_path": self.binary(moved_folder_of(self.name))}
         raise ValueError(self.kind)
 
     def run(self, root: Path) -> None:
@@ -241,14 +252,10 @@ class Case:
             assert self.slot is not None
             recover_from_trash.recover_from_trash(root, trash_path=self.slot)
         elif self.kind == "trash file":
-            delete_file.delete_file(
-                root, path=f"{folder}/chart.bin", confirm=True, force_orphan=True
-            )
+            delete_file.delete_file(root, path=self.binary(), confirm=True, force_orphan=True)
         elif self.kind == "move artifact":
             move_file.move_file(
-                root,
-                old_path=f"{folder}/report.bin",
-                new_path=f"{moved_folder_of(self.name)}/report.bin",
+                root, old_path=self.binary(), new_path=self.binary(moved_folder_of(self.name))
             )
         else:
             raise ValueError(self.kind)
@@ -268,7 +275,7 @@ def next_write(root: Path, case: Case) -> str:
     if case.kind == "recover folder":
         again = case.slot is not None and any(rel.startswith(f"{case.slot}/") for rel in held)
     elif case.kind == "trash file":
-        again = f"{folder_of(case.name)}/chart.bin" in held
+        again = case.binary() in held
     else:
         again = "source" in sides
     if again:
@@ -277,8 +284,8 @@ def next_write(root: Path, case: Case) -> str:
         undo = {"operation": "delete", "path": folder_of(case.name), "confirm": True,
                 "recursive": True}
     elif case.kind == "move artifact":
-        undo = {"operation": "move", "old_path": f"{moved_folder_of(case.name)}/report.bin",
-                "new_path": f"{folder_of(case.name)}/report.bin"}
+        undo = {"operation": "move", "old_path": case.binary(moved_folder_of(case.name)),
+                "new_path": case.binary()}
     else:
         slots = sorted(side.removeprefix("trash ") for side in sides if side != "source")
         if len(slots) != 1:
@@ -331,7 +338,8 @@ def _arm(kill: str, handle) -> None:
     store transaction has written its rows and is at its revision step, before it commits.
     ``committed``: the store commit has returned, before any file moves. ``rename N``: the Nth
     rename after the commit has returned. ``pruned``, ``media`` and ``governed``: the step after
-    the commit of that name has returned.
+    the commit of that name has returned. ``unremoved``: the commit and its renames have returned,
+    and the writer is about to drop what derives from a binary's old path.
     """
     if kill == "placed":
         _after(reserved_paths, "publish_generic_bytes")
@@ -360,6 +368,8 @@ def _arm(kill: str, handle) -> None:
             _after(store_media, name)
     elif kill == "governed":
         _after(governed, "settle")
+    elif kill == "unremoved":
+        store_media.after_removal = lambda *_arguments, **_options: _die()
     else:
         raise ValueError(kill)
 
@@ -528,16 +538,16 @@ def restart(root: Path, cases: list[Case], tmp_path: Path, order: str) -> dict:
     return json.loads(report.read_text(encoding="utf-8"))
 
 
-def prepare(root: Path, plan: list[tuple[str, str, bool]]) -> list[Case]:
+def prepare(root: Path, plan: list[tuple[str, str, bool]], suffix: str = ".bin") -> list[Case]:
     """One case for each ``(kind, kill, governed)``: its folder or artifact built, a governed
     case's page restricted by policy, and a recovery's folder trashed first, all settled before
-    the kills."""
+    the kills. A trashed file or a moved artifact is a binary with ``suffix``."""
     names = [f"case-{number:02d}" for number in range(len(plan))]
     slots: dict[str, str | None] = dict.fromkeys(names)
     with library_scope(), store_writer(root) as writer:
-        for name, (kind, _kill, _governed) in zip(names, plan, strict=True):
+        for name, (kind, kill, _governed) in zip(names, plan, strict=True):
             builders = {"move artifact": build_artifact, "trash file": build_binary}
-            builders.get(kind, build_folder)(root, writer, name)
+            builders.get(kind, build_folder)(root, writer, Case(name, kind, kill, suffix=suffix))
         governed_names = [name for name, (*_, governs) in zip(names, plan, strict=True) if governs]
         if governed_names:
             govern(root, governed_names)
@@ -549,7 +559,7 @@ def prepare(root: Path, plan: list[tuple[str, str, bool]]) -> list[Case]:
                 ).trash_path
         settle(root, writer)
     return [
-        Case(name, kind, kill, slots[name])
+        Case(name, kind, kill, slots[name], suffix)
         for name, (kind, kill, _governed) in zip(names, plan, strict=True)
     ]
 
@@ -692,3 +702,39 @@ def test_a_folder_trash_killed_before_its_commit_converges_and_its_retry_succeed
     judged = kill_restart_and_judge(stored, tmp_path, plan, order)
 
     assert judged == dict.fromkeys(judged, [])
+
+
+def clip_keys(root: Path) -> set[str]:
+    """The paths that the CLIP sidecar holds rows for, read from its file."""
+    with closing(embeddings.get_clip_index(root)._connect()) as clip:
+        return {path for (path,) in clip.execute("SELECT DISTINCT file_path FROM images")}
+
+
+@pytest.mark.timeout(600)
+def test_the_clip_rows_that_a_kill_leaves_at_an_images_old_path_go_at_the_next_reconcile(
+    stored, tmp_path, monkeypatch
+):
+    """A trash and a move of an image, each killed after its commit and renames and before the
+    writer drops the CLIP rows of the image's old path. A fresh start's reconcile drops them, so an
+    image search finds no picture at a path that holds nothing. The trashed image's extraction page
+    stays at its source, as file mode leaves the page of a binary trashed alone."""
+    plan = [("trash file", "unremoved", False), ("move artifact", "unremoved", False)]
+    cases = prepare(stored, plan, suffix=".jpg")
+    trashed = cases[0]
+    old = {case.binary() for case in cases}
+    clip = embeddings.get_clip_index(stored)
+    for rel in sorted(old):
+        clip.upsert(rel, np.ones(512, dtype=np.float32), 0)
+    monkeypatch.delenv("EXOMEM_DISABLE_CLIP")
+
+    kill_each(stored, cases)
+    assert old <= clip_keys(stored), "each kill landed before the writer dropped the rows"
+    found = restart(stored, cases, tmp_path, "projector first")
+
+    assert not old & clip_keys(stored)
+    page = f"{trashed.binary().rsplit('/', 1)[1]}.md"
+    source = found[trashed.name]["after the restart"]["sides"].pop("source")
+    assert source == {"disk": [page], "store pages": [page]}
+    assert {case.kind: problems(found[case.name], case.kind) for case in cases} == {
+        case.kind: [] for case in cases
+    }

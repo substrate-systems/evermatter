@@ -10658,12 +10658,14 @@ def filter_withheld_entries(
             server = store_runtime.projection_route(vault_root, metadata_evidence.contributors[0][2])
             if server is None:
                 canonical_governance.OperationAuthorization.refuse()
-            # A pass outside the store thread gets fresh canonical authority, without waking publication work.
-            return server.call(lambda: filter_withheld_entries(
-                vault_root, payload, principal=principal, purpose=purpose,
-                _artifact_scan_demand=_artifact_scan_demand,
-                explicit_reference_markup=explicit_reference_markup,
-                _current_parent_binding=_current_parent_binding), read_only=True, wake_maintenance=False)
+            # A pass outside the store thread gets fresh canonical authority, without waking publication work. It keeps
+            # its allowance in the form that never holds the store thread waiting for a slot or a lock.
+            with request_budget.checking(request_budget.checkpoint_for_queue()):
+                return server.call(lambda: filter_withheld_entries(
+                    vault_root, payload, principal=principal, purpose=purpose,
+                    _artifact_scan_demand=_artifact_scan_demand,
+                    explicit_reference_markup=explicit_reference_markup,
+                    _current_parent_binding=_current_parent_binding), read_only=True, wake_maintenance=False)
         metadata_evidence = operation.validate_coverage_projection(payload, writer)
     title_read = getattr(inspection_evidence, "title_lookup", None)
     if title_read is not None:
@@ -10702,7 +10704,8 @@ def filter_withheld_entries(
                 server = store_runtime.projection_route(vault_root, query_state.manifest_path)
                 if server is None:
                     canonical_governance.OperationAuthorization.refuse()
-                return server.call(recheck_query, read_only=True, wake_maintenance=False)
+                with request_budget.checking(request_budget.checkpoint_for_queue()):
+                    return server.call(recheck_query, read_only=True, wake_maintenance=False)
             if not store_runtime.served(vault_root):
                 canonical_governance.OperationAuthorization.refuse()
             # Only a store writer in this process seals an inspection, and the serving store

@@ -44,7 +44,7 @@ def begin_deletion(
     try:
         return lifecycle.begin_store_deletion(root, source_rel=source_rel, trash_rel=trash_rel)
     except lifecycle.LifecycleError as error:
-        raise error_class(code=error.code, reason=error.reason) from error
+        raise error_class(code=error.code, reason=error.reason, details=error.details) from error
 
 
 def begin_recovery(
@@ -56,7 +56,7 @@ def begin_recovery(
     try:
         return lifecycle.begin_store_recovery(root, trash_rel=trash_rel, source_rel=restore_rel)
     except lifecycle.LifecycleError as error:
-        raise error_class(code=error.code, reason=error.reason) from error
+        raise error_class(code=error.code, reason=error.reason, details=error.details) from error
 
 
 @contextmanager

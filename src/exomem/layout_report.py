@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import layout
+from .cli_ops import OpError
 from .held_fs import vault_name_key
 
 #: The report's `layout` value when the record and folders cannot decide a layout, or when
@@ -75,8 +76,11 @@ def settled(found: dict[str, Any]) -> bool:
     )
 
 
-def _unknown_remedy(error: Exception, reason: str) -> str:
-    """What to do about a read that failed: name the store only when the store failed."""
+def unknown_remedy(error: Exception, reason: str, *, retry: str = "Repeat the check") -> str:
+    """What to do about a layout read that failed: name the store only when the store failed.
+
+    ``retry`` names the step to repeat; a command that refused its vault for this failure names itself.
+    """
     from .collection_store import connection
 
     # What a failed store read raises: the collection store's own errors, the database's and the filesystem's.
@@ -87,8 +91,8 @@ def _unknown_remedy(error: Exception, reason: str) -> str:
         OSError,
     )
     if isinstance(error, store_failures):
-        return f"Repeat the check once the vault's store answers ({reason})."
-    return f"Repeat the check. If {reason} comes back, report it: the layout code does not handle it."
+        return f"{retry} once the vault's store answers ({reason})."
+    return f"{retry}. If {reason} comes back, report it: the layout code does not handle it."
 
 
 def _unknown(outcome: str, remedy: str | None, diagnostics: dict[str, Any]) -> dict[str, Any]:
@@ -130,7 +134,7 @@ def report(vault_root: Path) -> dict[str, Any]:
         reason = getattr(error, "code", None) or type(error).__name__
         return _unknown(
             f"The layout of this vault could not be read ({reason}).",
-            _unknown_remedy(error, str(reason)),
+            unknown_remedy(error, str(reason)),
             {"code": str(reason)},
         )
     record = resolved.record
@@ -154,23 +158,25 @@ def report(vault_root: Path) -> dict[str, Any]:
             f" Whether an `unmanaged` entry holds a name Evermatter keeps was not checked: its registries could not "
             f"be read ({code})."
         )
-        files = " and ".join(_registry_files(vault_root))
-        unread_remedy = (
-            f"Make {files} each a regular, readable file: replace a link with the file it points to, or fix "
-            "its permissions. Keep the file, which holds your own note types or homes. Then run status again."
-        )
+        # A failure that names its own fix keeps it, so a busy store says retry; any other failed read names the registry files.
+        named = unchecked if isinstance(unchecked, OpError) else layout.registry_read_error(vault_root)
+        unread_remedy = f"{named.remediation} Then run status again."
         remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:
         # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
         # the trash and the collection writers would write into the entry or refuse their own feature there.
         names = ", ".join(repr(entry) for entry in owned)
-        outcome += (
-            f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under each of those names."
-        )
-        owned_remedy = (
-            f"For each of {names}: move your own files out of it, then remove it from `unmanaged` in {record.path}, "
-            "so that Evermatter manages it."
-        )
+        if len(owned) == 1:
+            outcome += f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under that name."
+            owned_remedy = f"Move your own files out of {names}, then remove it from `unmanaged` in {record.path}"
+        else:
+            outcome += (
+                f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under each of those names."
+            )
+            owned_remedy = (
+                f"For each of {names}: move your own files out of it, then remove it from `unmanaged` in {record.path}"
+            )
+        owned_remedy += ", so that Evermatter manages it."
         remedy = owned_remedy if remedy is None else f"{remedy} {owned_remedy}"
     return {
         "outcome": outcome,
@@ -185,22 +191,6 @@ def report(vault_root: Path) -> dict[str, Any]:
         "remedy": remedy,
         "diagnostics": diagnostics,
     }
-
-
-def _registry_files(vault_root: Path) -> list[str]:
-    """The vault-relative registry files that the product names are read from, as the registries spell them."""
-    from . import homes, note_types
-
-    files = []
-    for name, located in (
-        (note_types.PACK, lambda: note_types.overlay_path(vault_root)),
-        (homes.PACK, lambda: homes.registry_path(vault_root)),
-    ):
-        try:
-            files.append(f"`{located().relative_to(vault_root).as_posix()}`")
-        except Exception:  # noqa: BLE001 - the remedy still names the file when its own lookup fails
-            files.append(f"the schema folder's `{name}`")
-    return files
 
 
 def _owned_unmanaged(

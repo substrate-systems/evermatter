@@ -1285,18 +1285,21 @@ def test_a_fresh_rebuild_temporary_is_not_reported_as_an_orphan(
 
 
 def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path: Path) -> None:
-    """No process removes a workspace that a hard death left, so without this line its copy of the
-    store would hold disk unseen. A running copy's workspace must not be reported as kept."""
+    """No process removes a workspace with files that a hard death left, so without this line its copy
+    of the store would hold disk unseen. A running copy's workspace must not be reported as kept, nor
+    an empty one, which publication removes at its next attempt."""
     from exomem.collection_store import replica
 
     collections = replica.replica_path(tmp_path).parent
     kept = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
     running = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
+    empty = collections / f"{replica.WORKSPACE_PREFIX}{'c' * 32}"
     for workspace in (kept, running):
         workspace.mkdir(parents=True)
         (workspace / "stage.sqlite").write_bytes(b"x" * 4096)
+    empty.mkdir()
     old = time.time() - (replica.KEPT_WORKSPACE_AGE_SECONDS + 600)
-    for path in (kept / "stage.sqlite", kept):
+    for path in (kept / "stage.sqlite", kept, empty):
         os.utime(path, (old, old))
 
     check = doctor_module._check_kept_replica_workspaces(tmp_path)
@@ -1307,6 +1310,11 @@ def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path:
         "kept": [{"path": kept.relative_to(tmp_path).as_posix(), "bytes": 4096}],
         "possibly_running": 1,
     }
+
+
+def test_doctor_shows_no_replica_workspace_check_for_a_vault_without_collections(tmp_path: Path) -> None:
+    """A vault that never had collections has no staging folders, so a pass line there says nothing true."""
+    assert doctor_module._check_kept_replica_workspaces(tmp_path) is None
 
 
 def test_warm_exits_zero_when_only_the_withheld_torch_models_are_unavailable(

@@ -837,7 +837,7 @@ class GraphLifecycleTransition:
             )
         except lifecycle._PostRenameDurabilityError as error:
             self.renamed = True
-            raise lifecycle.LifecycleError(error.code, error.reason) from error
+            raise lifecycle.LifecycleError(error.code, error.reason, error.details) from error
         self.renamed = True
 
     def publish_checkpoint(self) -> None:

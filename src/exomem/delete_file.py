@@ -27,8 +27,9 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import (
     held_fs,
@@ -93,6 +94,8 @@ class DeleteFileResult:
 class DeleteFileError(Exception):
     code: str
     reason: str
+    # A busy identity domain's retry details, kept from the lifecycle refusal; empty for any other.
+    details: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -263,7 +266,7 @@ def _delete_file_local(
         for filing_path in filing_paths:
             lifecycle.assert_not_protected(vault_root, filing_path)
     except lifecycle.LifecycleError as error:
-        raise DeleteFileError(code=error.code, reason=error.reason) from error
+        raise DeleteFileError(code=error.code, reason=error.reason, details=error.details) from error
 
     # Trash items can't be re-trashed.
     below = managed_split(rel_path)
@@ -611,7 +614,7 @@ def _delete_file_local(
             removed_rel_paths=[source_rel] if source_rel.lower().endswith(".md") else [],
         )
     except lifecycle.LifecycleError as error:
-        raise DeleteFileError(code=error.code, reason=error.reason) from error
+        raise DeleteFileError(code=error.code, reason=error.reason, details=error.details) from error
     except graph_sync.GraphLifecycleEpochSetupError as error:
         raise DeleteFileError(
             code="GRAPH_SYNC_EPOCH_FAILED",
@@ -710,6 +713,7 @@ def _delete_file_local(
                 raise DeleteFileError(
                     code=e.code,
                     reason=e.reason,
+                    details=e.details,
                 ) from e
 
             try:

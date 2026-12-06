@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from .. import origin_bindings, provenance, records
+from .. import context_refs, origin_bindings, provenance, records
 from .. import structured_collections as collections
 from . import (
     link_values,
@@ -313,7 +313,9 @@ def _keep_unnamed(root, manifest, candidates, unnamed, links):
                     merged.pop(offset, None)
             if has_sources and isinstance(stored.get("sources"), list):
                 [own] = links.apply({"sources": [records._bulk_source_link(candidate.source.path)]})["sources"]
-                new = [link for link in supplied.get("sources") or () if link not in stored["sources"]]
+                # A link that an earlier build kept in the other scheme is one already kept.
+                kept = context_refs.stored_values(stored["sources"])
+                new = [link for link in supplied.get("sources") or () if context_refs.stored_values(link) not in kept]
                 merged["sources"] = stored["sources"]
                 if merged != stored or any(link != own for link in new):  # a mapping may state links of its own
                     merged["sources"] = [*stored["sources"], *new]

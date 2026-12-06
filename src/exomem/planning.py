@@ -1987,7 +1987,8 @@ def _tightens(stored: Mapping[str, Any] | None, values: Mapping[str, Any]) -> bo
         return True
     return (
         stored.get("kind") != values.get("kind")
-        or stored.get("parent") != values.get("parent")
+        # A parent ref an earlier release stored in the other scheme names the same parent.
+        or context_refs.stored(stored.get("parent")) != context_refs.stored(values.get("parent"))
         or (_committed(values) and not _committed(stored))
         or (values.get("lifecycle") == "active" and stored.get("lifecycle") != "active")
     )
@@ -2284,12 +2285,12 @@ def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool =
         ):
             if name == "area":
                 _invalid(
-                    "area must be exomem://plan/<collection-uuid>/<plan-uuid>; "
+                    "area must be evermatter://plan/<collection-uuid>/<plan-uuid>; "
                     "query this collection for collection_id and plan_id"
                 )
             _invalid(
                 f"{name} must be a Planning reference "
-                "(exomem://plan/<collection-uuid>/<plan-uuid>); "
+                "(evermatter://plan/<collection-uuid>/<plan-uuid>); "
                 "query this collection for collection_id and plan_id"
             )
     if "tags" in values:
