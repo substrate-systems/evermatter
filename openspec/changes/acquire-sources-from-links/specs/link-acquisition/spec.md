@@ -300,6 +300,26 @@ Each `acquire` grant SHALL be single-use, keyed on its `jti`, as today's grants 
 - **WHEN** the broker restarts while a cell's job waits with a grant issued before the restart
 - **THEN** the job ends `failed` with "the service restarted; call again" and a retry hint
 
+### Requirement: The service drops a URL fragment before it fetches
+
+The service SHALL drop a URL fragment before it fetches, on the personal server and in the broker, because a fragment is never sent to the origin. The link record SHALL keep the given URL.
+
+#### Scenario: A link with a fragment on the personal server
+- **WHEN** an agent calls `save_source(title, url)` on a personal server with `https://site.example/a#part`
+- **THEN** the service fetches `https://site.example/a` and keeps the given URL in the link record
+
+#### Scenario: A link with a fragment on Cloud
+- **WHEN** a cell asks the broker to fetch `https://site.example/a#part` under an `acquire` grant for that exact string
+- **THEN** the broker matches the digest of the given string, then fetches `https://site.example/a`
+
+### Requirement: Used acquire grants have their own bounded table
+
+The broker SHALL keep used `acquire` grants in their own table until `exp`, apart from file grants, sized to the acquisition pools' highest start rate over the 15-minute window, starting at 16,384 records. When that table is full, the fetch SHALL end `failed` as busy, with a retry hint, and the saturation alert SHALL fire.
+
+#### Scenario: The used-grant table is full
+- **WHEN** the broker's table of used `acquire` grants is full and a cell presents a new grant
+- **THEN** the fetch ends `failed` as busy with a retry hint, and file-grant fetches are unaffected
+
 ### Requirement: A cell without a grant refuses the fetch
 
 A Cloud cell that receives a fetch call without an `acquire` grant SHALL answer `refused` with "this service cannot fetch links yet; save the text with content and keep url". The rollout SHALL ship the gateway first, then the broker, then the cells.
