@@ -141,9 +141,21 @@ A named line SHALL say to correct the cause and send the save again, and that on
 
 #### Scenario: A not-confirmed save says to check first
 
-- **WHEN** a save is not confirmed
+- **WHEN** a kept save is not confirmed
 - **THEN** its line says to read the target and check whether it landed
 - **AND** it does not say to send the save again
+
+#### Scenario: A not-confirmed queued save offers no settlement
+
+- **WHEN** a queued save is not confirmed
+- **THEN** its line says to read the target, to prepare the dismissal if the save landed and to send it again if it did not
+- **AND** it does not say that the person settles it
+- **AND** the prepared dismissal says that the outcome is not known, not that the save did not save
+
+#### Scenario: An untitled save is named by its file name
+
+- **WHEN** a save with no title targets a note in a folder
+- **THEN** its line names the note by its file name, not by its vault path
 
 ### Requirement: The review reads and dismisses every save that the notice names
 
@@ -164,6 +176,16 @@ A caller SHALL read, and prepare the dismissal of, every save that the notice na
 
 - **WHEN** a later sign-in with a connector restriction names the earlier sign-in's save by its reference
 - **THEN** its read and its prepare answer `QUEUED_WRITE_NOT_FOUND`
+
+### Requirement: A later sign-in redeems a kept save that the notice names to it
+
+A caller SHALL redeem a kept save of another sign-in of its client registration when it may read stored details. The redeem SHALL commit under the caller's own principal and constraints. A caller that may not, and another registration, SHALL get `QUEUED_WRITE_NOT_FOUND`.
+
+#### Scenario: A later sign-in completes an earlier sign-in's kept save
+
+- **WHEN** the notice names an earlier sign-in's kept save to a later sign-in of the same client
+- **THEN** that sign-in redeems it with a corrected call and the note lands
+- **AND** a caller with a connector restriction, or another client registration, gets `QUEUED_WRITE_NOT_FOUND` for the same reference
 
 ### Requirement: Naming failed saves reads a bounded number of rows
 
