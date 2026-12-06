@@ -191,9 +191,12 @@ def test_reprocess_publishes_when_a_part_of_the_old_extraction_is_missing(
 
     now = sidecar.read_text(encoding="utf-8")
     assert RIGHT in now
-    # The first transcription queued a transcript comparison, which waits for the full-text index that this vault
-    # does not build; the reprocess itself leaves no job.
-    assert [job for job in media_jobs.MediaJobStore(vault).pending_jobs() if not job.do_match] == []
+    # The ledger keeps one row per recording. Only the transcript comparison that the first transcription queued is
+    # left on it, waiting for the full-text index that this vault does not build; the reprocess leaves no stage.
+    assert [
+        (job.do_ocr, job.do_clip, job.do_reembed, job.do_offload, job.do_match)
+        for job in media_jobs.MediaJobStore(vault).pending_jobs()
+    ] == [(False, False, False, False, True)]
     assert not extraction_parts.folder_for(sidecar).exists()
     (link,) = prior_extraction.links_of(now)
     kept = extraction_parts.whole_text(vault, vault / f"{link}.md", (vault / f"{link}.md").read_text(encoding="utf-8"))
