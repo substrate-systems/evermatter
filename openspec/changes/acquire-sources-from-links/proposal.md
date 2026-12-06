@@ -8,14 +8,16 @@ Agents run in hosted chat apps that have no shell and no file system, so the fet
 
 ## What Changes
 
-- `save_source(title, url)` with no `content` and no `files` fetches the link. Today that call is refused, so no working call changes.
+- A `save_source` call with `url`, no `content`, no `files` and no `options` fetches the link. Today that call is refused, so no working call changes. A call with non-empty `options` keeps today's behaviour.
 - The call answers within 10 seconds when it can. Otherwise it returns an acquisition ref, and `read_page(ref)` returns the final outcome. The outcome set is closed: `saved`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` and `unclassified`.
-- Three routes ship: a web page (the HTML is kept, and its main text is filed as the supplied text), a document at a URL, and a podcast episode from a public RSS feed. Social video and audio are out of scope.
-- The `link-providers` pack gains rows matched by host or content type, with a closed route attribute and a per-deployment state. The service reads the pack for these routes. `evermatter save` keeps its behaviour.
-- Fetching is honest: a `User-Agent` that names Evermatter, one fetch per request, `robots.txt` honoured, and no bot check or paywall bypassed. On hosted deployments, a page whose site reserves text and data mining (TDMRep) is saved as a link only.
-- Failures come from HTTP status codes and documented headers. Each failure names the next step.
-- On Cloud, the gateway signs a new `acquire` grant, and the artifact broker gains a separate acquisition pool, larger size limits and pass-through of the origin's status and allow-listed headers.
-- `source-kinds` gains an audio kind.
+- `saved` means the original is stored. Every `saved` reply also reports `text`: `ready`, `pending` or `none`.
+- Four routes ship: `direct-http` for documents and audio, `page-capture` for web pages, `feed-list` for RSS and Atom feeds, and `link-only`. A feed is never filed. The service answers with up to five episodes, and the agent saves one episode by its enclosure URL. Social video and audio are out of scope.
+- The `link-providers` pack gains rows matched by host suffix or content type. Each row has a route, a size cap and a state for the `personal`, `hosted` and `business` columns. A deployment setting selects the column and can override a route or a host suffix without a release. `evermatter save` keeps its behaviour.
+- Fetching is honest: a `User-Agent` that names Evermatter, one item per request, `robots.txt` honoured, and no bot check or paywall bypassed. A page that marks itself as paid in schema.org JSON-LD is saved as a link only. In the `hosted` and `business` columns, an item whose site reserves text and data mining (TDMRep) is saved as a link only.
+- Failures come from HTTP status codes, documented headers and the fetcher's own errors. Each failure names the next step.
+- Every link-only save files with the document form `citation-record`, so the duplicate check can tell it from a Source that holds the content. `sources.by_url` reports `holds_content`.
+- On Cloud, the gateway signs a new `acquire` grant. The artifact broker accepts it, fetches `robots.txt` and `tdmrep.json` itself, runs small and large acquisition pools apart from attachment fetches, and returns the origin's status and allow-listed headers.
+- `source-kinds` gains an `audio` kind.
 
 ## Capabilities
 
@@ -25,11 +27,12 @@ Agents run in hosted chat apps that have no shell and no file system, so the fet
 
 ### Modified Capabilities
 
-- `link-capture`: the service may now fetch a link for a caller through `link-acquisition`, and it reads the provider pack for the routes that change adds. The device command is unchanged.
+- `link-capture`: the service may now fetch a link for a caller through `link-acquisition`, and it reads the provider pack for the routes that change adds. The device command keeps its behaviour, except that its link-only saves now file as `citation-record`.
 
 ## Impact
 
-- Code: `public_tools.py`, `schema.py`, `commands.py`, a new acquisition module and job store, `client_artifacts.py` (status and headers on `SafeFetchError`, a `User-Agent`), `link_providers.py`, `artifact_broker.py`, `cloud_artifact_transport.py`, `server_runtime.py`, `extract`-adjacent page text extraction with trafilatura (Apache-2.0).
+- Code: `public_tools.py`, `schema.py`, `commands.py`, a new acquisition module and job store, `client_artifacts.py` (status and headers on `SafeFetchError`, a `User-Agent`, the audio redirect allowance), `link_providers.py`, `link_save.py`, `sources_by_url.py`, `artifact_broker.py`, `cloud_artifact_transport.py`, `server_runtime.py`, and page text extraction with trafilatura (Apache-2.0).
 - Packs: `link-providers.yaml`, `source-kinds.yaml`.
-- Cloud: cellctl renders the deployment column. The Substrate gateway signs `acquire` grants in its own pull request, which ships first.
+- Dependency: the `keeps_original` flag of `sources.by_url` from pull request #3795, which has not merged yet.
+- Cloud: cellctl renders the deployment setting. The Substrate gateway signs `acquire` grants in its own pull request. The rollout order is the gateway, then the broker, then the cells.
 - Tool text: the `save_source` description budget rises by about 130 bytes.

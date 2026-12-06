@@ -2,20 +2,40 @@
 
 ### Requirement: A link alone asks the service to fetch it
 
-`save_source` SHALL treat a call that has `url` and has neither `content` nor `files` as a request to fetch that link. The service SHALL refuse a value that is not an `https` URL, and the refusal SHALL tell the caller to find the item's web address with its own search. Every call that `save_source` accepted before this change SHALL keep its meaning.
+`save_source` SHALL fetch the link when the call has `url`, `content` is absent or empty, `files` is absent, and `options` is absent or empty. The call MAY carry the top-level `title`, `source_kind`, `domain`, `projects`, `tags`, `why` and `sensitivity`. `source_kind` SHALL be optional, and the route's default kind SHALL apply. A call with `url`, no `content` and non-empty `options` SHALL keep today's behaviour.
 
 #### Scenario: An agent saves an article by its link
 - **WHEN** an agent calls `save_source(title, url)` for a public article
 - **THEN** the service fetches the page and stores its HTML as the original and its main text as the supplied text
-- **AND** the reply has the outcome `saved` and the Source ref
+- **AND** the reply has the outcome `saved`, the Source ref and `text: ready`
+
+#### Scenario: A link with options keeps today's behaviour
+- **WHEN** an agent calls `save_source` with `url`, no `content` and non-empty `options`
+- **THEN** the service answers as it did before this change and fetches nothing
+
+### Requirement: The service refuses an address it cannot fetch
+
+The service SHALL refuse an `http://` URL with "use the https address". It SHALL refuse a value that is not a URL and tell the caller to find the item's web address with its own search.
 
 #### Scenario: The value is not a web address
 - **WHEN** an agent calls `save_source(title, url)` with a title in place of the address
 - **THEN** the service refuses and tells the agent to find the item's web address with its own search
 
+#### Scenario: The address uses http
+- **WHEN** an agent calls `save_source(title, url)` with an `http://` URL
+- **THEN** the service refuses with "use the https address" and fetches nothing
+
+### Requirement: The file handle path stays outside this policy
+
+The route policy of this capability SHALL NOT apply to the `files` handle path, which fetches file handles that the caller supplies.
+
+#### Scenario: A call with file handles
+- **WHEN** an agent calls `save_source` with `url` and `files`
+- **THEN** the service stores the files as before and selects no route
+
 ### Requirement: Every fetch ends in one closed outcome
 
-The service SHALL report each fetch as one of `saved`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` or `unclassified`. The call SHALL wait at most 10 seconds. A fetch that has not finished SHALL return `still_working` with an acquisition ref. `read_page` on that ref SHALL return the final outcome. `saved_link_only`, `refused` and `failed` SHALL state the reason and the next step.
+The service SHALL report each fetch as one of `saved`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` or `unclassified`. The call SHALL wait at most 10 seconds. A fetch that has not finished SHALL return `still_working` with an acquisition ref. `read_page` on that ref SHALL return the current outcome without waiting. `saved_link_only`, `refused` and `failed` SHALL state the reason and the next step.
 
 #### Scenario: A long fetch is followed with one read
 - **WHEN** a podcast episode takes longer than 10 seconds to fetch
@@ -24,11 +44,43 @@ The service SHALL report each fetch as one of `saved`, `saved_link_only`, `alrea
 
 #### Scenario: A page without main text
 - **WHEN** a fetched page yields no main text
-- **THEN** the service stores the link and the note and reports `saved_link_only` with that reason
+- **THEN** the service files a link-only Source, keeps no HTML and reports `saved_link_only` with that reason
+
+### Requirement: A saved reply states whether the text exists
+
+`saved` SHALL mean that the original is stored. Every `saved` reply SHALL report `text`. `ready` SHALL mean the Source's text is stored. `pending` SHALL mean an engine will extract it later. `none` SHALL mean no engine will extract it.
+
+#### Scenario: A Cloud cell without the speech engine saves an episode
+- **WHEN** a Cloud cell without the `speech` engine saves an audio file by its link
+- **THEN** the reply reports `saved` with `text: none`
+
+#### Scenario: A personal server saves an episode
+- **WHEN** a personal server with the `speech` engine saves an audio file by its link
+- **THEN** the reply reports `saved` with `text: pending`
+
+### Requirement: A page marked as paid is saved as a link
+
+A page whose schema.org JSON-LD sets `isAccessibleForFree` to `false` SHALL be filed as `saved_link_only` with the reason "behind a paywall". The service SHALL parse the JSON-LD as JSON and SHALL NOT read page words to decide.
+
+#### Scenario: A soft paywall
+- **WHEN** a fetched page carries JSON-LD with `"isAccessibleForFree": false`
+- **THEN** the service files nothing from the page and reports `saved_link_only` with the reason "behind a paywall"
+
+### Requirement: An acquisition ref belongs to its caller
+
+An acquisition ref SHALL be readable only by the principal that made the call, the same rule as a queued-write ref. The service SHALL keep each ref for 30 days. Filing SHALL go through the normal write path. When the write store is busy, the acquisition ref SHALL report the queued-write ref that the write path returns.
+
+#### Scenario: Another principal reads the ref
+- **WHEN** a principal other than the caller calls `read_page` on an acquisition ref
+- **THEN** the service answers as for a ref that does not exist
+
+#### Scenario: The write store is busy at filing
+- **WHEN** the job's write is queued because the write store is busy
+- **THEN** `read_page` on the acquisition ref reports the queued-write ref
 
 ### Requirement: A Source that holds the content stops a second fetch
 
-The service SHALL check the canonical URL before it fetches. A Source that holds the content SHALL answer `already_saved` with its ref. A link-only Source SHALL NOT stop a fetch. A repeat that still gives a link-only result SHALL return the existing Source and SHALL NOT file a second one. A check that cannot complete SHALL answer busy with a retry hint and SHALL NOT fetch.
+The service SHALL check the canonical URL with `sources.by_url` before it fetches. A Source that holds the content SHALL answer `already_saved` with its ref. Any other Source SHALL NOT stop a fetch. A repeat that still gives a link-only result SHALL return the existing Source and SHALL NOT file a second one. A check that cannot complete SHALL answer busy with a retry hint and SHALL NOT fetch.
 
 #### Scenario: A link saved before without content
 - **WHEN** a URL has only a link-only Source and the caller saves it again
@@ -38,78 +90,211 @@ The service SHALL check the canonical URL before it fetches. A Source that holds
 - **WHEN** a second call for a URL arrives while the first fetch runs
 - **THEN** the second call joins the open job and no second fetch starts
 
-### Requirement: The provider pack selects the route and the service enforces it
+### Requirement: The URL lookup reports whether a Source holds the content
 
-The `link-providers` pack SHALL hold rows matched by host or content type, each with a `route` from the closed set `direct-http`, `page-capture`, `rss-enclosure` and `link-only`, a `max_bytes` and a state for the `personal` and `hosted` deployments. The service SHALL select an exact host row first, then a content-type row, then the fallback row. A deployment setting SHALL select the column. A vault overlay SHALL NOT change the pack.
+`sources.by_url` SHALL report `holds_content` beside `keeps_original` for each Source. `holds_content` SHALL be true when the Source keeps an original file, or when it is a text Source whose `document_form` is not `citation-record`.
+
+#### Scenario: A text Source that holds the content
+- **WHEN** a URL has a text Source whose `document_form` is `full-text`
+- **THEN** `sources.by_url` reports `holds_content: true` for it, and a fetch call answers `already_saved`
+
+### Requirement: A link-only save files a citation record
+
+Every link-only save SHALL file with the `document_form` `citation-record`. This SHALL hold for this capability and for the link-only path of `evermatter save`.
+
+#### Scenario: A host row that is link-only
+- **WHEN** a link-only save files a Source for a link
+- **THEN** the Source has the `document_form` `citation-record`
+
+#### Scenario: The device command saves a link only
+- **WHEN** `evermatter save` saves a link whose provider row keeps only the link
+- **THEN** the Source has the `document_form` `citation-record`
+
+### Requirement: The provider pack selects the route
+
+The `link-providers` pack SHALL hold rows matched by host suffix or by content type. Each row SHALL carry a `route` from the closed set `direct-http`, `page-capture`, `feed-list` and `link-only`, a `max_bytes` and a default `source_kind`. Each row SHALL carry a state of `on`, `off` or `link-only` for each of the `personal`, `hosted` and `business` columns. A host row SHALL match its domain and every subdomain.
 
 #### Scenario: A host whose terms forbid storing content
-- **WHEN** a hosted cell receives a link to a host whose row is `link-only` for hosted
+- **WHEN** a hosted cell receives a link to `writer.substack.com` and the `substack.com` row is `link-only` for `hosted`
 - **THEN** the service saves the link and the note and reports `saved_link_only` with the row's reason
 
+### Requirement: The service selects rows in a fixed order
+
+The service SHALL select a host row first, then a content-type row, then the fallback row. A vault overlay SHALL NOT change the pack. The defaults SHALL set pages, documents, audio and feeds `on` for `personal` and `hosted`, and `link-only` for `business`.
+
+#### Scenario: The business column
+- **WHEN** a deployment that selects the `business` column receives a link to a public article
+- **THEN** the service saves the link and the note and reports `saved_link_only`
+
+### Requirement: A deployment setting selects the column and its overrides
+
+A deployment setting SHALL select the column. It MAY override the state of a route or a host suffix with `off` or `link-only`. On a personal server, the setting SHALL be a service setting. On Cloud, cellctl SHALL render it for each cell or for the fleet. An override SHALL take effect without a release.
+
 #### Scenario: The operator turns a route off
-- **WHEN** the deployment setting sets the page route to `off`
-- **THEN** a page link is refused with the reason, and no release was needed
+- **WHEN** the operator sets an override of `page-capture` to `off` in the deployment setting
+- **THEN** a page link is refused with the reason, and no new release was installed
 
 ### Requirement: The service fetches honestly
 
-Each fetch SHALL send a `User-Agent` that names Evermatter and states that it fetches for one person. The service SHALL make one fetch for each request and SHALL NOT crawl. It SHALL honour a `robots.txt` `Disallow` for its agent token. It SHALL NOT use a person's login or cookies, solve a bot check or bypass a paywall.
+Each fetch SHALL send a `User-Agent` that names Evermatter and states that it fetches for one person. Each request SHALL fetch one item and, besides it, only its origin's `robots.txt` and `/.well-known/tdmrep.json`. The service SHALL NOT crawl. It SHALL honour a `robots.txt` `Disallow` for its agent token. It SHALL NOT use a person's login or cookies, solve a bot check or bypass a paywall.
 
 #### Scenario: robots.txt disallows the agent
 - **WHEN** a site's `robots.txt` disallows the Evermatter agent token for the path
-- **THEN** the service does not fetch the page and reports the reason
+- **THEN** the service does not fetch the item and reports `refused` with "the site asks not to be fetched"
 
 ### Requirement: A text and data mining reservation keeps a hosted fetch to the link
 
-On a hosted deployment, a page whose site reserves text and data mining with TDMRep SHALL be saved as a link only, and its fetched bytes SHALL NOT be filed. On a personal server, the reservation SHALL be recorded in the Source's provenance.
+In the `hosted` and `business` columns, an item whose site reserves text and data mining with TDMRep SHALL be saved as a link only, on every route. The service SHALL apply a `tdmrep.json` rule only to URLs that its `location` pattern matches. A reservation in the response header or the page SHALL discard the fetched bytes. In the `personal` column, the Source's provenance SHALL record the reservation.
 
 #### Scenario: A hosted fetch meets a TDM reservation in the header
 - **WHEN** a hosted fetch receives a page with `tdm-reservation: 1` in its response header
 - **THEN** the service discards the bytes, files nothing from them and reports `saved_link_only` with the reason "this site reserves its pages"
 
+#### Scenario: A reservation covers an audio file
+- **WHEN** a hosted fetch is for an audio URL that a `tdmrep.json` rule with `tdm-reservation: 1` matches
+- **THEN** the service fetches no audio and reports `saved_link_only`
+
+#### Scenario: A rule for another path
+- **WHEN** a site's only `tdmrep.json` rule has a `location` pattern that does not match the URL
+- **THEN** the service fetches and files the item
+
+#### Scenario: A personal server meets a reservation
+- **WHEN** a personal server fetches a page with `tdm-reservation: 1` in its response header
+- **THEN** the service files the page and records the reservation and its location in the Source's provenance
+
 ### Requirement: Failures come from protocol signals
 
-The service SHALL map a failed fetch to an outcome from the HTTP status, the documented headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`, and, on the document and audio routes, the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics.
+The service SHALL map a failed fetch to an outcome from the HTTP status and the documented headers `WWW-Authenticate`, `cf-mitigated` and `Retry-After`. On the `direct-http` route, it SHALL also use the agreement of MIME type and magic bytes. It SHALL NOT read page text or error text to decide the outcome. A failure without a known signal SHALL be `unclassified` with diagnostics.
 
 #### Scenario: A bot check
 - **WHEN** a site answers 403 with `cf-mitigated: challenge`
 - **THEN** the service reports `failed` with the bot-check reason and its next step, and writes nothing
 
 #### Scenario: Throttling
-- **WHEN** a site answers 429 with `Retry-After`
-- **THEN** the service reports `failed` with `retry_after_ms`
+- **WHEN** a site answers 429 with `Retry-After: 120`
+- **THEN** the service reports `failed` with `retry_after_ms` and does not retry
+
+### Requirement: The fetcher's errors map to outcomes
+
+The service SHALL map the fetcher's errors as follows. Over the size cap SHALL be `refused`, naming the cap. A DNS failure SHALL be `failed` "address not found". An address that is not public SHALL be `refused`. Too many redirects SHALL be `failed`. A timeout SHALL be `failed` "try again later". A TLS error SHALL be `failed`.
+
+#### Scenario: A file over the cap
+- **WHEN** a document's `Content-Length` exceeds its row's `max_bytes`
+- **THEN** the service reports `refused` and names the cap
+
+#### Scenario: An unknown host
+- **WHEN** the URL's host does not resolve
+- **THEN** the service reports `failed` with "address not found"
+
+### Requirement: Retries are narrow
+
+The service SHALL retry a fetch only after a connection reset, or after a 429 or 503 whose `Retry-After` is at most 30 seconds. It SHALL retry at most three times. It SHALL NOT retry any other failure.
+
+#### Scenario: A short throttle
+- **WHEN** a site answers 503 with `Retry-After: 5`
+- **THEN** the service waits 5 seconds and fetches again
 
 ### Requirement: Each route keeps a defined original
 
-A page route SHALL keep the raw HTML as the original and file its extracted main text as the supplied text. A document route SHALL keep the file when its MIME type and magic bytes agree. An RSS route SHALL parse the feed, fetch the chosen enclosure, check it as audio and file it with the audio source kind. A feed URL without a chosen episode SHALL be refused with at most five episodes and their addresses.
-
-#### Scenario: A feed without an episode
-- **WHEN** an agent saves a podcast feed URL
-- **THEN** the service refuses and lists at most five episodes with their addresses
+A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. Main text over 100,000 characters SHALL NOT be supplied; the original SHALL be filed alone with text `pending`, and the `documents` engine SHALL extract it. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
 
 #### Scenario: A PDF address that serves HTML
 - **WHEN** a document link answers 200 with an HTML page
 - **THEN** the service reports `failed` because the content is not the expected document
 
+#### Scenario: A very long page
+- **WHEN** a fetched page's main text exceeds 100,000 characters
+- **THEN** the service files the HTML without supplied text and reports `saved` with `text: pending`
+
+#### Scenario: Existing HTML Sources keep their text
+- **WHEN** this change is installed on a vault that holds HTML Sources
+- **THEN** each existing HTML Source keeps its derived text unchanged
+
+### Requirement: Each route has a default source kind
+
+The route's pack row SHALL name its default source kind: `webpage-snapshot` for a page, `article` for a document and `audio` for audio. A caller's `source_kind` SHALL replace the default and SHALL pass the existing source kind checks.
+
+#### Scenario: An agent passes a reserved kind
+- **WHEN** an agent calls `save_source(title, url, source_kind="episode")`
+- **THEN** the service answers with the existing reserved-kind refusal and fetches nothing
+
+### Requirement: A feed is answered with its episodes
+
+A response whose content type is an RSS or Atom feed SHALL take the `feed-list` route. The service SHALL parse it with `defusedxml`, SHALL file nothing from it, and SHALL refuse with at most five episodes, each with its title and enclosure URL.
+
+#### Scenario: A feed, then one episode
+- **WHEN** an agent saves a podcast feed URL
+- **THEN** the service refuses and lists at most five episodes with their titles and enclosure URLs
+- **AND** a following `save_source(title, enclosure_url)` takes the `direct-http` route and files the audio with the `audio` kind
+
+### Requirement: Audio may pass more redirects
+
+A fetch whose final response is audio SHALL be allowed up to six redirects. Every other fetch SHALL be allowed up to three. The fetcher SHALL re-validate each redirect target.
+
+#### Scenario: A podcast enclosure behind measurement redirects
+- **WHEN** an enclosure URL redirects five times and ends at an audio file
+- **THEN** the service files the audio
+
+#### Scenario: A page behind many redirects
+- **WHEN** a link redirects four times and ends at an HTML page
+- **THEN** the service reports `failed` for too many redirects
+
 ### Requirement: Fetches are bounded
 
-Each vault SHALL run at most one fetch at a time and at most one for each host. A Cloud vault SHALL hold at most one open acquisition, and a further call SHALL answer busy with a retry hint. Only GET requests SHALL retry, at most three times, with backoff. The service SHALL check the size before the transfer where the size is known and SHALL enforce it while the bytes stream.
+Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents. Each lane SHALL run one job at a time. A vault SHALL hold at most five open jobs on a personal server and on Cloud, and a further call SHALL answer busy with a retry hint. The service SHALL check the size before the transfer where it is known and SHALL enforce it while the bytes stream.
 
-#### Scenario: A second link on a Cloud vault
-- **WHEN** a Cloud vault has an open acquisition and the agent saves another link
+#### Scenario: A sixth link
+- **WHEN** a vault holds five open jobs and the agent saves another link
 - **THEN** the call answers busy with a retry hint
 
 ### Requirement: The gateway signs an acquire grant for each Cloud fetch
 
-On Cloud, the gateway SHALL sign an `acquire` grant during the tool call. The grant SHALL last 60 seconds and SHALL cover the exact URL, the same-origin `robots.txt` and the same-origin `/.well-known/tdmrep.json`. The broker SHALL refuse a fetch of any other address with that grant.
+On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `op` (`acquire`), `cell`, `url` (the exact string), `max_bytes` (200 MiB), `iat` and `exp`, with `exp` 15 minutes after `iat`. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a fetch of any other URL with that grant.
 
 #### Scenario: A grant for another address
 - **WHEN** the cell presents an `acquire` grant for a URL other than the one it fetches
 - **THEN** the broker refuses the fetch
 
+### Requirement: A cell without a grant refuses the fetch
+
+A Cloud cell that receives a fetch call without an `acquire` grant SHALL answer `refused` with "this service cannot fetch links yet; save the text with content and keep url". The rollout SHALL ship the gateway first, then the broker, then the cells.
+
+#### Scenario: A gateway that does not sign acquire grants
+- **WHEN** a cell receives a fetch call and the gateway sent no `acquire` grant
+- **THEN** the cell answers `refused` with the next step and fetches nothing
+
+### Requirement: The broker fetches the site policy itself
+
+The broker SHALL derive and fetch `robots.txt` and `/.well-known/tdmrep.json` for the URL's origin and for the final origin after redirects. An `acquire` grant SHALL carry no other URL.
+
+#### Scenario: A redirect to another origin
+- **WHEN** a granted URL redirects to another origin
+- **THEN** the broker fetches that origin's `robots.txt` and `tdmrep.json` before it fetches the item
+
+### Requirement: The broker accepts the acquire operation and its size cap
+
+The broker SHALL accept `acquire` in `GRANT_OPERATIONS`. Only an `acquire` grant SHALL carry `max_bytes` of 200 MiB; other operations SHALL keep their cap. The cell SHALL send its row's `max_bytes` with the request. The broker SHALL enforce the smaller of that value and the grant's `max_bytes` while it streams, and SHALL abort the fetch over it.
+
+#### Scenario: A stream exceeds the row's cap
+- **WHEN** an origin streams more bytes than the row's `max_bytes` and fewer than 200 MiB
+- **THEN** the broker aborts the fetch and the cell reports `refused` naming the cap
+
 ### Requirement: The broker runs acquisitions apart from attachment fetches
 
-The broker SHALL run acquisitions in a pool separate from attachment fetches, with one acquisition for each cell and a configured global limit. It SHALL return the origin status and the allow-listed headers `Retry-After`, `cf-mitigated`, `WWW-Authenticate`, `tdm-reservation`, `tdm-policy`, `Content-Type` and `Content-Length`. It SHALL keep no copy after the cell pulls the bytes and SHALL share no copy between cells.
+The broker SHALL run small and large acquisitions in two pools, apart from attachment fetches, with configured sizes. It SHALL export a saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job SHALL end `failed` with "the service is busy; call again" and a retry hint.
 
 #### Scenario: An attachment save while a podcast downloads
 - **WHEN** one cell's acquisition streams a large episode through the broker
 - **THEN** attachment fetches from that cell and other cells still get a slot
+
+#### Scenario: The large pool stays full
+- **WHEN** no large slot frees before a job's grant window ends
+- **THEN** the job ends `failed` with "the service is busy; call again" and a retry hint
+
+### Requirement: The broker returns the origin's signals and keeps no copy
+
+The broker SHALL return the origin status and the allow-listed headers `Retry-After`, `cf-mitigated`, `WWW-Authenticate`, `tdm-reservation`, `tdm-policy`, `Content-Type` and `Content-Length`, on success and on failure. It SHALL keep no copy after the cell pulls the bytes and SHALL share no copy between cells.
+
+#### Scenario: An origin throttles through the broker
+- **WHEN** an origin answers a broker fetch with 429 and `Retry-After`
+- **THEN** the cell receives the status and the header and reports `failed` with `retry_after_ms`

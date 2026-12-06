@@ -1,29 +1,39 @@
 # Tasks
 
+## 0. Dependency
+
+- [ ] 0.1 Rebase on pull request #3795 after it merges, for the `keeps_original` flag of `sources.by_url`.
+
 ## 1. Contract and routes
 
-- [ ] 1.1 Let `save_source` accept `url` without `content` or `files` as a fetch request, refuse a non-`https` value with the search hint, and raise the tool text budget deliberately.
-- [ ] 1.2 Add the acquisition job store, the acquisition ref, the closed outcome set and `read_page` on an acquisition ref.
-- [ ] 1.3 Add host and content-type rows, `route`, `max_bytes` and `deployments` to `link-providers`; change `link_providers.parse` to accept them; keep `keeps()` on extractor rows; add the deployment setting.
-- [ ] 1.4 Add the audio source kind.
+- [ ] 1.1 Let `save_source` treat `url` with no `content`, no `files` and no `options` as a fetch request; make `source_kind` optional for it; refuse `http://` with "use the https address" and a non-URL with the search hint; raise the tool text budget deliberately.
+- [ ] 1.2 Add the acquisition job store, the acquisition ref (caller-only, kept 30 days), the closed outcome set, the `text` state on `saved`, and `read_page` on an acquisition ref without waiting.
+- [ ] 1.3 Add host-suffix and content-type rows with `route`, `max_bytes`, `source_kind` and the `personal`, `hosted` and `business` columns to `link-providers`; change `link_providers.parse` to accept them; keep `keeps()` on extractor rows.
+- [ ] 1.4 Add the deployment setting: the column plus route and host-suffix overrides of `off` or `link-only`.
+- [ ] 1.5 Add the `audio` source kind.
+- [ ] 1.6 Add `holds_content` to `sources.by_url` beside `keeps_original`.
+- [ ] 1.7 Set the `document_form` `citation-record` on the link-only path of `link_save.py`.
 
 ## 2. Fetching
 
-- [ ] 2.1 Give `SafeFetchError` the status and documented headers, and send the Evermatter `User-Agent`.
-- [ ] 2.2 Add the page route (raw HTML original, trafilatura main text as supplied text), the document route (MIME and magic-byte check) and the RSS route (`defusedxml`, enclosure as audio, feed refusal with five episodes).
-- [ ] 2.3 Honour `robots.txt` and TDMRep per deployment; map protocol signals to outcomes.
-- [ ] 2.4 Run one acquisition thread per vault on the personal server; enforce the limits and retries.
-- [ ] 2.5 Run the duplicate check that counts only Sources holding content, joins open jobs and returns an existing link-only Source.
+- [ ] 2.1 Give `SafeFetchError` the status and documented headers, send the Evermatter `User-Agent`, and allow six redirects for a final audio response.
+- [ ] 2.2 Add the `page-capture` route (raw HTML original, trafilatura main text as supplied text up to 100,000 characters, JSON-LD paywall check), the `direct-http` route (MIME and magic-byte check, document and audio) and the `feed-list` route (`defusedxml`, refusal with five episodes).
+- [ ] 2.3 Honour `robots.txt` and TDMRep on every route, by `location` pattern and by column; map protocol signals and fetcher errors to outcomes.
+- [ ] 2.4 Run the small and large lanes per vault on the personal server; cap open jobs at five; apply the narrow retry rule.
+- [ ] 2.5 Run the duplicate check on `holds_content`, join open jobs, return an existing link-only Source, and file every link-only save as `citation-record`.
 
 ## 3. Cloud
 
-- [ ] 3.1 Add the `acquire` grant to the cell and the broker: URL, `robots.txt` and `tdmrep.json`; separate pool; status and allow-listed headers; 200 MiB limit; size-scaled deadline.
-- [ ] 3.2 Render the deployment column through cellctl, per cell and fleet-wide.
-- [ ] 3.3 Land the Substrate gateway change that signs `acquire` grants, before the Evermatter release reaches cells.
+- [ ] 3.1 Add `acquire` to `GRANT_OPERATIONS` with its claims, the 15-minute expiry checked at fetch start, and the 200 MiB cap for `acquire` only.
+- [ ] 3.2 Make the broker derive and fetch `robots.txt` and `tdmrep.json` for the first and final origins, and enforce the smaller of the row's and the grant's `max_bytes` while streaming.
+- [ ] 3.3 Add the small and large broker pools with configured sizes, a saturation metric and alert, and the busy failure at window end; pass through the status and allow-listed headers.
+- [ ] 3.4 Make a cell without a grant refuse the fetch with the next step.
+- [ ] 3.5 Render the deployment setting through cellctl, per cell and fleet-wide.
+- [ ] 3.6 Roll out in order: the Substrate gateway change that signs `acquire` grants, then the broker chart, then the cells.
 
 ## 4. Guidance and proof
 
 - [ ] 4.1 Add the one-call text to the shipped ingest skill and the `save_source` description; keep the `evermatter save --browser` text.
-- [ ] 4.2 MCP-level tests against a local TLS server: saved page with text and link record; `already_saved`; link-only does not block; 403 with `cf-mitigated`; resume after restart; RSS episode as audio; hosted TDM header reservation; `robots.txt` disallow. Broker tests for the grant, the separate pool and header pass-through.
-- [ ] 4.3 Real-model check on the subscription: agents call `save_source(url)` instead of retyping, follow `still_working` with one `read_page`, and relay `refused` and `saved_link_only` honestly. Evidence: a private run record, noted in the PR.
+- [ ] 4.2 MCP-level tests against a local TLS server: saved page with text and link record; `already_saved`; link-only does not block; 403 with `cf-mitigated`; JSON-LD paywall; resume after restart; feed list, then an episode as audio; hosted TDM header reservation; `robots.txt` disallow. Broker tests for the grant, the pools and header pass-through.
+- [ ] 4.3 Real-model check on the subscription: agents call `save_source(url)` instead of retyping, follow `still_working` with `read_page` later rather than in a loop, and relay `refused`, `saved_link_only` and the `text` state honestly. Evidence: a private run record, noted in the PR.
 - [ ] 4.4 Live acceptance after release: a web article, a PDF and a podcast episode saved through a hosted chat app on a personal server, then on a canary cell. Evidence: a private run record, noted in the PR.
