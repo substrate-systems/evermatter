@@ -408,9 +408,10 @@ def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | 
     The Records copy migrates to this checkout's schema, and preparation refuses a store still behind it
     (``reach.copy_records_store``). The warm-up builds the derived state once, so the arm's server starts
     warm from it. The owner's adopt-local then admits the Records copy at the arm's coordinator, which
-    publishes the store's replica into the vault. Returns the prepare record: what was seeded, what the
-    warm-up built, the adopt-local rounds, the vault files the prepared copy adds to the frozen snapshot, and
-    the prepared baseline that ``restore`` compares against.
+    publishes the store's replica into the vault, and the owner's store-mode migration moves the copy into
+    store mode, as the live service serves it. Returns the prepare record: what was seeded, what the
+    warm-up built, the adopt-local rounds, the store-mode activation, the vault files the prepared copy
+    adds to the frozen snapshot, and the prepared baseline that ``restore`` compares against.
     """
     work, golden = root / "work", root / "golden"
     if work.exists() or golden.exists():
@@ -439,6 +440,10 @@ def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | 
     warm = side(work, "warm", str(work / "vault"), arm_env=arm_env)
     with store_unit(work, REPO_ROOT, arm_env) as unit:
         adopted = unit.adopt_local(work / "vault", arm_env)
+        # The live service serves store mode, and the copy serves as it does: the owner's migration runs
+        # once the store is admitted, under the unit's lease and operator credential, and before the
+        # golden copy is kept, so the golden copy and every restore are in store mode.
+        store_mode = unit.activate_store(work / "vault", arm_env)
     state = work / "exomem-state"
     shutil.copytree(work / "vault", golden / "vault", copy_function=shutil.copy2)
     prepared_vault, frozen_tree = tree(golden / "vault"), tree(frozen_vault)
@@ -457,6 +462,7 @@ def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | 
         "seed": seeded_record,
         "warm": warm,
         "adopt_local": adopted,
+        "store_mode": store_mode,
         "vault_added": sorted(set(prepared_vault) - set(frozen_tree)),
         "vault_changed": sorted(
             k for k in set(prepared_vault) & set(frozen_tree) if prepared_vault[k] != frozen_tree[k]
