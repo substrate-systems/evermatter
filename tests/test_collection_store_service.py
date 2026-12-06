@@ -4257,9 +4257,15 @@ def test_a_busy_record_with_a_stale_guard_queues_for_the_same_first_refusal(serv
         write_intake.stop(root)
 
 
-@pytest.mark.parametrize("value", ["invalid", "x" * (records._MAX_HELD_BYTES + 1)], ids=["held", "too-large-to-hold"])
-def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_outcome(service, monkeypatch, value):
-    """Defect: a queued add whose value the schema refuses ended its replay as MUTATION_OUTCOME_UNKNOWN, although
+@pytest.mark.parametrize(
+    ("item", "code"),
+    [({"title": "Held queued", "count": "invalid"}, "SCHEMA_FIELD_TYPE"),
+     ({"title": "Held queued", "count": "x" * (records._MAX_HELD_BYTES + 1)}, "SCHEMA_FIELD_TYPE"),
+     ({"count": 3}, "SCHEMA_REQUIRED_FIELD")],
+    ids=["held", "too-large-to-hold", "never-held"],
+)
+def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_outcome(service, monkeypatch, item, code):
+    """Defect: a queued add that the schema refuses ended its replay as MUTATION_OUTCOME_UNKNOWN, although
     the refusal, and what became of its held copy, were known when the store committed."""
     from exomem import write_intake
 
@@ -4272,7 +4278,7 @@ def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_out
         with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
             receipt = writer_lease.invoke_command(
                 command, root, implicit_idempotency_scope="principal:session-b", action="append", collection=CID,
-                item={"title": "Held queued", "count": value}, why="keep it")
+                item=item, why="keep it")
         assert receipt["state"] == "queued"
         ref = receipt["queued_write"]["ref"]
         _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
@@ -4281,11 +4287,13 @@ def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_out
             held = [row[0] for row in reader.execute("SELECT held_id FROM held_candidates")]
     finally:
         write_intake.stop(root)
-    assert error["code"] == "SCHEMA_FIELD_TYPE"
-    if value == "invalid":
+    assert error["code"] == code
+    if item["count"] == "invalid":
         assert [error["held"]["held_id"]] == held == [error["retry_with"]["held"]]
-    else:
+    elif code == "SCHEMA_FIELD_TYPE":
         assert held == [] and error["warnings"] == [records._HOLD_FAILED_WARNING]
+    else:
+        assert held == [] and "held" not in error
     assert titles(root, CID) == ["Canonical"]
 
 

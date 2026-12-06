@@ -2705,7 +2705,8 @@ class CollectionWriter:
 
     def _hold(self, manifest, error, candidate, why, hold, resumed=None, key=None):
         if error.code not in records._CANDIDATE_CONTENT_CODES:
-            raise error
+            # Raised before any write, so the rollback leaves a known outcome; a plain error reads as unknown on replay.
+            raise records._DefiniteCandidateRejection(error.code, error.reason, error.details) from error
         if not records._holding_enabled(manifest, hold):
             raise records._DefiniteCandidateRejection(error.code, error.reason, error.details) from error
         if not records._held_directory_is_outside_source(manifest):
