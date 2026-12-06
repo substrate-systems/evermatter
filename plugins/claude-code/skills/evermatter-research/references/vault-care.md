@@ -62,8 +62,10 @@ A page that holds both keys with one value loses the old one, and a page whose t
 and is listed. Each preview also lists the pages whose body names the key, such as a saved query or a dashboard
 anywhere in the vault, which the job never edits.
 Before a rewrite starts, every computer that shares the vault must run the Evermatter release that writes
-`evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault the operator
-runs the rewrite, and the vault's own tools refuse to start it.
+`evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault Evermatter runs
+the rewrite itself after a notice to the vault's users: the vault's own tools refuse to start it, and its
+preview says so.
+Pages that share one id are listed and left alone by both jobs; the owner fixes the duplicate first.
 A rollback undoes only what the rewrite recorded on this computer for this vault folder. Every page that holds
 only `evermatter_id` and has no record line comes back as `not_recorded`, with its count and reason: another
 computer rewrote it, the vault folder moved, the state folder was reset, or a writer created it with the new
