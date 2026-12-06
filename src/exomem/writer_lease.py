@@ -7466,6 +7466,11 @@ class LeaseManager:
                             terminal = with_unavailable_worker_advice(
                                 terminal, write_advice.NOT_ATTACHED
                             )
+                        elif worker_terminal and write_advice.stranded(injected[0]):
+                            # The worker closed its collector first, so no attach will replace this mark.
+                            terminal = with_unavailable_worker_advice(
+                                terminal, write_advice.NOT_ATTACHED
+                            )
                         elif unserved:
                             # Advice that no request worker computes for this leaf is marked, not dropped.
                             terminal = with_unavailable_worker_advice(terminal, unserved[0])

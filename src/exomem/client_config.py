@@ -437,11 +437,12 @@ def rename_codex_mcp_server(*, path: Path | None = None) -> dict:
     Only the section headers change, so the server's settings and the tool approvals
     under its sub-tables move with it. Returns {"action", "path", "diff", "backup"} where
     ``action`` is "renamed", "current" (no legacy key, nothing written), "conflict" (both keys
-    hold a section, nothing written), "kept" (the legacy server is a URL on an Evermatter Cloud
-    host, which moves with the Cloud plugin; nothing written, ``url`` holds it) or "manual" (the legacy key is not a plain
-    section the rename can move, such as an inline table, nothing written). A renamed URL
-    server carries its ``url`` in the outcome: Codex stores the sign-in under the server key,
-    so the user signs in again.
+    hold a section, nothing written) or "manual" (the legacy key is not a plain section the
+    rename can move, such as an inline table, nothing written) or "manual-url" (its url line is not
+    a plain double-quoted string the rename can rewrite, nothing written). A server at the old Evermatter
+    Cloud address also moves to the current one, so its user signs in once. A renamed URL
+    server carries its ``url`` (the new one when it moved) in the outcome: Codex stores the
+    sign-in under the server key, so the user signs in again.
 
     Raises:
         ValueError: the config is not valid TOML, or the rename would make it invalid
@@ -462,8 +463,7 @@ def rename_codex_mcp_server(*, path: Path | None = None) -> dict:
         return {"action": "conflict", **outcome}
     registered = servers[LEGACY_SERVER_NAME]
     url = str(registered["url"]) if isinstance(registered, dict) and "url" in registered else None
-    if url is not None and cloud_address.is_cloud_url(url):
-        return {"action": "kept", "url": url, **outcome}
+    target = cloud_address.moved(url) if url is not None else None
     legacy = _section_bounds(original, f"[mcp_servers.{LEGACY_SERVER_NAME}]")
     if legacy is None:
         return {"action": "manual", **outcome}
@@ -476,6 +476,8 @@ def rename_codex_mcp_server(*, path: Path | None = None) -> dict:
         stripped = lines[index].strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             lines[index] = lines[index].replace(old, new, 1)
+        elif target != url and stripped.startswith("url"):
+            lines[index] = lines[index].replace(f'"{url}"', f'"{target}"', 1)
     updated = "".join(lines)
     try:
         renamed = tomllib.loads(updated)["mcp_servers"]
@@ -483,8 +485,10 @@ def rename_codex_mcp_server(*, path: Path | None = None) -> dict:
         raise ValueError(f"refusing to write invalid TOML to {path}: {e}") from e
     if SERVER_NAME not in renamed or LEGACY_SERVER_NAME in renamed:
         return {"action": "manual", **outcome}  # a header the line scan misread
+    if target is not None and renamed[SERVER_NAME].get("url") != target:
+        return {"action": "manual-url", **outcome}  # a url line the scan could not rewrite
     diff, backup = _write_user_file(path, original, updated)
-    return {"action": "renamed", "path": str(path), "diff": diff, "backup": backup, "url": url}
+    return {"action": "renamed", "path": str(path), "diff": diff, "backup": backup, "url": target}
 
 
 def _write_user_file(path: Path, original: str, updated: str) -> tuple[str, str | None]:

@@ -2893,12 +2893,15 @@ def recover(vault: Path, *, sweep: bool = False) -> bool:
             return current(vault, conn)
 
 
-def unreferenced(vault: Path, *, batch: int = 1024) -> Iterator[tuple[str, str]] | None:
+def unreferenced(
+    vault: Path, *, after: str = "", limit: int | None = None, batch: int = 1024,
+) -> Iterator[tuple[str, str]] | None:
     """The (logical path, companion path) of each binding without a recovery reference in the selected store.
 
     These are the bindings that an offload may still need. None when the projection is not current, because only a
     complete census proves that it misses no binding. A row names what the last census or delta saw; a caller
-    resolves each one before it acts on it.
+    resolves each one before it acts on it. Rows come in path order: `after` resumes behind a path, and `limit`
+    ends the read after that many rows.
     """
     ledger = _ledger(vault, create=False)
     if not ledger.path.exists():
@@ -2908,17 +2911,20 @@ def unreferenced(vault: Path, *, batch: int = 1024) -> Iterator[tuple[str, str]]
             return None
 
     def rows() -> Iterator[tuple[str, str]]:
-        after = ""
-        while True:
+        cursor, left = after, limit
+        while left is None or left > 0:
+            size = batch if left is None else min(batch, left)
             # Keyset pages bound each read; a connection is held only while one page is read.
             with closing(ledger._connect(readonly=True)) as conn:
                 page = conn.execute("SELECT binary_rel, companion_rel FROM media_bindings "
                                     "WHERE binary_rel > ? AND reference IS NULL ORDER BY binary_rel LIMIT ?",
-                                    (after, batch)).fetchall()
+                                    (cursor, size)).fetchall()
             yield from ((row[0], row[1]) for row in page)
-            if len(page) < batch:
+            if len(page) < size:
                 return
-            after = page[-1][0]
+            cursor = page[-1][0]
+            if left is not None:
+                left -= len(page)
 
     return rows()
 

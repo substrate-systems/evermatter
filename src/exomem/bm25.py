@@ -293,6 +293,17 @@ def word_forms(word: str) -> tuple[str, ...]:
     )
 
 
+def indexed_forms(stem: str) -> tuple[str, ...]:
+    """The index-side stems that stand where the query side has `stem`, in index order.
+
+    The index keeps a Latin word with marks as its stem followed by the stem of its accent-folded form, so a
+    phrase of query-side stems matches the index only with both. Such a stem is the word itself, because
+    `stem_word` leaves a non-ASCII Latin word unchanged. Any other stem is its own only form and is never
+    stemmed again.
+    """
+    return _word_unit(stem, False).stems if _latin_fold(stem) is not None else (stem,)
+
+
 def first_stem_span(text: str, stems) -> tuple[int, int] | None:
     """`(start, length)` in `text` of the first word or run carrying one of
     `stems` on its index side, or None. Offsets are into `text` as given; inside
