@@ -295,6 +295,30 @@ def test_an_open_refused_after_its_ticket_is_spent_reads_refused(upload_env, mon
     assert (status["state"], status["code"]) == ("refused", "UPLOAD_SESSION_QUOTA") and status["reason"]
 
 
+@needs_shell
+def test_a_refused_part_stops_the_send_line_with_the_server_answer(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a send line that drops a refused part's status and reason, and exits as if the file were sent."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+
+    def busy(*args, **kwargs):
+        raise upload_sessions.SessionError("UPLOAD_SESSION_BUSY", "the part store is busy", 503)
+
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        monkeypatch.setattr(upload_sessions, "Patch", busy)
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            _shell(steps["send"]["shell"], listener, file=str(original), **session)
+
+    assert " 503 " in refused.value.stderr
+    assert "UPLOAD_SESSION_BUSY" in refused.value.stderr and "the part store is busy" in refused.value.stderr
+
+
 def test_a_redemption_reads_its_hold_without_the_store_lock(upload_env, monkeypatch):  # noqa: F811
     """Catches a redemption that hashes a whole held file under the hold store's lock, which every hold waits for."""
     vault, who, *_ = upload_env

@@ -40,7 +40,7 @@ The active change `add-link-capture` also modifies the requirement "A personal S
 An agent in a remote sandbox has `sh` and `curl`, not `evermatter`. The reply gives three steps after the ticket:
 
 1. `open` creates the session and prints the `Location` and secret headers.
-2. `send` loops: it asks the session for its offset, then sends the next part with `tail`, `head` and `curl`. A rerun continues from the server's offset.
+2. `send` loops: it asks the session for its offset, then sends the next part with `tail`, `head` and `curl`. A rerun continues from the server's offset. When a part does not move the offset, the line prints the HTTP status and the server's answer and exits non-zero.
 3. `check` reads the session until it reports `committed`, with the receipt that the one-request send returns.
 
 The `open` line base64-encodes the metadata in the shell. The MCP reply scrubber treats a long base64 run as a credential, and it redacted a digest that the server had encoded.

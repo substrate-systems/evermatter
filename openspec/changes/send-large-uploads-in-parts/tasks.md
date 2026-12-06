@@ -14,6 +14,7 @@
 - [x] 2.5 Link a held session's verified part into the hold store instead of copying it. Verify: one copy in private state when a save on arrival starts.
 - [x] 2.6 Extend a destination ticket's status record with each accepted part. Verify: parts over three hours leave the status arriving.
 - [x] 2.7 Name the cause and the remedy in the restricted-login and digestless page refusals, and keep `size_bytes` in the guide's name fallback. Verify: the restricted-login refusal test.
+- [x] 2.8 Settle a destination status as `refused` or `failed` when its session keeps nothing, and make the `send` line print a refused part's answer and exit non-zero. Verify: the digest, cancel, open-limit and 503 part tests.
 
 ## 3. Ship
 

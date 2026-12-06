@@ -37,3 +37,12 @@ When a destination ticket's session ends with nothing kept, the ticket's status 
 
 - **WHEN** a destination ticket's open is refused after the claim spent the ticket, such as at the live session limit
 - **THEN** the refusal reports `handoff_spent`, and the ticket's status reports `refused` with the refusal's code and reason
+
+### Requirement: The send step reports a refused part
+
+When the server refuses a part, so that the offset does not advance, the reply's `send` line SHALL print the HTTP status and the server's answer and SHALL exit with a non-zero status.
+
+#### Scenario: A part refused as busy
+
+- **WHEN** the server answers a part with 503 and a code and reason
+- **THEN** the `send` line prints that status, code and reason and exits non-zero

@@ -368,7 +368,8 @@ def _session_steps(
     base = endpoint.removesuffix("/upload")
     tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
     secret = f'-H "{upload_sessions.SECRET_HEADER}: <secret>"'
-    url = f'"{base}<location>"'  # upload_endpoint admits no quote, `$` or space in `base`.
+    # The agent fills in <location> inside the double quotes; the configured base stays single-quoted.
+    url = shlex.quote(base) + '"<location>"'
 
     def encoded(word: str) -> str:
         # The shell encodes each value: the reply's egress scrubber takes a long base64 run for a credential.
@@ -376,6 +377,8 @@ def _session_steps(
 
     name = encoded(shlex.quote(filename) if filename is not None else "\"$(basename '<file>')\"")
     offset = "awk -F': *' 'tolower($1)==\"upload-offset\"{print $2+0}'"
+    # A part that does not move the offset was refused: show the server's answer and stop with an error.
+    stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
     fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
     if lane in upload_tokens.UPLOAD_LANES:
         # The lanes that `evermatter attach` sends; it refuses an import ticket.
@@ -389,23 +392,28 @@ def _session_steps(
         {"step": "open",
          "text": (f"From a POSIX shell, open the upload once. {fill}. Keep the `Location` path and the "
                   f"`{upload_sessions.SECRET_HEADER}` value that it prints: the next steps need them. "
-                  f"A refused open also uses up this upload.{instead}"),
+                  "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
+                  f"refusal leaves it unspent, so fix what its `reason` names and open again.{instead}"),
          "shell": (f'curl -sS -D - -X POST -H "Authorization: Bearer <token>" {tus} -H \'Upload-Length: {size}\' '
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
                    f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}")},
         {"step": "send",
          "text": (f"Send the file in parts of {upload_sessions.PART_BYTES:,} bytes. Replace <file> with its path, and "
                   "<location> and <secret> with what the open printed. After an interruption, run the same line "
-                  "again: it asks where the upload stopped and goes on from there."),
-         "shell": (f"o=$(curl -sS -I {tus} {secret} {url} | {offset}); "
+                  "again: it asks where the upload stopped and goes on from there. When the server refuses a part, "
+                  "the line prints its HTTP status and answer and exits with an error."),
+         "shell": (f"(r=$(curl -sS -I {tus} {secret} {url}); o=$(printf %s \"$r\" | {offset}); "
                    f'while [ -n "$o" ] && [ "$o" -lt {size} ]; do p=$o; '
-                   f"o=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS -D - -o /dev/null "
+                   f"r=$(tail -c +$((o + 1)) '<file>' | head -c {upload_sessions.PART_BYTES} | curl -sS -D - "
                    f'-X PATCH {tus} {secret} -H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' '
-                   f"--data-binary @- {url} | {offset}); "
-                   f'[ "${{o:-$p}}" -gt "$p" ] || break; done; echo "sent ${{o:-?}} of {size} bytes"')},
+                   f"--data-binary @- {url}); o=$(printf %s \"$r\" | {offset}); "
+                   f'[ "${{o:-$p}}" -gt "$p" ] || {stop}; done; '
+                   f'[ "${{o:-0}}" -eq {size} ] || {stop}; echo "sent $o of {size} bytes")')},
         {"step": "check",
          "text": ("Read the upload's state, with <location> and <secret> filled in. Repeat it every few seconds until "
-                  f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and `reason`."),
+                  f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
+                  "`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
+                  "the send line again, which prints why the server refuses a part."),
          "shell": f"curl -sS {tus} {secret} {url}"},
     ]
 
