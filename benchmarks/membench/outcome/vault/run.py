@@ -1,4 +1,4 @@
-"""Play the selected cases: one headless agent session per case and arm, on API credits.
+"""Play the selected cases: one headless agent session per case and arm, on API credits or a subscription.
 
 Each arm gets one working copy (``state.prepare``), put back to its prepared baseline before the arm's server
 starts (``state.restore``). The arm's server is the product's own HTTP server on a loopback port, signed in as
@@ -12,7 +12,9 @@ changed a file is unknown, and the arm's call stops there, so no later case runs
 An arm's surface is the plugin with its hooks, the documented instruction block and the learning instruction
 (``shipped``), with the retrieve hook in MCP activation mode rather than the default install's mode, or bare MCP
 (``mcp``), which serves only as a labelled ablation. Every session runs through the credits launcher
-(``billing.credit_launcher_argv``) with a cap per session, under a total cap per run. Every session keeps its
+(``billing.credit_launcher_argv``), or on the subscription login when the run declares
+``EXOMEM_OUTCOME_BILLING=subscription`` (``subscription_declared``), with a cap per session, under a total cap
+per run. Every session keeps its
 full transcript, a compact trace (``trace.extract``) and its cost; a replayed case keeps its earlier attempts
 beside it.
 """
@@ -23,6 +25,7 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 import shutil
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -229,6 +232,42 @@ class Serving:
     turn: state.TurnRows
 
 
+def subscription_declared() -> bool:
+    """Whether the run explicitly declares the subscription login; otherwise its sessions bill API credits.
+
+    The shared declaration reads an absent variable as the subscription (``billing.declared``). This suite
+    reads only the explicit value as one, so a shell that forgets the variable never moves a credits run onto
+    the subscription, nor the reverse: dropping the key alone leaves the run on the launcher.
+    """
+    return os.environ.get(billing.ENV_VAR) == "subscription"
+
+
+def session_prefix(
+    *, subscription: bool, model: str, budget_usd: float, reason: str, cwd: Path
+) -> list[str]:
+    """The command up to the session's own surface flags: the CLI itself, or the credits launcher."""
+    if not subscription:
+        return billing.credit_launcher_argv(
+            model=model, budget_usd=budget_usd, reason=reason, cwd=cwd
+        )
+    # The flags the launcher sets itself (billing._LAUNCHER_OWNED), here set on the CLI; the session's turns
+    # arrive on stdin as the launcher's --stream-json relays them.
+    return [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        model,
+        "--no-session-persistence",
+        "--max-budget-usd",
+        f"{budget_usd:g}",
+    ]
+
+
 def agent_argv(
     serving: Serving,
     *,
@@ -238,14 +277,17 @@ def agent_argv(
     budget_usd: float,
     reason: str,
     cwd: Path,
+    subscription: bool = False,
 ) -> list[str]:
-    """The launcher's command followed by the session's own CLI flags, for the arm's surface."""
+    """The session's command (``session_prefix``) followed by its own CLI flags, for the arm's surface."""
     built_in = BUILT_IN_TOOLS[serving.surface]
     allowed = [f"mcp__{SERVER}__{name}" for name in serving.tools["read"]]
     if serving.surface == "shipped":
         allowed += ["Skill", "Read(./**)", plugin_read_allow(PLUGIN_DIR)]
     argv = [
-        *billing.credit_launcher_argv(model=model, budget_usd=budget_usd, reason=reason, cwd=cwd),
+        *session_prefix(
+            subscription=subscription, model=model, budget_usd=budget_usd, reason=reason, cwd=cwd
+        ),
         *actor_surface_flags(
             mcp_config=mcp_config,
             allowed_tools=",".join(allowed),
@@ -410,6 +452,7 @@ def play(
             budget_usd=budget_usd,
             reason=f"{case['id']} outcome suite",
             cwd=cwd,
+            subscription=subscription_declared(),
         )
         session = ClaudeSession(
             argv,
@@ -459,7 +502,7 @@ def play(
             "graph": graph,
             "graph_moved": graph != state.graph_signature(serving.settled),
             "tokens": log.usage,
-            # The USD the launcher reports for the session: the CLI's result ``total_cost_usd``, billed to credits.
+            # The CLI's result ``total_cost_usd``: billed to credits through the launcher, notional on a subscription.
             "cost_usd": round(log.notional_cost_usd, 4),
             "budget_stop": BUDGET_STOP in traced["result_subtypes"],
             "tool_calls": sum(1 for step in traced["steps"] if step["kind"] == "tool"),
@@ -630,7 +673,8 @@ def run(
     check_usd("--total-budget-usd", total_budget_usd)
     if limit is not None and limit < 1:
         raise SystemExit(f"--limit must be a positive number of cases, not {limit}")
-    billing.declare_credit_launcher()
+    if not subscription_declared():
+        billing.declare_credit_launcher()
     the_suite = suite.load(decision_run=decision_run)
     arms = suite.arms(codes, the_suite)
     require_comparative(arms)
@@ -662,8 +706,8 @@ def run(
         "decision_run": decision_run,
         "billing": {
             "actor": billing.declared(),
-            "transport": "launcher",
-            "launcher": list(billing.CREDIT_LAUNCHER),
+            "transport": "cli" if subscription_declared() else "launcher",
+            "launcher": None if subscription_declared() else list(billing.CREDIT_LAUNCHER),
         },
         "selection": {
             "selected": [c["id"] for c in selected],

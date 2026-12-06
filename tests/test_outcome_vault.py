@@ -409,6 +409,33 @@ def _play(case_id: str, arm_dir: Path, serving: run.Serving) -> dict:
     )
 
 
+@pytest.mark.parametrize(
+    ("declared", "command"), [("subscription", "claude"), (None, "harness")]
+)
+def test_a_case_session_bills_the_source_the_run_declares(
+    tmp_path, monkeypatch, declared, command
+):
+    """Fails when a run declared on the subscription still starts its sessions through the credits launcher."""
+    started: list[list[str]] = []
+
+    class _Recording(_AnsweringSession):
+        def __init__(self, argv, env, cwd, transcript, **kwargs):
+            started.append(argv)
+            super().__init__(argv, env, cwd, transcript, **kwargs)
+
+    if declared:
+        monkeypatch.setenv("EXOMEM_OUTCOME_BILLING", declared)
+    else:
+        monkeypatch.delenv("EXOMEM_OUTCOME_BILLING", raising=False)
+    monkeypatch.setattr(run, "ClaudeSession", _Recording)
+    arm_dir, serving = _shipped_server(tmp_path)
+
+    _play("c1", arm_dir, serving)
+
+    assert started[0][0] == command
+    assert ("harness" in started[0]) is (command == "harness")
+
+
 def test_a_seed_is_never_written_inside_the_scratch_root_the_build_deletes(tmp_path: Path):
     """Fails when a finished seed is deleted with the scratch root that held it."""
     root = tmp_path / "scratch"
