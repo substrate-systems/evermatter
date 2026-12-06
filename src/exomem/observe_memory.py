@@ -1806,8 +1806,8 @@ def _plan_stored_relationships(
 def _relationship_end_missing() -> ObserveMemoryError:
     return ObserveMemoryError(
         "RELATIONSHIP_END_NOT_FOUND", "the relationship target is unavailable",
-        "Name each link's page by the title, path or memory ref of a page that exists and that you can "
-        "read.",
+        "Name each link's page by the title, path or memory ref of a page that exists "
+        "and that you can read.",
     )
 
 
@@ -1825,7 +1825,9 @@ def _ref_as_path(root: Path, target: str) -> str:
         path = egress.resolve_visible_identifier(root, page)
     except memory_refs.ReferenceError as error:
         if error.code == "AMBIGUOUS_REFERENCE":
-            raise ObserveMemoryError("AMBIGUOUS_RELATIONSHIP_END", "name one relationship target") from error
+            raise ObserveMemoryError(
+                "AMBIGUOUS_RELATIONSHIP_END", "name one relationship target",
+            ) from error
         raise _relationship_end_missing() from error
     return f"{path}#{anchor}" if anchor else path
 
