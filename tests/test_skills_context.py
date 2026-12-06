@@ -90,8 +90,7 @@ def test_first_turn_lists_the_visible_skills_in_name_order(skills_vault):
     assert block["state"] == "ready" and block["omitted"] == 0
     assert _names(block) == ["alpha", "mid", "zeta"]
     assert [item["ref"] for item in block["items"]] == [ALPHA, MID, ZETA]
-    # The whole description reaches the agent, links removed: the fit condition after the first sentence is not cut.
-    assert block["items"][0]["summary"] == "Use when are rated. Ask first."
+    assert block["items"][0]["summary"] == "Use when are rated."
 
 
 def test_a_later_turn_with_the_continuity_token_repeats_no_item(skills_vault):
@@ -172,45 +171,15 @@ def test_a_skill_that_retrieval_leads_to_is_a_lead_and_the_catalogue_is_the_poin
     assert packet["next_action"]["state"] == "skill_check"
 
 
-def test_a_skill_lead_after_the_catalogue_turn_carries_the_description_the_catalogue_would_have_shown(skills_vault):
-    """With the catalogue out of view, the lead is the only place the agent can read when the skill fits."""
-    _skill(skills_vault, ZETA, "zeta", "Tune an engine. Use when tuning the [[zeta-engine]] engine.", "Steps for the zeta engine tuning.\n")
-    _refresh(skills_vault)
+def test_a_skill_lead_after_the_catalogue_turn_still_reaches_the_agent_marked_as_a_skill(skills_vault):
+    """The catalogue arrives once per conversation, so a later turn's lead must say it is a skill, and no more."""
     first = _activate(skills_vault)
     later = _activate(skills_vault, turn=NO_SKILL_NAMED, continuity=first["continuity"])
 
     assert later["skills"]["state"] == "unchanged"
     (lead,) = [item for item in later["task_context"]["candidates"] if item["source_ref"] == ZETA]
-    assert (lead["kind"], lead["name"]) == ("skill", "zeta")
-    assert lead["description"] == "Tune an engine. Use when tuning the engine."  # links removed whole, as the catalogue removes them
-    rendered = hook._format_task_context(later["task_context"], 4000)
-    assert 'task lead: skill "zeta" (described as "Tune an engine. Use when tuning the engine."):' in rendered
-
-
-def test_a_skill_lead_whose_description_the_allowance_cannot_hold_stays_named_as_a_skill(skills_vault):
-    """The description must not overrun the caller's `max_chars`, and dropping it must not drop the lead with it."""
-    _skill(skills_vault, ZETA, "zeta", "Use when tuning the zeta engine. " + "Never otherwise. " * 50, "Steps for the zeta engine tuning.\n")
-    _refresh(skills_vault)
-
-    packet = _activate(skills_vault, turn=NO_SKILL_NAMED, max_chars=1200)
-
-    task = packet["task_context"]
-    (lead,) = [item for item in task["candidates"] if item["source_ref"] == ZETA]
     assert (lead["kind"], lead["name"]) == ("skill", "zeta") and "description" not in lead
-    assert {"role": "task_context", "reason": "budget"} in task["missing"]
-    assert packet["budget"]["used_chars"] <= 1200
-
-
-def test_a_skill_lead_carries_no_more_of_a_long_description_than_the_catalogue_does(skills_vault):
-    _skill(skills_vault, ZETA, "zeta", "Use when tuning the zeta engine. " + "Never otherwise. " * 70, "Steps for the zeta engine tuning.\n")
-    _refresh(skills_vault)
-
-    packet = _activate(skills_vault, turn=NO_SKILL_NAMED, max_chars=8000)
-
-    (lead,) = [item for item in packet["task_context"]["candidates"] if item["source_ref"] == ZETA]
-    (listed,) = [item for item in packet["skills"]["items"] if item["name"] == "zeta"]
-    assert len(lead["description"]) == vault_skills.DESCRIPTION_MAX_CHARS
-    assert lead["description"] == listed["summary"]
+    assert 'task lead: skill "zeta":' in hook._format_task_context(later["task_context"], 4000)
 
 
 def test_native_skills_leave_the_catalogue_but_a_task_still_leads_to_them(skills_vault):
@@ -277,17 +246,17 @@ def _set_budgets(root: Path, **budgets: int) -> None:
     activation_conventions.clear_cache()
 
 
-def test_a_skill_summary_is_its_whole_description_and_a_collection_summary_is_cut_at_its_sentence_and_bound(skills_vault):
-    whole = "Plan a passage. Use when " + "planning " * 40 + "a long passage."
-    _skill(skills_vault, MID, "mid", whole)
-    _collection(skills_vault, "Depot Stock", "Depot stock", "Use when " + "counting " * 40 + "the shelves.\n\nMore.")
+def test_a_vault_without_an_override_keeps_the_shipped_skill_bounds(skills_vault):
+    kept, cut = "Use when " + "planning " * 16 + "a passage.", "Use when " + "planning " * 40 + "a passage."
+    _skill(skills_vault, MID, "mid", kept)
+    _skill(skills_vault, ALPHA, "alpha", cut)
     _refresh(skills_vault)
 
     summaries = {item["name"]: item["summary"] for item in _activate(skills_vault)["skills"]["items"]}
 
-    assert len(whole) > 200
-    assert summaries["mid"] == whole
-    assert len(summaries["Depot stock"]) <= 200 and summaries["Depot stock"].endswith("counting…")
+    assert len(kept) < 200 < len(cut)
+    assert summaries["mid"] == kept
+    assert len(summaries["alpha"]) <= 200 and summaries["alpha"].endswith("planning…")
 
 
 def test_a_vault_sets_the_size_of_its_skills_block(skills_vault):
@@ -302,17 +271,14 @@ def test_a_vault_sets_the_size_of_its_skills_block(skills_vault):
     assert block["generation"] != whole["generation"]
 
 
-def test_a_vault_sets_the_length_of_each_collection_summary_and_never_cuts_a_skill_description(skills_vault):
-    whole = "Use when " + "planning " * 40 + "a passage."
-    _skill(skills_vault, MID, "mid", whole)
-    _collection(skills_vault, "Depot Stock", "Depot stock", whole)
+def test_a_vault_sets_the_length_of_each_skill_summary(skills_vault):
+    _skill(skills_vault, MID, "mid", "Use when " + "planning " * 40 + "a passage.")
     _refresh(skills_vault)
     _set_budgets(skills_vault, skill_summary_max_chars=60)
 
-    summaries = {item["name"]: item["summary"] for item in _activate(skills_vault)["skills"]["items"]}
+    summary = {item["name"]: item["summary"] for item in _activate(skills_vault)["skills"]["items"]}["mid"]
 
-    assert summaries["mid"] == whole
-    assert len(summaries["Depot stock"]) <= 60 and summaries["Depot stock"].endswith("planning…")
+    assert len(summary) <= 60 and summary.endswith("planning…")
 
 
 def test_an_invalid_skill_bound_keeps_the_shipped_one_and_is_reported(skills_vault):

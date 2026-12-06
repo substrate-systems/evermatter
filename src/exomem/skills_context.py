@@ -165,10 +165,8 @@ def compile_block(
 ) -> dict[str, Any]:
     """The visible skills and Records collections as session context. A page the caller cannot see changes no item, count or generation.
 
-    The block's size and each collection summary's length are the vault's `budgets` in its activation conventions. A
-    skill's summary is its whole description as the catalogue holds it (links removed, at most the format's length), so
-    the fit conditions after its first sentence reach the agent; a collection's is its manifest's first sentence. Skills
-    come first, then collections, each by name; whole items fit in that order, and `omitted` counts the visible items left out.
+    The block's size and each summary's length are the vault's `budgets` in its activation conventions. Skills come
+    first, then collections, each by name; whole items fit in that order, and `omitted` counts the visible items left out.
     The listing and its generation never read the turn, so a held catalogue stays `unchanged` on every later turn.
     When the catalogue overflows, `turn_items` names the unlisted items of the turn within `skills_turn_max_chars`:
     first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
@@ -192,7 +190,7 @@ def compile_block(
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
         _Candidate(
-            {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": entry.description, "ref": entry.ref or entry.path},
+            {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
             entry.path, entry.topics,
         )
         for entry in skills

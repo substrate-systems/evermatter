@@ -24,8 +24,7 @@ Sources: Anthropic, "Equipping agents for the real world with Agent Skills" (202
 
 Goals:
 
-- An Evermatter skill offer is as complete as a client's own skill: its whole description, its body and files on need, and a call by name.
-- A skill that fits a later turn reaches the agent with its description, without a model call.
+- On a client that lists skills over MCP, an Evermatter skill is offered as completely as a client's own skill: its whole description, its body and files on need, and a call by name.
 - Setting up a skill stays one page write from any client, with no install.
 - The agent decides fit, as it does for a client's own skill.
 
@@ -39,25 +38,7 @@ Non-goals:
 
 ## Decisions
 
-### D1. A skill item's summary carries its whole description
-
-For a skill item, `summary` holds the skill's whole description. A collection item keeps the first sentence of its manifest body, cut to `skill_summary_max_chars`. The field name stays, so an installed hook older than the service renders the whole description without a change.
-
-The shipped `skills_max_chars` becomes 8000, the top of its existing range and the hook's cap. A larger default would let an older hook cut the catalogue's tail. The hook's comment says that a line cut there "could be dropped here and never offered again". Raising the range and the hook's cap together is left to a later change that ships both and states its version rule.
-
-At 8000 characters a vault holds about twenty skills with 340-character descriptions. This trades breadth for depth: a vault that listed about thirty skills by first sentence now lists fewer in full and names the rest. The names and the lead descriptions of D2 keep every skill reachable, and the proof's keyed cases guard against the loss. A vault with more keeps the overflow rules: `names` lists every unlisted skill, and `turn_items` names those the turn reaches. D2 gives those a description when discovery reaches them.
-
-Cost: the catalogue reaches each conversation once and after each compaction. On a hook client it reaches the conversation twice, once through the hook and once through the agent's first recall, because each holds its own continuity token. That happens today at the smaller size. A client's own skill listing costs its tokens on every request.
-
-### D2. A skill lead carries its description
-
-A skill page that task discovery reaches, and that the turn slice does not cover, is a candidate with `kind: skill`, its `name` and its `description`. The description counts against the turn-context allowance, like a selected method's. When the room cannot hold it, the lead stays, with its kind and name and without the description, and the block reports the budget cut. This is the per-turn route: discovery already runs on every turn that sends its text, and adds no model call. It covers the turns where the catalogue is no longer in view, such as later subjects, compactions and overflow.
-
-The description is the released description for the caller, with wiki links removed and cut to the format's 1,024 characters, as the catalogue and a selected method item hold it (`context_task`), so egress applies as it does to method items.
-
-The hook's working-set render shows the candidate's description after the skill marker; an older hook ignores the field and keeps the marker. The native-activation render never receives candidates, because its empty-turn call compiles no task context. On a client whose hook uses that mode, lead descriptions therefore reach the agent only through its own `recall_context` with a turn. The hook still shows the catalogue again after each compaction.
-
-Discovery ranks pages by the turn's text, not by fit, so a lead can be a skill that does not fit. The description lets the agent decide, as it decides from a catalogue item. A lead is not an offer to follow, and `next_action` does not point at it.
+The change first carried three more decisions: whole descriptions in the catalogue's skill items (D1), descriptions on skill leads (D2) and the `next_action` line in the hook's native-activation render (D5). The change built them and measured them on blind cases in three client modes. They showed no gain, so they were removed, and the catalogue, the leads and the hook render stay as they were. The other decisions and tasks keep their numbers, because other text cites them.
 
 ### D3. Each skill is served through the MCP skills extension
 
@@ -78,7 +59,7 @@ Task 1.1 checks, before any code, that the server's MCP library (fastmcp 4.0.3 o
 
 A skill that the client also loads from its own skill folder appears twice in its listing, once under the server's prefix. Mirrored skills take this cost. An owner who wants one copy can switch the mirror off in either place.
 
-The catalogue keeps its skill items on every door, also for a client that declared the extension. A declaration does not prove the skills reach the agent: a plan, model or conversation gate can hide them, a restricted caller gets an empty list, and an unlisted name would vanish from both routes. The cost is one copy of the skill descriptions per conversation and after each compaction, which the hook door already pays.
+The catalogue keeps its skill items on every door, also for a client that declared the extension. A declaration does not prove the skills reach the agent: a plan, model or conversation gate can hide them, a restricted caller gets an empty list, and an unlisted name would vanish from both routes. The cost is one copy of the skill summaries per conversation and after each compaction, which the hook door already pays.
 
 Rejected:
 
@@ -93,17 +74,13 @@ The agent reads a reference when the body calls for it, as it would a client ski
 
 One walk lists the folder through the vault's file layer, the layer that `read_page` reads a file through, so it lists only what the server can serve, in a store-mode vault too. The extension's manifest uses the same walk and the same file rule, and runs the egress pass for a page's folders at once (D3). Task 3.3 checks it in both storage modes. Cost: one bounded listing per skill read, and a read of at most 8 KiB per listed file, kept until the file's size or modification time moves. The page index walks Markdown only, so it cannot supply a script's path.
 
-### D5. The hook render points at the catalogue
-
-When the native-activation render includes catalogue items, it adds the `next_action` line that the service returned, as the working-set render already does. The service already returns `skill_check` on the turn that lists the catalogue, as it does on the MCP door.
-
 ### D6. No per-turn model judgment
 
-The method-fit judgment stays as it is: off unless a deployment configures a placement. Its value lies where no catalogue is in view. D1 and D2 put descriptions in view on the catalogue's turn and on every turn discovery reaches a skill, without a model call.
+The method-fit judgment stays as it is: off unless a deployment configures a placement. Its value lies where no catalogue is in view.
 
 A judgment on every turn would also break recall's latency bar. `activation-live-warm` requires p95 below 1,000 ms, and a model call per turn does not fit that bar. On the hook door the session-context call has 0.8 s.
 
-If the proof (task 4.2) shows that fitting skills still go unseen on later turns after D1 and D2, the judgment's case is reopened with that evidence.
+New evidence that fitting skills go unseen on later turns reopens the judgment's case.
 
 ### D7. Use evidence follows delivery
 
@@ -112,39 +89,26 @@ If the proof (task 4.2) shows that fitting skills still go unseen on later turns
 
 ### D8. Enforcement only for a clear, measured miss
 
-A call by name cannot miss: the person named the skill, and the client delivers it. No other miss is clear without a judgment of fit, which D6 does not add. This change therefore ships no Stop check. Task 4.2 counts misses by cause. A check ships later only for a cause that the run shows to be both frequent and detectable without a judgment.
+A call by name cannot miss: the person named the skill, and the client delivers it. No other miss is clear without a judgment of fit, which D6 does not add. This change therefore ships no Stop check. The run of task 4.3 counted misses by cause. A check ships later only for a cause that a run shows to be both frequent and detectable without a judgment.
 
 ## Proof plan
 
-The workflow that this changes: a turn that an owner skill fits, on a hook client and on a hookless client.
+The workflow that this changes: a turn that an owner skill fits, on a client that lists skills over MCP.
 
-1. **Cases (task 4.1).** An independent lane writes the cases from the skills' own texts. Each case says which skill fits, if any, and the lane never sees either arm's output. The bench has no compaction step, so the cases measure later turns, not compactions. The cases cover:
-   - fit conditions after the first sentence or past 200 characters;
-   - a fitting subject on a later turn;
-   - turns that no skill fits.
-   They join the repository's 20 keyed method-activation cases, which guard against regression.
-2. **Arms (task 4.2).** Run base and change at one draw on three client modes:
-   - Claude Code with the hook in native-activation mode (non-interactive, so without the extension, which Claude Code does not offer in `-p` mode);
-   - the `deferred-skill` mode of `benchmarks/membench/skills_client.py`, which stands in for claude.ai;
-   - a tool-only MCP client.
-   Count the turns where the agent opened or was given the fitting skill, and the turns where it opened a skill that the case does not name. No bench client speaks the extension, so the run and its pass rule judge D1, D2 and D5 only.
-3. **Pass rule, fixed before the run.** On the new cases pooled over the three modes, the lower bound of the per-case difference's interval is above zero, and no mode's own difference is negative. On the keyed cases, the change loses at most one case per mode. On turns that no skill fits, wrong-skill opens rise by at most one case per mode. With one draw and about 40 new cases, the interval is roughly ±0.12, so the rule detects a gain of five cases or more. A smaller gain reads as no change.
-4. **Cost.** Arms that run a client CLI under a plan login spend nothing metered. An arm that needs a metered API states its cost first, and a spend of a dollar or more waits for agreement. Each paid run is recorded once in the evaluation records.
-5. **Installed check (task 4.4).** On the installed service, in an interactive Claude Code session and in claude.ai: confirm that an Evermatter skill appears in the client's skill list, that the agent uses it on a turn it fits without being told, and that a call by name works; record the `invoked` rows. The extension's effect on fit is observed here and not measured by the run, because no bench client speaks it.
+1. **Cases (tasks 4.1 and 4.3).** An independent lane wrote the cases from the skills' own texts, and the run of task 4.3 applied them on three client modes: Claude Code with the hook in native-activation mode, the `deferred-skill` mode of `benchmarks/membench/skills_client.py` and a tool-only MCP client. The cases stay in the bench, with the repository's 20 keyed method-activation cases. No bench client speaks the extension, so this run could judge only the catalogue route, which it left unchanged.
+2. **Installed check (task 4.4).** On the installed service, in an interactive Claude Code session and in claude.ai: confirm that an Evermatter skill appears in the client's skill list, that the agent uses it on a turn it fits without being told, and that a call by name works; record the `extension_reads` rows. The extension's effect on fit is observed here and not measured by the run, because no bench client speaks it.
 
 ## Scale and performance
 
 The product's load target is the store load drill's vault: 20,000 pages and a hub that 10,000 pages link to (`make-vault-store-canonical`, D13). Recall's latency bar is `activation-live-warm`: activate_context p95 below 1,000 ms.
 
-- **Per turn.** A skill lead adds its description from the context catalogue, which already holds it. No page read is added.
-- **Hook door.** No new call. The render adds one line and the lead descriptions.
+- **Per turn and hook door.** The change adds no work to recall or to the hook.
 - **Skills list.** Budget: p95 below 1,000 ms on the load target, the bar that `activation-live-warm` sets for recall. A list that a held offer serves reads the catalogue's token and runs the per-caller checks, with no folder walk and no egress pass. A new offer adds one read of the catalogue rows, one egress batch over the offered skills, one walk of the page's folders, and one egress pass over the files of the folders whose walk changed. Only a file whose size or modification time changed is hashed again. A cold page's work grows with the skills on the page and the offered skills, not with the vault's other pages, so the page size bounds it: the page is 50 skills, a size at which a cold page meets this budget. A list after a page edit or after the 30-second relist walks the folders again but releases and builds only what changed.
 - **Skill get and extension read.** A held offer serves them with the same token read and checks; a read adds the file's bytes. Without a held offer, each costs one new offer and the one skill's folder walk. A read of a file that moved since the offer costs one new offer. Each runs on a worker thread, so it never holds the worker's event loop.
 - **Skill page read.** One listing through the file-layer function of D4, at most 50 entries returned.
 
 ## Risks
 
-- **More of each description reaches the client's model provider.** The catalogue already sends the first sentence of every visible skill. Only skills that the caller may see are listed, and `EXOMEM_ACTIVATION_SKILLS=off` removes them.
-- **The extension is beta in both Claude clients.** Its behaviour may change, and it depends on the person's plan and the client's feature flags. A client without it keeps the catalogue route, which this change also improves.
+- **More of each description reaches the client's model provider.** The extension lists each skill's frontmatter, with its whole description. The catalogue already sends the first sentence of every visible skill. Only skills that the caller may see are listed, and `EXOMEM_ACTIVATION_SKILLS=off` removes them.
+- **The extension is beta in both Claude clients.** Its behaviour may change, and it depends on the person's plan and the client's feature flags. A client without it keeps the catalogue route.
 - **The library may not support extension handlers.** Task 1.1 checks this before code. If it cannot, D3 waits for a library release that can, and the rest of the change ships.
-- **Lead descriptions spend turn-context allowance.** They count against that allowance, so they displace other turn context on a full turn. The proof's keyed cases guard against that loss.

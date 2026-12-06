@@ -23,7 +23,7 @@ KIND_SKILL = "skill"
 KIND_COLLECTION = "collection"
 
 # The published Agent Skills format limits a description to 1,024 characters; the catalogue keeps that much of it,
-# and a skill's catalogue summary is that whole description.
+# so the vault's summary bound (`budgets.skill_summary_max_chars`, at most 1,000) never meets the stored text first.
 DESCRIPTION_MAX_CHARS = 1024
 # A client lists tens of native skills; these bounds keep a hostile or broken request cheap.
 NATIVE_SKILLS_MAX = 200
@@ -139,16 +139,10 @@ def bounded_native_names(names: object) -> frozenset[str]:
 
 
 def task_lead_label(item: Mapping[str, Any]) -> str:
-    """Label a task lead for packet budgeting and the standalone hook.
-
-    A skill lead names the skill and, when the lead carries it, the description that says when it fits.
-    """
+    """Label a task lead for packet budgeting and the standalone hook."""
     if item.get("kind") == KIND_SKILL:
-        # Quote the authored name and description so neither can introduce a new instruction line.
+        # Quote the authored name so it cannot introduce a new instruction line.
         name = json.dumps(str(item.get("name", "")), ensure_ascii=False)
-        description = " ".join(str(item.get("description") or "").split())
-        if description:
-            return f"{KIND_SKILL} {name} (described as {json.dumps(description, ensure_ascii=False)})"
         return f"{KIND_SKILL} {name}"
     return item.get("title", "")
 
