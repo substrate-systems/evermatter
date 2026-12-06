@@ -353,7 +353,7 @@ def access(vault_root: Path, principal: Any) -> Access:
 
 
 def reaches(conn: Any, intake_id: str, caller: Access) -> bool:
-    """Whether the row `intake_id` is the caller's own or one that the notice names to the caller, read in its transaction.
+    """Whether the row `intake_id` is the caller's own or one that the notice names to it, read in its transaction.
 
     A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
     """
