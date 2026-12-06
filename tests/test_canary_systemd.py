@@ -635,26 +635,20 @@ def test_a_failed_run_is_a_recall_failure_only_from_the_observer_of_the_serving_
     assert ("-I -m exomem.canary_systemd upgrade" in check.remediation) == (state == "not-measuring")
 
 
-def test_a_failed_canary_fails_only_the_doctor_of_the_vault_it_watches(installed, tmp_path):
-    """The default service's failed canary must not fail the doctor run for a second service's vault."""
+def test_a_failed_canary_warns_only_a_doctor_run_for_another_service(installed):
+    """The default service's failed canary must not fail the doctor run for a second service."""
     units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
     units.parent.mkdir(parents=True)
     installed.units.rename(units)
-    default_vault, second_vault = tmp_path / "default-vault", tmp_path / "second-vault"
-    Path(os.environ["EXOMEM_MANAGED_INSTALL_MANIFEST"]).write_text(json.dumps({
-        "schema_version": 1,
-        "service_target": "http://127.0.0.1:8765",
-        "vault_root": str(default_vault),
-    }))
     report = {**installed.report, "check_verdict": "failed"}
     installed.configuration["report_file"].write_text(json.dumps(report))
     installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
 
-    second = doctor._check_recall_canary(second_vault)
-    assert (second.status, second.details["state"]) == ("warn", "failed")
-    assert "watches the default service at http://127.0.0.1:8765" in second.message
+    other = doctor._check_recall_canary(observes_another_service=True)
+    assert (other.status, other.details["state"]) == ("warn", "failed")
+    assert "observes the default service" in other.message
 
-    assert doctor._check_recall_canary(default_vault).status == "fail"
+    assert doctor._check_recall_canary().status == "fail"
 
 
 def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):

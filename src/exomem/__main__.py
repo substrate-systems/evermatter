@@ -1980,6 +1980,12 @@ def _doctor_main(argv: list[str]) -> int:
         default=None,
         help="with --profile ha --probe: replica origin to inspect; repeat once per replica",
     )
+    parser.add_argument(
+        "--canary-observes-another-service",
+        action="store_true",
+        help="this run checks a service other than the default one; the host's recall canary "
+        "observes only the default service, so its failure warns instead of failing",
+    )
     args = parser.parse_args(argv)
 
     _load_cwd_dotenv()
@@ -1993,6 +1999,7 @@ def _doctor_main(argv: list[str]) -> int:
         profile=args.profile,
         probe=args.probe,
         replica_urls=args.replica_url,
+        canary_observes_another_service=args.canary_observes_another_service,
     )
     if args.json:
         print(json.dumps(report.as_dict(), ensure_ascii=False, default=str))

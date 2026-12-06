@@ -4798,24 +4798,12 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
     return checks
 
 
-def _vault_the_canary_does_not_watch(vault_root: Path | None) -> bool:
-    """True when this run checks another vault than the one the host's recall canary watches.
+def _check_recall_canary(*, observes_another_service: bool = False) -> DoctorCheck:
+    """Judge the host's one recall canary, which observes the default service.
 
-    The host has one observer, and it watches the default service. The managed-install manifest
-    names that service and its vault; only the default unit, or the service it names, rewrites it.
-    A run whose vault the manifest does not name checks a second service. Without a recorded vault,
-    or without a vault for this run, nothing shows that, so the observer judges this run as before.
+    `observes_another_service` states that this run checks another service, so a failing
+    observer warns here; the default service's own doctor run never sets it.
     """
-    watched = install_info.managed_vault_root()
-    if vault_root is None or watched is None:
-        return False
-    try:
-        return Path(vault_root).expanduser().resolve() != watched.expanduser().resolve()
-    except (OSError, RuntimeError):  # an unresolvable path proves no other vault
-        return False
-
-
-def _check_recall_canary(vault_root: Path | None = None) -> DoctorCheck:
     from .canary_systemd import status
 
     observed = status()
@@ -4861,16 +4849,13 @@ def _check_recall_canary(vault_root: Path | None = None) -> DoctorCheck:
                 f"Read-only MCP canary: not measuring the serving release yet (observer {observer}, no report since the move)."
             )
             remedy = f"Check again after the observer's next scheduled run. If the warning stays, run {retry}."
-    if _vault_the_canary_does_not_watch(vault_root):
-        target = install_info.report()["managed_service_target"]
-        watched = f"the default service at {target}" if target else "the default service"
-        # The observer's failure belongs to the service it watches; here it informs, never blocks.
-        level = "warn" if level == "fail" else level
+    if observes_another_service and level == "fail":
+        level = "warn"
         message = (
-            f"{message} The host's one observer watches {watched}, not the service of this vault, "
-            "so this result does not judge this vault."
+            f"{message} The canary observes the default service, not the service this run checks, "
+            "so its failure does not fail this run."
         )
-        remedy = f"{remedy} Run doctor with the default service's vault to judge its observer."
+        remedy = f"{remedy} Run doctor for the default service to judge it."
     return _check("recall.canary", level, message, remedy, details=observed)
 
 
@@ -4880,18 +4865,28 @@ def doctor(
     profile: Profile | None = None,
     probe: bool = False,
     replica_urls: list[str] | tuple[str, ...] | None = None,
+    canary_observes_another_service: bool = False,
 ) -> DoctorReport:
     profile = resolve_profile(profile)
     if profile not in VALID_PROFILES:
         raise ValueError(f"unknown profile: {profile!r}. Valid: {list(VALID_PROFILES)}")
 
     vault_root, vault_check = _resolve_vault(vault)
-    return _doctor_report(vault_root, vault_check, profile=profile, probe=probe, replica_urls=replica_urls)
+    return _doctor_report(
+        vault_root,
+        vault_check,
+        profile=profile,
+        probe=probe,
+        replica_urls=replica_urls,
+        canary_observes_another_service=canary_observes_another_service,
+    )
 
 
 # The resolved vault must cover the complete report, including nested census reads.
 @ownership_reader
-def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
+def _doctor_report(
+    vault_root, vault_check, *, profile, probe, replica_urls, canary_observes_another_service=False
+):
     lock_parity = _check_editable_lock_parity(profile)
     checks: list[DoctorCheck] = [
         _check_python(),
@@ -5023,7 +5018,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     checks.append(_check_observability())
     checks.append(_check_latency())
     checks.append(_check_mcp_clients())
-    checks.append(_check_recall_canary(vault_root))
+    checks.append(
+        _check_recall_canary(observes_another_service=canary_observes_another_service)
+    )
     checks.append(_check_idempotency_store())
     checks.append(_check_managed_hook_refresh())
     checks.append(_check_unattended_upgrade())

@@ -551,7 +551,15 @@ exomem_update_transition_receipt \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" migrated
 
 echo "Preflight: evermatter doctor --profile $PROFILE..."
-if ! "$VENV_PYTHON" -m exomem doctor --profile "$PROFILE" --vault "$VAULT"; then
+DOCTOR_ARGS=(--profile "$PROFILE" --vault "$VAULT")
+# The host's one recall canary observes only the default unit; its failure is not this unit's.
+# A pinned older target predates the option, and its doctor refuses an unknown one.
+if ! exomem_unit_is_default "$UNIT_FILE"; then
+    DOCTOR_HELP="$("$VENV_PYTHON" -m exomem doctor --help 2>/dev/null || true)"
+    [[ "$DOCTOR_HELP" != *--canary-observes-another-service* ]] \
+        || DOCTOR_ARGS+=(--canary-observes-another-service)
+fi
+if ! "$VENV_PYTHON" -m exomem doctor "${DOCTOR_ARGS[@]}"; then
     die "doctor preflight failed for profile '$PROFILE'; the target is installed and the service remains stopped"
 fi
 exomem_update_transition_receipt \
