@@ -422,6 +422,8 @@ def build_packages(
             }
             path = target / ".claude-plugin/plugin.json"
             path.parent.mkdir()
+            # The Claude directory shows the plugin's logo only from .claude-plugin/icon.png.
+            shutil.copyfile(root / "plugins/cloud/assets/icon.png", path.parent / "icon.png")
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
             # The server key, the plugin name and the address changed together in one release

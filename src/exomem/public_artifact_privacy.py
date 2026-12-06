@@ -251,6 +251,11 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "plugins/cloud/generated/claude-connector-hooks/assets",
             "plugins/cloud/generated/openai/assets",
             "assets",
+            # The Claude directory reads a plugin's logo from .claude-plugin/icon.png.
+            "plugins/cloud/generated/claude/.claude-plugin",
+            "plugins/cloud/generated/claude-hooks/.claude-plugin",
+            "plugins/cloud/generated/claude-connector-hooks/.claude-plugin",
+            ".claude-plugin",
         )
         for name in ("icon.png", "icon-small.png")
     ),
