@@ -15,7 +15,14 @@ import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
 from test_collection_store_writer import create, manifest_path
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
-from test_write_intake import _pages_titled, _remember_kwargs, _send, _send_after_deadline
+from test_write_intake import (
+    _hold_and_queue,
+    _pages_titled,
+    _remember_kwargs,
+    _send,
+    _send_after_deadline,
+    _wait_for_state,
+)
 from test_write_intake import (
     _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
 )
@@ -30,6 +37,7 @@ from exomem import structured_collections as collections
 from exomem import write_intake_kept as kept
 from exomem.cli_ops import OpError
 from exomem.collection_store.preview import preview_store
+from exomem.commands import op_remember
 from exomem.governance.principal import local_owner_principal, request_scope
 
 
@@ -326,3 +334,117 @@ def test_a_store_from_the_previous_release_still_names_its_failed_saves(vault: P
 
     (save,) = block["unsettled_writes"]["saves"]
     assert save["state"] == "failed"
+
+
+def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail) -> tuple[dict, str]:
+    """Queue a `remember` behind a held boundary and fail its replay with `fail`; return its arguments and ref."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 91)
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(command, vault, sent), monkeypatch=monkeypatch,
+        then=lambda: monkeypatch.setattr(write_intake, "command_named", lambda _name: replace(command, leaf=fail)),
+    )
+    ref = receipt["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "failed")
+    return sent, ref
+
+
+def _corrected(vault: Path, sent: dict, **changes) -> dict:
+    """The same call with its fields changed, validated afresh as an agent's corrected save is."""
+    fields = {**{name: sent[name] for name in ("content", "title", "slug", "suggestions")}, **changes}
+    validation = op_remember(vault, validate_only=True, **fields)
+    return {**fields, "draft_id": validation["draft_id"], "draft_hash": validation["draft_hash"],
+            "draft_token": validation["draft_token"], "relation_disposition": "reviewed_none",
+            "relation_review_hash": validation["draft_hash"],
+            "relation_review_reason": "No honest relation exists in the isolated fixture."}
+
+
+def _unsettled(vault: Path) -> dict | None:
+    with request_scope(local_owner_principal(surface="mcp")):
+        return write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."}).get("unsettled_writes")
+
+
+def _refused_at_replay(*_args, **_kwargs):
+    raise ValueError("INVALID_NOTE: the note is refused at its replay")
+
+
+def test_a_corrected_save_of_the_same_title_names_the_failed_queued_save_as_answered(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: a queued save that failed at its replay stayed "not confirmed" in every reply after the agent
+    saved it again correctly, so the agent contradicted the save or sent the content twice."""
+    _writer, holder = managers
+    sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+
+    saved = _send(_command("remember"), vault, _corrected(vault, sent, content=sent["content"].replace(
+        "must not lose", "must never lose")))
+
+    # The resend's own reply is the one the agent reads first.
+    assert "a later save wrote the same target" in saved["user_summary"]
+    assert "not confirmed" not in saved["user_summary"]
+    block = _unsettled(vault)
+    (entry,) = block["saves"]
+    assert (entry["ref"], entry["state"], entry["later_save"]) == (ref, "failed", True)
+    assert block["failed"] == 1
+    assert "a later save wrote the same target: Queued save 91" in block["summary"]
+    assert "not confirmed" not in block["summary"]
+    reviewed = write_intake.read(vault, ref)
+    assert reviewed["queued_write"]["arguments"]["title"] == sent["title"]
+    assert reviewed["queued_write"]["later_save"] is True
+    assert reviewed["user_summary"].startswith("The queued save failed, and a later save wrote the same target.")
+
+
+def test_a_later_save_does_not_mark_a_queued_save_whose_outcome_is_unknown(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect it guards: a save that may have committed is the owner's to settle. A later save of its title
+    must not change its entry, or the agent tells the user the content is saved once when it may be twice."""
+    from exomem.vault import BatchTargetSummary, BatchWriteError
+
+    _writer, holder = managers
+
+    def interrupted_batch(root, **_kwargs):
+        writer_lease.validate_active_write_fence()
+        (root / "Knowledge Base/Notes/partial-commit.md").write_text("part of the batch remained", encoding="utf-8")
+        raise BatchWriteError("BATCH_ROLLBACK_INCOMPLETE",
+                              BatchTargetSummary(1, ("Knowledge Base/Notes/partial-commit.md",), 0), False)
+
+    sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, interrupted_batch)
+    assert write_intake.read(vault, ref)["queued_write"]["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+
+    _send(_command("remember"), vault, _corrected(vault, sent, content=sent["content"].replace(
+        "must not lose", "must never lose")))
+
+    (entry,) = _unsettled(vault)["saves"]
+    assert "later_save" not in entry
+
+
+def test_a_save_of_another_title_leaves_a_failed_queued_save_not_confirmed(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect it guards: marking by login alone would tell the agent that a later save answered a failure
+    that no later save touched."""
+    _writer, holder = managers
+    _sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+
+    _send(_command("remember"), vault, _remember_kwargs(vault, 92))
+
+    block = _unsettled(vault)
+    (entry,) = block["saves"]
+    assert "later_save" not in entry
+    assert "not confirmed" in block["summary"]
+
+
+
+def test_a_failed_append_gets_no_target_key(vault: Path) -> None:
+    """Defect it guards: an append's key names its page, so any later observation there would tell the agent
+    that a later save wrote this content when it almost surely did not."""
+    principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+
+    added = kept.failure_target(vault, "observe_memory", {"action": "add", "path": page, "content": "- [fact] x"},
+                                principal)
+    created = kept.failure_target(vault, "remember", {"title": "Queued save 91"}, principal)
+
+    assert added is None
+    assert created is not None and created[1:] == ("Queued save 91", "")
