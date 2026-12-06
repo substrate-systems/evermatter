@@ -504,7 +504,7 @@ def _source_fts_delete_bytes(
         batch = sources[start : start + read.KEYS_PER_QUERY]
         within = ", ".join("?" * len(batch))
         columns = tx.execute(
-            "SELECT f.c0, t.c0, t.c1 FROM pages p "
+            f"SELECT f.c0, t.c0, t.c1 FROM {lexstore.lexical_source(tx, 'pages')} p "
             "LEFT JOIN fts_content f ON f.id = p.rowid "
             "LEFT JOIN tri_content t ON t.id = p.rowid "
             f"WHERE p.path IN ({within})", batch,
@@ -516,7 +516,8 @@ def _source_fts_delete_bytes(
             if scrub:
                 scrub_bytes += sum(len(text.encode()) for text in (words, title, body) if text)
         for (words,) in tx.execute(
-            "SELECT f.c0 FROM semantic_units u JOIN unit_fts_content f ON f.id = u.rowid "
+            f"SELECT f.c0 FROM {lexstore.lexical_source(tx, 'semantic_units')} u "
+            "JOIN unit_fts_content f ON f.id = u.rowid "
             f"WHERE u.parent_path IN ({within})", batch,
         ):
             postings += _fts_posting_bytes(words, trigram=False)

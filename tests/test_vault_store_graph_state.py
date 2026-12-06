@@ -21,6 +21,7 @@ from exomem import (
     deferred_index,
     doctor,
     graph_sync,
+    lexstore,
     reconcile,
     resource_status,
     server_runtime,
@@ -74,7 +75,8 @@ def test_doctor_and_status_report_a_store_mode_vault_from_the_store_not_file_mod
     frozen sidecar's pages, and `status` reports a queue that never runs."""
     deferred_index.add_full(stored, [f"Knowledge Base/deferred/{i}.md" for i in range(40)])
     with read.snapshot(stored) as view:
-        stored_pages = view.connection.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+        pages = lexstore.lexical_source(view.connection, "pages")
+        stored_pages = view.connection.execute(f"SELECT COUNT(*) FROM {pages}").fetchone()[0]
 
     backlog = doctor._check_deferred_index_backlog(stored)
     lexical = doctor._check_lexical(stored)

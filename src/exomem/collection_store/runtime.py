@@ -660,10 +660,13 @@ class CollectionStoreRuntime:
             self._handle = None
             self._writer_token = None
             handle.close()
-            # The commit's resident resolver belongs to the writer that held the store.
+            # The commit's resident resolver belongs to the writer that held the store, and so do the kept page cuts:
+            # a store that another writer replaces may repeat the revisions that key them.
+            from ..governance import admitted_view
             from ..vault_store import resident_catalogue
 
             resident_catalogue.forget(self.root)
+            admitted_view.forget_cuts(self.root)
         return True
 
     def retire_idle_handle(self, *, drain_seconds=0.0):

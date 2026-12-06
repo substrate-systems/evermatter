@@ -8549,7 +8549,14 @@ def _op_activate_context_body(
             # The resolver weighs a name against every anchor it is given, so a restricted caller is given
             # only the anchors it may see: a withheld namesake must not turn a visible anchor into a question.
             reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
-            visible_rows = anchor_rows if reader_view is None else tuple(row for row in anchor_rows if reader_view(row.path))
+            # The caller's cut decides an anchor on a page that the store holds by set membership (D9).
+            cut = None if reader_view is None else egress_module.request_caller_cut(
+                vault_root, caller.visible, caller.purpose
+            )
+            visible_rows = anchor_rows if reader_view is None else tuple(
+                row for row in anchor_rows
+                if (cut.admits(row.path, reader_view) if cut is not None else reader_view(row.path))
+            )
             # Cooperative stage checks leave time for the map's mandatory guard; a synchronous stage can overrun.
             # Task discovery leaves its own reserve around this call when it runs after the slice.
             with request_budget_module.leaving(request_budget_module.ACTIVATION_STAGE_RESERVE_SECONDS):
