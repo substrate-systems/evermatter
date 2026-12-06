@@ -4,6 +4,7 @@ Every case calls the real tool surface under the upload-handoff fixture's owner 
 TLS origin through the real hardened fetcher. Only DNS is stubbed, because a test origin has no public address.
 """
 
+# ruff: noqa: F811 - fixtures imported from the upload-handoff module are redefined as test arguments
 from __future__ import annotations
 
 import asyncio
@@ -90,6 +91,8 @@ def origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Each tool call here builds a server that stops its workers when the call ends. A serving runtime outlives its calls,
     # so the acquirer keeps running until this fixture's teardown, which stops every acquirer.
     monkeypatch.setattr(link_acquisition, "stop", lambda *_args, **_kwargs: None)
+    # A loaded machine can run past the 10 s window and answer still_working; the tests of the window set their own.
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 60.0)
     served = Origin()
 
     class Handler(BaseHTTPRequestHandler):
