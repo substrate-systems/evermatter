@@ -258,7 +258,8 @@ def check_shape(query, manifest, basis, *, item_key_withheld=False) -> None:
     _validate(query, manifest, basis, item_key_withheld=item_key_withheld)
 
 
-def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> AdmittedQuery:
+def admit_query(session: ReadSession, query: ir.Query, *, as_of: str,
+                require_index_bound: bool = False) -> AdmittedQuery:
     session.check()
     if getattr(query, "mode", None) != "execute":
         raise QueryError("QUERY_UNSUPPORTED")
@@ -266,7 +267,7 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
     if query.page.after is not None:
         raise QueryError("QUERY_VALUE_INVALID", "an authenticated continuation is required")
     conn = session.connection
-    with session._manifest(query.source.ref) as (manifest, basis, subjects, uniform):
+    with session._manifest(query.source.ref, visit_rows=not require_index_bound) as (manifest, basis, subjects, uniform):
         fields, schema = _validate(query, manifest, basis, item_key_withheld=session._field_plans[manifest.collection_id].item_key_withheld)
         source = session.row_source(manifest.collection_id)
         if source is not derived_rows.STORE and not uniform:
@@ -284,6 +285,11 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
             if spec.type != scalar.kind or scalar.path != (scalar.field,):
                 raise QueryError("QUERY_UNAVAILABLE")
         compiled = typed_sql.compile_rows(query, projection, as_of=as_of)
+        if require_index_bound and (
+            not uniform or source is not derived_rows.STORE or not compiled.page_bound
+            or compiled.usable_index is None or compiled.residual
+        ):
+            raise QueryError("QUERY_UNAVAILABLE")
         ordinal = len(session._queries) + 1
         ids = f"query_ids_{ordinal}"
         materialize = not uniform or compiled.usable_index is None
@@ -380,6 +386,30 @@ def admit_query(session: ReadSession, query: ir.Query, *, as_of: str) -> Admitte
                                uniform, count, cost, ordinal, _SEAL, source.items)
         session._queries[ordinal] = result
         return result
+
+
+def bounded_row_ids(admitted: AdmittedQuery) -> tuple[list[int], bool]:
+    """Read only the ordered keys of a sealed, contiguous indexed page."""
+    admitted.check()
+    compiled = admitted.compiled
+    if not admitted.uniform or not compiled.page_bound or admitted.index is None or compiled.residual:
+        raise QueryError("QUERY_UNAVAILABLE")
+    limit = admitted.query.page.limit
+    relation = indexed_relation(admitted)
+    seeks = compiled.seeks
+    if seeks is None:
+        seeks = (Seek(compiled.where_sql, compiled.params, compiled.order_sql),)
+    row_ids = []
+    for seek in seeks:
+        admitted.check()
+        order = f" ORDER BY {seek.order_sql}" if seek.order_sql else ""
+        row_ids.extend(row_id for (row_id,) in admitted.session.connection.execute(
+            f"SELECT p.row_id FROM {relation} WHERE {seek.where_sql}{order} LIMIT ?",
+            (*seek.params, limit + 1 - len(row_ids)),
+        ))
+        if len(row_ids) > limit:
+            return row_ids[:limit], True
+    return row_ids, False
 
 
 def execute_rows(admitted: AdmittedQuery, *, max_response_bytes: int | None = None) -> RowPage:

@@ -735,7 +735,7 @@ _PLAN_QUERY_FIELDS = (
     "collection", "view", "filters", "columns", "sort_by", "descending", "limit",
     "aggregate", "date_from", "date_to", "date_column", "lifecycle", "hierarchy_mode",
     "hierarchy_depth", "hierarchy_limit", "continuation", "include_agent_history",
-    "output_format", "plan_id",
+    "output_format", "plan_id", "bounded",
 )
 _PLAN_GUARDED_FIELDS = (
     "collection", "plan_id", "expected_container_hash", "expected_item_version", "why",

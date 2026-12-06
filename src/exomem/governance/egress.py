@@ -1058,6 +1058,7 @@ _FULL_ONLY_PROJECTORS: frozenset[str] = frozenset(
         "record_history",
         "record_timeline",
         "planning_query",
+        "planning_page",
         "planning_inspection",
         "planning_mutation",
     }
