@@ -288,11 +288,13 @@ To raise the floor, hold new upgrades and restores until existing attempts finis
 ### Turn on the hourly retention floor
 
 The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
-backup repository's credential, except the fixed restore and verification commands. Cells keep their daily and
-weekly restore points. The step cannot be undone: the record policy refuses a change that removes the field.
+backup repository's credential, except the fixed `cell-backup` (hourly or none), `cell-restore`, `cell-original-offer`
+and restic verification commands. Cells keep their daily and weekly restore points. The step cannot be undone: the
+record policy refuses a change that removes the field. The operator restore tools must come from a release that
+includes this fix: an older tool renders a restore Job with a shell fallback, and the floor refuses that Job.
 
 1. Confirm that you measured the fleet cost of hourly retention and accepted it.
-2. Confirm that `operatorDeploy.minimumRelease` is set and `cellOperations.enforcePodTemplates` is `true`.
+2. Confirm that `operatorDeploy.enabled` is `true`, `operatorDeploy.minimumRelease` is set and `cellOperations.enforcePodTemplates` is `true`. cellctl reads the floor only when the first two are set.
 3. Confirm that every pruning Pod runs with the source and writer fence that the `contain-cloud-controller-compromise` design requires.
 4. Apply the record schema and its policy first, from the repository root.
 
@@ -329,8 +331,8 @@ Steps 4 and 5 apply on their own whenever a release changes `infra/image-admissi
 upgrade command compares the live policies with this checkout and stops when they differ. They change no decision while the record has no floor.
 
 Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
-Stored-key cells stay outside the floor: cellctl holds their backup password and key, so it can prune their repositories directly.
-The floor protects the cells whose key the custodian holds.
+The floor binds every Job and Pod that holds a cell's repository credential, stored-key cells included. It cannot stop cellctl:
+cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job.
 
 ### Enable the protected executor
 

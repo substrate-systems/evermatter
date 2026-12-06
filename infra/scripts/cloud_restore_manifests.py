@@ -113,6 +113,9 @@ class PlatformSettings:
     cell_data_backup_bucket: str
     cell_data_endpoint: str
     job_egress_except: tuple[str, ...]
+    # True when the live cellctl renders closed pod templates. Its Jobs then carry no `sh -c` fallback, and the
+    # restore Jobs must match, because the retention floor admits only the closed commands.
+    enforce_pod_templates: bool = False
 
 
 def _kubectl(
@@ -200,7 +203,7 @@ def scratch_documents(
         volume_passphrase=credential.get("encryption-passphrase", ""),
         b2_key_id=credential.get("b2-key-id", ""), b2_key_secret=credential.get("b2-key-secret", ""),
         hold_kind="restore", hold_started_at=started_at,
-        job_egress_except=settings.job_egress_except,
+        job_egress_except=settings.job_egress_except, enforce_pod_templates=settings.enforce_pod_templates,
     )
     documents = []
     for document in render_cell_manifests(spec):
@@ -244,6 +247,7 @@ def in_place_job(
     spec = CellManifestSpec(
         cell_id=cell_id, image=image, replicas=0, read_only=False, placement=placement,
         hold_kind="restore", hold_started_at=started_at, b2_key_id=stored_key_id,
+        enforce_pod_templates=settings.enforce_pod_templates,
     )
     return render_restore_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)), snapshot_id=snapshot)
 
@@ -333,6 +337,7 @@ def platform_settings(deployment: dict) -> PlatformSettings:
         object_storage_bucket=founder_bucket, object_storage_endpoint=founder_endpoint,
         cell_data_backup_bucket=cell_data_bucket, cell_data_endpoint=cell_data_endpoint,
         job_egress_except=except_cidrs,
+        enforce_pod_templates=env.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
     )
 
 
@@ -517,6 +522,7 @@ def original_offer_documents(
     image, placement = runtime_of(statefulset)
     spec = CellManifestSpec(
         cell_id=cell_id, image=image, replicas=1, read_only=False, placement=placement, b2_key_id=stored_key_id,
+        enforce_pod_templates=settings.enforce_pod_templates,
     )
     secret = {
         "apiVersion": "v1", "kind": "Secret", "type": "Opaque",

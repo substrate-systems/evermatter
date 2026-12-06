@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import copy
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -339,9 +342,10 @@ def test_exact_k3s_accepts_only_the_rendered_service_account_token_audience(
 
 
 @pytest.mark.timeout(180)
-def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k3s: str) -> None:
+def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(
+    k3s: str, request: pytest.FixtureRequest
+) -> None:
     """A deploy cannot inject a command; offline Job admission trusts only its cell StatefulSet."""
-    import copy
 
     rendered = _run(
         [
@@ -368,6 +372,11 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
         and doc["metadata"]["name"] in names
     ]
     _kubectl(k3s, ["apply", "-f", "-"], documents=policies)
+    # The Job policy denies every Job in a cloud-cell namespace that has no StatefulSet named `cell`. The tests that
+    # follow share this cluster and create such namespaces, so this test removes the policies it installs.
+    request.addfinalizer(
+        lambda: _kubectl(k3s, ["delete", "-f", "-", "--ignore-not-found"], documents=policies, check=False)
+    )
     namespace = "deploy-proof"
     _kubectl(k3s, ["create", "namespace", namespace])
     deployment = {
@@ -713,21 +722,72 @@ RELEASE_POLICY = "exomem-release-policy"
 RECORD_POLICY = "exomem-cell-image-qualification-record"
 IMAGE_POLICY = "exomem-qualified-cell-image"
 FLOOR_REFUSAL = "Under the backup retention floor, a container that holds the repository credential may run only"
-_CELL_WRAPPER = ["sh", "-c", 'ulimit -c 0 && exec "$@"', "cell-process"]
-_BACKUP_TIME = "2026-01-01T02:00:00Z"
-# The commands cellctl renders for a backup, a restore and a verification (the platform chart pins the same literals).
-_RESTORE_SNAPSHOT = [
-    "sh", "-c", 'ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"',
-    "cell-process", "exomem", "cell-restore", "--snapshot", "a" * 64,
-]
-_VERIFY = [
-    "sh", "-c", 'ulimit -c 0 && [ "$(date -u +%s)" -lt "$1" ] && shift && exec "$@"', "cell-process",
-    "4102444800", "restic", "check", "--no-lock", "--read-data-subset=1/10", "--limit-download=1048576",
-]
+SHARED_PROCESS_REFUSAL = "Under the backup retention floor, a pod that holds the repository credential cannot share"
+FLOOR_HOLD_STARTED_AT = "2026-01-01T02:00:00+00:00"
 
 
-def _backup(retention: str) -> list[str]:
-    return [*_CELL_WRAPPER, "exomem", "cell-backup", "--retention", retention, "--captured-at", _BACKUP_TIME]
+def _restore_tool() -> Any:
+    """The operator restore tools' renderers, loaded from the script as the operator runs it."""
+    path = ROOT / "infra/scripts/cloud_restore_manifests.py"
+    spec = importlib.util.spec_from_file_location("cloud_restore_manifests", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclass resolves annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict[str, dict[str, Any]]:
+    """Every Job that holds the repository credential, as the real renderers write it with closed pod templates:
+    cellctl's backup, clone restore and verification Jobs, and the restore tools' restore and original-offer Jobs."""
+
+    def spec(hold: str | None = None) -> Any:
+        return cellctl.CellManifestSpec(
+            cell_id=CELLCTL_CELL_ID, image=image, replicas=0, read_only=False, enforce_pod_templates=True,
+            hold_kind=hold, hold_started_at=FLOOR_HOLD_STARTED_AT if hold else None, b2_key_id=stored_key_id)
+
+    store = {"bucket_name": BACKUP_BUCKET, "endpoint": BACKUP_ENDPOINT}
+    settings = tool.PlatformSettings(
+        object_storage_bucket=BACKUP_BUCKET, object_storage_endpoint=BACKUP_ENDPOINT,
+        cell_data_backup_bucket=BACKUP_BUCKET, cell_data_endpoint=BACKUP_ENDPOINT, job_egress_except=(),
+        enforce_pod_templates=True)
+    statefulset = {"spec": {"template": {"spec": {"containers": [{"name": "exomem", "image": image}]}}}}
+    snapshot = "a" * 64
+    jobs = {
+        f"backup-{retention}": cellctl.render_backup_job(spec("backup"), **store, retention=retention)
+        for retention in ("daily", "hourly", "none")
+    }
+    jobs["clone-restore"] = cellctl.render_clone_restore_job(spec("restore"), snapshot_claim="cell-clone")
+    jobs["restore"] = cellctl.render_restore_job(spec("restore"), **store, snapshot_id=snapshot)
+    jobs["verify"] = cellctl.render_restic_verify_job(
+        spec(), **store, attempt_id="attempt", part=1, total=10, download_kib_per_second=1024,
+        deadline_seconds=300, start_before=4102444800, statefulset_uid="uid")
+    jobs["tool-restore"] = tool.in_place_job(
+        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, snapshot=snapshot, settings=settings,
+        started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
+    jobs["tool-offer"] = tool.original_offer_documents(
+        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, settings=settings, stored_key_id=stored_key_id,
+        request={"snapshot": snapshot, "path": "Vault/photo.bin", "kind": "file", "sha256": "f" * 64})[-1]
+    if stored_key_id:
+        scratch = tool.scratch_documents(
+            cell_id=CELLCTL_CELL_ID, scratch=f"exo-scratch-{CELLCTL_CELL_ID}-0123abcd", snapshot=snapshot,
+            image=image, storage_gib=10, settings=settings, started_at=FLOOR_HOLD_STARTED_AT,
+            storage_class="exomem-cloud-encrypted",
+            credential={"backup-password": "p", "b2-key-id": stored_key_id, "b2-key-secret": "s"})
+        jobs["tool-scratch-restore"] = scratch[-1]
+    # The restore Job as a restore tool without the setting renders it: the legacy shell fallback.
+    legacy = replace(spec("restore"), enforce_pod_templates=False)
+    jobs["restore-with-fallback"] = cellctl.render_restore_job(legacy, **store, snapshot_id=snapshot)
+    return jobs
+
+
+def _in_namespace(job: dict[str, Any], namespace: str, image: str) -> dict[str, Any]:
+    """A rendered Job moved into the fixture namespace and onto the qualified image; its pod stays as rendered."""
+    moved = copy.deepcopy(job)
+    moved["metadata"] = {"name": "floor-fixture", "namespace": namespace}
+    pod = moved["spec"]["template"]["spec"]
+    for container in (*pod["containers"], *pod.get("initContainers", [])):
+        container["image"] = image
+    return moved
 
 
 def _secret_env(secret: str, key: str) -> list[dict[str, Any]]:
@@ -735,7 +795,9 @@ def _secret_env(secret: str, key: str) -> list[dict[str, Any]]:
 
 
 @pytest.mark.timeout(300)
-def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowered(k3s: str) -> None:
+def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowered(
+    k3s: str, cellctl_manifests: Any
+) -> None:
     """One ordered story, because the floor cannot be unset: no floor, the floor set, then the floor held."""
     namespace = "floor-cell"
     apply = _apply_admission_manifest(k3s)
@@ -761,8 +823,8 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
         _kubectl(k3s, ["create", "-f", "-"], documents=[record])
 
     def workload(kind: str, containers: list[dict[str, Any]], init: list[dict[str, Any]] | None = None,
-                 volumes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        spec: dict[str, Any] = {"containers": containers}
+                 volumes: list[dict[str, Any]] | None = None, **pod: Any) -> dict[str, Any]:
+        spec: dict[str, Any] = {"containers": containers, **pod}
         if init:
             spec["initContainers"] = init
         if volumes:
@@ -782,9 +844,9 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
     def create(resource: dict[str, Any]) -> subprocess.CompletedProcess[str]:
         return _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[resource], check=False)
 
-    def refused(resource: dict[str, Any]) -> None:
+    def refused(resource: dict[str, Any], message: str = FLOOR_REFUSAL) -> None:
         result = create(resource)
-        assert _denied_by(IMAGE_POLICY, FLOOR_REFUSAL, binding=IMAGE_POLICY)(result), _errors(result)
+        assert _denied_by(IMAGE_POLICY, message, binding=IMAGE_POLICY)(result), _errors(result)
 
     def admitted(resource: dict[str, Any]) -> None:
         result = create(resource)
@@ -798,6 +860,13 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
     def record_refusal(result: subprocess.CompletedProcess[str], message: str) -> None:
         assert _denied_by(RECORD_POLICY, message, binding=RECORD_POLICY)(result), _errors(result)
 
+    # The Jobs the platform really renders, for a cell with a custodian key and for a cell with a stored key.
+    real = {stored: {name: _in_namespace(job, namespace, image)
+                     for name, job in _floor_jobs(cellctl_manifests, _restore_tool(), image, stored).items()}
+            for stored in ("", "stored-id")}
+    hourly = real[""]["backup-hourly"]["spec"]["template"]["spec"]["containers"][0]["command"]
+    assert hourly[4:7] == ["exomem", "cell-backup", "--retention"], hourly  # the indexes below follow this layout
+
     apply("workload-qualification.yaml")
     apply("workload-qualification-bindings.yaml")
     try:
@@ -805,23 +874,28 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
             workload("Job", [{"name": "main", "image": f"ghcr.io/fixture/cell@sha256:{'e' * 64}"}])])
 
         # Without the floor, the commands the floor refuses are admitted.
-        admitted(workload("Job", [holder(_backup("daily"))]))
+        admitted(real[""]["backup-daily"])
         admitted(workload("Job", [holder(["sh", "-c", "restic snapshots"])]))
         # The release verifier cannot set the floor: it is a spec field outside images.
         record_refusal(patch({"backupRetentionFloor": "hourly"}, verifier=True),
                        "The release verifier can append images to the existing record.")
 
         assert patch({"backupRetentionFloor": "hourly"}).returncode == 0
-        floor_in_force = _settled(lambda: create(workload("Job", [holder(_backup("daily"))])),
+        floor_in_force = _settled(lambda: create(workload("Job", [holder([*hourly[:7], "daily", *hourly[8:]])])),
                                   lambda result: result.returncode != 0)
         assert _denied_by(IMAGE_POLICY, FLOOR_REFUSAL, binding=IMAGE_POLICY)(floor_in_force), _errors(floor_in_force)
 
-        # Refused under the floor: every way to reach the repository other than the three fixed commands.
-        refused(workload("Job", [holder(_backup("daily"))]))
-        refused(workload("Job", [holder([*_CELL_WRAPPER, "exomem", "cell-backup", "--retention=daily",
-                                         "--captured-at", _BACKUP_TIME])]))
-        refused(workload("Job", [holder(_backup("hourly")[:7], args=["daily", "--captured-at", _BACKUP_TIME])]))
-        refused(workload("Job", [holder([*_backup("hourly"), "--extra"])]))
+        # Refused under the floor: every way to reach the repository other than the four fixed commands.
+        for jobs in real.values():
+            refused(jobs["backup-daily"])
+            # A restore Job that keeps cellctl's shell fallback is the one an operator tool without closed templates
+            # would render.
+            refused(jobs["restore-with-fallback"])
+        daily = [*hourly[:7], "daily", *hourly[8:]]
+        refused(workload("Job", [holder(daily)]))
+        refused(workload("Job", [holder([*hourly[:6], "--retention=daily", *hourly[8:]])]))
+        refused(workload("Job", [holder(hourly[:7], args=["daily", *hourly[8:]])]))
+        refused(workload("Job", [holder([*hourly, "--extra"])]))
         refused(workload("Job", [holder(["sh", "-c", "restic forget --keep-last 1 --prune"])]))
         refused(workload("Job", [{"name": "main", "image": image}],
                          init=[holder(["sh", "-c", "restic forget --keep-last 1 --prune"], name="init")]))
@@ -832,15 +906,20 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
                          volumes=[{"name": "key", "secret": {"secretName": "cell-object-store-key"}}]))
         refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"],
                                         env=_secret_env("cell-credentials", "b2-key-secret"))]))
-        refused(workload("Pod", [holder(_backup("daily"))]))
+        refused(workload("Pod", [holder(daily)]))
+        # Cell processes do not set PR_SET_DUMPABLE, so a second container in a shared process namespace could read
+        # the key from /proc.
+        refused(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sleep", "1"]}],
+                         shareProcessNamespace=True), SHARED_PROCESS_REFUSAL)
 
-        # Admitted under the floor: the three fixed commands, and containers that hold no repository credential.
-        for command in (_backup("hourly"), _backup("none"), [*_CELL_WRAPPER, "exomem", "cell-restore", "--from-clone"],
-                        _RESTORE_SNAPSHOT, _VERIFY):
-            admitted(workload("Job", [holder(command)]))
-        admitted(workload("Pod", [holder(_backup("hourly"))]))
-        admitted(workload("Job", [holder(_backup("hourly")),
-                                  {"name": "sidecar", "image": image, "command": ["sh", "-c", "sleep 1"]}]))
+        # Admitted under the floor: the Jobs the platform renders, and containers that hold no repository credential.
+        for jobs in real.values():
+            for name, job in jobs.items():
+                if name not in ("backup-daily", "restore-with-fallback"):
+                    admitted(job)
+        admitted(workload("Pod", [holder(hourly)]))
+        admitted(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sh", "-c", "sleep 1"]}]))
+        admitted(workload("Job", [{"name": "main", "image": image, "command": ["sleep", "1"]}], shareProcessNamespace=True))
         admitted(workload("Job", [holder(["sh", "-c", "run"], env=_secret_env("cell-credentials", "backup-password"))]))
 
         # The floor holds: neither the operator's record nor the verifier can clear or change it.
