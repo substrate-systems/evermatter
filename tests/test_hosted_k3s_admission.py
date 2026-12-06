@@ -598,17 +598,23 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
     assert defaulted.returncode == 0, defaulted.stderr
 
 
+def _apply_admission_manifest(k3s: str) -> Callable[[str], None]:
+    """`apply(name)` applies one file of infra/image-admission, the way the operator does."""
+    def apply(name: str) -> None:
+        documents = list(yaml.safe_load_all((ROOT / "infra/image-admission" / name).read_text()))
+        _kubectl(k3s, ["apply", "-f", "-"], documents=documents)
+
+    return apply
+
+
 @pytest.mark.timeout(180)
 def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str) -> None:
-    manifests = ROOT / "infra/image-admission"
     managed, scratch = ("qualification-managed", "qualification-scratch")
     for namespace, label in ((managed, "exomem.io/cloud-cell"), (scratch, "exomem.io/scratch-of")):
         _kubectl(k3s, ["create", "namespace", namespace])
         _kubectl(k3s, ["label", "namespace", namespace, f"{label}=fixture"])
 
-    def apply(name: str) -> None:
-        _kubectl(k3s, ["apply", "-f", "-"], documents=list(yaml.safe_load_all((manifests / name).read_text())))
-
+    apply = _apply_admission_manifest(k3s)
     apply("qualification-record.yaml")
     _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
     current, old, updated = (f"ghcr.io/fixture/cell@sha256:{mark * 64}" for mark in "abc")
@@ -701,6 +707,151 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
     finally:
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", "exomem-qualified-cell-image",
                        "exomem-qualify-scratch-cell-images", "--ignore-not-found"], check=False)
+
+
+RELEASE_POLICY = "exomem-release-policy"
+RECORD_POLICY = "exomem-cell-image-qualification-record"
+IMAGE_POLICY = "exomem-qualified-cell-image"
+FLOOR_REFUSAL = "Under the backup retention floor, a container that holds the repository credential may run only"
+_CELL_WRAPPER = ["sh", "-c", 'ulimit -c 0 && exec "$@"', "cell-process"]
+_BACKUP_TIME = "2026-01-01T02:00:00Z"
+# The commands cellctl renders for a backup, a restore and a verification (the platform chart pins the same literals).
+_RESTORE_SNAPSHOT = [
+    "sh", "-c", 'ulimit -c 0 && mkdir -p /data/scratch/tmp /data/scratch/cache /data/scratch/export && exec "$@"',
+    "cell-process", "exomem", "cell-restore", "--snapshot", "a" * 64,
+]
+_VERIFY = [
+    "sh", "-c", 'ulimit -c 0 && [ "$(date -u +%s)" -lt "$1" ] && shift && exec "$@"', "cell-process",
+    "4102444800", "restic", "check", "--no-lock", "--read-data-subset=1/10", "--limit-download=1048576",
+]
+
+
+def _backup(retention: str) -> list[str]:
+    return [*_CELL_WRAPPER, "exomem", "cell-backup", "--retention", retention, "--captured-at", _BACKUP_TIME]
+
+
+def _secret_env(secret: str, key: str) -> list[dict[str, Any]]:
+    return [{"name": "REPOSITORY_CREDENTIAL", "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}}]
+
+
+@pytest.mark.timeout(300)
+def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowered(k3s: str) -> None:
+    """One ordered story, because the floor cannot be unset: no floor, the floor set, then the floor held."""
+    namespace = "floor-cell"
+    apply = _apply_admission_manifest(k3s)
+    _kubectl(k3s, ["create", "namespace", namespace])
+    _kubectl(k3s, ["label", "namespace", namespace, "exomem.io/cloud-cell=fixture"])
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    fixture_image = f"ghcr.io/fixture/cell@sha256:{'d' * 64}"
+    record = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": "0.223.0", "images": {fixture_image: "0.223.0"}},
+    }
+    below_floor = {**record, "spec": {"floor": "0.223.0", "images": {fixture_image: "0.222.0"}}}
+    _wait_for_admission_policy(k3s, RECORD_POLICY, ["create", "-f", "-"], documents=[below_floor])
+    # The qualification test above may have made the record already; a second record is refused as a duplicate.
+    existing = _kubectl(k3s, ["get", "cellimagequalification/current", "-n", RELEASE_POLICY, "--output=json"],
+                        check=False)
+    if existing.returncode == 0:
+        image = next(iter(json.loads(existing.stdout)["spec"]["images"]))
+    else:
+        image = fixture_image
+        _kubectl(k3s, ["create", "-f", "-"], documents=[record])
+
+    def workload(kind: str, containers: list[dict[str, Any]], init: list[dict[str, Any]] | None = None,
+                 volumes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        spec: dict[str, Any] = {"containers": containers}
+        if init:
+            spec["initContainers"] = init
+        if volumes:
+            spec["volumes"] = volumes
+        metadata = {"name": "floor-fixture", "namespace": namespace}
+        if kind == "Pod":
+            return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
+        return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata,
+                "spec": {"template": {"spec": {**spec, "restartPolicy": "Never"}}}}
+
+    def holder(command: list[str], *, args: list[str] | None = None, env: list[dict[str, Any]] | None = None,
+               **extra: Any) -> dict[str, Any]:
+        container = {"name": "main", "image": image, "command": command,
+                     "env": env if env is not None else _secret_env("cell-object-store-key", "applicationKey")}
+        return {**container, **({"args": args} if args else {}), **extra}
+
+    def create(resource: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[resource], check=False)
+
+    def refused(resource: dict[str, Any]) -> None:
+        result = create(resource)
+        assert _denied_by(IMAGE_POLICY, FLOOR_REFUSAL, binding=IMAGE_POLICY)(result), _errors(result)
+
+    def admitted(resource: dict[str, Any]) -> None:
+        result = create(resource)
+        assert result.returncode == 0, _errors(result)
+
+    def patch(spec: dict[str, Any], *, verifier: bool = False) -> subprocess.CompletedProcess[str]:
+        who = ["--as=system:serviceaccount:exomem-release-policy:release-verifier"] if verifier else []
+        return _kubectl(k3s, [*who, "-n", RELEASE_POLICY, "patch", "cellimagequalification/current",
+                              "--type=merge", "-p", json.dumps({"spec": spec})], check=False)
+
+    def record_refusal(result: subprocess.CompletedProcess[str], message: str) -> None:
+        assert _denied_by(RECORD_POLICY, message, binding=RECORD_POLICY)(result), _errors(result)
+
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+    try:
+        _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"], documents=[
+            workload("Job", [{"name": "main", "image": f"ghcr.io/fixture/cell@sha256:{'e' * 64}"}])])
+
+        # Without the floor, the commands the floor refuses are admitted.
+        admitted(workload("Job", [holder(_backup("daily"))]))
+        admitted(workload("Job", [holder(["sh", "-c", "restic snapshots"])]))
+        # The release verifier cannot set the floor: it is a spec field outside images.
+        record_refusal(patch({"backupRetentionFloor": "hourly"}, verifier=True),
+                       "The release verifier can append images to the existing record.")
+
+        assert patch({"backupRetentionFloor": "hourly"}).returncode == 0
+        floor_in_force = _settled(lambda: create(workload("Job", [holder(_backup("daily"))])),
+                                  lambda result: result.returncode != 0)
+        assert _denied_by(IMAGE_POLICY, FLOOR_REFUSAL, binding=IMAGE_POLICY)(floor_in_force), _errors(floor_in_force)
+
+        # Refused under the floor: every way to reach the repository other than the three fixed commands.
+        refused(workload("Job", [holder(_backup("daily"))]))
+        refused(workload("Job", [holder([*_CELL_WRAPPER, "exomem", "cell-backup", "--retention=daily",
+                                         "--captured-at", _BACKUP_TIME])]))
+        refused(workload("Job", [holder(_backup("hourly")[:7], args=["daily", "--captured-at", _BACKUP_TIME])]))
+        refused(workload("Job", [holder([*_backup("hourly"), "--extra"])]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --keep-last 1 --prune"])]))
+        refused(workload("Job", [{"name": "main", "image": image}],
+                         init=[holder(["sh", "-c", "restic forget --keep-last 1 --prune"], name="init")]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"], env=[],
+                                        envFrom=[{"secretRef": {"name": "cell-object-store-key"}}])]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"], env=[],
+                                        volumeMounts=[{"name": "key", "mountPath": "/key"}])],
+                         volumes=[{"name": "key", "secret": {"secretName": "cell-object-store-key"}}]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"],
+                                        env=_secret_env("cell-credentials", "b2-key-secret"))]))
+        refused(workload("Pod", [holder(_backup("daily"))]))
+
+        # Admitted under the floor: the three fixed commands, and containers that hold no repository credential.
+        for command in (_backup("hourly"), _backup("none"), [*_CELL_WRAPPER, "exomem", "cell-restore", "--from-clone"],
+                        _RESTORE_SNAPSHOT, _VERIFY):
+            admitted(workload("Job", [holder(command)]))
+        admitted(workload("Pod", [holder(_backup("hourly"))]))
+        admitted(workload("Job", [holder(_backup("hourly")),
+                                  {"name": "sidecar", "image": image, "command": ["sh", "-c", "sleep 1"]}]))
+        admitted(workload("Job", [holder(["sh", "-c", "run"], env=_secret_env("cell-credentials", "backup-password"))]))
+
+        # The floor holds: neither the operator's record nor the verifier can clear or change it.
+        record_refusal(patch({"backupRetentionFloor": None}), "The backup retention floor cannot be removed once set.")
+        record_refusal(patch({"backupRetentionFloor": None}, verifier=True),
+                       "The backup retention floor cannot be removed once set.")
+        unsupported = patch({"backupRetentionFloor": "daily"})
+        assert unsupported.returncode and 'Unsupported value: "daily"' in unsupported.stderr, _errors(unsupported)
+    finally:
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
+                       "--ignore-not-found"], check=False)
 
 
 # Task 4.10: the deploy tier on a cluster of its own, with a verifier that reaches real registries.
