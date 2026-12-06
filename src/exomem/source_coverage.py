@@ -286,10 +286,8 @@ def excerpt(root: Path, page: ParsedPage, limit: int = EXCERPT_CHARS) -> str:
     return _clip(" ".join(prose.split()), limit)
 
 
-def compilation_guidance(
-    root: Path, paths: Sequence[str], *, source_refs: Mapping[str, tuple[str, ...]] | None = None,
-) -> dict[str, Any]:
-    """Informational assessment state and bounded routes over released Source paths."""
+def released_source_paths(root: Path, paths: Sequence[str]) -> list[str]:
+    """The Source page paths in `paths` that this caller may read, each once, as `.md` paths."""
     from .governance import egress
 
     keep = egress.restricted_release_filter(root)
@@ -297,9 +295,16 @@ def compilation_guidance(
     source_paths = (
         source_closure._target(path).removesuffix(".md") + ".md" for path in paths
     )
-    released = list(dict.fromkeys(
+    return list(dict.fromkeys(
         path for path in source_paths if keep is None or keep(path)
     ))
+
+
+def compilation_guidance(
+    root: Path, paths: Sequence[str], *, source_refs: Mapping[str, tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """Informational assessment state and bounded routes over released Source paths."""
+    released = released_source_paths(root, paths)
     selected = [path for path in released if len(path) <= COMPILATION_PATH_CHARS][
         :COMPILATION_SOURCES_LISTED
     ]

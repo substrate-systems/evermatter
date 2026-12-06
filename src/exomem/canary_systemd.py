@@ -38,6 +38,25 @@ BUILD_TIMEOUT = 600
 REFRESH_TIMEOUT = 120
 
 
+class _Refusal(ValueError):
+    """A refusal whose text this adapter fixes, so output may name it without private values."""
+
+
+def _refusal_of(error: BaseException) -> str:
+    """Name what refused for status and the doctor, never a path, argument or stderr line.
+
+    An adapter refusal gives its fixed text and a failed program gives its name and exit; any other
+    error gives its operating-system reason or its class, as retention reports a failed removal.
+    """
+    if isinstance(error, _Refusal):
+        return str(error)
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"{Path(str(error.cmd[0])).name} exited {error.returncode}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"{Path(str(error.cmd[0])).name} timed out"
+    return getattr(error, "strerror", None) or type(error).__name__
+
+
 def unit_directory() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
 
@@ -46,7 +65,15 @@ def _private_file(path: Path) -> None:
     # A wrong refusal leaves this observer unconfigured; admission and runtime stay untouched.
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("owner-only regular file required")
+        raise _Refusal("owner-only regular file required")
+
+
+def _checked_target(url: str | None) -> None:
+    # The URL parser's own message quotes the part it rejected, which may be private.
+    try:
+        validate_target(url)
+    except ValueError:
+        raise _Refusal("invalid observer target") from None
 
 
 def _quote(value) -> str:
@@ -71,10 +98,10 @@ def render_units(
         not math.isfinite(value) or value <= 0
         for value in (interval, call_timeout, execution_timeout)
     ):
-        raise ValueError("finite positive observation bounds required")
+        raise _Refusal("finite positive observation bounds required")
     paths = (observer_python, environment_file, cases, report_file)
     if not all(path.is_absolute() for path in paths):
-        raise ValueError("absolute configuration paths required")
+        raise _Refusal("absolute configuration paths required")
     values = {
         name: _quote(value)
         for name, value in {
@@ -94,7 +121,7 @@ def render_units(
         or "\r" in environment_path
         or environment_path.endswith("\\")
     ):
-        raise ValueError("environment path cannot be represented by the unit directive")
+        raise _Refusal("environment path cannot be represented by the unit directive")
     values["environment_file"] = environment_path.replace("%", "%%")
     values.update(interval=interval, call_timeout=call_timeout, execution_timeout=execution_timeout)
     templates = importlib.resources.files("exomem").joinpath("_service")
@@ -151,23 +178,23 @@ def _properties(unit: str, interface: str) -> dict:
 def _configuration(service: dict, *, check_cases: bool = True):
     commands = service["ExecStart"]
     if len(commands) != 1:
-        raise ValueError("one observer command required")
+        raise _Refusal("one observer command required")
     arguments = commands[0][1]
     # This module fixes the installed observer's CLI protocol.
     if arguments[1:4] != ["-I", "-m", "exomem.recall_canary"]:
-        raise ValueError("installed observer command required")
+        raise _Refusal("installed observer command required")
     args, unknown = argument_parser(add_help=False, exit_on_error=False).parse_known_args(
         arguments[4:]
     )
     files = service["EnvironmentFiles"]
     if unknown or len(files) != 1 or files[0][1] or not args.cases or not args.report_file:
-        raise ValueError("observer configuration is incomplete")
+        raise _Refusal("observer configuration is incomplete")
     environment = Path(files[0][0])
     _private_file(environment)
     _private_file(args.cases)
     if args.cases.stat().st_size > MAX_OFFLINE_BYTES:
-        raise ValueError("case file exceeds the bounded offline read")
-    validate_target(args.mcp_url)
+        raise _Refusal("case file exceeds the bounded offline read")
+    _checked_target(args.mcp_url)
     if check_cases:
         _canary_cases(args.cases.read_bytes())
     return Path(commands[0][0]), environment, args
@@ -176,10 +203,10 @@ def _configuration(service: dict, *, check_cases: bool = True):
 def _latest(path: Path) -> dict:
     _private_file(path)
     if path.stat().st_size > MAX_OFFLINE_BYTES:
-        raise ValueError("observer report exceeds the bounded offline read")
+        raise _Refusal("observer report exceeds the bounded offline read")
     report = json.loads(path.read_text())
     if not isinstance(report, dict):
-        raise ValueError("invalid observer report")
+        raise _Refusal("invalid observer report")
     return report
 
 
@@ -189,7 +216,7 @@ def _interval(schedule: dict) -> float:
         row[1] / 1_000_000 for row in schedule["TimersMonotonic"] if row[0] == "OnUnitInactiveUSec"
     ]
     if not intervals:
-        raise ValueError("installed timer has no interval")
+        raise _Refusal("installed timer has no interval")
     return max(intervals)
 
 
@@ -241,8 +268,8 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
     try:
         # The installed observer judges its own case file; this package may accept other tools.
         observer_python, _, args = _configuration(service, check_cases=False)
-    except Exception:  # noqa: BLE001 - never expose private paths or unit argument values
-        return {**base, "state": "unconfigured"}
+    except Exception as error:  # noqa: BLE001 - names the refusal, never private paths or unit argument values
+        return {**base, "state": "unconfigured", "refusal": _refusal_of(error)}
     # The observer's interpreter names its release, as retention proves an environment, and
     # the managed-install manifest names the release that serves. None means unknown.
     observer = _known_identity(observer_python)
@@ -270,13 +297,13 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
             return {**base, "state": "not-measuring"}
         # missing-token is the canary protocol's explicit configuration outcome.
         if report.get("failure") == "missing-token":
-            return {**base, "state": "unconfigured"}
+            return {**base, "state": "unconfigured", "refusal": "the observer has no token"}
         # invalid-cases is the canary protocol's outcome for a case file the observer refused to load.
         if report.get("failure") == "invalid-cases":
             return {**base, "state": "invalid-cases"}
         ended = report["ended_at"]
         if type(ended) not in (float, int) or not math.isfinite(ended):
-            raise ValueError("unknown report window")
+            raise _Refusal("unknown report window")
         age = (time.time() if now is None else now) - ended
         if math.isfinite(age) and age >= 0:
             base["report_age_seconds"] = age
@@ -321,7 +348,7 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
 def _install(directory: Path, configuration: dict, *, stop_first: bool) -> dict:
     _private_file(configuration["environment_file"])
     _private_file(configuration["cases"])
-    validate_target(configuration["mcp_url"])
+    _checked_target(configuration["mcp_url"])
     _canary_cases(configuration["cases"].read_bytes())
     private_directory(configuration["report_file"].parent)
     identity = _observer_identity(configuration["observer_python"])
@@ -341,7 +368,7 @@ def _install(directory: Path, configuration: dict, *, stop_first: bool) -> dict:
             ]
         )
     if directory.is_symlink():
-        raise ValueError("unit directory must not be a symlink")
+        raise _Refusal("unit directory must not be a symlink")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # An explicit install leaves the observer stopped; a refresh swaps the units under a running timer.
     if stop_first and any((directory / name).exists() for name in (SERVICE, TIMER)):
@@ -538,15 +565,19 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
     current = _environment(installed)
     # Only a virtual environment's own layout is rebuilt; any other layout is the operator's.
     if current is None or not (current / "pyvenv.cfg").is_file():
-        raise ValueError("installed observer is not in a virtual environment")
+        raise _Refusal("installed observer is not in a virtual environment")
     if not RELEASE_FORMAT.fullmatch(release):
-        raise ValueError("release cannot name an environment")
+        raise _Refusal("release cannot name an environment")
     # The previous environment stays: the installed unit runs from it until the refresh succeeds.
     environment = current.parent / release
     python = environment / "bin" / "python"
     # A failed move removes only an environment that this run created.
     created = not os.path.lexists(environment)
-    uv = resolve_uv()
+    try:
+        uv = resolve_uv()
+    except RuntimeError:
+        # resolve_uv's message is fixed, but only this adapter's own text may reach status output.
+        raise _Refusal("uv is not installed") from None
     try:
         # A retry reuses the environment that an interrupted run left; uv pip repairs it.
         _run(
@@ -584,9 +615,9 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
             ).stdout
         )
         if not isinstance(moved, dict):
-            raise ValueError("refresh gave no result")
-    except Exception:  # noqa: BLE001 - build and refresh errors can include private paths
-        moved = {"state": "unchanged", "failure": "move-failed"}
+            raise _Refusal("refresh gave no result")
+    except Exception as error:  # noqa: BLE001 - build and refresh errors can include private paths
+        moved = {"state": "unchanged", "failure": "move-failed", "refusal": _refusal_of(error)}
     if created and not _runs_from(python):
         # The unit does not run from it, so failed moves leave no environments behind.
         try:
@@ -635,8 +666,12 @@ def main(argv: list[str] | None = None) -> int:
                 "status": status,
                 "uninstall": uninstall,
             }[command]()
-    except Exception:  # noqa: BLE001 - configuration, process errors and private values stay local
-        result = {"state": "unconfigured", "failure": "invalid-configuration"}
+    except Exception as error:  # noqa: BLE001 - configuration, process errors and private values stay local
+        result = {
+            "state": "unconfigured",
+            "failure": "invalid-configuration",
+            "refusal": _refusal_of(error),
+        }
     print(json.dumps(result, sort_keys=True))
     return (
         # nosemgrep: ep-word-membership -- These are closed observer states, not user vocabulary.

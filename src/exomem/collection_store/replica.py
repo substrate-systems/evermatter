@@ -738,7 +738,8 @@ class _Publisher:
         This process first retires a stage that it still holds open; any process retires a stage
         that its content proves. An empty directory holds no bytes, so its removal needs no
         allocation proof. Anything else at the name stays for the owner, so that it never stalls
-        the intent's retirement.
+        the intent's retirement. A ``pending`` without a ``stage_leaf`` names a workspace that no intent
+        owns, and only its emptiness retires it.
         """
         self.check()
         relative = self.relative / pending["workspace_leaf"]
@@ -751,7 +752,8 @@ class _Publisher:
             ):
                 return True
             self.check()
-            if (snapshot.retire_held_stage(self.root, self.filesystem, workspace, pending["stage_leaf"], self.check)
+            if "stage_leaf" in pending and (
+                    snapshot.retire_held_stage(self.root, self.filesystem, workspace, pending["stage_leaf"], self.check)
                     or self.retire_proven_stage(workspace, pending)):
                 reserved_paths._replace_published_owner_path(
                     self.root, _DESCRIPTOR, relative / pending["stage_leaf"], None
@@ -1297,9 +1299,34 @@ class _Publisher:
             head["head_hash"] if head else None,
         )
 
-    def kept_workspaces(self):
+    def workspace_directories(self):
+        """The prefixed directories under the parent, sorted; a file or an alias with the prefix is no workspace."""
         with closing(self.filesystem.iter_names(self.parent)) as names:
-            return sorted(name for name in names if name.startswith(WORKSPACE_PREFIX))
+            leaves = sorted(name for name in names if name.startswith(WORKSPACE_PREFIX))
+        return [leaf for leaf in leaves if self.is_directory(leaf)]
+
+    def is_directory(self, leaf):
+        result = self.filesystem.parent((self.relative / leaf).as_posix(), access="read")
+        if result.error is None:
+            result.require().close()
+        return result.error is None
+
+    def has_entries(self, leaf):
+        """Whether the prefixed directory ``leaf`` still holds a name; an unreadable one counts as holding."""
+        result = self.filesystem.parent((self.relative / leaf).as_posix(), access="read")
+        if result.error is not None:
+            return result.error.code != "MISSING"
+        with result.require() as workspace, closing(self.filesystem.iter_names(workspace)) as names:
+            return next(names, None) is not None
+
+    def kept_workspaces(self):
+        """The workspaces that hold publication: each prefixed directory that keeps a name after the empty ones go.
+
+        An empty directory holds no bytes, so nothing keeps it for the owner; a copy that died before
+        it staged anything would otherwise count toward the cap.
+        """
+        return [leaf for leaf in self.workspace_directories()
+                if self.retire_staging_workspace({"workspace_leaf": leaf})]
 
     def held_unchanged(self):
         """Refuse again without hashing the replica while the recorded hold still describes this directory.
@@ -1308,7 +1335,10 @@ class _Publisher:
         and the installed replica keeps the file version, change time included, that it verified.
         """
         verdict = _recorded_hold(self.metadata.get(_HELD))
-        if verdict is None or self.pending_raw is not None or self.kept_workspaces() != verdict["names"]:
+        if verdict is None or self.pending_raw is not None or self.workspace_directories() != verdict["names"]:
+            return
+        # An owner can empty a held entry and keep its folder; the next attempt then removes it.
+        if not all(self.has_entries(leaf) for leaf in verdict["names"]):
             return
         current, version = self.file(connection.STORE_FILENAME), None
         if current is not None:

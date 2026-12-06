@@ -49,7 +49,8 @@ _BUSY_RETRY_SECONDS = 0.05
 #: While kept staging entries hold publication, the log repeats its warning this often, so the owner still finds it.
 HELD_REMINDER_SECONDS = 60 * 60.0
 #: Windows refuses to open the replica while a rename replaces it. The swap ends within milliseconds,
-#: so the watch opens it again this many times, pausing a little longer each time, before it fails.
+#: so the watch tries to open it this many times in all, pausing a little longer after each refusal
+#: (one try, then up to three retries), before it fails.
 _SWAP_OPEN_ATTEMPTS = 4
 _SWAP_OPEN_PAUSE_SECONDS = 0.025
 #: What a read pauses before it reads again after a commit moved a collection that it reads
