@@ -1708,7 +1708,7 @@ def _advance_delta(
         return True  # the rows stored now are served as they are, and the scheduled pass folds the movement
     key = root.absolute()
     checkpoint = _CHECKPOINTS.get(key)
-    if checkpoint is None or not freshness.is_live(root, "kb"):
+    if checkpoint is None or not _kb_delta_bridges(root):
         return _catch_up(root, freshness_stamp, fold)
     delta = freshness.delta_since(root, "kb", checkpoint)
     if not delta.complete:
@@ -1737,6 +1737,16 @@ def _advance_delta(
             _schedule(root, freshness_stamp)
         _CHECKPOINTS[key] = delta.to
     return False
+
+
+def _kb_delta_bridges(root: Path) -> bool:
+    """Whether the `kb` freshness registry names every change, so a fold may bridge its delta.
+
+    In store mode the importer settles a write and nothing maintains that registry, yet a promoted
+    standby's rebaseline seeds it live: its delta then reads empty for ever, and only the signature
+    diff of `_fold_all` sees a store write.
+    """
+    return freshness.is_live(root, "kb") and not find_corpus.store_serves(root)
 
 
 def _measure_fold(measured: dict[str, Any], result: Mapping[str, Any]) -> None:
@@ -1781,7 +1791,7 @@ def _fold_all(root: Path, freshness_stamp: str) -> dict[str, Any]:
     in the next delta. Runs on the scheduled pass, never on a request thread.
     """
     key = root.absolute()
-    checkpoint = freshness.consumer_checkpoint(root, "kb") if freshness.is_live(root, "kb") else None
+    checkpoint = freshness.consumer_checkpoint(root, "kb") if _kb_delta_bridges(root) else None
     with (
         call_spans.span("recall.working_set.catalogue.fold", {}) as measured,
         foreground_priority.recording_waits(measured),
