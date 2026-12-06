@@ -812,6 +812,25 @@ def test_the_doctor_warns_about_a_missing_artifact_without_downloading_it(doctor
     assert check.status == "warn" and "artifact" in check.message and "cyrillic" in check.message
 
 
+def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check, reader: Harness, monkeypatch) -> None:
+    marker = embedding_backend.artifact_dir(reader.entry["model"], media_models.artifact_spec(reader.entry)) / "artifact.json"
+    kept = marker.read_bytes()
+    marker.unlink()
+    fetched, installed = [], media_models.ensure_media_model
+
+    def download(kind):  # stands in for the served-models download, which no test reaches
+        fetched.append(kind)
+        marker.write_bytes(kept)
+        return installed(kind)
+
+    monkeypatch.setattr(media_models, "ensure_media_model", download)
+    assert doctor_check()[0].status == "warn"
+
+    assert ocr_second_reader.fetch_models() == ("japanese", "cyrillic")
+    assert fetched == [ocr_second_reader.KIND]
+    assert [check.status for check in doctor_check()] == ["pass"]
+
+
 def test_the_doctor_says_when_the_entry_ships_no_artifact_for_a_recogniser_that_needs_one(doctor_check, reader: Harness) -> None:
     reader.entry.pop("artifact")
 
