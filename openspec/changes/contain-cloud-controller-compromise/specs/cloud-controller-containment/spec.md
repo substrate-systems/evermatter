@@ -196,7 +196,7 @@ A cell SHALL encrypt an owner export, before upload, to the recipient that the s
 
 After enrolment, the platform SHALL refuse new plaintext export captures and uploads for that cell, including attempts with legacy grants. Substrate SHALL withhold encrypted links from requests that omit support for the protected response format.
 
-The platform SHALL bind a verified export to its authenticated owner request, actual source volume, protected staging and exact stored ciphertext version. Substrate SHALL accept the digest and version only from the platform's independent verifier through the gateway. The verifier SHALL validate the canonical archive and match the stored ciphertext's full digest and length before publication. The tenant's client SHALL accept a download only when decryption completes and its ciphertext matches the verified digest.
+The platform SHALL bind a verified export to its authenticated owner request, actual source volume, protected staging and exact stored ciphertext version. Substrate SHALL accept the digest and version only from the platform's independent verifier, which writes them through its own database role under a guard that requires the platform's sealed version and an open authority window. The verifier SHALL validate the canonical archive and match the stored ciphertext's full digest and length before publication. The tenant's client SHALL accept a download only when decryption completes and its ciphertext matches the verified digest.
 
 The provider SHALL enforce separate staging mutation scopes for imports and protected exports. The platform SHALL revoke the controller's overlapping mutation rights before enrolling a cell for protected exports.
 
