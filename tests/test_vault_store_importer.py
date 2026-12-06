@@ -32,6 +32,7 @@ from exomem import (
     commands,
     extraction_parts,
     file_watcher,
+    foreground_priority,
     held_operation,
     lexstore,
     recall_policy,
@@ -158,6 +159,39 @@ def test_an_ordinary_editor_list_uses_no_projection_witness(stored, importing):
     assert importing.import_paths([ALPHA]).imported == [ALPHA]
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
     assert not rows(stored, "SELECT path FROM store_held")
+
+
+def test_a_periodic_sweep_reads_no_file_while_a_request_runs(stored, importing, monkeypatch):
+    """Hashing every owned file is CPU-bound Python: unyielded, it slowed every request (GIL)."""
+    path = stored / ALPHA
+    edited_page = path.read_bytes() + b"\nA line written in an outside editor.\n"
+    path.write_bytes(edited_page)
+    first_read = []
+    observe = importer.Importer._observe
+
+    def stamping(filesystem, rel, report, **options):
+        first_read.append(time.monotonic())
+        return observe(filesystem, rel, report, **options)
+
+    monkeypatch.setattr(importer.Importer, "_observe", staticmethod(stamping))
+    running, request_ended = threading.Event(), []
+
+    def request():
+        with foreground_priority.foreground():
+            running.set()
+            time.sleep(0.5)
+            request_ended.append(time.monotonic())
+
+    beside = threading.Thread(target=request, daemon=True)
+    beside.start()
+    assert running.wait(timeout=5)
+
+    # The sweep runs on this thread, which owns the test's store writer.
+    assert file_watcher.FileWatcher(stored, importer=importing)._sweep_store(seed=False) is True
+    beside.join(timeout=5)
+
+    assert first_read and first_read[0] >= request_ended[0]
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", ALPHA) == [(edited_page,)]
 
 
 def test_an_intact_relations_block_allows_an_authored_wikilink_to_its_target(
