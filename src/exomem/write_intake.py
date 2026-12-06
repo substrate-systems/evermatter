@@ -4370,8 +4370,15 @@ class _ReceiptCountsUnavailable(Exception):
 
 
 def withhold_receipt_counts(result: Any) -> dict[str, Any]:
-    """Keep a status reply but report its receipt counts as unknown after a failed release check."""
-    return {**(result if isinstance(result, Mapping) else {}), "write_intake": {"state": "unknown"}}
+    """Keep a status reply but report its receipt counts as unknown after a failed release check.
+
+    The reply loses its `save_notice` too: the login that its names would go to is the one the issuer could not
+    confirm, and every transport withholds the counts here, so none can leave the names in.
+    """
+    from .write_intake_notice import NOTICE_KEY
+
+    kept = {key: value for key, value in result.items() if key != NOTICE_KEY} if isinstance(result, Mapping) else {}
+    return {**kept, "write_intake": {"state": "unknown"}}
 
 
 def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:

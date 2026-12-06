@@ -6,6 +6,7 @@ intake drainer (the `drainer` fixture); stdio and the CLI run none.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
@@ -790,6 +791,32 @@ def test_a_notice_that_goes_without_names_logs_why(
 
     assert reply["save_notice"] == "1 save failed; see review."
     assert "save_notice_names_withheld" in caplog.text
+
+
+def test_a_status_reply_whose_counts_are_withheld_carries_no_named_failure(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: a status read whose final login check could not confirm the login replaced its counts with unknown
+    but kept the named `save_notice`, so another login's failure left with its title, reason and reference."""
+    sender, reader = _login("login-a"), _login("login-b")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    state = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state["login"])
+
+    with write_intake.receipt_delivery() as delivery:
+        status = write_intake.status(vault, principal=reader)
+        reply = write_intake_notice.with_save_notice(status, _notice_for(vault, reader))
+        state["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._ReceiptCountsUnavailable):
+            authorization_transport.release_receipt(
+                delivery, reader, reply, check_boundary=lambda: None, rewrite=lambda apply: apply(reply))
+
+    withheld = json.dumps(write_intake.withhold_receipt_counts(reply))
+    assert '"Field notes"' in reply["save_notice"]
+    assert "Field notes" not in withheld and "Use a declared status" not in withheld
+    assert write_intake.REF_PREFIX not in withheld
+    assert json.loads(withheld)["write_intake"] == {"state": "unknown"}
 
 
 def test_names_that_run_past_the_read_bound_go_missing_while_the_counts_stay(
