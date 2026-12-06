@@ -285,7 +285,7 @@ A cell SHALL destroy its platform-wrapped password only after the new repository
 
 #### Scenario: A tenant leaves the lock
 
-- **WHEN** a tenant-authenticated statement moves a locked cell back to standard mode
+- **WHEN** a standard-mode statement, which Substrate signed after the tenant's unwrap ceremony, moves a locked cell back to standard mode
 - **THEN** the cell backs up into a new, empty repository, erases the locked-period password, and hides the locked-period repository
 - **AND** the operator's escrow copy opens no snapshot taken while the cell was locked
 

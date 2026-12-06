@@ -121,8 +121,8 @@ Database retirement SHALL precede Kubernetes and provider probes. The controller
 A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's key wraps the cell root key.
 
 - **No platform copy of a content key.** For a tenant-locked cell, no copy of its cell root key or of any content key SHALL be written to the cluster datastore (including Secrets), the control database (except the tenant's own wraps), a log, or any platform backup. A mount mechanism that passes a content key through a Kubernetes Secret does not meet this requirement. The cell's infrastructure key MAY be held as in standard mode, because it alone yields only inner-layer ciphertext. The cell's content-bearing scratch SHALL sit inside the inner layer or in memory-backed storage.
-- **Keys.** The client's final tenant root SHALL have only tenant-controlled wraps. The client SHALL generate a recovery code with at least 128 random bits and verify a local unwrap from the saved code before enrolment. Existing platform keys SHALL remain in place until the saved-code check and verified conversion succeed. The product SHALL warn the owner that losing all unlock methods loses access and that the operator cannot recover the cell.
-- **Passkey enrolment.** Passkey enrolment SHALL be disabled by default. When enabled, it SHALL add an optional wrap while preserving the verified recovery-code wrap.
+- **Keys.** The client's final tenant root SHALL have only tenant-controlled wraps. The client SHALL generate a recovery code with at least 128 random bits and verify a local unwrap from the saved code before enrolment. Existing platform keys SHALL remain in place until the saved-code check and verified conversion succeed. The product SHALL warn the owner that losing every unlock method, the recovery code and any contact code loses access, and that the operator cannot recover the cell.
+- **Unlock methods.** The lock SHALL turn on only after the tenant enrols at least one unlock method, as the requirement on unlock methods sets out, and confirms the saved recovery code. Each unlock method SHALL add an independent wrap and SHALL preserve the verified recovery-code wrap.
 - **Conversion.** Enabling the lock on an existing cell SHALL replace its cell root key, every content key and its infrastructure key. Its data, backups and stored media SHALL move under the new keys, and the old backup repository and media objects SHALL be deleted once the new ones verify.
 - **Completion.** Status SHALL show `lock_complete_at` for prior platform-readable data using the observed retention and retirement of every store, including retained rollback volumes. Missing evidence SHALL leave the date unknown. Status SHALL report the old copies expired only after the date and verified absence. Owner exports retain their separate disclosure and expiry.
 - **Unlock and handover.** A fresh owner session SHALL authorise an unlock or custody change. Each transfer SHALL bind the cell, operation, one-use attempt, expiry, current placement and authenticated recipient instance. A handover that expires or loses its agent SHALL leave the cell locked.
@@ -130,7 +130,7 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 - **Unplanned stops.** After a crash, eviction, node failure or a restart of the node's unlock agent (including its upgrade), the cell SHALL be locked until the tenant unlocks it. Until its inner mapping is closed, the cell SHALL report `locking`: the gateway answers `CELL_LOCKED`, the unlock route answers busy with a retry hint, and the owner status shows that locking is in progress.
 - **While locked.** The gateway SHALL answer requests from the recorded cell state with a coded `CELL_LOCKED` state that names the unlock route. `CELL_LOCKED` SHALL be distinct from any retryable waking state. Backups, indexing and media jobs SHALL NOT run, and SHALL report `locked`, not `failed`. Content-free health, resource and lifecycle status SHALL remain available to the operator. A restore or relocation SHALL wait for the tenant's unlock.
 - **Sleep.** A tenant-locked cell SHALL NOT sleep.
-- **Leaving the lock.** While the cell is unlocked, the tenant MAY return to standard mode.
+- **Leaving the lock.** While the cell is unlocked, the tenant MAY return to standard mode after a fresh owner session and the unwrap ceremony. Subscription state SHALL NOT block leaving the lock, an owner export or deletion.
 
 #### Scenario: Enabling the lock on a new cell
 
@@ -181,3 +181,355 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 
 - **WHEN** a tenant-locked cell stays idle past the sleep threshold
 - **THEN** it stays awake and keeps its key
+
+### Requirement: A tenant-locked cell has at least one unlock method
+
+A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an unlock password. Each method SHALL add one independent AES-256-GCM wrap of the cell root key, with the cell ID, purpose and version as additional data. A tenant MAY hold a passkey wrap and a password wrap together. The platform SHALL refuse to remove the last unlock method. The PRF output, the password and the key that either derives SHALL NOT leave the client.
+
+#### Scenario: Two unlock methods
+
+- **WHEN** a tenant enrols a PRF passkey and an unlock password
+- **THEN** the platform stores two independent wraps, and either one unlocks the cell alone
+
+#### Scenario: The lock without an unlock method
+
+- **WHEN** a tenant confirms the recovery code but enrols no passkey and no unlock password
+- **THEN** the lock stays off, and the cell stays in standard mode
+
+#### Scenario: Removing the last unlock method
+
+- **WHEN** an owner asks to remove the only remaining unlock method
+- **THEN** the platform refuses, and the wrap stays
+
+### Requirement: A PRF passkey unlocks in its own ceremony
+
+The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL request PRF only in the unlock ceremony, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs the unlock ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
+
+#### Scenario: Unlock with a PRF passkey
+
+- **WHEN** a tenant with an enrolled PRF passkey unlocks a locked cell in a fresh owner session
+- **THEN** the client unwraps the cell root key with the passkey's PRF output and sends it only to the node agent through the key channel
+- **AND** the cell unlocks and serves
+
+#### Scenario: Sign-in asks for no PRF output
+
+- **WHEN** an owner signs in with the passkey that also unlocks the cell
+- **THEN** the sign-in request carries no PRF extension, and no PRF output reaches Home
+
+#### Scenario: A passkey that returns a different PRF output at enrolment
+
+- **WHEN** a passkey returns a PRF output on the second enrolment unlock that does not open the wrap made from the first
+- **THEN** enrolment refuses the passkey, and the existing wraps stay unchanged
+
+### Requirement: An unlock password has a strength floor
+
+Argon2id SHALL take the unlock password with m = 64 MiB, t = 3, p = 4 and a 128-bit random salt for each wrap. The wrap SHALL record its parameters. The client SHALL refuse a password below the strength floor, a configuration value that a maintained strength estimator checks. Before the tenant picks a password, the product SHALL say that the operator holds its wrap and could guess it offline.
+
+#### Scenario: A weak unlock password
+
+- **WHEN** a tenant picks an unlock password that the strength estimator rates below the configured floor
+- **THEN** the client refuses it before any wrap is made, and says to choose a longer password
+
+#### Scenario: The operator's view of a password wrap
+
+- **WHEN** a tenant chooses an unlock password
+- **THEN** the product states, before the wrap is made, that the operator holds the wrap and could guess a weak password offline
+- **AND** the platform stores only the wrap, its salt and its Argon2id parameters
+
+### Requirement: Each derivation has its own label
+
+Every key that the client derives SHALL use HKDF with a label of its own: each wrap key, each code's sign-in key pair, the ceremony key pair, the escrow recipient and every content key. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
+
+#### Scenario: Labels in the client build
+
+- **WHEN** the client's derivation table is checked
+- **THEN** every label is distinct, every info field holds the cell ID and key version, except a code's sign-in key, whose info field holds the account ID and code-key version, and no derivation lists a TOTP seed or code among its inputs
+
+### Requirement: Enrolment accepts only qualified passkey providers
+
+A passkey enrolment for unlock SHALL accept only an authenticator whose AAGUID is on the qualified-provider list. The list SHALL be deployment configuration that is read at run time, never a constant in code. Each entry SHALL record the AAGUID, the provider, whether it is a security key and the browsers it qualified with. Enrolment SHALL refuse the all-zero AAGUID, which some browsers report under "none" attestation.
+
+#### Scenario: An unlisted provider
+
+- **WHEN** a tenant enrols a passkey whose AAGUID is not on the qualified-provider list, or is all zeros
+- **THEN** enrolment refuses it, names another unlock method, and the cell's existing wraps and mode stay unchanged
+
+#### Scenario: A provider added by configuration
+
+- **WHEN** the deployment adds a qualified provider's AAGUID to the list
+- **THEN** enrolment accepts that provider's passkeys without a code change
+
+### Requirement: A provider joins the list only after qualification
+
+A provider SHALL join the qualified-provider list only after qualification with a named browser on real devices: an enrolment, an unlock that checks the key-check value, and a non-zero AAGUID. For a synced provider, qualification SHALL also unlock from a second device, because one device's PRF output is not proof of another's.
+
+#### Scenario: A synced provider without a second-device unlock
+
+- **WHEN** a synced provider has passed enrolment and unlock on one device only
+- **THEN** its AAGUID stays off the list
+
+### Requirement: Enrolment refuses cross-platform attachments except qualified security keys
+
+Enrolment SHALL refuse a credential whose registration response reports a `cross-platform` attachment, unless its AAGUID is a qualified security key. An unlock that fails to open a wrap SHALL change no wrap, and its reply SHALL tell the tenant to unlock on the device that holds the passkey.
+
+#### Scenario: A phone passkey reached through a QR code
+
+- **WHEN** a tenant enrols from a computer with a phone passkey through the hybrid flow, and the response reports a `cross-platform` attachment
+- **THEN** enrolment refuses it and tells the tenant to enrol on the phone itself or with a security key
+
+#### Scenario: A qualified security key
+
+- **WHEN** a tenant enrols a security key whose AAGUID is on the list as a security key, and the response reports a `cross-platform` attachment
+- **THEN** enrolment accepts it after the double unlock and the key-check value pass
+
+### Requirement: A recovery code is mandatory
+
+Every tenant-locked cell SHALL have one recovery-code wrap. The client SHALL offer the recovery code in two formats, a downloadable file and a text to print or copy, and SHALL verify the saved code before the lock turns on. The platform SHALL accept a code for an unlock or a custody change only inside a signed-in owner session. The platform SHALL NOT remove the last recovery-code wrap.
+
+#### Scenario: All passkeys lost
+
+- **WHEN** a tenant who lost every passkey recovers the account, unlocks with the recovery code and enrols a new passkey
+- **THEN** the cell unlocks and serves, and the new passkey wrap is added with the unwrap ceremony
+
+#### Scenario: A lock without a confirmed recovery code
+
+- **WHEN** a tenant tries to turn the lock on without confirming the saved recovery code
+- **THEN** the lock stays off, and the cell stays in standard mode
+
+#### Scenario: Removing the only recovery-code wrap
+
+- **WHEN** an owner asks to remove the recovery-code wrap without replacing the recovery code
+- **THEN** the platform refuses, and the wrap stays
+
+### Requirement: A contact code is optional
+
+The tenant MAY issue one contact code, a second copy of the recovery power that a trusted person holds and gives back to the tenant. The contact code SHALL follow the recovery code's generation and wrap rules and SHALL have the same power. Before it is issued, the product SHALL say that anyone with a code and access to the tenant's email can sign in as the tenant and read the vault.
+
+#### Scenario: The tenant uses the contact code
+
+- **WHEN** the trusted person gives the contact code back, and the tenant recovers the account with it and the tenant's mailbox, then unlocks
+- **THEN** the cell unlocks, as it would with the recovery code
+
+#### Scenario: The contact code without the mailbox
+
+- **WHEN** someone presents the contact code without proof of control of the tenant's email
+- **THEN** account recovery refuses, and no session is issued
+
+### Requirement: A changed code is minted anew
+
+Replacing a code SHALL mint the new code and revoke the old code's sign-in public key in the same operation. Removing the contact code SHALL revoke its sign-in public key in the same operation. A re-key SHALL mint a new recovery code, and a new contact code if one existed, and SHALL revoke the old codes' sign-in public keys.
+
+#### Scenario: Replacing the recovery code
+
+- **WHEN** an owner replaces the recovery code with the unwrap ceremony
+- **THEN** the new code wraps the cell root key, and the old code no longer recovers the account
+
+#### Scenario: Codes after a re-key
+
+- **WHEN** a re-key completes
+- **THEN** the owner holds new codes for the new cell, and no old code recovers the account or opens a wrap of the new cell
+
+### Requirement: Sign-in recovers the account with a code and the mailbox
+
+The sign-in capability SHALL recover an account with the recovery code or the contact code, together with proof of control of the account's email, and without the lost passkey or any operator-held key. Sign-in SHALL return the account ID and the code-key version only after the mailbox proof. The client SHALL sign a one-use sign-in challenge with the code's sign-in key pair. Sign-in SHALL hold no value derived from a code except that code's public key. TOTP SHALL NOT be needed for recovery.
+
+#### Scenario: Account recovery after every passkey is lost
+
+- **WHEN** an owner whose passkeys are all lost presents a signature from the recovery code's sign-in key and proves control of the account's email
+- **THEN** the owner reaches a signed-in owner session without a passkey and without any operator-held key
+
+#### Scenario: Recovery for an account without a cell
+
+- **WHEN** an owner whose account has no cell recovers it with the recovery code and the mailbox
+- **THEN** the client derives the sign-in key from the account ID and the code-key version that sign-in returned after the mailbox proof, and recovery succeeds
+
+#### Scenario: The stored sign-in key
+
+- **WHEN** the operator holds a code's sign-in public key and every stored wrap
+- **THEN** no wrap opens with the public key, and checking a guessed code against it means a search of the code's 128 random bits
+
+### Requirement: An emailed code alone signs in only without a second factor
+
+The sign-in capability SHALL give an owner session for an emailed code alone only when the account has no passkey and no TOTP. Once either exists, sign-in SHALL also need the passkey or a current TOTP check. A lost factor SHALL go through account recovery, which needs a code and the mailbox.
+
+#### Scenario: Emailed code with a passkey enrolled
+
+- **WHEN** someone enters a valid emailed code for an account that has a passkey, without the passkey or a TOTP check
+- **THEN** sign-in gives no session, and the reply names the passkey, TOTP and account recovery
+
+#### Scenario: Emailed code with no second factor
+
+- **WHEN** someone enters a valid emailed code for an account with no passkey and no TOTP
+- **THEN** sign-in gives an owner session, as the privacy disclosures state
+
+### Requirement: Custody ceremonies notify the owner
+
+Each operation that an unwrap ceremony authorises SHALL take effect at once and SHALL notify the owner by email, in Home and in the cell's replies to assistants. This covers leaving the lock, wrap and code changes, an owner export, deletion and re-keying.
+
+#### Scenario: A ceremony with a stolen passkey
+
+- **WHEN** someone with a stolen passkey completes an unwrap ceremony and enrols a new wrap
+- **THEN** the wrap is added at once, and the owner receives the notice in all three channels
+
+### Requirement: Account recovery revokes sign-in and keeps wraps
+
+An account recovery SHALL revoke every sign-in passkey and every session of the account. It SHALL NOT remove any wrap; only an unwrap ceremony SHALL remove a wrap. From a recovery until the owner enrols a new sign-in passkey or TOTP, no session of the account SHALL reach a cell, whatever sign-in method started it.
+
+#### Scenario: Emailed-code session after recovery
+
+- **WHEN** an owner recovers the account, signs out and signs in again with an emailed code alone before enrolling a new sign-in passkey or TOTP
+- **THEN** the session reaches no cell, and Home asks for the enrolment first
+
+#### Scenario: Unlock after recovery
+
+- **WHEN** an owner recovers the account and tries to unlock or read a cell before enrolling a new sign-in passkey or TOTP
+- **THEN** the request is refused, and the reply names both enrolments
+
+#### Scenario: Wraps survive recovery
+
+- **WHEN** an account recovery revokes the owner's sign-in passkeys
+- **THEN** every wrap of the cell, the old passkeys' wraps included, stays until an unwrap ceremony removes it
+
+### Requirement: Authenticator apps are optional and hold no key
+
+The sign-in capability SHALL let the owner enrol an authenticator app (TOTP) as a second sign-in factor. TOTP SHALL be optional: Home SHALL recommend it at sign-up and when the owner turns on the lock, naming the emailed-code takeover path as the reason, and SHALL let the owner skip it. For an owner with TOTP enrolled, a current TOTP check SHALL gate every unlock ceremony and every unwrap ceremony. No derivation SHALL take a TOTP seed or a TOTP code as input.
+
+#### Scenario: Owner without TOTP
+
+- **WHEN** an owner skips TOTP at sign-up and when turning on the lock
+- **THEN** sign-in, the lock and every unlock work without it, and Home shows the recommendation again on the security page
+
+#### Scenario: Unlock with TOTP enrolled
+
+- **WHEN** an owner with TOTP enrolled starts an unlock ceremony without a current TOTP check
+- **THEN** the unlock is refused before any wrap is served, and the reply asks for the authenticator code
+
+#### Scenario: Derivation inputs
+
+- **WHEN** the client's derivation table is checked
+- **THEN** no wrap key, sign-in key, ceremony key or escrow recipient takes a TOTP seed or a TOTP code as input
+
+### Requirement: Custody changes need an unwrap ceremony
+
+These operations SHALL need a fresh owner session and an unwrap ceremony: leaving the lock, enrolling a wrap, removing a wrap, replacing or removing a code, an owner export of a tenant-locked cell, deleting a tenant-locked cell, and re-keying. The only exception SHALL be the notified wait, for an owner export, deletion or re-key by an owner with no secret left. Leaving the lock has no exception.
+
+#### Scenario: An owner session without a secret
+
+- **WHEN** an attacker with a fresh owner session and no unlock method or code asks to leave the lock, change a wrap or code, export, delete or re-key
+- **THEN** the platform refuses each request, and the cell's mode, wraps and data stay unchanged
+
+#### Scenario: The owner leaves the lock
+
+- **WHEN** the owner of an unlocked cell completes the unwrap ceremony and asks to leave the lock
+- **THEN** the cell returns to standard mode, and only then does cellctl store a platform wrap of the active root
+
+### Requirement: An unwrap ceremony proves the cell root key
+
+In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey, the unlock password or a code, then sign a platform challenge with the ceremony key pair that HKDF derives from that root. The challenge SHALL be for one use, SHALL expire within minutes, and SHALL bind the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
+
+#### Scenario: A replayed ceremony
+
+- **WHEN** a signature from an earlier unwrap ceremony is presented again
+- **THEN** the platform refuses it, because the challenge was for one use
+
+#### Scenario: A ceremony for another operation
+
+- **WHEN** a signature over a challenge for enrolling a wrap is presented to leave the lock, or with different arguments
+- **THEN** the platform refuses it, because the challenge binds the operation and a hash of its arguments
+
+### Requirement: A re-key moves the vault to a new cell
+
+A re-key SHALL take an owner export of the cell, create a new tenant-locked cell under a new client-minted root with new codes, import the export and verify the import. At cutover, one database transaction SHALL move the gateway's account-to-cell mapping to the new cell and mark the old cell for deletion. Before the tenant confirms, the product SHALL say that the old cell's backup history is lost.
+
+#### Scenario: Re-key after a stolen code
+
+- **WHEN** the owner of an unlocked cell completes the unwrap ceremony with a passkey and re-keys
+- **THEN** the vault serves from a new cell under a new cell root key, and no wrap or code of the old cell opens it
+- **AND** the old cell is marked for deletion only in the cutover transaction, after the import is verified
+
+#### Scenario: A failed import
+
+- **WHEN** the import into the new cell fails verification
+- **THEN** the old cell leaves `retiring` and serves as before, and the new cell is deleted
+
+### Requirement: The old cell retires during a re-key
+
+From the start of a re-key's export, the old cell SHALL be `retiring`: it serves reads and refuses every save with a reply that says a re-key is running and when to retry. The one-cell-per-tenant index SHALL exclude `retiring` cells as it excludes `deleted` ones, so the new cell can exist beside the old one.
+
+#### Scenario: A save during the re-key
+
+- **WHEN** an assistant saves to a cell that is `retiring`
+- **THEN** the save is refused, and the reply says that a re-key is running and when to retry
+- **AND** the save is never kept silently or lost without that reply
+
+#### Scenario: Two cells for one tenant during a re-key
+
+- **WHEN** the platform creates the new cell while the old cell is `retiring`
+- **THEN** the one-cell-per-tenant index accepts the new row, and the gateway keeps serving the old cell until the cutover transaction
+
+### Requirement: A re-key keeps only the ceremony's method
+
+A re-key SHALL wrap the new root only with the passkey or method that performed its unwrap ceremony. It SHALL revoke every other passkey through the sign-in capability's revoke operation and wrap none of them for the new cell. A re-key without a secret SHALL revoke every passkey. The owner SHALL enrol again the devices that they still hold.
+
+#### Scenario: Re-key after a stolen passkey
+
+- **WHEN** an owner whose second passkey was stolen re-keys with the unwrap ceremony of their first passkey
+- **THEN** the stolen passkey is revoked at sign-in and has no wrap on the new cell, and only the first passkey unlocks the new cell
+
+#### Scenario: Passkeys after a re-key without a secret
+
+- **WHEN** a re-key without a secret completes after the wait
+- **THEN** every earlier passkey is revoked at sign-in, and only the unlock method that the owner enrolled for the new cell unlocks it
+
+### Requirement: Enabling the lock on a standard cell proves the mailbox
+
+Enabling the lock on an existing standard cell SHALL need, in the same flow, a fresh proof of mailbox control through an emailed code, and a current TOTP check when TOTP is enrolled. The platform SHALL email the owner a notice when the lock turns on.
+
+#### Scenario: Enabling the lock without the emailed code
+
+- **WHEN** an owner session asks to enable the lock on a standard cell without entering the emailed code
+- **THEN** the lock stays off, and the cell stays in standard mode
+
+#### Scenario: Notice of a new lock
+
+- **WHEN** the lock turns on for an existing standard cell
+- **THEN** the owner receives a notice email
+
+### Requirement: An owner with no secret left waits for notice
+
+A re-key, owner export or deletion requested without any secret SHALL run only after a waiting period, 7 days by default, which is a configuration value. The platform SHALL notify the owner at the start and at the end of the wait, by email, in Home and in the cell's replies to assistants. Any unwrap ceremony during the wait SHALL cancel the request. For a re-key, the running cell SHALL provide the export, and the owner's client SHALL mint the new root and save the new codes.
+
+#### Scenario: Re-key without a secret after the wait
+
+- **WHEN** the owner of an unlocked cell who lost every unlock method and code requests a re-key, and the wait passes with no unwrap ceremony
+- **THEN** the running cell provides the export, the owner's client mints a new root and new codes, and the vault moves to the new cell
+
+#### Scenario: Notice during the wait
+
+- **WHEN** a request without a secret starts the wait
+- **THEN** the owner receives an email, a notice in Home and a notice in the cell's replies to assistants, at the start and again at the end of the wait
+
+#### Scenario: The real owner cancels
+
+- **WHEN** a passkey, password or code unwrap ceremony completes during the wait
+- **THEN** the pending request is cancelled, and the cell keeps its root, wraps and data
+
+#### Scenario: The cell locks during the wait
+
+- **WHEN** the cell locks before the export of a re-key without a secret completes
+- **THEN** the request ends, and the vault cannot be recovered
+
+### Requirement: A locked cell refuses saves and tells the owner
+
+While a tenant-locked cell is `locking` or `locked`, the gateway SHALL refuse a save and SHALL NOT queue it in plaintext. The reply SHALL lead with a sentence that the assistant can repeat to the owner: memory is locked, the save was not kept, and the unlock link. The control plane SHALL email the owner, without content, when the cell locks and again after 24 hours locked.
+
+#### Scenario: A save while locked
+
+- **WHEN** an assistant saves to a locked cell
+- **THEN** the reply leads with a sentence that says memory is locked, the save was not kept, and where to unlock
+- **AND** no copy of the save is stored anywhere
+
+#### Scenario: A cell stays locked for a day
+
+- **WHEN** a tenant-locked cell stays locked for 24 hours
+- **THEN** the owner has received two content-free emails, one at the lock and one after 24 hours
