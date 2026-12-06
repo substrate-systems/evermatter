@@ -390,33 +390,29 @@ class PublicationBatch:
 
     @contextmanager
     def _boundary(self):
+        root = self.writer.root
         with (
             reserved_paths._subsystem_authority_scope("collection_store.views"),
-            reserved_paths._identity_coordination_scope(
-                self.writer.root, descriptor_ids=(_DESCRIPTOR,)
-            ),
+            reserved_paths._identity_coordination_scope(root, descriptor_ids=(_DESCRIPTOR,)),
+            reserved_paths._effect_registered_or_dropped(
+                root, applies=True, drop_on_return=True
+            ) as effect,
         ):
-            self.identities = reserved_paths._reachable_owner_publications(
-                self.writer.root, _DESCRIPTOR
-            )
+            self.identities = reserved_paths._reachable_owner_publications(root, _DESCRIPTOR)
             registered, self.unrecorded = dict(self.identities), set()
             try:
                 yield
             finally:
-                # An effect that this registration lacks drops the warm inventory, as
-                # `reserved_paths._effect_registered_or_dropped` does for the other owners.
-                stale = bool(self.unrecorded)
+                # An aside that the registration lacks, or a registration that fails after the map
+                # changed, leaves a name that the inventory lacks.
+                effect.done = bool(self.unrecorded)
                 try:
-                    reserved_paths._publish_owner_identities(
-                        self.writer.root, _DESCRIPTOR, self.identities
-                    )
+                    reserved_paths._publish_owner_identities(root, _DESCRIPTOR, self.identities)
                 except BaseException:
-                    stale = stale or self.identities != registered
+                    effect.done = effect.done or self.identities != registered
                     raise
                 finally:
                     self.identities = None
-                    if stale:
-                        reserved_paths.invalidate_identity_catalogue(self.writer.root)
 
     def _fs(self):
         if self.filesystem is None:

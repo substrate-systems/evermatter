@@ -1874,16 +1874,8 @@ class _LinkProjector:
         return False
 
     def _names_file(self, key: str) -> bool:
-        """Whether the explicit link key `key` names a Markdown file, as the target check reads it.
-
-        A path-shaped link resolves without the index. This lets the resolver follow a path that a
-        moved page left to the live page whose lineage records it.
-        """
-        try:
-            vault.resolve_under_vault(self.root, f"{key}.md", must_exist=True, must_be_file=True)
-        except vault.VaultPathError:
-            return False
-        return True
+        """Whether the explicit link key `key` names a Markdown file, as the target check reads it."""
+        return vault.names_markdown_file(self.root, key)
 
     def _remember(self, target: str, allowed: bool) -> bool:
         if target in self.verdicts:
@@ -2076,7 +2068,8 @@ def query_collection_and_links(
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
-                    raise connection.RecordsSnapshotIneligible("restricted_caller")
+                    # A release that differs by row reads by the ordinary path on this same commit.
+                    raise connection.RecordsSnapshotIneligible("restricted_release", beside=True)
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file

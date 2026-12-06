@@ -49,6 +49,9 @@ _UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 _ISSUER_RELEASE_SECONDS = 0.25
 # A check can first wait this long for an earlier check from the same login or client.
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
+# A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
+# made the status-read allowance refuse valid logins' saves. Reads keep the short allowance.
+_ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
@@ -219,8 +222,9 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
     # A reservation already belongs to this request, so only a check without one waits for a slot.
-    wait = 0.0 if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS
-    seconds = wait + _ISSUER_RELEASE_SECONDS
+    check = _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_RELEASE_SECONDS
+    wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
+    seconds = wait + check
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
     started = time.monotonic()

@@ -52,6 +52,7 @@ from exomem import (
     write_intake_kept,
     writer_lease,
 )
+from exomem import find as find_module
 from exomem import schema as schema_module
 from exomem import server as server_module
 from exomem import vault as vault_module
@@ -1770,6 +1771,213 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     _wait_for_state(vault, first, "applied")
 
 
+_HUB = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout"
+_OTHER = "Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization"
+_LINKED_PAGE = "Knowledge Base/Notes/Insights/rollout-links.md"
+
+
+def _warm_the_corpus(vault: Path) -> None:
+    """Leave the semantic corpus and the link resolver resident, as the serving process keeps them."""
+    op_remember(vault, validate_only=True, **_NOTE)
+    find_module.shared_resolver(vault)
+
+
+def _write_a_page_that_links_the_hub(vault: Path) -> None:
+    """A page whose `## Relations` already holds a plain link, as a page written before the barrier did."""
+    (vault / _LINKED_PAGE).write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-05-22\nupdated: 2026-05-22\nsources: []\n"
+        "tags: [rollout]\n---\n\n# Rollout links\n\n## Claim\n\nStaged rollout limits blast radius.\n\n"
+        f"## Relations\n\n- links_to [[{_HUB}]]\n",
+        encoding="utf-8",
+    )
+
+
+def _refused_before_queueing(vault: Path, command: str, call: dict, *, first: str) -> ValueError:
+    """The refusal of a save sent behind the queued `first`, with proof that nothing queued for it."""
+    with pytest.raises(ValueError) as refused:
+        _send(_command(command), vault, call, scope="principal:session-b")
+    assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    return refused.value
+
+
+def test_a_note_that_adds_a_plain_link_to_an_existing_page_is_refused_at_once_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a note whose `## Relations` bullet is a plain link to a page that exists came back queued,
+    and the replay refused it with PLAIN_LINK_REFUSED where no caller could read it."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "remember", call, first=first)
+        with pytest.raises(ValueError) as committed:
+            op_remember(vault, **call)
+        assert str(refused).startswith("PLAIN_LINK_REFUSED:")
+        assert str(refused) == str(committed.value)
+        assert refused.__cause__.details == committed.value.__cause__.details
+        assert refused.__cause__.details["options"]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_that_links_a_page_which_does_not_exist_yet_is_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A forward reference commits, so the check that refuses a link to an existing page leaves it queued."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": "# Rollout\n\n## Relations\n\n- links_to [[A page nobody has written yet]]\n"}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_is_queued_when_no_corpus_is_resident_to_judge_its_link(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check never builds the corpus on the request thread: without a resident one, the replay judges the link."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_is_queued_when_no_link_resolver_is_resident_to_judge_its_link(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resident corpus is not enough: a preview over a cold resolver walks the vault on the request thread."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    _warm_the_corpus(vault)
+    find_module._evict_resolver(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize("operation", [
+    {"kind": "edit_section", "heading": "Relations", "new_string": f"- links_to [[{_OTHER}]]"},
+    {"kind": "patch_frontmatter", "field": "related", "value": [f"[[{_OTHER}]]"]},
+], ids=["relations-bullet", "related-entry"])
+def test_an_edit_that_adds_a_plain_link_to_an_existing_page_is_refused_at_once_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, operation: dict,
+) -> None:
+    """Defect: an edit that added a plain link to a page that exists came back queued and failed at the replay."""
+    _writer, holder = managers
+    _write_a_page_that_links_the_hub(vault)
+    call = {"path": _LINKED_PAGE, "why": "link the other page", "operation": operation}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "edit_memory", call, first=first)
+        with pytest.raises(ValueError) as committed:
+            commands.op_edit_memory(vault, **call)
+        assert str(refused).startswith("PLAIN_LINK_REFUSED:")
+        assert str(refused) == str(committed.value)
+        assert refused.__cause__.__cause__.details["options"]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_an_edit_that_leaves_an_existing_plain_link_untouched_is_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The barrier judges only the edges an edit adds, so a page that already holds a plain link can still be edited."""
+    _writer, holder = managers
+    _write_a_page_that_links_the_hub(vault)
+    call = {"path": _LINKED_PAGE, "why": "fix a word", "operation": {
+        "kind": "replace_string", "old_string": "limits blast radius", "new_string": "limits the blast radius"}}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("edit_memory"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_an_edit_adding_a_plain_link_queues_behind_a_queued_edit_of_the_same_page(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a queued edit could set the page to a draft, which the barrier exempts, so the call-time refusal
+    of a later edit's plain link refused what the replay would have committed."""
+    _writer, holder = managers
+    _write_a_page_that_links_the_hub(vault)
+    draft = {"path": _LINKED_PAGE, "why": "park the page", "operation": {
+        "kind": "patch_frontmatter", "field": "status", "value": "draft"}}
+    link = {"path": _LINKED_PAGE, "why": "link the other page", "operation": {
+        "kind": "edit_section", "heading": "Relations", "new_string": f"- links_to [[{_OTHER}]]"}}
+    _warm_the_corpus(vault)
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        first = _send(_command("edit_memory"), vault, draft)["queued_write"]["ref"]
+        receipt = _send(_command("edit_memory"), vault, link, scope="principal:session-b")
+    try:
+        assert receipt["state"] == "queued"
+        assert [item["ref"] for item in _queue_listing(vault)] == [first, receipt["queued_write"]["ref"]]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+
+def test_a_slow_preview_of_a_busy_edit_queues_the_save_within_the_declared_budget(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a preview that read a large vault held the request thread past the budget before the save queued."""
+    _writer, holder = managers
+    _write_a_page_that_links_the_hub(vault)
+    call = {"path": _LINKED_PAGE, "why": "link the other page", "operation": {
+        "kind": "edit_section", "heading": "Relations", "new_string": f"- links_to [[{_OTHER}]]"}}
+    _warm_the_corpus(vault)
+
+    def endless_preview(_root, _arguments) -> None:
+        while True:
+            request_budget.checkpoint()
+            time.sleep(0.01)
+
+    real_check = commands.declared_refusal_before_queueing
+    elapsed: list[float] = []
+
+    def timed_check(*arguments):
+        started = time.monotonic()
+        try:
+            return real_check(*arguments)
+        finally:
+            elapsed.append(time.monotonic() - started)
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    monkeypatch.setattr(commands, "_RELATION_PREVIEWS", {"edit_memory": endless_preview})
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", timed_check)
+    monkeypatch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 0.4)
+    try:
+        receipt = _send(_command("edit_memory"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+        assert elapsed[0] < 1.0
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 _FLAG_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
 _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
@@ -1978,6 +2186,32 @@ def test_log_body_precedes_a_value_refusal_only_when_the_candidate_can_be_held(
     _wait_for_state(vault, first, "applied")
     if holding:
         assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == code
+
+
+def test_a_busy_add_record_refuses_a_short_held_id_now_and_queues_a_full_one(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-05): an agent resumed a held candidate by the first eight characters of its id. A busy
+    store queued that save and returned a receipt, and only the replay refused it as HELD_NOT_FOUND."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    record = _command("record_memory")
+    call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "why": "resume the held row"}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as early:
+            _send(record, vault, {**call, "held": "0badc0de"}, scope="principal:session-b")
+        assert early.value.code == "HELD_NOT_FOUND"
+        assert "coverage.held_refs[].held_id" in early.value.remediation
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+
+        queued = _send(record, vault, {**call, "held": "11111111-1111-4111-8111-111111111111"},
+                       scope="principal:session-b")
+        assert queued["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == "HELD_NOT_FOUND"
 
 
 def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):
@@ -4396,6 +4630,30 @@ def test_parallel_resends_from_one_login_never_report_their_own_save_missing(
         assert [answer or resend(argument) for answer, argument in zip(answers, arguments, strict=True)] == refs
 
 
+def test_a_busy_hosts_slow_login_check_queues_the_save_instead_of_refusing_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+
+    checks = []
+
+    def busy_issuer(_who, *, require_owner=False):
+        # Slower than a status read's whole allowance, as the login store answered on a loaded host.
+        checks.append(require_owner)
+        time.sleep(0.7)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", busy_issuer)
+    with _Hold(holder, vault):
+        answer = _send(_command("remember"), vault, _remember_kwargs(vault, 961), principal=sender)
+    assert checks, "the save never checked its login"
+    assert answer["queued_write"]["status"] == "accepted"
+    assert answer["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+
+
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
     from exomem.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
 
@@ -5537,7 +5795,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             withhold_notice = False
             change_notice_boundary = True
             changed = await call(writes[2])
-            assert changed["isError"] and ref not in str(changed)
+            assert changed["structuredContent"]["error"]["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
+            assert ref not in str(changed)
             change_notice_boundary = False
             for write in writes[3:]:
                 noticed = await call(write)

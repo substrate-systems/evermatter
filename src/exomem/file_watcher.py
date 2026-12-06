@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import (
+    access,
     call_spans,
     capture_inventory,
     foreground_priority,
@@ -1661,7 +1662,7 @@ class FileWatcher:
                 artifact_census.note_created(self._vault_root, [rel])
         if owned_rel is not None:
             self._pend_import(owned_rel)
-        if rel == managed_join("_access.yaml"):
+        if rel == managed_join(access.ACCESS_FILENAME):
             # Access policy changes are a publication boundary despite not
             # being Markdown.  Do this before the generic non-Markdown return
             # so graph reads fail closed until policy projection is reconciled.
