@@ -827,7 +827,7 @@ def reconcile_all_media(
     if originals.binding_for(vault) is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault)
+        media_store.enqueue_offloads(vault, limit=limit)
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
