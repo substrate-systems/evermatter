@@ -1452,6 +1452,29 @@ def read_served(vault_root, work, *, queue=False):
     return server.read_beside(work, initial=proof, progress=False, queue=queue)
 
 
+def read_slice(vault_root, work):
+    """Run read-only ``work`` as one short slice of a pass that no request binds (the due-state full pass).
+
+    The caller reads one collection per slice, copies what it needs and works on it after the read: a
+    read beside counts as a store borrower for as long as it lasts. Where no writer is open, the slice
+    queues one admission unit on the store thread, and that queue's own wait is the retry budget. A store that still cannot
+    serve it raises ``CollectionError(STORE_UNAVAILABLE)``, which the pass's callers already report as a
+    collection they could not read, never as an empty one.
+    """
+    from ..cli_ops import OpError, _AuditBudgetExhausted
+    from ..structured_collections import STORE_UNAVAILABLE, CollectionError
+
+    try:
+        return read_served(vault_root, work, queue=True)
+    except _AuditBudgetExhausted:
+        raise  # the request's own budget, not a store that could not answer
+    except (connection.CollectionStoreError, OpError) as error:
+        raise CollectionError(
+            STORE_UNAVAILABLE, "the collection store could not be read now",
+            {"cause": getattr(error, "code", type(error).__name__)},
+        ) from error
+
+
 def _store_mode_server(root):
     """The store thread that a store-mode write runs on; without a service, the refusal."""
     from ..cli_ops import OpError
@@ -2351,7 +2374,9 @@ class StoreServer:
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
         admitted writer is open it is refused as busy instead, so it never runs on the store thread,
-        takes back a lease the store released or reads a takeover's writer that is not admitted.
+        takes back a lease the store released or reads a takeover's writer that is not admitted. A pass that
+        must answer on an idle service passes ``queue`` True (``read_slice``), which runs one short slice
+        through the admission unit above.
 
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
