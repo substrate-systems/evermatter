@@ -203,7 +203,7 @@ A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an 
 
 ### Requirement: A PRF passkey unlocks in its own ceremony
 
-The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL request PRF only in the unlock ceremony, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs the unlock ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
+The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL request PRF only in the unlock ceremony and the unwrap ceremony, never at sign-in, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs either ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
 
 #### Scenario: Unlock with a PRF passkey
 
@@ -223,7 +223,7 @@ The unlock SHALL use the same passkey credential as sign-in, under the sign-in r
 
 ### Requirement: An unlock password has a strength floor
 
-Argon2id SHALL take the unlock password with m = 64 MiB, t = 3, p = 4 and a 128-bit random salt for each wrap. The wrap SHALL record its parameters. The client SHALL refuse a password below the strength floor, a configuration value that a maintained strength estimator checks. Before the tenant picks a password, the product SHALL say that the operator holds its wrap and could guess it offline.
+Argon2id SHALL take the unlock password with m = 64 MiB, t = 3, p = 4 and a 128-bit random salt for each wrap. The wrap SHALL record its parameters. The client SHALL refuse a password below the strength floor, a configuration value with a hard minimum of an estimated 10^10 guesses. Before the tenant picks a password, the product SHALL say that the operator holds its wrap and could guess it offline.
 
 #### Scenario: A weak unlock password
 
@@ -234,52 +234,80 @@ Argon2id SHALL take the unlock password with m = 64 MiB, t = 3, p = 4 and a 128-
 
 - **WHEN** a tenant chooses an unlock password
 - **THEN** the product states, before the wrap is made, that the operator holds the wrap and could guess a weak password offline
-- **AND** the platform stores only the wrap, its salt and its Argon2id parameters
+- **AND** the platform stores only the wrap, its salt, its Argon2id parameters and a hash of the password check key
+
+### Requirement: The password wrap is served only after a password check
+
+The client SHALL derive a password check key from the Argon2id output, and the platform SHALL store only a hash of it. The platform SHALL serve the password wrap only after the client presents a matching check. Failed checks SHALL count against a per-account daily failure budget, a configuration value. Past the budget, password unlock SHALL pause until the next day, and the owner SHALL get a notice.
+
+#### Scenario: A session holder guesses the password
+
+- **WHEN** a holder of an owner session presents wrong password checks until the failure budget is spent
+- **THEN** the platform never serves the password wrap, password unlock pauses until the next day, and the owner receives a notice
+
+#### Scenario: The right password
+
+- **WHEN** the owner presents a matching password check within the budget
+- **THEN** the platform serves the password wrap, and the client unwraps the cell root key
+
+### Requirement: Locked-period backups stay the tenant's
+
+The escrow identity of a tenant-locked cell SHALL derive from an escrow secret that the client mints for each lock period, not from the cell root key. Only the tenant's methods SHALL wrap the escrow secret. The platform SHALL NOT receive it, also when the tenant leaves the lock, and SHALL keep the tenant's wraps of it until the locked-period backups expire.
+
+#### Scenario: The platform after the tenant leaves the lock
+
+- **WHEN** the tenant leaves the lock and cellctl stores a platform wrap of the cell root key
+- **THEN** nothing that the platform holds opens a locked-period escrow copy or snapshot
+
+#### Scenario: A restore after leaving
+
+- **WHEN** a tenant who left the lock restores a locked-period snapshot before it expires
+- **THEN** the client unwraps the escrow secret with a passkey, the unlock password or a code, and the restore succeeds
 
 ### Requirement: Each derivation has its own label
 
-Every key that the client derives SHALL use HKDF with a label of its own: each wrap key, each code's sign-in key pair, the ceremony key pair, the escrow recipient and every content key. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
+Every key that the client derives SHALL use HKDF with a label of its own: each wrap key, the password check key, each code's sign-in key pair, the ceremony key pair, the escrow identity and every content key. The info field SHALL hold the label, the cell ID and the key version. For a code's sign-in key pair, it SHALL hold the label, the account ID and the code-key version instead. No derivation SHALL take a TOTP seed or a TOTP code as input.
 
 #### Scenario: Labels in the client build
 
 - **WHEN** the client's derivation table is checked
 - **THEN** every label is distinct, every info field holds the cell ID and key version, except a code's sign-in key, whose info field holds the account ID and code-key version, and no derivation lists a TOTP seed or code among its inputs
 
-### Requirement: Enrolment accepts only qualified passkey providers
+### Requirement: Enrolment warns about untested passkey providers
 
-A passkey enrolment for unlock SHALL accept only an authenticator whose AAGUID is on the qualified-provider list. The list SHALL be deployment configuration that is read at run time, never a constant in code. Each entry SHALL record the AAGUID, the provider, whether it is a security key and the browsers it qualified with. Enrolment SHALL refuse the all-zero AAGUID, which some browsers report under "none" attestation.
+Enrolment SHALL accept any PRF authenticator that passes the double enrolment unlock and the key-check value, unless the deny list matches it. The tested list SHALL be deployment configuration read at run time, never a code constant. Each entry SHALL record the AAGUID, the provider, whether it is a security key and the browsers it was tested with. An authenticator not on the tested list SHALL get a warning that it is untested and that the recovery code is the backup.
 
-#### Scenario: An unlisted provider
+#### Scenario: An untested provider
 
-- **WHEN** a tenant enrols a passkey whose AAGUID is not on the qualified-provider list, or is all zeros
-- **THEN** enrolment refuses it, names another unlock method, and the cell's existing wraps and mode stay unchanged
+- **WHEN** a tenant enrols a PRF passkey whose AAGUID is not on the tested list, and it passes the double unlock and the key-check value
+- **THEN** enrolment accepts it, and the tenant sees that it is untested and that the recovery code is the backup
 
-#### Scenario: A provider added by configuration
+#### Scenario: A provider marked tested by configuration
 
-- **WHEN** the deployment adds a qualified provider's AAGUID to the list
-- **THEN** enrolment accepts that provider's passkeys without a code change
+- **WHEN** the deployment adds a provider's AAGUID to the tested list
+- **THEN** enrolment shows that provider's passkeys as tested without a code change
 
-### Requirement: A provider joins the list only after qualification
+### Requirement: A provider is marked tested only after qualification
 
-A provider SHALL join the qualified-provider list only after qualification with a named browser on real devices: an enrolment, an unlock that checks the key-check value, and a non-zero AAGUID. For a synced provider, qualification SHALL also unlock from a second device, because one device's PRF output is not proof of another's.
+A provider SHALL join the tested list only after qualification with a named browser on real devices: an enrolment, an unlock that checks the key-check value, and a non-zero AAGUID. For a synced provider, qualification SHALL also unlock from a second device, because one device's PRF output is not proof of another's.
 
 #### Scenario: A synced provider without a second-device unlock
 
 - **WHEN** a synced provider has passed enrolment and unlock on one device only
-- **THEN** its AAGUID stays off the list
+- **THEN** its AAGUID stays off the tested list
 
-### Requirement: Enrolment refuses cross-platform attachments except qualified security keys
+### Requirement: A deny list refuses known-bad passkey cases
 
-Enrolment SHALL refuse a credential whose registration response reports a `cross-platform` attachment, unless its AAGUID is a qualified security key. An unlock that fails to open a wrap SHALL change no wrap, and its reply SHALL tell the tenant to unlock on the device that holds the passkey.
+Enrolment SHALL refuse an authenticator that the deny list matches. The deny list SHALL be deployment configuration whose entries match an AAGUID, an attachment, a browser or a combination. Until hybrid PRF qualifies, it SHALL refuse a `cross-platform` attachment whose AAGUID is not a tested security key, the all-zero AAGUID included. An unlock that fails to open a wrap SHALL change no wrap and SHALL tell the tenant to unlock on the device that holds the passkey.
 
 #### Scenario: A phone passkey reached through a QR code
 
 - **WHEN** a tenant enrols from a computer with a phone passkey through the hybrid flow, and the response reports a `cross-platform` attachment
 - **THEN** enrolment refuses it and tells the tenant to enrol on the phone itself or with a security key
 
-#### Scenario: A qualified security key
+#### Scenario: A tested security key
 
-- **WHEN** a tenant enrols a security key whose AAGUID is on the list as a security key, and the response reports a `cross-platform` attachment
+- **WHEN** a tenant enrols a security key whose AAGUID is on the tested list as a security key, and the response reports a `cross-platform` attachment
 - **THEN** enrolment accepts it after the double unlock and the key-check value pass
 
 ### Requirement: A recovery code is mandatory
@@ -425,7 +453,7 @@ These operations SHALL need a fresh owner session and an unwrap ceremony: leavin
 
 ### Requirement: An unwrap ceremony proves the cell root key
 
-In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey, the unlock password or a code, then sign a platform challenge with the ceremony key pair that HKDF derives from that root. The challenge SHALL be for one use, SHALL expire within minutes, and SHALL bind the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
+In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey's PRF output, the unlock password or a code, then sign a platform challenge with the ceremony key pair that HKDF derives from that root. The challenge SHALL be for one use, SHALL expire within minutes, and SHALL bind the cell ID, the session, the operation and a hash of its arguments. The platform SHALL store only the public key and SHALL refuse the operation unless the signature verifies.
 
 #### Scenario: A replayed ceremony
 
@@ -439,7 +467,7 @@ In an unwrap ceremony, the client SHALL unwrap the cell root key with a passkey,
 
 ### Requirement: A re-key moves the vault to a new cell
 
-A re-key SHALL take an owner export of the cell, create a new tenant-locked cell under a new client-minted root with new codes, import the export and verify the import. At cutover, one database transaction SHALL move the gateway's account-to-cell mapping to the new cell and mark the old cell for deletion. Before the tenant confirms, the product SHALL say that the old cell's backup history is lost.
+A re-key SHALL create a new tenant-locked cell under a new client-minted root with new codes, move the old cell's export into the new cell inside the platform, and verify the import. The browser SHALL carry no content, only the new root's wraps and the new codes. At cutover, one database transaction SHALL move the gateway's account-to-cell mapping to the new cell and mark the old cell for deletion. Before the tenant confirms, the product SHALL say that the old cell's backup history is lost.
 
 #### Scenario: Re-key after a stolen code
 
@@ -450,22 +478,27 @@ A re-key SHALL take an owner export of the cell, create a new tenant-locked cell
 #### Scenario: A failed import
 
 - **WHEN** the import into the new cell fails verification
-- **THEN** the old cell leaves `retiring` and serves as before, and the new cell is deleted
+- **THEN** the platform clears the re-key marker, the old cell serves as before, and the new cell is deleted
 
-### Requirement: The old cell retires during a re-key
+### Requirement: The old cell is read-only during a re-key
 
-From the start of a re-key's export, the old cell SHALL be `retiring`: it serves reads and refuses every save with a reply that says a re-key is running and when to retry. The one-cell-per-tenant index SHALL exclude `retiring` cells as it excludes `deleted` ones, so the new cell can exist beside the old one.
+From the start of a re-key, the old cell SHALL be `read_only` with a re-key marker, and its refusal of a save SHALL say that a re-key is running and when to retry. The one-cell-per-tenant index SHALL exclude marked rows, so the new cell can exist beside the old one. A second partial unique index SHALL allow at most one marked, non-deleted cell per tenant.
 
 #### Scenario: A save during the re-key
 
-- **WHEN** an assistant saves to a cell that is `retiring`
+- **WHEN** an assistant saves to a cell that carries the re-key marker
 - **THEN** the save is refused, and the reply says that a re-key is running and when to retry
 - **AND** the save is never kept silently or lost without that reply
 
 #### Scenario: Two cells for one tenant during a re-key
 
-- **WHEN** the platform creates the new cell while the old cell is `retiring`
+- **WHEN** the platform creates the new cell while the old cell carries the re-key marker
 - **THEN** the one-cell-per-tenant index accepts the new row, and the gateway keeps serving the old cell until the cutover transaction
+
+#### Scenario: A second re-key at once
+
+- **WHEN** a tenant already has a marked cell and a second cell row would carry the marker
+- **THEN** the second partial unique index refuses the row
 
 ### Requirement: A re-key keeps only the ceremony's method
 
@@ -497,7 +530,7 @@ Enabling the lock on an existing standard cell SHALL need, in the same flow, a f
 
 ### Requirement: An owner with no secret left waits for notice
 
-A re-key, owner export or deletion requested without any secret SHALL run only after a waiting period, 7 days by default, which is a configuration value. The platform SHALL notify the owner at the start and at the end of the wait, by email, in Home and in the cell's replies to assistants. Any unwrap ceremony during the wait SHALL cancel the request. For a re-key, the running cell SHALL provide the export, and the owner's client SHALL mint the new root and save the new codes.
+A re-key, owner export or deletion requested without any secret SHALL run only after a configured wait: 7 days by default, never under 3 days. The platform SHALL notify the owner at the start and end of the wait, by email, in Home and in the cell's replies to assistants. Any unwrap ceremony during the wait SHALL cancel the request. For a re-key, the running cell SHALL provide the export, and the owner's client SHALL mint the new root and save the new codes.
 
 #### Scenario: Re-key without a secret after the wait
 

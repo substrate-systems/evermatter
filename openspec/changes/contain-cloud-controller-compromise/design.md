@@ -376,7 +376,7 @@ A manual undo can resume the service on its verified pre-restore data and image.
 
 **Decision: O2, in two modes.** The operator chose these on 2026-11-01.
 - **Standard mode.** The escrow copy is encrypted to the operator's presence-gated recipient. `cellctl` holds nothing that decrypts a backup. The operator can still open the escrow copy deliberately, and the privacy copy says so.
-- **Tenant-locked mode (opt-in).** This is the tenant lock of `make-cloud-cells-operator-resistant` D3. The escrow copy is encrypted to an age recipient that the tenant's client derives from the cell root key under its own HKDF label: one recipient for each root, not for each unlock method. Adding or removing a wrap therefore changes no recipient. No platform copy is written. The operator then cannot decrypt the cell's backups, or read it while it is stopped, locked or deleted, once earlier platform copies expire. A tenant who loses the recovery code while a passkey or unlock password remains keeps the backups. A tenant who loses every unlock method, the recovery code and any contact code loses the backups, and a restore after volume loss needs the tenant.
+- **Tenant-locked mode (opt-in).** This is the tenant lock of `make-cloud-cells-operator-resistant` D3. The escrow copy is encrypted to an age recipient that the tenant's client derives under its own HKDF label from an escrow secret, not from the cell root key. The client mints a new escrow secret for each lock period, and only the tenant's methods wrap it. Adding or removing a method changes no recipient. The platform never receives the escrow secret, also when the tenant leaves the lock and the platform gets a wrap of the root. No platform copy is written. The operator then cannot decrypt the cell's backups, or read it while it is stopped, locked or deleted, once earlier platform copies expire. A tenant who loses the recovery code while a passkey or unlock password remains keeps the backups. A tenant who loses every unlock method, the recovery code and any contact code loses the backups, and a restore after volume loss needs the tenant.
 - **The mode statement.** Substrate signs a statement with the grant key (D2). It holds the mode, the escrow recipient, the cell ID, the tenant ID, a generation number and an expiry.
   - A standard-mode statement must name the pinned operator recipient.
   - A tenant-locked statement names the tenant's recipient. Substrate signs a cell's first one, at lock enablement or for a re-key's new cell, after the saved-code check (`make-cloud-cells-operator-resistant` D3). A statement that changes the recipient of an existing locked cell needs the tenant's unwrap ceremony. An authenticated owner request alone is not enough.
@@ -386,10 +386,10 @@ A manual undo can resume the service on its verified pre-restore data and image.
   - A cell whose volume carries the tenant's inner layer never writes an operator escrow copy. Leaving the lock takes a newer standard-mode statement, which Substrate signs only after the tenant's unwrap ceremony. An owner with no secret left cannot leave the lock in place; after the notified wait, a re-key moves the vault to a new cell instead.
   - Entering the lock follows `make-cloud-cells-operator-resistant` D3.
   - **Leaving the lock starts an empty repository.** The cell initialises a repository at the next generation, with a new password, and copies nothing into it. It escrows only the new password to the operator.
-    - Before the platform re-wraps the cell root key, the cell erases the locked-period password.
+    - Before the platform re-wraps the cell root key, the cell erases the locked-period password. The locked-period escrow copy stays encrypted to the lock period's escrow identity, which the platform's wrap of the root does not open.
     - The cell then hides the locked-period repository, so its versions expire after the lock margin.
-    - A tenant who wants those snapshots restores or exports them before leaving.
-    - So the operator never gets a password that opens a snapshot taken while the cell was locked.
+    - The platform keeps the tenant's wraps of the escrow secret until the locked-period backups expire, so the tenant can still restore from them with a passkey, the unlock password or a code.
+    - So the operator never gets a password or an identity that opens a snapshot taken while the cell was locked.
 - **Tenant-locked cells keep their keys inside the inner layer.** The backup password sits only inside the tenant's inner layer, never on the outer volume, whose passphrase the platform keeps. A restore after volume loss receives the password on the tenant-lock key channel, never through a cluster Secret.
 - **Neither mode stops one thing:** whoever controls the node can read a running, unlocked cell. Only a confidential cell would close that, and confidential cells are out of scope (`make-cloud-cells-operator-resistant` D8).
 
@@ -417,7 +417,7 @@ This is the same move as `lock-cloud-backups-against-deletion` D5, which copies 
 **Costs.**
 - Disaster recovery of a lost volume needs the operator. That needs a human by design: the purpose is that no running service can decrypt backups.
 - A lost escrow identity permanently loses the backups of every cell whose volume is also gone. The escrow identity therefore follows the platform's existing age-custody recovery path.
-- The escrow copy is written once and stays the current version. The locked bucket's lifecycle expires only noncurrent versions, so it never removes the escrow copy (`lock-cloud-backups-against-deletion` D3).
+- The escrow copy is written once and stays the current version. A tenant-locked cell writes one escrow copy for each lock period, encrypted to that period's escrow identity. The locked bucket's lifecycle expires only noncurrent versions, so it never removes the escrow copy (`lock-cloud-backups-against-deletion` D3).
 
 ### D6. Job egress narrows to the object store (later phase)
 
