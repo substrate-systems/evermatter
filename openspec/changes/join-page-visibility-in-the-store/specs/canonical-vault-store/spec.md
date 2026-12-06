@@ -373,7 +373,7 @@ A sidecar file that a batch adds SHALL get its own registry and the same schema-
 
 ### Requirement: A restricted request takes one page cut per floor
 
-A filtering caller's store-mode request SHALL decide each stored page by membership in one page cut per floor (D9). A kept cut SHALL serve only while every input it was read from is unchanged.
+A filtering caller's store-mode request SHALL decide each stored page by membership in one page cut per floor (D9). A kept cut SHALL serve only while every input it was read from is unchanged. A restricted reader SHALL instead keep its per-path filter, and answer as before this change, while admission rows are behind, when the caller's view withholds every page, or while a writer is bound.
 
 #### Scenario: A kept cut is read again after any input changes
 
@@ -384,6 +384,12 @@ A filtering caller's store-mode request SHALL decide each stored page by members
 
 - **WHEN** a filtering caller's `find`, unit lane, activation or listing reads pages that the store holds
 - **THEN** no stored page is decided one by one before the terminal postfilter
+
+#### Scenario: A reader keeps its per-path filter in the three fallback cases
+
+- **WHEN** a filtering caller reads while admission rows are behind, or its view withholds every page at once, or a writer is bound
+- **THEN** the reader decides each page with its per-path filter and takes no cut
+- **AND** its answer equals the answer it gave before this change
 
 ### Requirement: A restricted caller reads the generated listings without withheld pages
 
@@ -403,13 +409,13 @@ A filtering caller SHALL read a generated listing without entries that name a wi
 
 ### Requirement: StoreSnapshot methods read by their use
 
-Governance, builders, writer checks and reads of caller-named paths MAY use trusted views. `children`, `page_paths` and `page_bodies_before` SHALL use trusted views. Shared listings SHALL keep trusted views for writers and builders. Caller-facing trusted reads SHALL filter each page before returning or counting it. Task 6.4 SHALL move caller-facing listings to governed views.
+Governance, builders, writer checks and reads of caller-named paths MAY use trusted views. `children`, `page_paths` and `page_bodies_before` SHALL use trusted views. Shared listings SHALL keep trusted views for writers and builders. Caller-facing trusted reads SHALL filter each page before returning or counting it. A caller-facing listing SHALL read a trusted view and decide each stored page from the caller's `released_pages` cut (task 6.4).
 
 #### Scenario: A listing counts only pages the caller can see
 
 - **WHEN** a filtering caller lists pages or folder counts through `StoreSnapshot`
 - **THEN** the listing filters its rows before it counts or returns any page
-- **AND** after task 6.4 converts the listing, it reads governed views
+- **AND** the listing reads a trusted view and decides each stored page from the caller's `released_pages` cut, with no release decision of its own for that page
 
 ### Requirement: Limits and cuts depend on no withheld row
 
