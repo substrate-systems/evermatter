@@ -30,7 +30,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_record_timeline_schema import LAMPS, equipment_manifest
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
-from exomem import memory_refs, semantic_contract
+from exomem import context_refs, memory_refs, semantic_contract
 from exomem import server as server_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import (
@@ -473,6 +473,24 @@ def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_cu
     assert [(span.get("value"), span.get("missing"), span["effective_from"]) for span in guest["spans"]] == [
         (None, True, "2026-03-02"), (open_ref, None, "2026-03-05"), (None, True, "2026-03-08")]
     assert not [trace for trace in (RESTRICTED_MANUAL, "Restricted Guide", "Withheld") if trace in str(guest)]
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_timeline_that_names_a_page_in_either_scheme_reads_the_spans_that_link_it(manual_lamps, scheme):
+    """A span shows a link in the current scheme, so a page named in the old one, as older notes keep it, matched
+    no span and no row."""
+    writer = manual_lamps
+    key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
+    edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
+    open_page, restricted_page = (f"{scheme}://memory/{identity}" for identity in (PUBLIC_MANUAL, RESTRICTED_MANUAL))
+
+    named = query(writer, timeline={"field": "manual", "value": {"op": "eq", "value": open_page}})
+    linked = query(writer, filters=[{"column": "manual", "op": "eq", "value": restricted_page}],
+                   timeline={"field": "manual"})
+
+    assert [(span.get("value"), span["effective_from"]) for span in named["spans"]] == [
+        (memory_refs.memory_ref(PUBLIC_MANUAL), "2026-03-02")]
+    assert [span["effective_from"] for span in linked["spans"]] == ["2026-03-02", "2026-03-05"]
 
 
 def test_back_to_back_hidden_links_read_as_one_span_to_a_reader_who_may_not_see_them(manual_lamps, monkeypatch):

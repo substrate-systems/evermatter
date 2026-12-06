@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 581a297abf08bfc2b330a4df8f9ebd9f69bd8c2d19418670c63c54c88845f2a1
+  skill_contract: 86668c6963a6330d86d434bef64d09c02923f8505a2218763a52ea6c34618a69
   version: "0.32.0"
 ---
 
@@ -413,10 +413,11 @@ Every new, replaced, or activated compiled note needs at least one valid, non-em
 
 ## Durable references
 
-New governed pages and evidence sidecars carry an immutable `exomem_id`, and
+New governed pages and evidence sidecars carry an immutable `evermatter_id`, and
 write responses name the page by its `title` and a short `id`, and search hits
-carry the same `title` and `id` with a canonical `exomem://memory/<uuid>` reference
-(`detail="full"` adds the vault path). Every tool that takes a
+carry the same `title` and `id` with a canonical `evermatter://memory/<uuid>` reference
+(`detail="full"` adds the vault path). Older pages carry `exomem_id`, and older references
+begin `exomem://`; both are read, so keep what a page already holds. Every tool that takes a
 page path also takes a title or that `id`. In normal user-facing prose, show the
 note title by default and do not expose the raw canonical ref by default. Add the
 current vault-relative path (`read_page` returns it, and `detail="full"` shows
@@ -428,7 +429,7 @@ machine-readable automation so identity survives moves and renames. Show the
 raw ref only when the user explicitly asks for it or the identifier itself is
 being inspected or debugged. Do not embed the canonical ref as a Markdown link
 target; use a plain title-first citation. Never invent, copy, or edit an
-`exomem_id` by hand.
+`evermatter_id` or `exomem_id` by hand.
 
 Legacy pages are not rewritten automatically. To add IDs, first run
 `inspect_memory(operation="maintenance.backfill_ids")` in its default dry-run mode, inspect the

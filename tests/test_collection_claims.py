@@ -856,7 +856,9 @@ def _write_observation(tmp_path: Path) -> tuple[str, str]:
     relative = "Knowledge Base/Notes/Insights/account-observation.md"
     path = tmp_path / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    page_ref = "exomem://memory/44444444-4444-4444-8444-444444444444"
+    # The note is one written before the writer changed: it holds `exomem_id`. The ref that the
+    # system serves for it is in the emitted scheme all the same.
+    page_ref = "evermatter://memory/44444444-4444-4444-8444-444444444444"
     path.write_text(
         "---\n"
         "type: insight\n"
@@ -1746,7 +1748,7 @@ def test_collection_coverage_reports_unreflected_and_inventory_count(tmp_path: P
         "held_refs": [],
         "unreflected": 1,
         "unreflected_refs": [
-            "exomem://memory/44444444-4444-4444-8444-444444444444"
+            "evermatter://memory/44444444-4444-4444-8444-444444444444"
         ],
         "pending": 0,
         "pending_refs": [],

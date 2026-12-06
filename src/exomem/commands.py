@@ -9136,7 +9136,7 @@ def read_memory_stored(
     expand_embeds: bool = False,
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Read a page, exact unit, exomem://map view, or topic brief.
+    """Read a page, exact unit, evermatter://map view, or topic brief.
 
     Missing/stale units report status; never substituted.
     Sensing: epistemic_status includes readings/provenance; incomplete counts are partial.
@@ -10520,7 +10520,7 @@ def op_episode_memory(
         decided: Max 5 items, 200 characters each.
         open: Max 5 items, 200 characters each. One of the three lists is required.
         said: Max 3 facts the person stated, 300 characters.
-        about: Max 3 `exomem://` refs.
+        about: Max 3 `evermatter://` refs.
         sensitivity: `record` only: sensitivity classes you judge the recap to carry. A later revision keeps them.
         candidate: Your stable key for one change.
         proposal: For `prepare`; alternatives are up to 8 inspected pages
@@ -10673,7 +10673,7 @@ def op_approve_procedure(
 
     Args:
         action: approve, revoke or quarantine.
-        ref: `exomem://memory/<uuid>` of the page. quarantine without it covers every ref.
+        ref: `evermatter://memory/<uuid>` of the page. quarantine without it covers every ref.
         expected_version: The page's `content_hash`: required for approve, optional for revoke.
     """
     return procedure_approval_operation_module.run(
@@ -11896,9 +11896,9 @@ def op_review_memory(
             unused); for vocabulary, the page the question concerns.
         state: open (default), all, snoozed or dismissed for attention/activation;
             vocabulary takes open or all.
-        ref: `exomem://review/<id>` for item mode (upkeep refs revalidate one
-            item) or `exomem://write-advisory-result/<id>` for
-            write-advisory-result, or `exomem://queued-write/<id>` for queued-write; for a vocabulary relation question, a current
+        ref: `evermatter://review/<id>` for item mode (upkeep refs revalidate one
+            item) or `evermatter://write-advisory-result/<id>` for
+            write-advisory-result, or `evermatter://queued-write/<id>` for queued-write; for a vocabulary relation question, a current
             relation-queue candidate ref alongside its source path.
         family: Vocabulary family for a meaning question; an edge needs
             `relation-type/v1` and the candidate `ref`. Creates only a review
@@ -12104,7 +12104,7 @@ def op_review_item_context(
     """Read one review item's target, provenance, relations and history.
 
     Args:
-        ref: exomem://review/<id>, including adoption/<id> or upkeep/<id>.
+        ref: evermatter://review/<id>, including adoption/<id> or upkeep/<id>.
         expected_fingerprint: Reviewed fingerprint; mismatch requires refresh.
         max_body_chars: Body cap.
         max_related_pages: Related-summary cap.
@@ -12699,7 +12699,7 @@ def op_triage_memory(
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
     Args:
-        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`, a kept save).
+        ref: `evermatter://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`, a kept save).
         action: dismiss, snooze, reopen (item); quiet, off, normal (family);
             decide-vocabulary; redeem-save, settle, dismiss (kept save: settle and dismiss
             prepare the person's confirmation). `off` also drops explicit review; audit is
@@ -13488,7 +13488,7 @@ def op_adoption_studio(
         only_paths: For `apply`, restrict to these originals.
         why: Required for `apply-proposal`; also the `cancel` reason.
         sources: For `work-item`, source paths instead of the first imports.
-        ref: For `apply-proposal`, the `exomem://review/adoption/<id>` ref.
+        ref: For `apply-proposal`, the `evermatter://review/adoption/<id>` ref.
         expected_fingerprint: For `apply-proposal`, the reviewed fingerprint.
         expected_hash: For `apply-proposal`, target page hash for relation and
             reconciliation-relate approvals.

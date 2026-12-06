@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import capabilities, commands, schema, server, source_closure
+from exomem import capabilities, commands, schema, server, source_closure, write_intake
 from exomem.__main__ import main as cli_main
 from exomem.governance import principal as principal_module
 
@@ -71,7 +71,7 @@ def _shared_block(error: dict) -> dict:
     differ per door; the block they share is what is left once the kept fields are set aside.
     """
     shared = dict(error)
-    assert shared.pop("fate").startswith("Your input is kept as exomem://queued-write/")
+    assert shared.pop("fate").startswith(f"Your input is kept as {write_intake.REF_PREFIX}")
     assert shared.pop("kept")["redeem"]
     assert shared.pop("kept_diagnostics")["kept_state"] == "kept"
     return shared

@@ -34,4 +34,4 @@ def test_shipped_scaffold_teaches_human_readable_memory_citations() -> None:
             "plain title-first citation",
         ):
             assert required in guidance
-        assert "exomem://memory/<uuid>" in guidance
+        assert "evermatter://memory/<uuid>" in guidance

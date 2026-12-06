@@ -72,7 +72,7 @@ def test_read_memory_resolves_exact_unit_with_parent_citation_and_bounded_contex
     assert out["unit"]["source_hash"]
     assert out["parent"] == {
         "path": _REL,
-        "ref": f"exomem://memory/{_PARENT_ID}",
+        "ref": f"evermatter://memory/{_PARENT_ID}",
         "title": "Exact unit read",
         "type": "insight",
         "status": "active",

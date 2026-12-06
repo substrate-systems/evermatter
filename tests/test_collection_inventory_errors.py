@@ -257,7 +257,7 @@ def test_a_product_reference_that_selects_no_collection_names_the_accepted_forms
 
     error = raised.value
     assert error.code == "INVALID_COLLECTION_PATH"
-    assert "exomem://memory/<collection-uuid>" in error.message
+    assert "evermatter://memory/<collection-uuid>" in error.message
     assert "bare collection UUID" in error.message
     assert "`_collection.md` manifest path" in error.message
     assert "outside the governed vault" not in error.message
