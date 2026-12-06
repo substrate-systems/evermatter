@@ -26,6 +26,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastmcp import Client
+from filelock import FileLock, Timeout
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
 from test_upload_sessions import _listening
 
@@ -219,6 +220,45 @@ def test_a_refused_destination_is_refused_when_its_upload_opens(upload_env, monk
         opened = _shell(opening["shell"], listener, token=reply["token"])
 
     assert opened.split(None, 2)[1] == "400" and "WRITE_REFUSED" in opened
+
+
+def test_a_redemption_reads_its_hold_without_the_store_lock(upload_env, monkeypatch):  # noqa: F811
+    """Catches a redemption that hashes a whole held file under the hold store's lock, which every hold waits for."""
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        handle = held_uploads.hold(vault, io.BytesIO(_DATA), lane="evidence", filename="recording.bin",
+                                   content_type=None, max_bytes=len(_DATA))
+    lock = held_uploads._store(vault) / ".lock"
+    free_while_hashing: list[bool] = []
+
+    def lock_is_free() -> None:
+        try:
+            with FileLock(lock, timeout=0):
+                free_while_hashing.append(True)
+        except Timeout:
+            free_while_hashing.append(False)
+
+    class Probe:
+        def __init__(self, data: bytes = b"") -> None:
+            self._digest = hashlib.sha256(data)
+
+        def update(self, chunk: bytes) -> None:
+            if not free_while_hashing:
+                # Another thread asks, as another request would.
+                probe = threading.Thread(target=lock_is_free)
+                probe.start()
+                probe.join()
+            self._digest.update(chunk)
+
+        def hexdigest(self) -> str:
+            return self._digest.hexdigest()
+
+    monkeypatch.setattr(held_uploads, "hashlib", SimpleNamespace(sha256=Probe))
+    with principal.request_scope(who):
+        redeemed = held_uploads.redeem(vault, handle["file"]["download_url"], lane="evidence")
+
+    assert free_while_hashing == [True]
+    assert redeemed.sha256 == hashlib.sha256(_DATA).hexdigest() and redeemed.path.read_bytes() == _DATA
 
 
 @needs_shell

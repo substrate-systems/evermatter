@@ -558,10 +558,11 @@ def redeem(
     if not bindings or _SECRET.fullmatch(secret) is None or lane is None:
         raise _unavailable()
     store = _store(vault_root)
+    key = _key(secret)
+    meta_path = store / f"{key}.json"
+    payload = store / f"{key}.bin"
     with FileLock(store / ".lock"):
         _sweep(store, _now())
-        key = _key(secret)
-        meta_path = store / f"{key}.json"
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
             bound = str(record["binding"])
@@ -570,7 +571,6 @@ def redeem(
             raise _unavailable() from None
         if not any(hmac.compare_digest(bound.encode("utf-8"), binding.encode("utf-8")) for binding in bindings):
             raise _unavailable()
-        payload = store / f"{key}.bin"
         if expires <= _now():
             _remove(meta_path, payload)
             raise _unavailable()
@@ -583,27 +583,40 @@ def redeem(
             )
         if admit is not None:
             admit(int(record.get("size") or 0))
+    # A large hold takes long to read, so it is hashed without the store's lock, which every hold and redemption takes.
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with payload.open("rb") as source:
+            hashed = os.fstat(source.fileno())
+            while chunk := source.read(_CHUNK):
+                size += len(chunk)
+                digest.update(chunk)
+    except OSError:
+        raise _unavailable() from None
+    changed = size != record.get("size") or digest.hexdigest() != record.get("sha256")
+    with FileLock(store / ".lock"):
+        try:
+            # The hold is claimed only if no other redemption or cancellation touched it since the read.
+            current = os.stat(payload)
+            unchanged = (json.loads(meta_path.read_text(encoding="utf-8")) == record
+                         and (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                         == (hashed.st_dev, hashed.st_ino, hashed.st_size, hashed.st_mtime_ns))
+        except (OSError, ValueError):
+            unchanged = False
+        if not unchanged or float(record["expires"]) <= _now():
+            raise _unavailable()
+        if changed:
+            _remove(meta_path, payload)
+            raise HeldUploadError(
+                "HELD_UPLOAD_CHANGED", "the held bytes no longer match what was held"
+            )
         claimed = store / f"{key}.claimed-{secrets.token_hex(8)}"
         try:
             os.rename(payload, claimed)  # exactly one redemption wins
         except OSError:
             raise _unavailable() from None
         _remove(meta_path)
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            with claimed.open("rb") as source:
-                while chunk := source.read(_CHUNK):
-                    size += len(chunk)
-                    digest.update(chunk)
-        except OSError:
-            _remove(claimed)
-            raise _unavailable() from None
-        if size != record.get("size") or digest.hexdigest() != record.get("sha256"):
-            _remove(claimed)
-            raise HeldUploadError(
-                "HELD_UPLOAD_CHANGED", "the held bytes no longer match what was held"
-            )
         return Redeemed(
             path=claimed,
             size=size,
