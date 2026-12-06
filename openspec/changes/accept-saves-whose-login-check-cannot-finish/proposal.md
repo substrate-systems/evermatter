@@ -27,4 +27,4 @@ The drainer already verifies the login before each replay, so a save stored with
 
 ## Impact
 
-`write_intake` admission and release, `write_intake_capacity`, `write_intake_notice`, and their tests. The intake table gains a nullable `unverified_login` column and a partial index on the first such save; an earlier release ignores both. The scenario "The issuer cannot confirm a previously valid login" in the active changes `scope-queued-write-receipts` and `unify-durable-write-receipts` now allows the new save's own reference.
+`write_intake` admission and release, `write_intake_capacity`, `write_intake_notice`, and their tests. The intake table gains a nullable `unverified_login` column and a partial index on the first such save; an earlier release ignores both. In the active changes `scope-queued-write-receipts` and `unify-durable-write-receipts`, the requirement text excepts a new save's own reference in the reply that accepts it, and the scenario "The issuer cannot confirm a previously valid login" accepts a new save within its login's bound, except a fetched Source. The `scope-queued-write-receipts` design states the same rule.

@@ -450,7 +450,7 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
 - **THEN** the connector receives no reference, arguments, outcome, counts, or unsettled saves of an earlier save
-- **AND** a new eligible save is accepted, and its reply names only that save's own reference
+- **AND** a new save is accepted within its login's bound, except a fetched Source, as "A new save whose login check cannot finish is accepted and verified before the replay" specifies, and its reply names only that save's own reference
 - **AND** a lookup that the service could not verify before reading a receipt, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
 - **AND** a status reply marks only its intake counts unknown
 - **AND** the next reply that confirms the login names the unsettled saves that this reply could not disclose
