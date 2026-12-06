@@ -100,6 +100,12 @@ The reply to a refused covered save SHALL lead with "Not saved: <reason>. Your i
 - **THEN** the reply leads with "Not saved:", the reason and a reference
 - **AND** the reply carries `kept` with that reference and a complete `review.redeem_save` call
 
+#### Scenario: A refused CLI save names its kept input without --json
+
+- **WHEN** a person runs an `evermatter` write command without `--json`
+- **AND** the save is refused and its input is kept
+- **THEN** the command prints the sentence that names the kept reference on standard error, after the error line
+
 ### Requirement: Identical refusals share one row and a told row waits out a grace
 
 Identical refused calls from one caller scope SHALL share one row, which counts the attempts and keeps the latest refusal. A row whose reference a reply gave SHALL stay out of `unsettled_writes` and the notice for 600 s after its latest refusal. A row written after the caller stopped waiting SHALL get no grace. A row SHALL then appear in both until it is applied, superseded or dismissed.

@@ -377,7 +377,7 @@ def create_file(
             raise CreateFileError(error.code, error.reason) from error
         if draft_hash is not None and preflight.draft_hash != draft_hash:
             raise CreateFileError(
-                "DRAFT_HASH_MISMATCH", "draft requires fresh validation"
+                "DRAFT_HASH_MISMATCH", "the page or its draft changed since the preview; preview it again and send what that preview returns"
             )
         if validate_only:
             return preflight

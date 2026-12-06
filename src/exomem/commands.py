@@ -5518,7 +5518,7 @@ def op_replace(
             )
             if _replacement_predecessor_hash(vault_root, old_path) != predecessor_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation"
+                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation; preview it again and send what that preview returns"
                 )
             if isinstance(fresh, vocabulary_resolution.VocabularyPreparation):
                 return fresh.as_dict()
@@ -5530,13 +5530,13 @@ def op_replace(
             )
             if draft_hash != expected_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation"
+                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation; preview it again and send what that preview returns"
                 )
             effective_draft_hash = base_hash
             if relation_review_hash is not None:
                 if relation_review_hash != draft_hash:
                     raise ValueError(
-                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview"
+                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview; preview it again and send what that preview returns"
                     )
                 effective_relation_review_hash = base_hash
 
@@ -17126,6 +17126,31 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
+def _note_partition_refusal(
+    operation: Callable[..., Any], vault_root: Path, arguments: Mapping[str, Any],
+) -> Exception | None:
+    """The commit's refusal of a note that leaves out the identity its type files by, or None.
+
+    `operation` is the command's own function, whose defaults fill what the call leaves out. A type's
+    partition cannot change once registered (a vault type takes its parent's, and the registry keeps
+    it immutable), so a queued save never changes this answer and the read needs no mark on the queue.
+    """
+    arguments = _arguments_with_defaults(operation, arguments)
+    note_type = arguments.get("note_type")
+    try:
+        definition = note_types.Basis(vault_root).resolve(note_type).require()
+    except note_types.NoteTypeUnavailable:
+        return None  # The note-type check gives that refusal.
+    refusal = note_module.partition_refusal(
+        note_type, definition,
+        project=arguments.get("project"), domain=arguments.get("domain"), medium=arguments.get("medium"),
+    )
+    if refusal is None:
+        return None
+    field_name, reason = refusal
+    return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", [field_name], reason)))
+
+
 def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
 
@@ -17153,9 +17178,12 @@ def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exce
 
 #: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
 #: are the registry's own command names. A check decides from the arguments alone; a refusal may read the
-#: vault only to list the caller's choices.
+#: vault only to list the caller's choices, or to read a note type's partition, which no queued save can change.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
-    "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
+    "remember": lambda vault, arguments: (
+        _note_argument_refusal(arguments) or _note_partition_refusal(op_remember, vault, arguments)
+    ),
+    "replace_memory": lambda vault, arguments: _note_partition_refusal(op_replace_memory, vault, arguments),
     "observe_memory": lambda _vault, arguments: _observation_argument_refusal(arguments),
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
