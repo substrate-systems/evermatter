@@ -5515,7 +5515,7 @@ def op_replace(
             )
             if _replacement_predecessor_hash(vault_root, old_path) != predecessor_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation"
+                    "DRAFT_HASH_MISMATCH: predecessor changed during fresh replacement validation; preview it again and send what that preview returns"
                 )
             if isinstance(fresh, vocabulary_resolution.VocabularyPreparation):
                 return fresh.as_dict()
@@ -5527,13 +5527,13 @@ def op_replace(
             )
             if draft_hash != expected_hash:
                 raise ValueError(
-                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation"
+                    "DRAFT_HASH_MISMATCH: replacement predecessor or draft requires fresh validation; preview it again and send what that preview returns"
                 )
             effective_draft_hash = base_hash
             if relation_review_hash is not None:
                 if relation_review_hash != draft_hash:
                     raise ValueError(
-                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview"
+                        "DRAFT_HASH_MISMATCH: relation review does not match replacement preview; preview it again and send what that preview returns"
                     )
                 effective_relation_review_hash = base_hash
 

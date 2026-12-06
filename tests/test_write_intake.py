@@ -1879,7 +1879,8 @@ def test_a_note_without_the_project_its_type_files_by_is_refused_before_it_queue
     if tool == "replace_memory":
         old = vault / "Knowledge Base" / "Notes" / "Tide guess.md"
         old.write_text("---\ntitle: Tide guess\ntype: insight\nstatus: active\n---\n# Tide guess\n")
-        call = {**call, "old_path": "Knowledge Base/Notes/Tide guess.md"}
+        call = {**{key: value for key, value in call.items() if key != "suggestions"},
+                "old_path": "Knowledge Base/Notes/Tide guess.md"}
     with pytest.raises((ValueError, OpError)) as direct:
         _send(command, vault, call)
 
