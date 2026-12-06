@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import socket
+from types import SimpleNamespace
 
 import pytest
 from duplicate_fixtures import index, source_filing
@@ -44,7 +45,10 @@ def providers(monkeypatch):
     class PageHostIE(InfoExtractor):
         _VALID_URL = r"https://pages\.example/(?:read|view)/[\w-]+"
 
-    classes = {"VideoHostIE": VideoHostIE, "PostHostIE": PostHostIE, "PageHostIE": PageHostIE}
+    class ShortHostIE(InfoExtractor):
+        _VALID_URL = r"https://short\.example/(?P<id>[A-Za-z0-9]+)"
+
+    classes = {"VideoHostIE": VideoHostIE, "PostHostIE": PostHostIE, "PageHostIE": PageHostIE, "ShortHostIE": ShortHostIE}
     monkeypatch.setattr(extractors, "value", {**classes, **extractors.value})
     monkeypatch.setattr(
         link_providers,
@@ -204,6 +208,37 @@ def test_two_links_to_one_item_file_under_one_address_and_store_no_share_token(s
 
     assert code == 0 and out.startswith("Already saved:") and page in out
     assert len(_sources(vault)) == already + 1
+
+
+def test_a_short_share_link_ties_to_metadata_that_names_it_as_the_address_the_downloader_was_given(
+    service, capsys, tmp_path
+):
+    # Failure caught: a share link refused because its own id is the token, not the item's id.
+    vault = service[0]
+    index(vault)
+    share = "https://short.example/Zk9xQ"
+
+    code, out, err = _save(
+        service, capsys, share, *_device(tmp_path, info=_info(original_url=share)), "--kind", "video"
+    )
+
+    assert code == 0, err
+    front = _front(vault, out)
+    assert (front["link_provider"], front["provider_id"], front["url"]) == ("VideoHost", "abc123", LINK)
+    assert "Zk9xQ" not in (vault / _source_path(out)).read_text(encoding="utf-8")
+
+
+def test_a_short_share_link_with_metadata_for_no_such_link_is_still_refused(service, capsys, tmp_path):
+    # Failure caught: a share link accepted because metadata names the same item, whatever address it was given.
+    calls = _Calls(service[1])
+    other = _info(original_url="https://short.example/Other1")
+
+    code, out, err = _save(
+        service, capsys, "https://short.example/Zk9xQ", *_device(tmp_path, info=other), "--kind", "video", client=calls
+    )
+
+    assert code == 1 and "code: LINK_FILE_MISMATCH" in err and out == ""
+    assert "pass the metadata file that your downloader wrote for this link" in err and calls.calls == []
 
 
 @pytest.mark.parametrize(
@@ -408,11 +443,21 @@ def test_a_save_that_fails_after_the_discussion_is_filed_reruns_to_one_page_and_
     assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
 
 
+# The refusal text of the shipped dispatcher for an argument that an operation does not take, with the arguments
+# that an older `sources.by_url` listed. The service sends it as a reply body, not as a protocol error.
+_OLDER_REFUSAL = {
+    "error": {
+        "code": "INVALID_OPERATION_ARGUMENTS",
+        "message": "Unexpected for by_url: sha256; by_url allowed: url; by_url requires: url. Nothing was read or changed.",
+    }
+}
+
+
 class _OlderService:
-    """The service's client, except that its pre-check reply lacks the discussion settings, as an older service's does."""
+    """The service's client, as a service that predates `sha256`, `keeps_original` and the discussion settings answers."""
 
     def __init__(self, client) -> None:
-        self.client = client
+        self.client, self.pre_checks = client, []
 
     async def __aenter__(self):
         await self.client.__aenter__()
@@ -422,27 +467,54 @@ class _OlderService:
         return await self.client.__aexit__(*exc)
 
     async def call_tool(self, name, arguments, **options):
+        if name != "inspect_memory":
+            return await self.client.call_tool(name, arguments, **options)
+        self.pre_checks.append(arguments["arguments"])
+        if "sha256" in arguments["arguments"]:
+            return SimpleNamespace(structured_content=_OLDER_REFUSAL, is_error=False, content=[])
         result = await self.client.call_tool(name, arguments, **options)
-        if name == "inspect_memory":
-            body = result.structured_content
-            (body.get("result") if set(body) == {"result"} else body).pop("discussion")
+        body = result.structured_content
+        body = body.get("result") if set(body) == {"result"} else body
+        body.pop("discussion")
+        for source in body["sources"]:
+            source.pop("keeps_original")
         return result
 
 
-def test_a_service_that_reports_no_discussion_settings_gets_the_file_alone_and_the_command_says_so(
+def test_a_service_older_than_the_command_gets_the_file_without_the_byte_check_or_a_discussion_and_is_told(
     service, capsys, tmp_path
 ):
-    # Failure caught: a command that fails against an older service, or that drops the comments without a word.
+    # Failure caught: a public save that fails against a service that refuses `sha256`, or that loses the check silently.
     vault = service[0]
     index(vault)
+    older = _OlderService(service[1])
 
-    code, out, err = _save(
-        service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments())), client=_OlderService(service[1])
-    )
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments())), client=older)
 
     assert code == 0, err
     assert out.splitlines()[0].startswith("Saved:") and "does not keep a discussion" in out
+    assert "older than this command" in out and "upgrade Evermatter" in out
+    assert [("sha256" in arguments) for arguments in older.pre_checks] == [True, False]
     assert not _evidence_pages(vault) and "discussion" not in _front(vault, out)
+
+
+def test_a_pre_check_refusal_that_is_not_the_older_services_stops_the_command_before_any_upload(
+    service, capsys, tmp_path
+):
+    # Failure caught: a refusal read as "not saved yet", which files a second Source for a saved link.
+    class Refusing(_OlderService):
+        async def call_tool(self, name, arguments, **options):
+            if name == "inspect_memory":
+                refusal = {"error": {"code": "INVALID_URL", "message": "give an absolute http or https address"}}
+                return SimpleNamespace(structured_content=refusal, is_error=False, content=[])
+            return await self.client.call_tool(name, arguments, **options)
+
+    calls = _Calls(Refusing(service[1]))
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info()), client=calls)
+
+    assert code == 1 and out == "" and "code: SAVE_REFUSED" in err and "give an absolute http or https address" in err
+    assert calls.names == ["inspect_memory"]
 
 
 @pytest.mark.parametrize(

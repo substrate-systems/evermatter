@@ -90,7 +90,7 @@ _FIXES = {
     "SIGN_IN_FAILED": "sign-in to the service did not finish; run the command again and approve it in the browser",
     "FILE_UNREADABLE": "--file names no regular file that you can read; check the path",
     "INFO_UNREADABLE": "--info is not a JSON object that this command can read; give the metadata file that your downloader wrote",
-    "LINK_FILE_MISMATCH": "the metadata file describes another item than the link; give the metadata of the same post",
+    "LINK_FILE_MISMATCH": "the metadata file does not belong to this link; pass the metadata file that your downloader wrote for this link, or give the post's full address as the link",
     "KIND_REQUIRED": "this link names no source kind; pass --kind with the kind that fits the file, such as a slug from your vault's source kinds",
     "OPTION_INVALID": "check the options of the command",
 }
@@ -862,6 +862,30 @@ def _read_info(text: str) -> dict[str, Any]:
     return parsed
 
 
+def _tie_by_given_link(link: str, info: dict[str, Any]) -> _FileTie | None:
+    """A tie for a link that the downloader itself was given, such as a short share link that names no item id.
+
+    The metadata's `original_url` is the address the downloader was given, so equal to the link it is the strongest
+    tie there is. Its own page address then names the item, and must agree with the metadata's extractor and id.
+    """
+    original, stated_page = info.get("original_url"), info.get("webpage_url")
+    if not isinstance(original, str) or not isinstance(stated_page, str):
+        return None
+    link_form = duplicates.canonical_url(link)
+    page = duplicates.canonical_url(stated_page)
+    if link_form is None or page is None or duplicates.canonical_url(original) != link_form:
+        return None
+    extractor = find_extractor(page)
+    page_id = extractor.get_temp_id(page) if extractor else None
+    stated_id = info.get("id")
+    if extractor is None or page_id is None or info.get("extractor_key") not in (None, extractor.ie_key()):
+        return None
+    if stated_id is not None and str(stated_id) != page_id:
+        return None
+    key = extractor.ie_key()
+    return _FileTie(key, page_id, link_providers.canonical_url(key, page_id) or page)
+
+
 def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
     """Check that the metadata describes the link's item, and settle the provider, the id and the address. Reads no network."""
     extractor = find_extractor(link)
@@ -869,6 +893,9 @@ def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
     link_id = extractor.get_temp_id(link) if extractor else None
     if info is None:
         return _FileTie(key, link_id, link_providers.canonical_url(key, link_id) or link)
+    given = _tie_by_given_link(link, info)
+    if given is not None:
+        return given
     if extractor is None:
         raise LinkSaveError(
             "LINK_FILE_MISMATCH",
@@ -952,6 +979,28 @@ async def _file_discussion(
     return filed
 
 
+async def _pre_check(client, address: str, sha256: str | None, notes: list[str]) -> dict[str, Any]:
+    """`sources.by_url` for the address, and for the bytes when `sha256` is given.
+
+    A service that predates the `sha256` argument refuses the whole call. The refusal comes back as a reply body
+    (not a protocol error) that names the argument, so the command asks again without it and says what that loses.
+    Any other refusal stops the command: a reply with no answer in it must not read as "not saved yet".
+    """
+    arguments: dict[str, Any] = {"url": address, **({"sha256": sha256} if sha256 else {})}
+    reply = await _call(client, "inspect_memory", {"operation": "sources.by_url", "arguments": arguments})
+    refusal = reply.get("error")
+    if refusal is None:
+        return reply
+    message = str(refusal.get("message") if isinstance(refusal, dict) else refusal)
+    if sha256 and isinstance(refusal, dict) and refusal.get("code") == "INVALID_OPERATION_ARGUMENTS" and "sha256" in message:
+        notes.append(
+            "the service is older than this command, so it could not check whether these bytes are already kept under "
+            "another address; upgrade Evermatter where the service runs to get that check"
+        )
+        return await _pre_check(client, address, None, notes)
+    raise LinkSaveError("SAVE_REFUSED", f"the service refused the pre-check: {message[:400]}")
+
+
 async def run_file(
     link: str,
     *,
@@ -993,15 +1042,9 @@ async def run_file(
     # One cache folder per address and file, apart from the folders of the download path.
     fingerprint = f"{tie.address}\0{digest}"
     async with factory(mcp_url) as client:
-        found = await _call(
-            client, "inspect_memory",
-            {
-                "operation": "sources.by_url",
-                # The bytes are matched only for a capture that is not protected; the service never answers for a protected one.
-                "arguments": {"url": tie.address, **({} if protect else {"sha256": digest})},
-            },
-        )
         notes: list[str] = []
+        # The bytes are matched only for a capture that is not protected; the service never answers for a protected one.
+        found = await _pre_check(client, tie.address, None if protect else digest, notes)
         if found.get("state") == "unknown":
             notes.append("the service could not say whether this link is saved; the save continues")
         sources = (found.get("sources") or []) if found.get("state") == "found" else []
@@ -1097,7 +1140,7 @@ async def _save_local_file(
         if earlier_note:
             first += " The earlier note on this link stays."
         if tie.untied:
-            first += " The metadata was not tied to the link, so no link record was kept."
+            first += " The metadata was not tied to the link, so none of it was used."
         diagnostics = [f"source: {source}", f"size: {size:,} bytes", f"raw protected: {'yes' if protect else 'no'}"]
         if filed is not None:
             diagnostics += [
