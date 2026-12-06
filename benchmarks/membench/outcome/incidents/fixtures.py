@@ -5,7 +5,9 @@ check compares means one file. A small writer sets the PDFs, and Pillow draws th
 
 A spec is ``{"kind": "pdf", "pages": [text, ...], "title": ..., "doi": ...}`` (the title is the document
 information title and the DOI is declared in the XMP packet; both are optional), ``{"kind": "text",
-"text": ...}`` or ``{"kind": "png", "text": ...}``.
+"text": ...}``, ``{"kind": "png", "text": ...}`` or ``{"kind": "audio", "seconds": n}``. An audio file is
+``n`` seconds of silence in a WAV container: a case that needs a recording's words gives them to the seed
+(``seed_sources`` ``speech``), so no speech engine runs.
 
 A ``{"kind": "remote", "url": ..., "sha256": ...}`` spec is a file that the work directory does not hold: a chat
 client's attachment, which the user's prompt names by URL for the server to fetch. Its key is the digest the case
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import wave
 from pathlib import Path
 
 from membench.artifacts.pdf import pdf_bytes
@@ -81,7 +84,21 @@ def _text(spec: dict) -> bytes:
     return spec["text"].encode("utf-8")
 
 
-_BUILDERS = {"pdf": _pdf, "png": _png, "text": _text}
+#: A WAV fixture is mono 16-bit at 8 kHz: the smallest container that PyAV reads a duration from.
+_AUDIO_RATE = 8000
+
+
+def _audio(spec: dict) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as container:
+        container.setnchannels(1)
+        container.setsampwidth(2)
+        container.setframerate(_AUDIO_RATE)
+        container.writeframes(b"\x00\x00" * _AUDIO_RATE * spec["seconds"])
+    return buffer.getvalue()
+
+
+_BUILDERS = {"pdf": _pdf, "png": _png, "text": _text, "audio": _audio}
 #: The ``kind`` values a spec may have: the builders above, which a case file cannot extend.
 KINDS = frozenset({*_BUILDERS, "remote"})
 

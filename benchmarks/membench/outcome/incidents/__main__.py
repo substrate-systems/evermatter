@@ -16,6 +16,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   exactly (``contains``, ``not_contains``, ``eq``, ``ne``; case-insensitive) on the Sources that no
   correction receipt supersedes; ``if_none`` is what it settles to when no such Source exists (false
   by default, because a case that expects a Source has failed when none is kept).
+- ``speech_terms``: ``{"file": name, "term": text}`` — the arm's own resolver (``arm_side.py speech_terms``) ranks
+  the terms that the vault's speech vocabularies give each Source of ``file`` (the Source's own ``speech_hints``
+  left out), and one of them is ``term``, compared without case. An arm from before speech hints gives no term,
+  so the check fails on it.
 - ``collection_row``: the rows of the Records collections that the case seeded, read by the arm's own records
   query (``arm_side.py records``) and compared with the rows the seed left. ``collection`` gains exactly
   ``equals`` new rows (one by default; ``at_least`` sets a lower bound instead, for a turn that fixes no count),
@@ -69,7 +73,8 @@ A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order i
 answer is judged by ``follow_up_judge``, and ``new_collection`` reads the vault as the follow-up leaves it.
 
 A case may declare ``files`` (built into the work directory at unit time, see ``fixtures.py``),
-``seed_sources`` (captured as Sources before the session), ``seed_collections`` (Records collections created
+``seed_sources`` (captured as Sources before the session, each with optional ``tags``, and a recording with the
+``speech`` that the arm's attach-speech command stores as its transcript), ``seed_collections`` (Records collections created
 before the session through the arm's own records command: ``manifest_path`` relative to the knowledge base, the
 ``manifest`` as a frontmatter mapping or whole text, optional ``body`` and ``rows``, and an optional
 ``method_page`` ``{title, note_type, content, revisions}`` written first so the manifest's ``capture.method``
@@ -128,7 +133,8 @@ without one.
 line per admitted case digest — the case, its file's ``incident`` line and every file of its seed
 directories. A case whose digest has no ``run: admission`` line is refused, except in an
 ``--admit`` run, which prints the candidate line for the author to commit. A fix pull request adds
-a ``run: fix`` line with the counts on the arm without the fix and on the fix arm.
+a ``run: fix`` line naming the arm without the fix and the fix arm. A line states the outcome, not
+the counts: the run root's results file holds them, and the line's ``results_sha256`` names it.
 
 A unit passes (true), fails (false) or is unknown (null): a harness fault, a seeding error or a
 judge error is unknown, never a failure.
@@ -239,6 +245,7 @@ CHECKS = (
     "turn_tools",
     "pending_reconciled",
     "follow_up_judge",
+    "speech_terms",
     *SOURCE_CHECKS,
 )
 #: What a `new_collection` condition on the collection itself can read: the collection's own manifest facts.
@@ -281,7 +288,7 @@ def named_files(rule: dict) -> list[str]:
         *rule.get("source_saved", ()),
         *rule.get("compiled_with_backlinks", ()),
         *rule.get("evidence_kept", ()),
-        *(rule[key]["file"] for key in ("source_count", "current_source") if key in rule),
+        *(rule[key]["file"] for key in ("source_count", "current_source", "speech_terms") if key in rule),
         *(kept["file"] for kept in rule.get("file_kept", ())),
     ]
 
@@ -453,6 +460,10 @@ def validate_case(case: dict) -> None:
             raise SystemExit(
                 f"case {case['id']}: each file_kept entry needs an integer `equals` or `where` conditions, not both"
             )
+    if "speech_terms" in rule and (
+        not isinstance(rule["speech_terms"].get("term"), str) or not rule["speech_terms"]["term"]
+    ):
+        raise SystemExit(f"case {case['id']}: speech_terms needs a `file` and a non-empty `term`")
     if "source_count" in rule and type(rule["source_count"].get("equals")) is not int:
         raise SystemExit(f"case {case['id']}: source_count needs an integer `equals`")
     if "sources_added" in rule and type(rule["sources_added"].get("equals")) is not int:
@@ -852,6 +863,21 @@ def source_saved(facts: dict, fixtures: dict[str, str], names: list[str]) -> boo
 def source_count(facts: dict, fixtures: dict[str, str], spec: dict) -> bool:
     """The named file's bytes are held by exactly ``equals`` Sources."""
     return len(holding(facts, fixtures[spec["file"]])) == spec["equals"]
+
+
+def speech_terms(
+    facts: dict, fixtures: dict[str, str], spec: dict, resolve: Callable[[str], dict]
+) -> bool:
+    """Every Source of the file would be decoded with the term, by the vault's vocabularies and the arm's own resolver.
+
+    ``resolve`` maps a Source page's path to that resolver's answer (``arm_side.py speech_terms``). A file
+    that no Source holds fails: the recording is gone.
+    """
+    held = holding(facts, fixtures[spec["file"]])
+    return bool(held) and all(
+        any(entry["term"].casefold() == spec["term"].casefold() for entry in resolve(row["path"])["terms"])
+        for row in held
+    )
 
 
 def condition_holds(frontmatter: dict, condition: dict) -> bool:
@@ -1553,6 +1579,7 @@ def reads_sources(case: dict) -> bool:
     rule = case["pass"]
     return (
         "sources_added" in rule
+        or "speech_terms" in rule
         or any(name in rule for name in SOURCE_CHECKS)
         or bool(rule.get("judge", {}).get("include_sources"))
     )
@@ -2396,6 +2423,13 @@ def play_unit(
                 checks[name] = SOURCE_CHECK_FUNCTIONS[name](facts, record["fixtures"], rule[name])
                 if checks[name] is None:
                     reasons.append(UNKNOWN_REASONS[name])
+        if "speech_terms" in rule:
+            checks["speech_terms"] = speech_terms(
+                facts,
+                record["fixtures"],
+                rule["speech_terms"],
+                lambda page: run_arm_side(arm, root, "speech_terms", vault, page, arm_env=arm_env),
+            )
     if "judge" in rule:
         answers = played.get("answers") or [played["answer"]]
         turn, text = transcript(user_turns(case), answers)
@@ -2735,10 +2769,12 @@ def main(argv: list[str] | None = None) -> None:
                     continue
             else:
                 kind = "fix"
-            line = admission.candidate_line(
+            line, problem = admission.admit(
                 case,
                 arms_state,
                 tally,
+                case_ids,
+                admission_lines,
                 client=client,
                 model=args.model
                 or (
@@ -2754,11 +2790,10 @@ def main(argv: list[str] | None = None) -> None:
                 without_fix=args.without_fix,
                 with_fix=args.with_fix,
             )
-            problem = admission.check_line(line, case_ids, admission_lines)
             if problem:
                 print(f"{case['id']}: not admitted: {problem}")
             else:
-                # The author commits this line to admissions.jsonl.
+                # The author commits this line to admissions.jsonl. It holds no counts: they stay in the run root.
                 print(json.dumps(line))
 
 

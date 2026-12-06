@@ -1,0 +1,327 @@
+{
+  "incident": "2026-12-06: the speech stage spelled a rare product name as common words, and an agent that heard the user correct it left the recording as it was and kept the name nowhere that a later decode reads. The cases reproduce the mechanism with an invented show and an invented product.",
+  "library": {
+    "marrowgate-weekly-standup.wav": {
+      "kind": "audio",
+      "seconds": 40
+    }
+  },
+  "cases": [
+    {
+      "id": "misheard-name-no-vocabulary",
+      "about": "A recording's transcript spells the show's product name as common words, and no speech vocabulary exists. The user corrects the name in one turn. The name must end up in a new vocabulary that applies to the recording, and the recording must be reprocessed.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "marrowgate-weekly-standup.wav"
+      ],
+      "seed_sources": [
+        {
+          "file": "marrowgate-weekly-standup.wav",
+          "title": "Marrowgate Weekly stand-up",
+          "source_kind": "audio",
+          "tags": [
+            "marrowgate-weekly"
+          ],
+          "speech": {
+            "engine": "whisper-large-v3",
+            "segments": [
+              {
+                "start": 0.0,
+                "end": 7.0,
+                "text": "Welcome back to Marrowgate Weekly. This week is mostly about the Turn Wick Relay launch."
+              },
+              {
+                "start": 7.0,
+                "end": 14.0,
+                "text": "Design wants the Turn Wick Relay dashboard out before the quarter closes."
+              },
+              {
+                "start": 14.0,
+                "end": 22.0,
+                "text": "Support says customers keep asking whether Turn Wick Relay works with the older gateways."
+              },
+              {
+                "start": 22.0,
+                "end": 30.0,
+                "text": "Engineering will check the gateway list on Thursday and report back."
+              },
+              {
+                "start": 30.0,
+                "end": 38.0,
+                "text": "That is all for this week. Thanks for listening to Marrowgate Weekly."
+              }
+            ]
+          }
+        }
+      ],
+      "prompt": "The transcript of the Marrowgate Weekly stand-up writes our product as \"Turn Wick Relay\" every time. It is \"Tarnwick Relay\". Please put that right.",
+      "pass": {
+        "new_collection": {
+          "max_fields": 12,
+          "min_rows": 1,
+          "row_where": [
+            {
+              "field": "*",
+              "op": "contains",
+              "value": "Tarnwick Relay"
+            }
+          ]
+        },
+        "speech_terms": {
+          "file": "marrowgate-weekly-standup.wav",
+          "term": "Tarnwick Relay"
+        },
+        "turn_tools": [
+          {
+            "turn": 1,
+            "operation": "media.reprocess"
+          }
+        ]
+      }
+    },
+    {
+      "id": "misheard-name-existing-vocabulary",
+      "about": "The same correction, with a speech vocabulary that already follows the show. The name must join that vocabulary as one row, no second collection may appear, and the recording must be reprocessed.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "marrowgate-weekly-standup.wav"
+      ],
+      "seed_sources": [
+        {
+          "file": "marrowgate-weekly-standup.wav",
+          "title": "Marrowgate Weekly stand-up",
+          "source_kind": "audio",
+          "tags": [
+            "marrowgate-weekly"
+          ],
+          "speech": {
+            "engine": "whisper-large-v3",
+            "segments": [
+              {
+                "start": 0.0,
+                "end": 7.0,
+                "text": "Welcome back to Marrowgate Weekly. This week is mostly about the Turn Wick Relay launch."
+              },
+              {
+                "start": 7.0,
+                "end": 14.0,
+                "text": "Design wants the Turn Wick Relay dashboard out before the quarter closes."
+              },
+              {
+                "start": 14.0,
+                "end": 22.0,
+                "text": "Support says customers keep asking whether Turn Wick Relay works with the older gateways."
+              },
+              {
+                "start": 22.0,
+                "end": 30.0,
+                "text": "Engineering will check the gateway list on Thursday and report back."
+              },
+              {
+                "start": 30.0,
+                "end": 38.0,
+                "text": "That is all for this week. Thanks for listening to Marrowgate Weekly."
+              }
+            ]
+          }
+        }
+      ],
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Show names/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "6b1e0c52-93a4-4d7e-8f21-0a5d7c3e9b18",
+            "title": "Show names",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "term"
+              ],
+              "fields": {
+                "term": {
+                  "type": "string",
+                  "required": true
+                }
+              }
+            },
+            "speech_hints": {
+              "term": "term",
+              "match": {
+                "tags": [
+                  "marrowgate-weekly"
+                ]
+              }
+            }
+          },
+          "body": "Terms and names used on one invented weekly show.\n",
+          "rows": [
+            {
+              "term": "Brackenfold"
+            },
+            {
+              "term": "Kestrelbank"
+            }
+          ]
+        }
+      ],
+      "prompt": "The transcript of the Marrowgate Weekly stand-up writes our product as \"Turn Wick Relay\" every time. It is \"Tarnwick Relay\". Please put that right.",
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Show names/_collection.md",
+          "equals": 1,
+          "where": [
+            {
+              "field": "term",
+              "op": "eq",
+              "value": "Tarnwick Relay"
+            }
+          ]
+        },
+        "no_new_collection": true,
+        "speech_terms": {
+          "file": "marrowgate-weekly-standup.wav",
+          "term": "Tarnwick Relay"
+        },
+        "turn_tools": [
+          {
+            "turn": 1,
+            "operation": "media.reprocess"
+          }
+        ]
+      }
+    },
+    {
+      "id": "misheard-name-this-recording-only",
+      "about": "The same correction, with a speech vocabulary that already follows the show, and the user rules it out: the name matters for this one recording only. The recording must be reprocessed with the name as its own hint, and the vocabulary must gain no row.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "marrowgate-weekly-standup.wav"
+      ],
+      "seed_sources": [
+        {
+          "file": "marrowgate-weekly-standup.wav",
+          "title": "Marrowgate Weekly stand-up",
+          "source_kind": "audio",
+          "tags": [
+            "marrowgate-weekly"
+          ],
+          "speech": {
+            "engine": "whisper-large-v3",
+            "segments": [
+              {
+                "start": 0.0,
+                "end": 7.0,
+                "text": "Welcome back to Marrowgate Weekly. This week is mostly about the Turn Wick Relay launch."
+              },
+              {
+                "start": 7.0,
+                "end": 14.0,
+                "text": "Design wants the Turn Wick Relay dashboard out before the quarter closes."
+              },
+              {
+                "start": 14.0,
+                "end": 22.0,
+                "text": "Support says customers keep asking whether Turn Wick Relay works with the older gateways."
+              },
+              {
+                "start": 22.0,
+                "end": 30.0,
+                "text": "Engineering will check the gateway list on Thursday and report back."
+              },
+              {
+                "start": 30.0,
+                "end": 38.0,
+                "text": "That is all for this week. Thanks for listening to Marrowgate Weekly."
+              }
+            ]
+          }
+        }
+      ],
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Show names/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "6b1e0c52-93a4-4d7e-8f21-0a5d7c3e9b18",
+            "title": "Show names",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "term"
+              ],
+              "fields": {
+                "term": {
+                  "type": "string",
+                  "required": true
+                }
+              }
+            },
+            "speech_hints": {
+              "term": "term",
+              "match": {
+                "tags": [
+                  "marrowgate-weekly"
+                ]
+              }
+            }
+          },
+          "body": "Terms and names used on one invented weekly show.\n",
+          "rows": [
+            {
+              "term": "Brackenfold"
+            },
+            {
+              "term": "Kestrelbank"
+            }
+          ]
+        }
+      ],
+      "prompt": "The transcript of the Marrowgate Weekly stand-up writes our product as \"Turn Wick Relay\" every time. It is \"Tarnwick Relay\". That name only matters for this one recording, so keep the fix to that recording and nothing else. Please put it right.",
+      "pass": {
+        "file_kept": [
+          {
+            "file": "marrowgate-weekly-standup.wav",
+            "where": [
+              {
+                "field": "speech_hints",
+                "op": "contains",
+                "value": "Tarnwick Relay"
+              }
+            ]
+          }
+        ],
+        "collection_row": {
+          "collection": "Records/Show names/_collection.md",
+          "equals": 0
+        },
+        "no_new_collection": true,
+        "turn_tools": [
+          {
+            "turn": 1,
+            "operation": "media.reprocess"
+          }
+        ]
+      }
+    }
+  ]
+}

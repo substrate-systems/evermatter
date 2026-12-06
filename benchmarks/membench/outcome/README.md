@@ -384,18 +384,20 @@ zero vectors is a seeding fault — unknown, never a pass or fail. The digest co
 line per admitted case digest — the case, its `incident` line and every seed-directory file. The
 runner refuses a case whose digest no `run: admission` line covers, so an edited case cannot run on
 an old admission. An `--admit` run is the exception: it runs the cases and prints the candidate line
-for the author to commit.
+for the author to commit. A line states the outcome, not the measurement: it holds the kind, the
+arms' commits and the run id, and no counts. The counts stay in the run root's results file, which
+the line's `results_sha256` names. An older line may carry counts, and loading still checks them.
 
 1. Write the case fresh from the incident's mechanism — the `incident` line dates it — never from a
    transcript. A case is never removed or held out.
 2. Admit it on the current product — not the version that was live at the incident: `--admit state
    --arm main=<checkout>` runs a single arm with three repeats, on the client class the incident
-   happened on. The counts decide the line: two passes print a `regression` line, two failures an
-   `open` one — a known-open incident — and two or more unknowns admit nothing. Commit the line to
-   `admissions.jsonl` in the same change as the case.
+   happened on. The run's counts decide the line: two passes print a `regression` line, two failures an
+   `open` one — a known-open incident — and two or more unknowns admit nothing. A run that misses the
+   rule prints no line. Commit the printed line to `admissions.jsonl` in the same change as the case.
 3. The pull request that fixes an open failure adds its `run: fix` line: `--admit fix --without-fix
    <arm> --with-fix <arm>` needs two failures on the arm without the fix and two passes on the arm
-   with it, against the same digest and on the model the admission line names — a fix run on
+   with it, and prints no line otherwise, against the same digest and on the model the admission line names — a fix run on
    another model is refused before any session. The admitted model is part of a case's evidence:
    admission runs replay on the model the incident happened on, and the fix run replays the same
    one.

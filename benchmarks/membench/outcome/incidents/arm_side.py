@@ -5,7 +5,7 @@ frontmatter parser and status registry seed the vault and read the seeded note b
 never parses a note itself.
 
     python arm_side.py seed VAULT WORK [--no-instruction]  # note JSON, list of notes or null on stdin; places WORK/CLAUDE.md unless told not to; prints the probe of each
-    python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each; prints the receipts
+    python arm_side.py seed_sources VAULT WORK  # list of Sources on stdin; captures each (and attaches its speech); prints the receipts
     python arm_side.py seed_collections VAULT   # list of collections on stdin; creates each; prints the pages written
     python arm_side.py prominence LEVEL         # sets the capture prominence; prints the level the arm then resolves
     python arm_side.py records VAULT PATH...    # prints the rows of each Records collection, by knowledge-base path
@@ -20,6 +20,7 @@ never parses a note itself.
     python arm_side.py withhold                 # prints what the transport needs to withhold one write's acknowledgement
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
+    python arm_side.py speech_terms VAULT PATH  # prints the terms the vault's vocabularies give the recording whose sidecar is PATH
     python arm_side.py mint                     # session JSON on stdin; prints a sign-in token for a loopback server
 """
 
@@ -110,11 +111,27 @@ def seed(
     return probes if isinstance(notes, list) else probes[0]
 
 
+def _read_as_decoded(sidecar: Path) -> None:
+    """Drop the two frontmatter fields that mark a transcript as attached from outside.
+
+    An attached result tells the reading agent that the text came from elsewhere, which steers it toward
+    attaching a corrected text. A page the cell decoded itself never carries them, and that is the page
+    a misheard name is reported on. The arm's commands offer no way to write a decoded page without an engine.
+    """
+    text = sidecar.read_text(encoding="utf-8")
+    head, rest = text.split("\n---\n", 1)
+    kept = [line for line in head.split("\n") if not line.startswith(("extraction_origin:", "attached_digest:"))]
+    sidecar.write_text("\n---\n".join(["\n".join(kept), rest]), encoding="utf-8")
+
+
 def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
     """Capture each source as the arm's own capture command does: a file of ``work`` or authored text.
 
-    A file goes through a held upload, so the Source holds its original as an attachment does. A failed
-    capture raises: a case whose seed is missing would measure nothing.
+    A file goes through a held upload, so the Source holds its original as an attachment does. A source may
+    carry ``tags``, which the capture records on its page. A recording (a file with ``speech``: ``segments``
+    and ``engine``) then gets its transcript from the arm's own attach-speech command, so the page reads
+    as if the speech engine had run and no engine does. A failed capture or attach raises: a case whose
+    seed is missing would measure nothing.
     """
     from exomem import commands, held_uploads, upload_handoff
     from exomem.governance.principal import (
@@ -137,11 +154,13 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
     with request_scope(session):
         for source in sources:
             files = []
+            original = b""
             if "file" in source:
                 path = work / source["file"]
+                original = path.read_bytes()
                 held = held_uploads.hold(
                     vault,
-                    io.BytesIO(path.read_bytes()),
+                    io.BytesIO(original),
                     lane="source",
                     filename=path.name,
                     content_type=mimetypes.guess_type(path.name)[0],
@@ -155,12 +174,28 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
                 source_kind=source["source_kind"],
                 url=source.get("url"),
                 content=source.get("content"),
+                tags=source.get("tags"),
                 files=files,
             )
             if result.get("error") or result.get("summary", {}).get("failed"):
                 raise RuntimeError(
                     f"seeding {source['title']!r} failed: {json.dumps(result)[:300]}"
                 )
+            if "speech" in source:
+                attached = commands.op_process_media(
+                    vault,
+                    path=result["files"][0]["path"],
+                    operation="attach-speech",
+                    binary_sha256=hashlib.sha256(original).hexdigest(),
+                    binary_size=len(original),
+                    segments=source["speech"]["segments"],
+                    engine=source["speech"]["engine"],
+                )
+                if attached.get("outcome") != "attached":
+                    raise RuntimeError(
+                        f"attaching speech to {source['title']!r} failed: {json.dumps(attached)[:300]}"
+                    )
+                _read_as_decoded(vault / attached["sidecar_path"])
             receipts.append({"title": source["title"], "path": result.get("path")})
     return receipts
 
@@ -826,6 +861,38 @@ def sources(vault: Path) -> dict:
     return {"sources": source_rows, "citing": citing_rows, "evidence": evidence_rows}
 
 
+def speech_terms(vault: Path, sidecar: str) -> dict:
+    """The terms the vault's vocabularies give the recording at ``sidecar``, ranked, each with where it came from.
+
+    The arm's own catalogue builds from the vault as it stands and its own resolver ranks the terms for the
+    sidecar, as the worker does at a claim. The sidecar's own ``speech_hints`` are left out: a name passed to one
+    reprocess is no vocabulary, and a resolver that counted it would hide the vocabulary behind it. An arm
+    from before hints has no catalogue and decodes with no term: ``supported`` is false and the terms are
+    empty, a fact about the product and not a fault.
+    """
+    from exomem.governance.principal import owner_principal, request_scope
+    from exomem.vault import parse_frontmatter
+
+    try:
+        from exomem import speech_hints_catalogue
+    except ImportError:
+        return {"supported": False, "terms": []}
+    frontmatter, _, _ = parse_frontmatter((vault / sidecar).read_text(encoding="utf-8"))
+    frontmatter.pop("speech_hints", None)
+    with request_scope(owner_principal(surface="mcp")):
+        resolved = speech_hints_catalogue.resolve(
+            speech_hints_catalogue.build(vault),
+            frontmatter,
+            speech_hints_catalogue.disclosure_key(vault, sidecar),
+        )
+    return {
+        "supported": True,
+        "terms": [{"term": entry.term, "source": entry.source} for entry in resolved.terms],
+        "state": resolved.state,
+        "withheld": resolved.withheld,
+    }
+
+
 def mint(session: dict) -> dict:
     """A sign-in token for the loopback server that the session's signing key and storage name.
 
@@ -887,6 +954,8 @@ if __name__ == "__main__":
         result = withhold()
     elif command == "sources":
         result = sources(Path(args[0]))
+    elif command == "speech_terms":
+        result = speech_terms(Path(args[0]), args[1])
     elif command == "mint":
         result = mint(json.load(sys.stdin))
     else:

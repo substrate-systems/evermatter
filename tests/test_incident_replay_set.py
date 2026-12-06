@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -305,6 +306,26 @@ def test_admission_line_rules() -> None:
     # legacy: names the commit that added the case.
     assert admission.check_line(_line("legacy"), ids, {})
     assert admission.check_line(_line("legacy", commit="abc123"), ids, {}) is None
+
+
+def test_a_line_without_counts_is_the_committed_shape(tmp_path: Path) -> None:
+    # Measured run counts stay out of the public record: the line states the kind, and the run root keeps the counts.
+    record = tmp_path / "admissions.jsonl"
+    line = _line("regression", run_id="r", results_sha256="s", arms={"main": {"commit": "abc", "dirty": False}})
+    record.write_text(json.dumps(line) + "\n")
+    assert admission.load_admissions(record, {"c"}) == [line]
+
+
+def test_an_admit_run_prints_a_line_without_counts_only_when_its_counts_meet_the_rule() -> None:
+    case = {"id": "c", "digest": "d"}
+    state = {"main": {"commit": "abc", "dirty": False}}
+    fields = {"client": "claude", "model": "m", "repeats": 3, "run_id": "r", "results_sha256": "s", "kind": "regression"}
+    met, refused = admission.admit(case, state, {("c", "main"): Counter({True: 2, False: 1})}, {"c"}, {}, **fields)
+    assert refused is None
+    assert met["arms"] == state
+    missed, problem = admission.admit(case, state, {("c", "main"): Counter({True: 1, False: 2})}, {"c"}, {}, **fields)
+    assert missed is None
+    assert problem and "needs two of three" in problem
 
 
 def test_a_second_admission_line_for_one_digest_is_refused(tmp_path: Path) -> None:

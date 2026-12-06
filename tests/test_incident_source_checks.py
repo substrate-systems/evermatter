@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import wave
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ SPECS = {
     },
     "note.txt": {"kind": "text", "text": "A transcript.\n"},
     "shot.png": {"kind": "png", "text": "Poster: a claim"},
+    "clip.wav": {"kind": "audio", "seconds": 2},
 }
 
 
@@ -73,6 +75,8 @@ def test_fixtures_have_one_set_of_bytes_and_say_what_the_spec_says(tmp_path: Pat
     assert pdf.get_metadata_dict()["Title"] == "Doc title"
     assert "10.5555/xmp.1" in " ".join(document_identity.read_pdf(first / "paper.pdf").metadata_values)
     assert (first / "shot.png").read_bytes().startswith(b"\x89PNG")
+    with wave.open(str(first / "clip.wav")) as clip:
+        assert clip.getnframes() / clip.getframerate() == 2
 
 
 def holds(*, original: str | None, corrected: bool | None = False, **frontmatter) -> dict:
@@ -397,3 +401,67 @@ def test_an_http_unit_sends_a_files_bytes_and_the_stored_original_has_its_digest
             }
         )
     )
+
+
+def test_a_seeded_recording_is_decoded_with_the_terms_of_the_vocabulary_that_follows_its_tag(
+    tmp_path: Path,
+) -> None:
+    """A seed that drops the tag or the transcript, or a resolver the check cannot reach, would fail or pass every unit alike."""
+    pytest.importorskip("av")  # the attach step reads the container's duration with PyAV
+    root, work = tmp_path / "unit", tmp_path / "unit" / "work"
+    fresh_vault(root, ARM)
+    work.mkdir()
+    digests = build_files({"clip.wav": SPECS["clip.wav"]}, work)
+    vocabulary = {
+        "manifest_path": "Records/Show names/_collection.md",
+        "manifest": {
+            "type": "collection",
+            "exomem_id": "6b1e0c52-93a4-4d7e-8f21-0a5d7c3e9b18",
+            "title": "Show names",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {"strategy": "markdown-items", "source": "Entries", "format_version": 1},
+            "item_schema": {"natural_key": ["term"], "fields": {"term": {"type": "string", "required": True}}},
+            "speech_hints": {"term": "term", "match": {"tags": ["weekly-show"]}},
+        },
+        "body": "Names for one invented show.\n",
+        "rows": [{"term": "Quillmere"}],
+    }
+    arm_side(root, "seed_collections", str(root / "vault"), stdin=[vocabulary])
+    arm_side(
+        root,
+        "seed_sources",
+        str(root / "vault"),
+        str(work),
+        stdin=[
+            {
+                "file": "clip.wav",
+                "title": "Weekly show clip",
+                "source_kind": "audio",
+                "tags": ["weekly-show"],
+                "speech": {
+                    "engine": "whisper-large-v3",
+                    "segments": [{"start": 0.0, "end": 2.0, "text": "Welcome to the show."}],
+                },
+            }
+        ],
+    )
+    facts = arm_side(root, "sources", str(root / "vault"))
+    [source] = facts["sources"]
+    assert source["frontmatter"]["tags"] == ["weekly-show"]
+    # The page reads as one the cell decoded: an attached-from-outside mark would steer the agent toward attaching text.
+    assert source["frontmatter"]["extracted_by"] == "whisper-large-v3"
+    assert "extraction_origin" not in source["frontmatter"]
+    assert "attached_digest" not in source["frontmatter"]
+
+    def resolve(page: str) -> dict:
+        return arm_side(root, "speech_terms", str(root / "vault"), page)
+
+    given = incidents.speech_terms(facts, digests, {"file": "clip.wav", "term": "quillmere"}, resolve)
+    if not resolve(source["path"])["supported"]:
+        assert given is False  # an arm from before speech hints decodes with no term
+    else:
+        assert given is True
+        assert not incidents.speech_terms(facts, digests, {"file": "clip.wav", "term": "Other"}, resolve)
