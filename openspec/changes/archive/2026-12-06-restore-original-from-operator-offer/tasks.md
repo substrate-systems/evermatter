@@ -23,4 +23,4 @@
 
 ## 4. Closure
 
-- [ ] 4.1 After merge and the release, sync the deltas into the canonical specs, change the `original-fixity` Purpose sentence about missing originals, and run `openspec archive` with the strict gate before and after.
+- [x] 4.1 After merge and the release, sync the deltas into the canonical specs, change the `original-fixity` Purpose sentence about missing originals, and run `openspec archive` with the strict gate before and after.

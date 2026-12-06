@@ -585,9 +585,12 @@ def run_child(
     cpu_clock: Callable[[], float] = time.process_time,
 ) -> int:
     """Read the sole queue, lazily admit each question, and append ledger evidence."""
-    from . import sensed_model
+    from . import layout, sensed_model
 
     vault_root = Path(vault_root)
+    # The child is its own process, and no vault resolution runs in it. Unbound, it would read a `root` vault's
+    # pages under the `nested` root. A layout it cannot read stops the child.
+    layout.bind(vault_root)
     pid = os.getpid()
     started_cpu = cpu_clock()
     judgements = 0

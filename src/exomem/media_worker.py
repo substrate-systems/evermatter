@@ -4005,6 +4005,11 @@ def run_child(
     `leased_anon_bytes`, set when the parent holds a node media slot, is what that slot
     reserves; the child claims no job that needs more.
     """
+    from . import layout
+
+    # The child is its own process, and no vault resolution runs in it. Unbound, it would read a `root` vault's
+    # managed paths under the `nested` root and find no sidecar or original. A layout it cannot read stops the child.
+    layout.bind(vault_root)
     store = MediaJobStore(vault_root)
     store.recover_interrupted()
     recovered_compute = store.recover_compute_runtime_failures()

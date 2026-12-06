@@ -1094,7 +1094,7 @@ def test_routed_native_read_requires_new_leaf_completion_for_each_request(vault,
             first = await client.read_resource(uri)
             assert base64.b64decode(first[0].blob) == original
             monkeypatch.setattr(artifact_recovery, "complete_native_grant", lambda grant: None)
-            with pytest.raises(MCPError, match="request authority changed"):
+            with pytest.raises(MCPError, match="AUTHORIZATION_CHANGED_BEFORE_RESULT"):
                 await client.read_resource(uri)
 
     asyncio.run(consume())
