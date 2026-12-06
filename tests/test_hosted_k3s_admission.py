@@ -1174,7 +1174,11 @@ class DeployTier:
 @pytest.fixture(scope="module")
 def release_network() -> None:
     """The evidence reads the public registry and Sigstore's log; only a host with no route to them skips it."""
-    for url in ("https://ghcr.io/v2/", "https://rekor.sigstore.dev/api/v1/log"):
+    # The release verifier also reads GitHub's tag list and the Sigstore trust-root CDN that gh fetches.
+    for url in (
+        "https://ghcr.io/v2/", "https://rekor.sigstore.dev/api/v1/log", "https://github.com/",
+        "https://tuf-repo-cdn.sigstore.dev/",
+    ):
         try:
             urllib.request.urlopen(url, timeout=10).close()
         except urllib.error.HTTPError:
@@ -2066,6 +2070,313 @@ def test_image_admission_runtime_checks_the_signed_cell_release_floor(
     finally:
         _kubectl(tier, ["delete", "validatingadmissionpolicybinding", "exomem-qualified-cell-image",
                         "exomem-qualify-scratch-cell-images", "--ignore-not-found"], check=False)
+
+
+RELEASE_VERIFIER_ACCOUNT = f"system:serviceaccount:{RELEASE_POLICY}:release-verifier"
+# A version above every real release, so the seed never matches a candidate that the verifier considers.
+SEED_VERSION = "0.999.0"
+SEED_IMAGE = f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'a' * 64}"
+UNLISTED_REFUSAL = "The release verifier can append an image only from a repository listed in the CellImageRepositorySet current."
+# The old repository redirects on GitHub to the release repository's tags, but no release was signed by it.
+WRONG_BUILDER = "Artexis10/exomem"
+# The script runs inside the verifier image, with the arguments that the chart renders for the CronJob.
+VERSION_BINDING_SCRIPT = """
+import os, sys
+from releaseverifier.cli import build_parser
+from releaseverifier.discovery import discover_releases
+from releaseverifier.fetch import new_client
+from releaseverifier.registry import Registry
+from releaseverifier.verify import Refused, Settings, Verified, verify_digest
+
+args = build_parser().parse_args(sys.argv[1:])
+pair = args.pairs[0]
+settings = Settings(args.workflow, args.family, args.predicate_type, args.gh)
+version = os.environ["CLAIMED_VERSION"]
+with new_client() as client:
+    commit = discover_releases(client, pair.builder)[version]
+    registry = Registry(client)
+    own = verify_digest(registry, pair, os.environ["OWN_DIGEST"], version, commit, settings)
+    other = verify_digest(registry, pair, os.environ["OTHER_DIGEST"], version, commit, settings)
+print("own:", type(own).__name__, "other:", type(other).__name__)
+sys.exit(0 if isinstance(own, Verified) and isinstance(other, Refused) else 1)
+"""
+
+
+def _docker_image_label(name: str) -> str:
+    """The ownership label of an image this module builds (a container label is not inherited from it)."""
+    helper = shutil_which("agent-docker-clean")
+    if helper:
+        return _run([helper, "--print-image-label"]).stdout.strip()
+    return f"exomem.test-run={os.environ.get('GITHUB_RUN_ID', name)}"
+
+
+@pytest.fixture(scope="module")
+def release_verifier_image(tier_k3s: str, release_network: None) -> Iterator[str]:
+    """The verifier image built from this checkout and imported into K3s: `<repository>@sha256:<digest>`."""
+    suffix = uuid.uuid4().hex[:12]
+    tag = f"localhost/exomem-release-verifier:proof-{suffix}"
+    try:
+        _run(
+            [
+                "docker", "build", "--label", _docker_image_label(suffix), "--build-context", "repository=.",
+                "--target", "release-verifier", "--tag", tag, "infra/release-verifier",
+            ]
+        )
+        # K3s has no registry for this image: import it, then name it by its digest as the chart's schema requires.
+        _run(
+            [
+                "bash", "-c",
+                'set -o pipefail; docker save "$1" | docker exec --interactive "$2" ctr --namespace k8s.io images import -',
+                "_", tag, tier_k3s,
+            ]
+        )
+        listing = _run(["docker", "exec", tier_k3s, "ctr", "--namespace", "k8s.io", "images", "ls"]).stdout
+        source_ref, digest = next(
+            (fields[0], fields[2])
+            for fields in (line.split() for line in listing.splitlines()[1:])
+            if len(fields) >= 3 and fields[0].endswith(tag)
+        )
+        reference = f"{tag.rsplit(':', 1)[0]}@{digest}"
+        _run(["docker", "exec", tier_k3s, "ctr", "--namespace", "k8s.io", "images", "tag", "--force", source_ref, reference])
+        yield reference
+    finally:
+        _run(["docker", "image", "rm", "--force", tag], check=False)
+
+
+@dataclass(frozen=True)
+class ReleaseVerifierProof:
+    tier: DeployTier
+    image: str
+    api_server_cidr: str
+
+    def kubectl(self, arguments: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        return _kubectl(self.tier.k3s, [*arguments, "-n", RELEASE_POLICY], **options)
+
+    def cron_job(self, pairs: list[dict[str, str]]) -> dict[str, Any]:
+        """Apply the chart's verifier for `pairs` and return its CronJob, as the platform install renders it."""
+        rendered = _run(
+            [
+                str(HELM), "template", "exomem-platform", "infra/helm/platform",
+                "-f", "infra/helm/platform/values.validation.yaml",
+                "--set", "releaseVerifier.enabled=true",
+                "--set", f"releaseVerifier.image={self.image}",
+                "--set-json", f"cellctl.cellImageRepositories={json.dumps(pairs)}",
+                # The pod reaches the API server at the node's own address, which this cluster fixes.
+                "--set-json", f"edge.apiServerCidrs={json.dumps([self.api_server_cidr])}",
+            ]
+        )
+        documents = [
+            doc for doc in yaml.safe_load_all(rendered.stdout)
+            if isinstance(doc, dict) and doc.get("metadata", {}).get("namespace") == RELEASE_POLICY
+            and doc["kind"] in ("CronJob", "NetworkPolicy")
+        ]
+        cron_job = next(doc for doc in documents if doc["kind"] == "CronJob")
+        # The proof starts each Job itself, so the schedule must not start another beside it.
+        cron_job["spec"]["suspend"] = True
+        _kubectl(self.tier.k3s, ["apply", "-f", "-"], documents=documents)
+        return cron_job
+
+    def start(self, cron_job: dict[str, Any], name: str, *, command: list[str] | None = None,
+              env: dict[str, str] | None = None) -> None:
+        """Run one Job from the CronJob's own template, optionally with another command in the same image."""
+        spec = copy.deepcopy(cron_job["spec"]["jobTemplate"]["spec"])
+        container = spec["template"]["spec"]["containers"][0]
+        if command:
+            container["command"] = command
+        if env:
+            container["env"] = [{"name": key, "value": value} for key, value in env.items()]
+        self.kubectl(["create", "-f", "-"], documents=[{
+            "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "namespace": RELEASE_POLICY},
+            "spec": spec,
+        }])
+
+    def outcome(self, name: str, *, seconds: int) -> str:
+        """`complete` or `failed` when the Job ends, `running` when `seconds` pass first."""
+        deadline = time.monotonic() + seconds
+        while True:
+            job = json.loads(self.kubectl(["get", f"job/{name}", "--output=json"]).stdout)
+            ended = [c["type"].lower() for c in job["status"].get("conditions", []) if c["status"] == "True"
+                     and c["type"] in ("Complete", "Failed")]
+            if ended or time.monotonic() > deadline:
+                return ended[0] if ended else "running"
+            time.sleep(3)
+
+    def log(self, name: str) -> str:
+        done = self.kubectl(["logs", f"job/{name}", "--tail=-1"], check=False)
+        print(f"release verifier job {name}\n{done.stdout}{done.stderr}")
+        return done.stdout + done.stderr
+
+    def record(self) -> dict[str, Any]:
+        return json.loads(self.kubectl(["get", "cellimagequalification/current", "--output=json"]).stdout)["spec"]
+
+    def reset_record(self) -> None:
+        """The record as an operator seeds it: the floor and one entry, which the verifier must leave alone."""
+        self.kubectl(["delete", "cellimagequalification/current", "--ignore-not-found"])
+        _kubectl(self.tier.k3s, ["create", "-f", "-"], documents=[{
+            "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+            "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+            "spec": {"floor": RELEASE_VERSION, "images": {SEED_IMAGE: SEED_VERSION}},
+        }])
+
+
+@pytest.fixture
+def release_verifier(
+    deploy_tier: DeployTier, cellctl_role: None, release_verifier_image: str
+) -> Iterator[ReleaseVerifierProof]:
+    """The admission manifests of the verifier, applied in the runbook's order: parameter object, policy, binding."""
+    k3s = deploy_tier.k3s
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    apply("release-verifier-repositories.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagerepositorysets.release.exomem.io"])
+    parameter = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageRepositorySet",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"repositories": [RELEASE_CLOUD_IMAGE.split("@")[0]]},
+    }
+    _kubectl(k3s, ["apply", "-f", "-"], documents=[parameter])
+    apply("release-verifier-policy.yaml")
+    apply("release-verifier-policy-binding.yaml")
+    address = _kubectl(
+        k3s,
+        ["get", "endpointslice", "-l", "kubernetes.io/service-name=kubernetes", "--output=jsonpath={.items[0].endpoints[0].addresses[0]}"],
+    ).stdout.strip()
+    proof = ReleaseVerifierProof(deploy_tier, release_verifier_image, f"{address}/32")
+    proof.reset_record()
+    try:
+        yield proof
+    finally:
+        # Foreground deletion waits for the Job's pod, which would otherwise patch the next case's record.
+        proof.kubectl(["delete", "cronjob,job,networkpolicy", "--all", "--cascade=foreground", "--timeout=120s", "--ignore-not-found"], check=False)
+        proof.kubectl(["delete", "cellimagequalification/current", "cellimagerepositoryset/current", "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding/exomem-release-verifier-repositories",
+                       "validatingadmissionpolicy/exomem-release-verifier-repositories", "--ignore-not-found"], check=False)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_refuses_a_proof_signed_for_another_builder(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: a configured pair that names another builder qualifies nothing, though the image is real and signed."""
+    cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": WRONG_BUILDER}])
+    release_verifier.start(cron_job, "wrong-builder")
+
+    ended = release_verifier.outcome("wrong-builder", seconds=330)
+    log = release_verifier.log("wrong-builder")
+
+    # A refusal fails the Job when the run ends; the record never changes whether or not it ends in time.
+    assert ended != "complete"
+    assert f"refused {RELEASE_CLOUD_IMAGE} as {RELEASE_VERSION}" in log
+    assert release_verifier.record() == {"floor": RELEASE_VERSION, "images": {SEED_IMAGE: SEED_VERSION}}
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_appends_a_verified_release_and_nothing_else(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: the CronJob's own Job verifies the published release with real gh and appends its digest."""
+    cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER}])
+    release_verifier.start(cron_job, "release-217")
+
+    # Candidates run oldest first and each append is its own patch, so a later release cannot hide this one.
+    deadline = time.monotonic() + 330
+    images = release_verifier.record()["images"]
+    while RELEASE_CLOUD_IMAGE not in images and time.monotonic() < deadline:
+        time.sleep(3)
+        images = release_verifier.record()["images"]
+    release_verifier.log("release-217")
+
+    record = release_verifier.record()
+    assert record["images"].get(RELEASE_CLOUD_IMAGE) == RELEASE_VERSION
+    assert record["images"][SEED_IMAGE] == SEED_VERSION and record["floor"] == RELEASE_VERSION
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_refuses_another_releases_digest_claimed_as_this_one(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: the proof binds a digest to its release tag, which Kyverno's family check never did.
+
+    One Job in the verifier image, with its rendered arguments, checks two claims of release 0.217.0: the digest
+    that release built must verify, and the previous release's digest, signed by the same workflow, must not."""
+    cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER}])
+    release_verifier.start(
+        cron_job, "version-binding", command=["python3", "-c", VERSION_BINDING_SCRIPT],
+        env={
+            "CLAIMED_VERSION": RELEASE_VERSION,
+            "OWN_DIGEST": RELEASE_CLOUD_IMAGE.split("@")[1],
+            "OTHER_DIGEST": PREVIOUS_CLOUD_IMAGE.split("@")[1],
+        },
+    )
+
+    ended = release_verifier.outcome("version-binding", seconds=240)
+    log = release_verifier.log("version-binding")
+
+    assert "own: Verified other: Refused" in log and ended == "complete"
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_release_verifier_may_append_only_from_a_listed_repository(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: a compromised verifier cannot qualify an image from a repository that no one listed."""
+    verifier = ["--as", RELEASE_VERIFIER_ACCOUNT, "patch", "cellimagequalification/current", "--type=merge", "-p"]
+    unlisted = {"spec": {"images": {f"ghcr.io/example/unlisted@sha256:{'b' * 64}": "0.999.1"}}}
+    listed = {"spec": {"images": {f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'c' * 64}": "0.999.2"}}}
+
+    def append(patch: dict[str, Any], *, dry_run: bool = True) -> subprocess.CompletedProcess[str]:
+        # A dry run takes the whole admission path and persists nothing, so a policy that is not yet enforced cannot leave an entry behind.
+        return release_verifier.kubectl(
+            [*verifier, json.dumps(patch), *(["--dry-run=server"] if dry_run else [])], check=False
+        )
+
+    # The policy takes a few seconds to enforce, so wait for its refusal before the admission counts.
+    refused = _settled(lambda: append(unlisted), lambda result: result.returncode != 0)
+    assert UNLISTED_REFUSAL in refused.stderr, _errors(refused)
+    admitted = append(listed, dry_run=False)
+    assert admitted.returncode == 0, _errors(admitted)
+    assert release_verifier.record()["images"].keys() >= set(listed["spec"]["images"])
+
+    # With no parameter object the policy refuses every append, so deleting it never widens the verifier's rights.
+    release_verifier.kubectl(["delete", "cellimagerepositoryset/current"])
+    again = {"spec": {"images": {f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'d' * 64}": "0.999.3"}}}
+    missing = _settled(lambda: append(again), lambda result: result.returncode != 0)
+    assert missing.returncode != 0 and "exomem-release-verifier-repositories" in missing.stderr, _errors(missing)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_cellctl_cannot_run_as_the_verifier_or_widen_what_it_may_append(
+    release_verifier: ReleaseVerifierProof,
+) -> None:
+    """Task 4.2a: cellctl's own rights give it no Pod, token or CronJob in the verifier's namespace, and no write to
+    the record or to the list of repositories. Its Job and NetworkPolicy writes are confined by admission instead
+    (a chart test covers that scope)."""
+    cellctl = release_verifier.tier.cellctl
+
+    def can_i(*arguments: str) -> str:
+        done = _kubectl(release_verifier.tier.k3s, [*cellctl, "auth", "can-i", *arguments, "-n", RELEASE_POLICY], check=False)
+        return done.stdout.strip()
+
+    # The identity is real: it holds the read right that qualification-record.yaml grants it.
+    assert can_i("get", "cellimagequalifications.release.exomem.io/current") == "yes"
+    for arguments in (
+        ("create", "serviceaccounts", "--subresource=token"),
+        ("create", "pods"),
+        ("create", "cronjobs.batch"),
+        ("update", "cronjobs.batch"),
+        ("patch", "cellimagequalifications.release.exomem.io/current"),
+        ("create", "cellimagequalifications.release.exomem.io"),
+        ("create", "cellimagerepositorysets.release.exomem.io"),
+        ("update", "cellimagerepositorysets.release.exomem.io/current"),
+        ("patch", "cellimagerepositorysets.release.exomem.io/current"),
+    ):
+        assert can_i(*arguments) == "no", f"cellctl can {' '.join(arguments)} in {RELEASE_POLICY}"
 
 
 @requires_admission_runtime

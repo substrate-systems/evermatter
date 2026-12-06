@@ -16,6 +16,7 @@
     {"if": {"required": ["cellctl"], "properties": {"cellctl": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}, "stagingBucketName": {"minLength": 1}, "endpoint": {"minLength": 1}}}}}},
     {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
     {"if": {"required": ["lockExtender"], "properties": {"lockExtender": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
+    {"if": {"required": ["releaseVerifier"], "properties": {"releaseVerifier": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl"], "properties": {"releaseVerifier": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}, "cellctl": {"properties": {"cellImageRepositories": {"minItems": 1}}}}}},
     {"if": {"required": ["protectedExecutor"], "properties": {"protectedExecutor": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl", "cellOperations"], "properties": {"protectedExecutor": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}, "substrateOrigin": {"minLength": 1}}}, "cellctl": {"properties": {"databaseEgressCidrs": {"minItems": 1}}}, "cellOperations": {"properties": {"grantPublicKeys": {"minItems": 1}}}}}}
   ],
   "properties": {
@@ -410,6 +411,20 @@
         "namespace": {"const": "exomem-key-custody"},
         "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+        "resources": {
+          "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
+        }
+      }
+    },
+    "releaseVerifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "namespace", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "namespace": {"const": "exomem-release-policy"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}

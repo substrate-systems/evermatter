@@ -1,0 +1,96 @@
+"""One candidate image: fetch its family bundle, check it with gh, and report one of three outcomes.
+
+Verified: the signed proof holds, so the image may join the record. Pending: the proof or the image is not
+there yet, or a read failed, so the next run tries again and nothing is said. Refused: a proof is there and does
+not hold, so the run names the image and ends non-zero. A missing proof is never a refusal, because every tag
+exists before its image and attestation are published.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .attestation import BundleRefused, Claim, verify_bundle
+from .registry import Registry, RegistryError
+
+
+@dataclass(frozen=True)
+class Pair:
+    """A cell image repository and the GitHub repository that builds it (cellctl.cellImageRepositories)."""
+
+    repository: str
+    builder: str
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Values that the platform chart sets from operatorDeploy and the admission file."""
+
+    workflow: str
+    family: str
+    predicate_type: str
+    gh: str
+
+
+@dataclass(frozen=True)
+class Verified:
+    key: str  # the record's image key: repository@digest
+    version: str
+
+
+@dataclass(frozen=True)
+class Pending:
+    reason: str
+
+
+@dataclass(frozen=True)
+class Refused:
+    reason: str
+
+
+Outcome = Verified | Pending | Refused
+
+
+def verify_digest(
+    registry: Registry, pair: Pair, digest: str, version: str, commit: str, settings: Settings
+) -> Outcome:
+    """Check that the signed proof of pair.repository@digest says the image is release `version`."""
+    try:
+        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_type)
+    except RegistryError as error:
+        return Pending(str(error))
+    if not bundles:
+        return Pending(f"{pair.repository}@{digest} has no family bundle yet")
+    claim = Claim(
+        repository=pair.repository,
+        digest=digest,
+        version=version,
+        commit=commit,
+        builder=pair.builder,
+        workflow=settings.workflow,
+        family=settings.family,
+        predicate_type=settings.predicate_type,
+    )
+    reasons = []
+    for bundle in bundles:
+        try:
+            verify_bundle(settings.gh, claim, bundle)
+        except BundleRefused as error:
+            reasons.append(str(error))
+            continue
+        return Verified(f"{pair.repository}@{digest}", version)
+    return Refused(f"{pair.repository}@{digest} as {version}: {'; '.join(reasons)}")
+
+
+def check_release(
+    registry: Registry, pair: Pair, version: str, commit: str, settings: Settings
+) -> Outcome:
+    """Resolve the release's family image by its tag, then verify it."""
+    tag = f"{version}-{settings.family}"
+    try:
+        digest = registry.resolve_digest(pair.repository, tag)
+    except RegistryError as error:
+        return Pending(str(error))
+    if digest is None:
+        return Pending(f"{pair.repository}:{tag} is not published")
+    return verify_digest(registry, pair, digest, version, commit, settings)
