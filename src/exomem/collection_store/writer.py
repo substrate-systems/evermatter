@@ -3784,6 +3784,15 @@ class CollectionWriter:
             ).fetchone()
             return current, text
 
+    def held_values(self, collection, held, name):
+        """The `item` or `changes` (`name`) of a held write refusal, as a resume reads it: what `new_fields` types a held field from."""
+        with self.read_snapshot(mutation=True):
+            row, _current, _declared = self._collection(collection)
+            resumed = self._held(row["collection_id"], held)
+            if resumed is None:
+                raise records._held_not_found()
+            return records._held_mapping(resumed["candidate"], name)
+
     def validate_revision(self, collection, *, manifest_text):
         """Return current guards for a valid proposal without writer admission or side effects."""
         with self.read_snapshot(mutation=True):

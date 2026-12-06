@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal, Never
 
@@ -200,8 +201,8 @@ def record_memory(
             the same automatic create (so its bounds hold) and append the row, in one call with one
             receipt. A title that names a collection is a plain append. A refusal creates nothing and
             carries the manifest it would have created in its details.
-        new_fields: append or update only, the fields of `item` (append) or `changes` (update) that the
-            collection does not declare yet. Under silent proactive_capture the server adds them, typed
+        new_fields: append or update only, the fields of `item` (append) or `changes` (update), or of the held
+            candidate that `held` resumes, that the collection does not declare yet. Under silent proactive_capture the server adds them, typed
             from the values, then writes the row, in one call; the reply names them in `added_fields`.
             Under advisory or off, or past the field bound, it refuses AUTOMATIC_FIELDS_REFUSED with the
             proposal. A declared field is never retyped, renamed or removed this way.
@@ -705,11 +706,26 @@ def _field_refusal_details(
         return {**details, "retry_unavailable": unavailable.message}
 
 
+def _resumed_carried(
+    action: object, values: Mapping[str, Any], names: Sequence[str], held_values: Callable[[], Mapping[str, Any]],
+) -> Any:
+    """The `item` (append) or `changes` (update) that the call will write: its own values, with a resumed candidate's under them.
+
+    The held candidate is read only for a name that the call's own values lack, so a call that carries every name
+    behaves as it did without `held`. Its overrides apply as the resume applies them, and a null removes a field.
+    """
+    carried = values.get("item" if action == "append" else "changes")
+    own = carried if isinstance(carried, Mapping) else {}
+    if values.get("held") is None or all(name in own for name in names):
+        return carried
+    return records._apply_held_overrides(held_values(), own)
+
+
 def _validate_new_fields(
     action: object, values: Mapping[str, Any], names: Any, new_collection: Any,
+    held_values: Callable[[], Mapping[str, Any]] | None = None,
 ) -> Mapping[str, Any]:
     carried_key = "item" if action == "append" else "changes"
-    carried = values.get(carried_key)
     if new_collection is not None:
         _invalid_arguments("new_fields adds fields to an existing collection, and new_collection starts one")
     if not (
@@ -717,9 +733,31 @@ def _validate_new_fields(
         and len(set(names)) == len(names)
     ):
         _invalid_arguments("new_fields is a list of distinct field names")
+    carried = values.get(carried_key) if held_values is None else _resumed_carried(action, values, names, held_values)
     if not isinstance(carried, Mapping) or any(name not in carried for name in names):
         _invalid_arguments(f"new_fields names fields that {carried_key} does not carry")
     return carried
+
+
+def _held_reader(
+    vault_root: Path, action: object, values: Mapping[str, Any], manifest_of: Callable[[], tuple[Any, ...]]
+) -> Callable[[], Mapping[str, Any]]:
+    """A reader of the `item` (append) or `changes` (update) of the held candidate that `values` resumes.
+
+    It reads from the store or the file that keeps the candidate, with the reader that a resume uses, so a held id
+    that cannot be resumed is refused HELD_NOT_FOUND here as there. `manifest_of` is `_current_manifest`, read once.
+    """
+    from .collection_store import preview
+
+    def read() -> Mapping[str, Any]:
+        manifest, name = manifest_of()[0], "item" if action == "append" else "changes"
+        selected, found = preview.dispatch(
+            vault_root, "records", "held_values",
+            {"collection": manifest.collection_id, "held": values["held"], "name": name},
+        )
+        return found if selected else records.held_values(Path(vault_root), manifest, values["held"], name)
+
+    return read
 
 
 def _with_new_fields(
@@ -732,8 +770,11 @@ def _with_new_fields(
     the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
     commit before the row, and a failure of the row leaves them declared; the retry adds nothing twice.
     """
-    carried = _validate_new_fields(action, values, names, new_collection)
-    manifest, text, store_created = _current_manifest(vault_root, values["collection"], action)
+    current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
+    carried = _validate_new_fields(
+        action, values, names, new_collection, held_values=_held_reader(vault_root, action, values, current)
+    )
+    manifest, text, store_created = current()
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
         try:
@@ -765,14 +806,15 @@ def _unknown_field_route(
     """
     issues = details.get("issues") or []
     names = [issue.get("field") for issue in issues]
-    carried = values["item" if action == "append" else "changes"]
-    if not names or any(issue.get("code") != "SCHEMA_UNKNOWN_FIELD" for issue in issues) or not isinstance(carried, Mapping):
-        return details, reason
-    if any(name not in carried for name in names):
-        # The undeclared field came from a held candidate, whose values this call does not carry.
+    if not names or any(issue.get("code") != "SCHEMA_UNKNOWN_FIELD" for issue in issues):
         return details, reason
     try:
-        manifest, text, store_created = _current_manifest(vault_root, values["collection"], action)
+        current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
+        # An undeclared field of a resumed call can come from its held candidate, whose values the call does not carry.
+        carried = _resumed_carried(action, values, names, _held_reader(vault_root, action, values, current))
+        if not isinstance(carried, Mapping) or any(name not in carried for name in names):
+            return details, reason
+        manifest, text, store_created = current()
         added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)

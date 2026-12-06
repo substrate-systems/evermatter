@@ -5789,6 +5789,11 @@ def _held_mapping(candidate: Mapping[str, Any], name: str) -> dict[str, Any]:
     return dict(value)
 
 
+def held_values(root: Path, manifest: collections.CollectionManifest, held: object, name: str) -> dict[str, Any]:
+    """The `item` or `changes` (`name`) of a held candidate in a file collection, read as a resume reads it."""
+    return _held_mapping(_load_held_candidate(root, manifest, _validate_held_reference(held) or "").candidate, name)
+
+
 def _held_delete_fields(resumed: HeldCandidate) -> tuple[str, ...]:
     stored = resumed.candidate.get("delete_fields")
     if not isinstance(stored, list):
