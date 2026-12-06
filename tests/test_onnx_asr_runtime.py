@@ -158,6 +158,8 @@ def _resumable_backend(monkeypatch, recognized, stop_after=None):
     backend = onnx_asr_runtime.OnnxWhisperBackend()
     monkeypatch.setattr(backend, "_load", lambda: None)
     backend._timestamp_begin = TS
+    backend._languages = {50259: "<|en|>"}
+    backend._language_ids = {"en": 50259}
     monkeypatch.setattr(backend, "_text", lambda tokens: f"window {tokens[0]}")
 
     class _Speech:
@@ -166,12 +168,12 @@ def _resumable_backend(monkeypatch, recognized, stop_after=None):
 
     backend._vad = _Speech()
 
-    def recognize(_waveform, language, seed):
+    def recognize(_waveform, language, seed, **_kwargs):
         if stop_after is not None and len(recognized) == stop_after:
             raise _Stopped
         recognized.append(seed)
         # One timestamp pair spanning the whole window; the text token names the window.
-        return 50259, (TS, seed // window, TS + 1500), None
+        return 50259, None, (TS, seed // window, TS + 1500), None, None, None
 
     monkeypatch.setattr(backend, "_recognize", recognize)
     return backend, window
@@ -243,9 +245,9 @@ def test_a_requested_language_replaces_detection_in_every_window_and_is_reported
     _knows_languages(backend)
     asked = []
 
-    def recognize(_waveform, language, seed):
+    def recognize(_waveform, language, seed, **_kwargs):
         asked.append(language)
-        return language or 50259, (TS, seed, TS + 1500), None
+        return language or 50259, None, (TS, seed, TS + 1500), None, None, None
 
     monkeypatch.setattr(backend, "_recognize", recognize)
     report = AsrFacts()
@@ -263,7 +265,18 @@ def test_the_detected_language_and_its_probability_are_reported(monkeypatch, vau
     audio = _recording(vault)
     backend, _window = _resumable_backend(monkeypatch, [])
     _knows_languages(backend)
-    monkeypatch.setattr(backend, "_recognize", lambda _waveform, language, seed: (ESTONIAN, (TS, 1, TS + 1500), 0.75 if language is None else None))
+    monkeypatch.setattr(
+        backend,
+        "_recognize",
+        lambda _waveform, language, seed, **_kwargs: (
+            ESTONIAN,
+            ESTONIAN if language is None else None,
+            (TS, 1, TS + 1500),
+            0.75 if language is None else None,
+            None,
+            None,
+        ),
+    )
     report = AsrFacts()
 
     segments, _label = backend.transcribe(audio, vault_root=vault, report=report)
@@ -400,3 +413,167 @@ def test_an_unreadable_progress_record_counts_as_no_progress(vault, content):
     path.write_text(content)
 
     assert onnx_asr_runtime.progress_offset(vault, RECORDING) == 0
+
+
+def test_a_decode_that_ends_on_a_lone_timestamp_continues_from_it():
+    from exomem.onnx_asr_runtime import split_window
+
+    # (0.0 a 5.0)(5.0 b <lone 10.0>): the cut segment resumes at its own timestamp.
+    plan = split_window(
+        [TS, 1, TS + 250, TS + 250, 2, TS + 500],
+        timestamp_begin=TS,
+        window_samples=WINDOW,
+        rate=RATE,
+    )
+
+    assert plan.seek == 500 * STEP
+    assert [segment.tokens for segment in plan.segments] == [(1,), (2,)]
+
+
+def test_a_lone_timestamp_at_the_window_start_advances_the_whole_window():
+    from exomem.onnx_asr_runtime import split_window
+
+    plan = split_window([TS, 1, TS], timestamp_begin=TS, window_samples=WINDOW, rate=RATE)
+
+    assert plan.seek == WINDOW
+
+
+def _multilingual_backend(monkeypatch, detections):
+    """A resumable backend whose `_recognize` returns scripted detections; the loop's own choices are what run."""
+    backend, window = _resumable_backend(monkeypatch, [])
+    backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
+    backend._language_ids = {"en": 50259, "et": ESTONIAN}
+    backend._start_token = 1
+    backend._model = type("_M", (), {"asr": None})()  # _recognize is stubbed below anyway
+    calls = []
+
+    def detect(_encoding):
+        return detections[min(len(calls) - 1, len(detections) - 1)]
+
+    def recognize(_waveform, language, seed, *, slice_seconds=None):
+        calls.append(language)
+        detected, probability = detect(None)
+        chosen = language if language is not None else detected
+        return chosen, detected, (TS, seed // window, TS + 1500), probability, None, None
+
+    monkeypatch.setattr(backend, "_recognize", recognize)
+    return backend, window, calls
+
+
+def test_per_window_detection_never_forces_the_previous_window_language(monkeypatch, vault):
+    """The loop cannot look ahead, so a weak change is taken: no window is forced to the one before."""
+    audio = _recording(vault)
+    backend, _window, calls = _multilingual_backend(
+        monkeypatch, [(50259, 0.95), (ESTONIAN, 0.4), (ESTONIAN, 0.97)]
+    )
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, multilingual=True)
+    languages = [segment.language for segment in segments]
+
+    assert calls == [None, None, None]
+    assert languages == ["en", "et", "et"]
+
+
+def test_per_window_segments_carry_their_windows_detection(monkeypatch, vault):
+    from exomem.asr_facts import AsrFacts
+
+    audio = _recording(vault)
+    backend, _window, _calls = _multilingual_backend(monkeypatch, [(50259, 0.95), (ESTONIAN, 0.99)])
+    report = AsrFacts()
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, multilingual=True, report=report)
+    segs = list(segments)
+
+    assert [s.language for s in segs] == ["en", "et", "et"]
+    assert [s.detected_language for s in segs] == ["en", "et", "et"]
+    assert [s.window for s in segs] == [0, 1 * (30 * RATE), 2 * (30 * RATE)]
+    assert report.language_mode == "multilingual"
+
+
+def test_window_slices_detect_each_slice_and_a_refused_decoder_stays_refused(monkeypatch):
+    """`language_mixed` reads per-slice detections; a decoder that needs the whole
+    window refuses once, and no slice probe runs again."""
+    from exomem.onnx_asr_runtime import OnnxWhisperBackend
+
+    backend = OnnxWhisperBackend()
+    backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
+    encoding = np.zeros((1, 1500))
+    seen = []
+
+    def detect(enc):
+        seen.append(enc.shape[1])
+        return (ESTONIAN, 0.93)
+
+    monkeypatch.setattr(backend, "_detect_language", detect)
+
+    slices = backend._detect_slices(encoding, 10.0, 30.0)
+
+    assert slices == (("et", 0.93),) * 3
+    assert seen == [500, 500, 500]
+
+    calls = []
+
+    def refuses(enc):
+        calls.append(enc.shape[1])
+        raise RuntimeError("decoder needs the whole window")
+
+    monkeypatch.setattr(backend, "_detect_language", refuses)
+
+    assert backend._detect_slices(encoding, 10.0, 30.0) is None
+    assert backend._slices_refused is True and calls == [500]
+    assert backend._detect_slices(encoding, 10.0, 30.0) is None and calls == [500]
+
+
+def test_window_slices_read_an_ortvalue_encoding_through_its_methods(monkeypatch):
+    """`whisper._encode` returns an OrtValue: `shape`/`numpy` are methods and it is not
+
+    sliceable — indexing `shape` crashed every ONNX window before the fix.
+    """
+    pytest.importorskip("onnxruntime")  # a slice goes back to the decoder as an OrtValue
+    from exomem.onnx_asr_runtime import OnnxWhisperBackend
+
+    backend = OnnxWhisperBackend()
+    backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
+    seen = []
+
+    class _Encoding:
+        def __init__(self, array) -> None:
+            self._array = array
+
+        def shape(self):
+            return self._array.shape
+
+        def numpy(self):
+            return self._array
+
+    def detect(enc):
+        seen.append(enc.numpy().shape[1] if callable(getattr(enc, "numpy", None)) else enc.shape[1])
+        return (ESTONIAN, 0.93)
+
+    monkeypatch.setattr(backend, "_detect_language", detect)
+
+    slices = backend._detect_slices(_Encoding(np.zeros((1, 1500))), 10.0, 30.0)
+
+    assert slices == (("et", 0.93),) * 3
+    assert seen == [500, 500, 500]
+
+
+def test_a_record_made_in_the_other_mode_is_not_resumed(monkeypatch, vault):
+    import json as _json
+
+    from exomem import onnx_asr_runtime
+
+    audio = _recording(vault)
+    backend, window = _resumable_backend(monkeypatch, [], stop_after=1)
+    segments, _label = backend.transcribe(audio, vault_root=vault)
+    with pytest.raises(_Stopped):
+        list(segments)
+    path = onnx_asr_runtime._progress_path(vault, RECORDING)
+    assert _json.loads(path.read_text())["per_window"] is False
+
+    again = []
+    backend, _window = _resumable_backend(monkeypatch, again)
+    segments, _label = backend.transcribe(audio, vault_root=vault, multilingual=True)
+    list(segments)  # a window decoded in another mode does not carry over
+
+    assert again == [0, window, 2 * window]

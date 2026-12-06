@@ -42,6 +42,8 @@ MISSING = "missing"
 PENDING = "pending"
 RETIRED = "retired"
 CLAIM_UNRESOLVED = "claim_unresolved"
+#: A live citing note whose `updated` predates the Source's `extraction_replaced_at`.
+OUTDATED = "outdated"
 
 #: A finding names at most this many failing derivatives and counts the rest.
 DERIVATIVES_LISTED = 5
@@ -49,6 +51,9 @@ DERIVATIVES_LISTED = 5
 TITLE_CHARS = 200
 EXCERPT_CHARS = 400
 FIELD_CHARS = 200
+#: Per-Source bounds on the speech facts a compile proposal carries; a cut list is marked.
+SPEECH_SPANS_LISTED = 24
+SPEECH_FLAGS_LISTED = 24
 #: The excerpts of one compilation scaffold share this many characters.
 SCAFFOLD_EXCERPT_CHARS = 6000
 #: An excerpt shorter than this says too little to group by, so the scaffold omits it.
@@ -84,8 +89,10 @@ class Coverage:
 
     @property
     def compiled(self) -> bool:
-        """Compatibility name for one live citing derivative, not semantic completion."""
-        return any(item.reason is None for item in self.derivatives)
+        """One live citing derivative, and none whose text the Source has since replaced."""
+        return any(item.reason is None for item in self.derivatives) and not any(
+            item.reason == OUTDATED for item in self.derivatives
+        )
 
     @property
     def failing(self) -> tuple[Derivative, ...]:
@@ -133,6 +140,43 @@ def _reason(status_class: str | None, claim_resolved: bool) -> str | None:
     return RETIRED
 
 
+def _stamp_instant(value: object) -> float | None:
+    """A frontmatter stamp as a comparable instant; a bare date starts its day, so it
+    counts as older than any precise stamp on the same day."""
+    import datetime as dt
+
+    if isinstance(value, dt.datetime):
+        stamp = value
+    elif isinstance(value, dt.date):
+        stamp = dt.datetime.combine(value, dt.time.min)
+    elif isinstance(value, str):
+        try:
+            parsed = dt.datetime.fromisoformat(value.strip().removesuffix("Z"))
+        except ValueError:
+            try:
+                parsed = dt.datetime.combine(dt.date.fromisoformat(value.strip()), dt.time.min)
+            except ValueError:
+                return None
+        stamp = parsed
+    else:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=dt.UTC)
+    return stamp.timestamp()
+
+
+def _outdated(source: ParsedPage, page: ParsedPage) -> bool:
+    """Whether this live citing page's `updated` predates the Source's `extraction_replaced_at`.
+
+    No stamp, no finding: prior pages written before the replacement stamp existed flag nothing.
+    """
+    replaced = _stamp_instant(source.frontmatter.get("extraction_replaced_at"))
+    if replaced is None:
+        return False
+    updated = _stamp_instant(page.frontmatter.get("updated"))
+    return updated is not None and updated < replaced
+
+
 def evaluate(
     root: Path,
     source: ParsedPage,
@@ -166,8 +210,11 @@ def evaluate(
             page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter
         ).lifecycle_class
         claim_resolved = _claims(root, page, accepted, snapshot, type_basis)
+        reason = _reason(status_class, claim_resolved)
+        if reason is None and _outdated(source, page):
+            reason = OUTDATED
         derivatives.append(
-            Derivative(reference, page.rel_path, _reason(status_class, claim_resolved), status_class, claim_resolved)
+            Derivative(reference, page.rel_path, reason, status_class, claim_resolved)
         )
     return Coverage(tuple(derivatives))
 
@@ -364,6 +411,39 @@ def describe(
     ):
         if value is not None:
             out[key] = value
+    out.update(_speech_facts(frontmatter))
+    return out
+
+
+def _speech_facts(frontmatter: Mapping[str, Any]) -> dict[str, Any]:
+    """The speech facts a compile proposal carries for a media Source, as recorded.
+
+    `asr_languages`, `asr_language_spans`, `asr_flags` and `asr_language_mode` pass through
+    as the sidecar wrote them; spans and flags are cut at a per-Source bound and marked when
+    cut. A Source that the `single_language_transcript` audit family lists also carries that
+    family's warning with its action. A Source without the fields carries none of them.
+    """
+    out: dict[str, Any] = {}
+    for key in ("asr_languages", "asr_language_mode"):
+        if frontmatter.get(key) is not None:
+            out[key] = frontmatter[key]
+    for key, bound in (("asr_language_spans", SPEECH_SPANS_LISTED), ("asr_flags", SPEECH_FLAGS_LISTED)):
+        value = frontmatter.get(key)
+        if isinstance(value, list | tuple) and value:
+            out[key] = list(value[:bound])
+            if len(value) > bound:
+                out[f"{key}_truncated"] = True
+        elif value is not None:
+            out[key] = value
+    if frontmatter.get("media_type") in ("audio", "video"):
+        from . import media_processing
+
+        review = media_processing.one_language_transcript_review(frontmatter)
+        if review is not None:
+            out["language_check_warning"] = (
+                "check the languages before compiling: this transcript was made under the "
+                f"one-language rule — {review['fix']}"
+            )
     return out
 
 

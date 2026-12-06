@@ -265,7 +265,7 @@ def test_an_extraction_that_reports_no_speech_facts_keeps_the_pinned_mode(vault)
 
     rerun = preserve.render_sidecar_extraction(pinned, text="[0:01] two", engine="test", asr=None)
 
-    assert preserve.asr_language_pin(rerun) == (None, True)
+    assert preserve.asr_language_pin(rerun) == (None, "multilingual")
     assert "asr_language" not in _frontmatter_of(rerun)  # the facts of the old run are gone
 
 

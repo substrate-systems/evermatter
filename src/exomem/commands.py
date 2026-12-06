@@ -11103,7 +11103,8 @@ def op_process_media(
     paths: list[str] | None = None,
     operation: ProcessMediaOperation = "process",
     language: str | None = None,
-    multilingual: bool = False,
+    multilingual: bool | None = None,
+    check_languages: bool | None = None,
     store: str | None = None,
     diarize: bool | None = None,
     binary_sha256: str | None = None,
@@ -11136,6 +11137,7 @@ def op_process_media(
         paths: 1-32 unique governed paths, not for status.
         language: Speech language code; omit to detect.
         multilingual: Detect language per window (slower).
+        check_languages: Reprocess only: first check each window's language and decode only where another language held.
         store: Replicate only: the name of a store the vault declares.
         diarize: Request or skip speaker labels on selected audio or video. Omit to keep the item's preference.
         binary_sha256: Attach-speech: SHA-256 of the recording's original, as its Source records it.
@@ -11156,7 +11158,7 @@ def op_process_media(
 
     validate_process_media_operation(operation)
     if operation in {"attach-speech", "rename-speakers"}:
-        if any(value is not None for value in (paths, language, store, diarize, tracks)) or multilingual:
+        if any(value is not None for value in (paths, language, store, diarize, tracks, check_languages)) or multilingual is not None:
             raise OpError("MEDIA_SPEECH_ARGUMENTS", f"{operation} takes one path and its own fields only")
         return _speech_media(
             vault_root, operation, path=path, binary_sha256=binary_sha256, binary_size=binary_size,
@@ -11177,11 +11179,21 @@ def op_process_media(
         raise OpError("STORE_NOT_APPLICABLE", "store applies to replicate only")
     if operation == "reprocess" and path is None and paths is None:
         raise OpError("MEDIA_PATH_REQUIRED", "reprocess needs the path or paths of the media to extract again")
+    if check_languages:
+        if operation != "reprocess":
+            raise OpError(
+                "CHECK_LANGUAGES_NOT_APPLICABLE", "check_languages applies to the reprocess operation only"
+            )
+        if language is not None or multilingual is not None:
+            raise OpError(
+                "CHECK_LANGUAGES_NOT_APPLICABLE",
+                "a language or the one-language mode decides the language and leaves nothing to check",
+            )
     try:
         language, mode = media_processing.declared_language(language, multilingual)
     except media_processing.MediaProcessingError as error:
         raise OpError(error.code, error.reason) from error
-    multilingual = mode == LANGUAGE_MODE_MULTILINGUAL
+    multilingual = mode == LANGUAGE_MODE_MULTILINGUAL if mode is not None else None
     if mode is not None and operation not in {"process", "reprocess"}:
         raise OpError(
             "LANGUAGE_NOT_APPLICABLE", "language and multilingual apply to process and reprocess only"
@@ -11205,6 +11217,7 @@ def op_process_media(
             multilingual=multilingual,
             diarize=diarize,
             tracks=declared,
+            check_languages=bool(check_languages),
         )
     # `retry` re-enqueues in the machine-local job store and commits nothing, so
     # the commit gate inside the carrier keeps it silent — that is the contract,
@@ -11348,9 +11361,10 @@ def _process_media(
     paths: list[str] | None,
     operation: str,
     language: str | None = None,
-    multilingual: bool = False,
+    multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: tuple[Any, ...] | None = None,
+    check_languages: bool = False,
 ) -> dict:
     from . import index_sync, media_jobs
     from .cli_ops import OpError
@@ -11463,7 +11477,7 @@ def _process_media(
             try:
                 result = _run_media_operation(
                     vault_root, binary, operation, language, multilingual, _commit_guard,
-                    queue_guard=_queue_guard, diarize=diarize,
+                    queue_guard=_queue_guard, diarize=diarize, check_languages=check_languages,
                 )
                 if result is None:
                     raise OpError("UNSUPPORTED_MEDIA", "media processing did not return a result")
@@ -11569,7 +11583,7 @@ def _process_media(
     try:
         result = _run_media_operation(
             vault_root, binary, operation, language, multilingual, _commit_guard, diarize=diarize,
-            tracks=tracks,
+            tracks=tracks, check_languages=check_languages,
         )
     except media_processing.MediaProcessingError as exc:
         raise OpError(exc.code, exc.reason) from exc
@@ -11594,8 +11608,8 @@ def _process_media(
 
 
 def _run_media_operation(
-    vault_root: Path, binary: Path, operation: str, language, multilingual: bool, commit_guard,
-    *, queue_guard=None, diarize: bool | None = None, tracks=None,
+    vault_root: Path, binary: Path, operation: str, language, multilingual: bool | None, commit_guard,
+    *, queue_guard=None, diarize: bool | None = None, tracks=None, check_languages: bool = False,
 ):
     """Run one explicit media operation on one governed binary.
 
@@ -11611,11 +11625,15 @@ def _run_media_operation(
             raise media_processing.MediaProcessingError(
                 "TRACKS_NOT_APPLICABLE", "a declaration of tracks applies to audio and video only"
             )
-        if language is not None or multilingual or operation == "reprocess":
+        if check_languages:
+            raise media_processing.MediaProcessingError(
+                "CHECK_LANGUAGES_NOT_APPLICABLE", "a language check applies to audio and video only"
+            )
+        if language is not None or multilingual is not None or operation == "reprocess":
             raise media_processing.MediaProcessingError("UNSUPPORTED_MEDIA", "process or retry the container; reprocess individual document payloads without a language option")
         return media_processing.process_container(vault_root, binary, retry=operation == "retry", commit_guard=commit_guard)
     tracks = media_processing.unapplied_tracks(vault_root, binary, tracks)
-    if operation == "process" and (language is not None or multilingual or diarize is not None or tracks is not None):
+    if operation == "process" and (language is not None or multilingual is not None or diarize is not None or tracks is not None):
         return media_processing.process_declared_media(
             vault_root, binary, language=language, multilingual=multilingual,
             commit_guard=commit_guard, diarize=diarize, tracks=tracks,
@@ -11627,6 +11645,7 @@ def _run_media_operation(
     if operation == "reprocess":
         return media_processing.reprocess_media(
             vault_root, binary, language=language, multilingual=multilingual,
+            check_languages=check_languages,
             commit_guard=commit_guard, queue_guard=queue_guard, diarize=diarize, tracks=tracks,
         )
     return media_processing.retry_media(vault_root, binary, commit_guard=commit_guard)
@@ -11687,6 +11706,8 @@ def _media_remediation(code: str) -> str:
         return "Give the language as the short alphabetic code the speech model uses, or omit it."
     if code == "LANGUAGE_NOT_APPLICABLE":
         return "Omit the language and the multilingual mode, or select audio or video media."
+    if code == "CHECK_LANGUAGES_NOT_APPLICABLE":
+        return "Use check_languages on reprocess of audio or video, without a language or the one-language mode."
     if code == "DIARIZE_NOT_APPLICABLE":
         return "Select audio or video with process or reprocess, or omit the speaker-label choice."
     if code == "TRANSCRIPT_COMPLETE":

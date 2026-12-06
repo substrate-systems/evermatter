@@ -315,6 +315,10 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
         for name in ("sample.wav", "sample.mkv")
     ),
     BinaryProvenance(
+        "tests/fixtures/media-samples/speech-languages.ogg",
+        "public CC BY 4.0 speech fixture in three languages; source and derivative provenance in tests/MEDIA-SOURCES.md",
+    ),
+    BinaryProvenance(
         "tests/fixtures/clip/photo.jpg",
         "public CC0 photograph for the image-tower vector gate; provenance in tests/MEDIA-SOURCES.md",
     ),

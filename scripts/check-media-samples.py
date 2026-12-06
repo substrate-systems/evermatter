@@ -5,7 +5,9 @@ Usage: python check-media-samples.py <samples directory> <engines>
 `<engines>` is the comma-separated engines this image ships, such as
 `documents,ocr`. Every kind in the media registry whose engine the image ships, or
 which needs no engine, must have a sample. Each sample must extract to text in which
-find's lexical presence check finds the phrase `expected.json` gives for it.
+find's lexical presence check finds the phrase `expected.json` gives for it. A sample whose
+entry is `{"passages": [{"phrase": ..., "language": ...}, ...]}` holds one passage per language:
+each phrase must sit on a timed line whose time falls in a language span of that language.
 
 The Cloud image build runs this with networking off. It is the proof that the image
 reads each format it serves (`cloud-multimodal-processing`, "Cloud engines are
@@ -21,7 +23,7 @@ import json
 import sys
 from pathlib import Path
 
-from exomem import extract, find_results, media_engines, media_types
+from exomem import extract, find_results, media_engines, media_types, semantic_segments
 from exomem.find_types import ParsedPage
 
 
@@ -30,6 +32,28 @@ def _found(phrase: str, text: str) -> bool:
     # wrap passes; a CJK phrase that OCR spaced apart fails here, as it fails recall.
     page = ParsedPage(Path("sample.md"), "sample.md", {}, text, "", 0.0)
     return find_results.stem_tokens_present(page, phrase.lower().strip())
+
+
+def _passage_failures(name: str, passages: list[dict], result: extract.ExtractResult) -> list[str]:
+    # The language of a span comes from the engine's own per-window detection, so this proves
+    # the sidecar's spans and the text agree on where each language was spoken.
+    spans = (result.asr.language_spans if result.asr else None) or []
+    lines = semantic_segments.parse_timed_lines(result.text)
+    failures: list[str] = []
+    for passage in passages:
+        phrase, language = passage["phrase"], passage["language"]
+        line = next((line for line in lines if _found(phrase, line.text)), None)
+        if line is None:
+            failures.append(f"{name}: phrase {phrase!r} missing from {result.text[:160]!r}")
+            continue
+        # A timed line shows whole seconds, so ask for the span at the middle of its second.
+        at = line.ts + 0.5
+        heard = next((span["language"] for span in spans if span["start"] <= at < span["end"]), None)
+        if heard == language:
+            print(f"ok {name}: {phrase!r} at {line.ts:.0f}s in {language}")
+        else:
+            failures.append(f"{name}: {phrase!r} at {line.ts:.0f}s is in language {heard!r}, expected {language!r}; spans {spans}")
+    return failures
 
 
 def main(root: Path, engines: set[str]) -> int:
@@ -59,11 +83,14 @@ def main(root: Path, engines: set[str]) -> int:
             failures.append(f"{path.name}: no phrase in expected.json")
             continue
         try:
-            result = extract.extract_text(path)
+            # A passage entry reads the timed lines, so it asks for them.
+            result = extract.extract_text(path, timestamps=isinstance(phrase, dict))
         except Exception as error:  # noqa: BLE001 - every failure is reported, then the build fails
             failures.append(f"{path.name}: {type(error).__name__}: {error}")
             continue
-        if _found(phrase, result.text):
+        if isinstance(phrase, dict):
+            failures.extend(_passage_failures(path.name, phrase["passages"], result))
+        elif _found(phrase, result.text):
             print(f"ok {path.name} via {result.engine}")
         else:
             failures.append(f"{path.name}: phrase {phrase!r} missing from {result.text[:160]!r}")

@@ -1,0 +1,199 @@
+# Speech language evaluation (code-switching)
+
+A real-model harness for one question: when a recording changes language, does the transcript keep
+each stretch in the language that was spoken? Evermatter transcribes speech with faster-whisper
+`large-v3`. With no language requested it detects one language per file and forces it on every
+chunk, so a recording that switches language comes out translated into the first language.
+faster-whisper's `multilingual=True` detects the language again for every chunk. This harness measures
+the arms before the product changes.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `run.py` | One script, three subcommands: `build`, `run`, `score` |
+| `recipes-dev.json` | 27 development cases (FLEURS `dev` split), four of them switching into languages the model detects with low confidence. Iterate against these |
+| `recipes-heldout.json` | 32 held-out cases (FLEURS `test` split, language pairs that dev does not use, including one close pair, two switches into languages the model may detect with low confidence, and three long one-language recordings) |
+| `recipes-mono-long.json` | 6 development cases of about ten minutes each, one language per case (category `monolingual_long`, FLEURS `dev` split, languages that held-out does not use). Build with `--out <root>/cases/mono-long` |
+
+Python standard library, numpy and the checkout's own environment (faster-whisper, ctranslate2,
+`huggingface_hub`). The harness adds no dependency. Nothing here ships in the wheel.
+
+## Licences and data
+
+- The speech is FLEURS (`google/fleurs`, CC BY 4.0; Conneau et al., 2022, arXiv:2205.12446), pinned at
+  revision `70bb2e84b976b7e960aa89f1c648e09c59f894dd`. `build` downloads only the files a recipe needs,
+  under `/tmp/speech-languages/fleurs/`. No audio is committed.
+- The noise is generated from the recipe's seed.
+- faster-whisper and the Whisper model weights are MIT licensed.
+- The reference text is the FLEURS `transcription` column, which is source truth. The harness never takes
+  an expected value from a model's output.
+
+## Held-out rule
+
+Held-out is not run during iteration. Build and run `recipes-heldout.json` once, on the final candidate,
+and never use its results to tune a prompt, a threshold or a routing rule. A held-out failure is
+reported as a failure, not repaired against the same cases. The development recipes are the place to
+look at transcripts and fix things.
+
+## How to run
+
+Run from the repository root with the project environment. `-I` keeps a stray `json.py` in the current
+directory from loading. The script puts this checkout's `src/` first on `sys.path`, so it measures this
+checkout, not an editable install elsewhere.
+
+1. Build the cases. Each case becomes a 16 kHz mono 16-bit WAV, a truth JSON and a `manifest.json` with
+   the sha256 of every source and case file. A second build gives an identical manifest.
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py build --recipes benchmarks/speech_languages/recipes-dev.json`
+
+2. Run one arm per command. `--device` is required, because a GPU can belong to another job.
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py run --arm A1 --cases /tmp/speech-languages/fleurs/cases/dev --out /tmp/speech-languages/fleurs/runs/dev-A1.jsonl --device cuda`
+
+3. Score any set of runs. The first run is the baseline for the paired differences unless `--pair A:B` names others.
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py score --cases /tmp/speech-languages/fleurs/cases/dev --runs dev-A0.jsonl dev-A1.jsonl dev-OracleIsolated.jsonl dev-OracleRouting.jsonl --out dev-summary.json`
+
+A quick check without a GPU: `build --only dev-sustained-et-en dev-mono-et`, then `run` each arm from a
+stand-in copy (see "Stand-in arms") with `--device cpu --model small`. On the sustained case A0 forces the first language on the second stretch,
+and A1 labels the two stretches with different languages.
+
+`build --only <case id>...` builds a subset and picks the same utterances as a full build.
+`run --audio <file>` transcribes one arbitrary file (A0 or A1, from a stand-in copy) and prints its segments with their languages.
+`run --resume` appends to an interrupted run file. `run --label A0-r2` names a repeat of an arm, so
+`score` can take it beside the first run: a decode that falls back to sampling is not deterministic,
+so repeat the arms that matter. `--model` and `--batch-size` default to `large-v3` and the policy's `batch_size`. `EXOMEM_ASR_COMPUTE_TYPE` passes through to the product's loader.
+`run --chunk-seconds N` (1 to 30) passes N to the batched pipeline as `chunk_length`, the longest VAD chunk.
+Without it the library's 30 s applies. The run record keeps it as `chunk_seconds`. Only the batched path
+honours it, and `media_models.json` is not touched. A chunk is padded to Whisper's 30 s window whatever N is.
+
+## Arms
+
+An arm is one entry in `ARMS`: a `decode` function and an optional audio `transform`. A new arm, for
+example loudness normalisation or a routing rule, is one function and one row.
+
+| Arm | What it does |
+|---|---|
+| `A0` | The product default. No language, `multilingual=False`: one language for the whole file |
+| `A1` | The same, with `multilingual=True`: the language is detected again for every chunk |
+| `A1R` | A1, then tail resume: after a batch decodes, each chunk whose last segment ends more than `TAIL_MIN_S` (2 s) before its speech does is decoded again from that segment's end (the chunk's own mel frames from there, padded to the window), through the library's own `forward`, so each tail detects its own language. A tail is padded to the full window and the decoder can stamp a segment's end inside the padding, so each resumed segment's end is clamped to its chunk's speech end. `--chunk-seconds N` applies to A1R like any batched arm; run it as `--arm A1R --label A1Rc15 --chunk-seconds 15`. At most `MAX_RESUMES` (3) rounds per chunk; a chunk with no decoded segment is skipped. Batched path only. The chunk record keeps `main_segments`, `resumes`, `recovered_s` and a `tails` list (`from_s`, `to_s`, `no_speech_prob`, `avg_logprob`, `capture`) |
+| `A1Rq` | A1R, but a tail is dropped when the library's no-speech rule calls it silence: `no_speech_prob` above `TAIL_NO_SPEECH_PROB` (0.6) and `avg_logprob` below `TAIL_LOGPROB_FLOOR` (-1.0), the sequential decoder's own defaults, which the batched pipeline carries but never applies |
+| `A1RH` | A1R plus a language switch rule, applied to every window (`--switch-probability T`, default 0.9; 0 never overrides, so the arm then equals A1R). The first main chunk is compared with the file-level language the library resolved (the tokenizer's `language_code`); each later main chunk with the language chosen for the previous main chunk; a tail with the language chosen for its parent decode (its chunk, then the previous round). A window keeps its own top-1 language when it equals that language or its probability is at least T; otherwise it decodes in that language. The decode uses the chosen language because `detect_language`'s answer is reordered to put it first, at the same call the capture wraps. The capture item keeps the model's own `dist` and adds `chosen` and `overridden`; a segment's `language` is the chosen one (`language_source` is `switch_override` when the rule changed it). Batched path only |
+| `A1RHL` | A1RH, but the next main chunk of the same batch confirms a change: a window keeps a new top-1 language below T when the next main chunk's top-1 is the same language. A tail looks ahead to the main chunk after its own. A batch's last chunk has no look-ahead, so only T can take its change. The capture item adds `confirmed`, and the run check counts `switch_confirmations`. Batched path only |
+| `A1RHS` | A1RH, but a weak change is held back only when the next main chunk of the same batch returns to the language before it, an isolated flip. A tail looks ahead to the main chunk after its own. A batch's last chunk has no look-ahead and keeps its own top-1 language. The capture item adds `confirmed`, and the run check counts `switch_confirmations`. Batched path only |
+| `OracleIsolated` | Each speech region decoded alone with its true language forced. It measures isolated decoding as well as language, so it is the ceiling for transcript quality, not for routing. `Oracle` is its old name; `run --arm Oracle` still works and run files written under that name still score |
+| `OracleRouting` | The A1 decode of the whole file (same VAD chunks, same product decode) with each chunk's language detection replaced by its truth language: the language with the most speech time in the chunk. It isolates the language decision from isolated decoding. It cannot name a language that is not the majority of a chunk, so a short utterance inside a host-language chunk stays in the host language. Needs `--cases`, for the truth, and the batched path: CUDA, or `--force-batched` for a wiring check |
+
+Every arm except `P` is a stand-in: it calls the product's own `_start_decoding` with the policy from
+`media_models.json` (`speech` → `faster_whisper`), on the model `_get_whisper()` loads, and adds the
+harness's capture, tail resume and switch rule. `P` calls the product's speech backend as a default
+request does (`product_arm.py`). Each run records the decoding path
+that ran (`batched` on CUDA, `sequential` on CPU or after the silent CUDA out-of-memory fallback), the
+model, the compute type, the batch size, the wall seconds and the peak GPU memory. GPU memory is the
+device-wide `nvidia-smi` figure for device 0, so another process on the card counts in it.
+
+### Stand-in arms
+
+A stand-in arm measures the library's own batched pipeline with the harness's mechanism on top, or today's
+default. Run it on the product code of the base commit, the merge base with `main`, not on a commit that
+already decodes per window: there the harness's resume and rule would stack on the product's. The harness
+runs a stand-in arm only from a stand-in copy, and runs `P` only outside one, on the commit under test.
+Each run header's `code` names the harness commit and the product commit.
+
+1. Bring `main` up to date: `git fetch origin main`.
+2. Make an empty folder for the copy: `mkdir -p /tmp/speech-languages/standin`.
+3. Copy this checkout's harness into it: `git archive HEAD benchmarks | tar -x -C /tmp/speech-languages/standin`.
+4. Copy the base commit's product code into it: `git archive "$(git merge-base HEAD origin/main)" src | tar -x -C /tmp/speech-languages/standin`.
+5. Record both commits in it: `printf '{"harness": "%s", "base": "%s"}\n' "$(git rev-parse HEAD)" "$(git merge-base HEAD origin/main)" > /tmp/speech-languages/standin/standin.json`.
+6. Run each stand-in arm with `/tmp/speech-languages/standin/benchmarks/speech_languages/run.py` and the project environment.
+
+Expected result: the run file's header shows `code` with the base commit as `product` and `standin_copy: true`.
+
+### How per-chunk languages are captured
+
+faster-whisper does not put a language on a segment. The harness wraps the loaded CTranslate2 model in a
+proxy that delegates everything and records every `detect_language` call with its full distribution.
+
+- Batched path: `BatchedInferencePipeline.forward` runs in a subclass that tags each batch's detections
+  and keeps its chunks. Segments map to chunks by order, and the batch's detection gives the chunk's language.
+- Sequential path: a segment takes the latest detection when it is yielded.
+- File-level detection runs eagerly inside `transcribe()`. It is recorded as phase `file` and kept apart
+  from the per-chunk phase.
+
+In an `OracleRouting` run the capture hands the engine a one-hot distribution for the truth language
+instead of the model's answer. The segment's `language_source` is `routed`, its `language_probability` is
+empty, and `top3` keeps what the model's own detection said. A chunk with no truth speech in it keeps the
+model's answer (`chunks_unrouted`, `segments_unrouted` in the check). The chunk's speech comes from
+`options.clip_timestamps`, not from the chunk's own `segments` list: faster-whisper 1.2.1's `collect_chunks`
+leaves the first segment of every chunk after the first out of that list.
+
+Each case record carries `capture_check`. On the batched path the number of per-chunk detections must
+equal the number of chunks (plus the number of tail decodes, in A1R and A1Rq), and no segment may lack a language. On the sequential path every segment must
+carry a detection. `score` prints the decoding paths each arm used, so a silent CUDA out-of-memory
+fallback to sequential shows, and lists the cases whose check failed (`capture_check_failed` in the summary).
+
+`run --force-sequential` decodes with the product's sequential branch (`WhisperModel.transcribe` with the policy's
+`options`) on CUDA too. The model stays on the GPU; for the one `_start_decoding` call the harness answers that
+the model is not on CUDA. The case record keeps `decoding: sequential` and `forced_sequential`. With `multilingual=True`
+that path detects the language again at every window it opens, and a window starts where the last one ended in time,
+not at a fixed VAD chunk. Each segment takes the latest detection at the moment the engine yields it. `OracleRouting`
+refuses the flag, and so do `--force-batched`, `--chunk-seconds` and `--batch-size`.
+
+`--force-batched` exists to check the batched capture on a machine without a GPU. It makes the product's
+CUDA branch run on the CPU. Never measure with it.
+
+## Metrics
+
+The text normalisation is the same for every language: Unicode NFKC, casefold, drop every character whose
+category starts with `P` or `S`, collapse whitespace.
+
+| Metric | Definition |
+|---|---|
+| CER, WER | Levenshtein distance over characters or words between the case's whole transcript and its whole reference. The transcript is every segment's text in time order, whatever the segment overlaps. The reference is every speech region's text in order, joined by a space. Noise regions have no reference, so text emitted in them counts as insertions. A case's CER is its edits over the reference's characters, so a segment that spans two utterances costs nothing |
+| per-region CER, WER | The same alignment, each edit given to one region. A substitution or a deletion goes to the region of the reference item it touches. An insertion goes to the region of the next reference item, and the last region takes the ones after the end. A region owns the space that follows it, so `ref_chars` counts it. `char_ops` splits a region's edits into `sub`, `del` and `ins`. An edit next to identical characters can land on either neighbouring region, so read a single region's figure as indicative. The case figures are exact |
+| wrong-language share | Share of a speech region's time that segments of another language overlap. An A0 segment takes the file language |
+| switch error (s) | For each true switch, the distance from the gap between the two utterances to the nearest predicted boundary into the new language. 0 inside the gap. Unknown, not 0, when the arm never labels that language (`switch_found_rate` shows how often) |
+| repetitions | Consecutive segments with the same normalised text |
+| high compression | Segments whose text has a zlib compression ratio above 2.4 |
+| noise chars | Characters of the segments that overlap a noise region more than any other region. A long segment that runs from the noise into the next utterance counts whole |
+| gap chars | Characters of the segments that overlap no region |
+
+The summary holds each metric per case, per category and for all cases, and the paired difference
+between arms with a bootstrap 95% interval over cases (seed 20261205, 10,000 resamples). An interval that
+contains zero means no measured change. A failed or missing case stays in the denominator and shows in `n_failed`.
+
+## Recipes
+
+A recipe file is data: a case has an id, a category, a gap in seconds, a seed and an ordered list of parts.
+A speech part names its FLEURS config, split, utterance count and Whisper language code; there is no
+language table in the code. Optional fields: `gain_db`, `min_seconds` and `max_seconds` (default 6 to 20 s),
+and `"wer": false` for a script without word spaces. A noise part names `kind` (`white` or `pink`),
+`seconds` and `level_db` (RMS, dBFS). Silence of `gap_seconds` separates the parts and the utterances.
+`exclude` lists sentences that no case may use. One of them is an existing test fixture.
+
+| Category | What the case does |
+|---|---|
+| `sustained` | One switch: six utterances in one language, then six in another |
+| `rapid` | The language alternates every utterance |
+| `minority` | One short utterance in a third language inside a host language |
+| `monolingual` | Control: one language throughout. Any language switch here is false |
+| `quiet_second` | A switch where the second language is 18 dB quieter |
+| `noise` | Noise only, and noise between two stretches of speech |
+
+Selection is seeded and never reuses a source utterance. FLEURS translates each sentence into every
+language, so a case never takes one sentence id twice.
+
+## Known limits
+
+- The FLEURS TSV has no speaker column. The harness cannot choose distinct speakers.
+- A region's time is its utterance's duration, including any silence at its edges.
+- On the sequential path a decoding window runs on VAD-concatenated audio and can hold two languages.
+  Its single detection then covers both, which is a property of the arm.
+- Whisper may write Chinese in a different script from the reference. That bias is the same for every arm, so paired differences still hold.
+- `OracleIsolated` does not decode noise regions, so it emits no characters there by construction.
+- `OracleRouting` shares the whole-file VAD and chunking with A0 and A1. Speech that VAD drops from a long file is lost
+  in all three, and `OracleIsolated` can still recover it, because VAD runs on the short clip alone.
+- The alignment table holds 4 bytes per pair of reference and hypothesis characters: about 100 MB at 5,000
+  characters each way. It is meant for a case of minutes, not hours of audio.
+- Wall seconds and GPU memory describe the machine that ran them.

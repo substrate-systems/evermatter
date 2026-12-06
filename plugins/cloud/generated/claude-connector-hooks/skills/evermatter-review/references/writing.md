@@ -401,16 +401,29 @@ review. Raw capture stays valid without compilation.
    `unassessed`. Do not add notes or edges to reach a count, and do not repeat the same source warning
    indefinitely.
 
+### Compiling a recording
+
+A transcript is the engine's reading of speech, so compile it with its language facts in view.
+
+1. Write in the language the recording speaks. The sidecar's `asr_languages` and `asr_language_spans` name what
+   was heard, and where.
+2. Keep the original line next to any translation of it, so a reader can check the words.
+3. Treat a passage listed in `asr_flags` as doubtful: keep its words as transcribed, mark them as uncertain
+   where you cite them, and build no claim on that passage alone.
+4. A compile proposal that warns the transcript's languages were never checked gets a `media.reprocess` with
+   `"check_languages": true` before you rely on the transcript.
+5. A note that the coverage finding lists as `outdated` was compiled before its Source's text was replaced.
+   Revise it in place with `edit_note` against the new text, and never create a second note for it.
+
 ### Several recordings and documents
 
 When the sources are a set of recordings and documents, such as a seminar series or a case file, run the pass
 above with these additions.
 
 1. Inventory every source and check its extraction before you read it: the processing state, the language
-   fields in the sidecar (`asr_language`, `asr_language_probability`, `asr_language_source`,
-   `asr_language_mode`), and faults such as a wrong language or one line repeated. A `multilingual` mode
-   means the engine read the recording in several languages, so `asr_language` is then not a wrong-language
-   fault. Reprocess a faulty extraction with
+   fields in the sidecar (`asr_language`, `asr_languages`, `asr_language_spans`, `asr_flags`,
+   `asr_language_mode`), and faults such as a wrong language or one line repeated. `asr_languages` lists every
+   language heard, so a recording with several is not a wrong-language fault. Reprocess a faulty extraction with
    `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})` before you rely on it.
 2. Build a timeline. Order recordings by capture time, and mark recorder splits (one session in several
    files), overlaps and duplicates, so each session counts once.

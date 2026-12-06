@@ -103,7 +103,7 @@ MAX_EXTRACTED_TEXT_BYTES = 128 * 1024 * 1024
 _MAX_RESULT_PAYLOAD_BYTES = 2 * MAX_EXTRACTED_TEXT_BYTES + 256 * 1024
 _MAX_RESULT_TEXT_BYTES = MAX_EXTRACTED_TEXT_BYTES
 _MAX_RESULT_ERROR_BYTES = 4096
-_RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene_frames"})
+_RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene_frames", "language_check"})
 #: The result kinds that ask the serving process to commit what only it can: the media child does
 #: not serve the vault's store, so an offload's publication and a video's scene frames wait for the
 #: parent in a result of their own kind. The parent completes them one at a time, apart from the
@@ -111,7 +111,7 @@ _RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene
 #: of this ledger's own protocol values, not vocabulary.
 HANDOFF_KINDS = frozenset({"offload", "scene_frames"})
 #: The result kinds that a claim records after its OCR stage ran or was skipped.
-_OCR_RAN_KINDS = frozenset({"extraction", "scene_frames"})
+_OCR_RAN_KINDS = frozenset({"extraction", "scene_frames", "language_check"})
 _MAX_SCENE_FRAME_BYTES = 16 * 1024 * 1024
 _MAX_CLIP_VECTOR_LENGTH = 4096
 # Typed blocked reasons (the `blocked_reason` column), a closed set this module
@@ -378,6 +378,26 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
                         return None
             result["speakers"] = clean_speakers
         return result
+    if kind == "language_check":
+        check = payload.get("check")
+        if not isinstance(check, dict):
+            return None
+        kept: dict[str, object] = {}
+        for key, bound in (
+            ("result", 32),
+            ("engine", MAX_EXTRACTION_ENGINE_BYTES),
+            ("model", 512),
+            ("checked_at", 64),
+        ):
+            value = _bounded_text(check.get(key), bound)
+            if value is None:
+                return None
+            kept[key] = value
+        detection = check.get("detection")
+        if not isinstance(detection, dict):
+            return None
+        kept["detection"] = detection
+        return {"check": kept}
     if kind == "offload":
         return {}  # the parent offloads the original itself; the claim's identity says which bytes
     if kind == "scene_frames":
@@ -652,6 +672,9 @@ class MediaJob:
     reprocess: bool = False
     language: str | None = None
     language_mode: str | None = None
+    # A reprocess that first detects each window's language and decodes only where another
+    # language holds the policy's minimum speech seconds; the row carries the request.
+    check_languages: bool = False
     diarize: bool | None = None
     # The tracks a request declared (`speech_tracks.declaration`); the worker reads them and the sidecar records them.
     tracks: tuple[speech_tracks.Track, ...] | None = None
@@ -1337,6 +1360,8 @@ class MediaJobStore:
             conn.execute("ALTER TABLE jobs ADD COLUMN diarize INTEGER")
         if "tracks" not in columns:
             conn.execute("ALTER TABLE jobs ADD COLUMN tracks TEXT")
+        if "check_languages" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN check_languages INTEGER NOT NULL DEFAULT 0")
 
     @staticmethod
     def _migrate_result_schema(conn: sqlite3.Connection) -> None:
@@ -1697,7 +1722,8 @@ class MediaJobStore:
             conn.close()
 
     def request_extraction(
-        self, job: MediaJob, language: str | None, language_mode: str | None, *, reprocess: bool
+        self, job: MediaJob, language: str | None, language_mode: str | None, *, reprocess: bool,
+        check_languages: bool = False,
     ) -> int | None:
         """Queue an extraction with the request's language and speaker-label preferences.
 
@@ -1728,9 +1754,9 @@ class MediaJobStore:
                     """
                     INSERT INTO jobs (
                         job_key, binary_rel, sidecar_rel, media_type, do_ocr, state, attempts,
-                        ocr_generation, reprocess, language, language_mode, diarize, tracks,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 1, 'pending', 0, 1, ?, ?, ?, ?, ?, ?, ?)
+                        ocr_generation, reprocess, language, language_mode, check_languages,
+                        diarize, tracks, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 1, 'pending', 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         key,
@@ -1740,6 +1766,7 @@ class MediaJobStore:
                         int(reprocess),
                         language,
                         language_mode,
+                        int(check_languages),
                         job.diarize,
                         _tracks_text(job.tracks),
                         now,
@@ -1751,6 +1778,7 @@ class MediaJobStore:
                 conn.execute(
                     """
                     UPDATE jobs SET do_ocr = 1, reprocess = ?, language = ?, language_mode = ?,
+                        check_languages = ?,
                         diarize = COALESCE(?, diarize), tracks = COALESCE(?, tracks),
                         state = 'pending', ocr_generation = ocr_generation + 1, last_error = NULL,
                         blocked_reason = NULL, blocked_context = NULL, memory_stops = 0,
@@ -1758,7 +1786,8 @@ class MediaJobStore:
                         updated_at = ?
                     WHERE id = ?
                     """,
-                    (int(reprocess), language, language_mode, job.diarize, _tracks_text(job.tracks), now, row_id),
+                    (int(reprocess), language, language_mode, int(check_languages),
+                     job.diarize, _tracks_text(job.tracks), now, row_id),
                 )
             conn.commit()
             return row_id
@@ -1863,7 +1892,8 @@ class MediaJobStore:
                 conn.execute(
                     """
                     UPDATE jobs SET do_ocr = ?, do_clip = ?, do_reembed = ?,
-                        reprocess = 0, language = NULL, language_mode = NULL, diarize = NULL, tracks = NULL,
+                        reprocess = 0, language = NULL, language_mode = NULL, check_languages = 0,
+                        diarize = NULL, tracks = NULL,
                         state = 'pending', pinned = 0, returns = 0, retry_at = NULL,
                         updated_at = ?, last_error = NULL
                     WHERE id = ? AND state = 'running' AND claim_revision = ?
@@ -2603,7 +2633,7 @@ class MediaJobStore:
                           WHERE jobs.id = media_job_results.job_id
                             AND jobs.claim_revision = media_job_results.claim_revision
                             AND (
-                                (media_job_results.kind IN ('extraction', 'pending')
+                                (media_job_results.kind IN ('extraction', 'pending', 'language_check')
                                     AND jobs.state = 'running')
                                 OR (media_job_results.kind = 'failure'
                                     AND jobs.state IN ('blocked', 'failed'))
@@ -2679,6 +2709,7 @@ class MediaJobStore:
                             reprocess = CASE WHEN ? THEN reprocess ELSE 0 END,
                             language = CASE WHEN ? THEN language ELSE NULL END,
                             language_mode = CASE WHEN ? THEN language_mode ELSE NULL END,
+                            check_languages = CASE WHEN ? THEN check_languages ELSE 0 END,
                             diarize = CASE WHEN ? THEN diarize ELSE NULL END,
                             tracks = CASE WHEN ? THEN tracks ELSE NULL END,
                             updated_at = ? WHERE id = ? AND state IN (""" + state_placeholders + """)
@@ -2687,6 +2718,7 @@ class MediaJobStore:
                         (
                             remaining_ocr,
                             remaining_clip,
+                            keep_request,
                             keep_request,
                             keep_request,
                             keep_request,
@@ -3462,6 +3494,7 @@ class MediaJobStore:
             reprocess=bool(row["reprocess"]) if "reprocess" in row.keys() else False,
             language=row["language"] if "language" in row.keys() else None,
             language_mode=row["language_mode"] if "language_mode" in row.keys() else None,
+            check_languages=bool(row["check_languages"]) if "check_languages" in row.keys() else False,
             diarize=None if diarize is None else bool(diarize),
             tracks=tracks,
             tracks_unreadable=unreadable,

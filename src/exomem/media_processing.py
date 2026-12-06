@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import logging
 import os
 import re
@@ -147,6 +148,9 @@ class ExtractionRequest:
     reprocess: bool
     diarize: bool | None = None
     tracks: tuple[speech_tracks.Track, ...] | None = None
+    # The worker first detects each window's language and decodes only where another
+    # language holds the policy's minimum; it cannot stand with a forced language or mode.
+    check_languages: bool = False
 
 
 @dataclass(frozen=True)
@@ -1479,6 +1483,7 @@ def _enqueue(
         request.language,
         request.mode,
         reprocess=request.reprocess,
+        check_languages=request.check_languages,
     )
     if row_id is None:
         raise MediaProcessingError(
@@ -1494,11 +1499,95 @@ def _enqueue(
 _LANGUAGE_CODE_RE = re.compile(r"[a-z]{2,16}")
 
 
-def declared_language(language: str | None, multilingual: bool) -> tuple[str | None, str | None]:
+#: The `single_language_transcript` finding's per-engine ways out, keyed on how the transcript was made.
+LANGUAGE_REVIEW_ACTIONS = {
+    "reprocess": "reprocess it with check_languages: true on process_media",
+    "language": "give it a language code, or reprocess it on an engine that detects the language per window",
+    "attach": "re-run it on the machine that made it and attach the result again",
+}
+
+
+def _review_engine(frontmatter: Mapping) -> str:
+    """The engine family a completed sidecar's `extracted_by` and `extraction_origin` name."""
+    if frontmatter.get("extraction_origin") == "attached":
+        return "attach"
+    engine = str(frontmatter.get("extracted_by", "")).strip().lower()
+    for family in ("faster-whisper", "onnx-asr", "mlx-whisper"):
+        if engine.startswith(family):
+            return family
+    return "unknown"
+
+
+def _speech_recorded(frontmatter: Mapping) -> bool:
+    """Whether the sidecar records speech, to the accuracy frontmatter allows."""
+    seconds = frontmatter.get("asr_speech_seconds")
+    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+        return seconds > 0
+    if isinstance(frontmatter.get("asr_language"), str) or frontmatter.get("asr_languages"):
+        return True
+    # A completed sidecar from before the language facts recorded speech by having text.
+    return not any(str(key).startswith("asr_") for key in frontmatter) and _review_engine(frontmatter) != "unknown"
+
+
+def _language_check_current(check: object) -> bool:
+    """Whether a recorded `asr_language_check` passed under the current speech model and detection settings."""
+    if isinstance(check, str):
+        try:
+            check = json.loads(check)
+        except ValueError:
+            return False
+    if not isinstance(check, dict) or check.get("result") != "kept":
+        return False
+    from . import extract, media_models
+
+    spec = media_models.model_spec("speech")
+    if check.get("engine") == "faster-whisper":
+        expected_model, detection = extract.WHISPER_MODEL, spec["faster_whisper"]["detection"]
+    elif check.get("engine") == "onnx-asr":
+        expected_model, detection = spec["model"], spec["decoding"]["detection"]
+    else:
+        return False
+    return check.get("model") == expected_model and check.get("detection") == detection
+
+
+def one_language_transcript_review(frontmatter: Mapping) -> dict | None:
+    """The unchecked one-language transcript a completed speech sidecar records, else None.
+
+    The `single_language_transcript` audit family and the compile proposal's warning read
+    this one predicate: a detected or absent language source with a `single` or absent
+    mode, speech recorded, and no language check that still holds under the current model
+    and detection settings. The returned row names the recorded language, the speech
+    seconds and the finding's action for the engine that made the transcript.
+    """
+    from .asr_facts import LANGUAGE_DETECTED
+
+    source = frontmatter.get("asr_language_source")
+    if source not in (None, LANGUAGE_DETECTED):
+        return None
+    if source == LANGUAGE_DETECTED and frontmatter.get("asr_language_mode") == LANGUAGE_MODE_MULTILINGUAL:
+        return None
+    if not _speech_recorded(frontmatter):
+        return None
+    if _language_check_current(frontmatter.get("asr_language_check")):
+        return None
+    engine = _review_engine(frontmatter)
+    action = {"faster-whisper": "reprocess", "onnx-asr": "reprocess", "mlx-whisper": "language"}.get(
+        engine, "reprocess" if engine == "unknown" else engine
+    )
+    return {
+        "recorded_language": frontmatter.get("asr_language"),
+        "speech_seconds": frontmatter.get("asr_speech_seconds"),
+        "engine": engine,
+        "action": action,
+        "fix": LANGUAGE_REVIEW_ACTIONS[action],
+    }
+
+
+def declared_language(language: str | None, multilingual: bool | None) -> tuple[str | None, str | None]:
     """The speech language or mode a request declares, as the job stores it: `(code, mode)`.
 
-    A request gives one language code or the multilingual mode, never both. It declares
-    nothing when both are empty, and the mode is then None.
+    A request gives one language code or the multilingual mode, never both. `multilingual`
+    omitted declares no mode — the run's default then applies; `false` declares `single`.
     """
     from . import extract
 
@@ -1514,6 +1603,8 @@ def declared_language(language: str | None, multilingual: bool) -> tuple[str | N
         )
     if multilingual:
         return None, LANGUAGE_MODE_MULTILINGUAL
+    if multilingual is False and hint is None:
+        return None, LANGUAGE_MODE_SINGLE
     return (hint, LANGUAGE_MODE_SINGLE) if hint is not None else (None, None)
 
 
@@ -1522,9 +1613,10 @@ def reprocess_media(
     binary_path: str | Path,
     *,
     language: str | None = None,
-    multilingual: bool = False,
+    multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: tuple[speech_tracks.Track, ...] | None = None,
+    check_languages: bool = False,
     commit_guard: Callable[[], AbstractContextManager[object]] | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
 ) -> ReconcileResult:
@@ -1533,11 +1625,13 @@ def reprocess_media(
     Only this call extracts over a completed transcript. The job keeps the old text
     on a page next to the sidecar when the new text is ready, and leaves the sidecar
     as it is when the new extraction fails. A file that is being processed right now
-    is refused, so the caller asks again when that run ends.
+    is refused, so the caller asks again when that run ends. `check_languages` first
+    detects each window's language and decodes only where another language holds the
+    policy's minimum speech seconds.
     """
     return _queue_extraction(
         vault_root, binary_path, language, multilingual, commit_guard, reprocess=True,
-        queue_guard=queue_guard, diarize=diarize, tracks=tracks,
+        queue_guard=queue_guard, diarize=diarize, tracks=tracks, check_languages=check_languages,
     )
 
 
@@ -1546,7 +1640,7 @@ def process_declared_media(
     binary_path: str | Path,
     *,
     language: str | None = None,
-    multilingual: bool = False,
+    multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: tuple[speech_tracks.Track, ...] | None = None,
     commit_guard: Callable[[], AbstractContextManager[object]] | None = None,
@@ -1579,13 +1673,14 @@ def _queue_extraction(
     vault_root: Path,
     binary_path: str | Path,
     language: str | None,
-    multilingual: bool,
+    multilingual: bool | None,
     commit_guard: Callable[[], AbstractContextManager[object]] | None,
     *,
     reprocess: bool,
     diarize: bool | None = None,
     tracks: tuple[speech_tracks.Track, ...] | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
+    check_languages: bool = False,
 ) -> ReconcileResult:
     vault = Path(vault_root).resolve()
     binary = Path(binary_path)
@@ -1593,8 +1688,18 @@ def _queue_extraction(
         binary = vault / binary
     binary = Path(os.path.abspath(binary))
     hint, mode = declared_language(language, multilingual)
+    if check_languages and (hint is not None or mode == LANGUAGE_MODE_SINGLE):
+        raise MediaProcessingError(
+            "CHECK_LANGUAGES_NOT_APPLICABLE",
+            "check_languages asks whether the transcript kept the wrong language; "
+            "a language or the one-language mode decides it and leaves nothing to check",
+        )
     media_type = classify_media(binary)
     if media_engines.engine_for(media_type) != media_engines.SPEECH:
+        if check_languages:
+            raise MediaProcessingError(
+                "CHECK_LANGUAGES_NOT_APPLICABLE", "a language check applies to speech media (audio and video) only"
+            )
         if mode is not None:
             raise MediaProcessingError(
                 "LANGUAGE_NOT_APPLICABLE", "a language or mode applies to speech media (audio and video) only"
@@ -1611,7 +1716,7 @@ def _queue_extraction(
     unavailable = _runtime_unavailable(vault)
     if unavailable is not None:  # retry_media queues nothing in this state either
         raise MediaProcessingError("MEDIA_RUNTIME_UNAVAILABLE", f"{unavailable[0]}; {unavailable[1]}")
-    request = ExtractionRequest(hint, mode, reprocess, diarize, tracks)
+    request = ExtractionRequest(hint, mode, reprocess, diarize, tracks, check_languages)
     result = reconcile_media(
         vault, binary, commit_guard=commit_guard, request=request, queue_guard=queue_guard
     )
@@ -1637,6 +1742,7 @@ def _queue_extraction(
             hint,
             mode,
             reprocess=reprocess,
+            check_languages=check_languages,
         )
         job = store.get(job_id) if job_id is not None else None
     if job_id is None:

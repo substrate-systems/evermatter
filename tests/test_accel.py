@@ -322,6 +322,7 @@ def test_pipeline_device_no_accel(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # ---- ASR transcription backend seam (Phase 2) ----
 
+@pytest.mark.usefixtures("batched_calls")
 def test_get_transcriber_is_faster_whisper_and_keeps_engine_label(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -398,6 +399,26 @@ def test_mlx_backend_normalizes_segments_and_engine_label(monkeypatch: pytest.Mo
     assert capture["audio"] == [0.0, 0.0, 0.0]
     assert capture["repo"] == extract.MLX_WHISPER_MODEL
     assert capture["options"] == {}  # no language asked for: the engine detects
+
+
+def test_mlx_backend_records_the_single_mode_and_detects_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """mlx-whisper cannot detect per window: under the default it reads one language
+    for the file and reports `asr_language_mode: single`; it cannot take the mode."""
+    from pathlib import Path
+
+    from exomem import asr_facts, extract
+
+    _fake_fw_decode(monkeypatch, [0.0])
+    _fake_mlx(monkeypatch, [{"start": 0.0, "end": 1.0, "text": " hello"}])
+
+    backend = extract.MlxWhisperBackend()
+    assert backend.supports_per_window is False
+
+    report = asr_facts.AsrFacts()
+    segments, _engine = backend.transcribe(Path("clip.wav"), report=report)
+
+    assert report.language == "en" and report.language_mode == "single"
+    assert segments[0].text.strip() == "hello"
 
 
 def test_mlx_backend_forwards_a_requested_language(monkeypatch: pytest.MonkeyPatch) -> None:

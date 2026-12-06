@@ -1,0 +1,382 @@
+"""A `check_languages` reprocess detects each window's language and decodes only where
+another language holds the policy's minimum speech seconds (design D7, decision 11).
+
+Real pieces: the media job store, the child/parent handoff, the atomic commit, the prior
+page, the vault-log entry, `ingested_into`, the due-state refresh and the coverage
+predicate. Only the speech engine's decode and detection passes are replaced.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from exomem import audit as audit_module
+from exomem import (
+    commands,
+    extract,
+    media_models,
+    media_processing,
+    media_worker,
+    preserve,
+    prior_extraction,
+)
+from exomem import note as note_module
+from exomem.asr_facts import AsrFacts
+from exomem.cli_ops import OpError
+from exomem.vault import parse_frontmatter
+
+MINIMUM = 5.0
+
+
+@pytest.fixture(autouse=True)
+def _isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+
+
+def _engine(monkeypatch: pytest.MonkeyPatch, texts: list[str]) -> None:
+    """The decode returns each text in turn, always as one detected `en` transcript."""
+    remaining = iter(texts)
+
+    def extract_text(path, *, media_type=None, **_options):
+        facts = AsrFacts(
+            language="en", language_source="detected", language_mode="single",
+            speech_seconds=40.0, duration_seconds=61.5, policy="fw-policy-1",
+        )
+        return extract.ExtractResult(next(remaining), "audio", "faster-whisper:test+timed", asr=facts)
+
+    monkeypatch.setattr(extract, "extract_text", extract_text)
+
+
+def _detection(monkeypatch: pytest.MonkeyPatch, windows: list[dict], *, switch_probability: float | None = None) -> None:
+    report = {
+        "engine": "faster-whisper",
+        "model": extract.WHISPER_MODEL,
+        "detection": {"check_min_seconds": MINIMUM},
+    }
+    if switch_probability is not None:
+        report["detection"]["switch_probability"] = switch_probability
+
+    def detect_language_windows(view, *, media_type=None, vault_root=None):
+        return [dict(window) for window in windows], dict(report)
+
+    monkeypatch.setattr(extract, "detect_language_windows", detect_language_windows)
+
+
+def _window(language: str, seconds: float, at: float = 0.0, probability: float = 0.97) -> dict:
+    return {"language": language, "probability": probability, "speech_seconds": seconds,
+            "start": at, "end": at + seconds}
+
+
+def _recording(vault: Path, monkeypatch: pytest.MonkeyPatch, *, worker=None):
+    """A completed `en` transcript, and the running worker pair that made it."""
+    worker = worker or media_worker.MediaWorker(vault, execution_mode="process")
+    stub = preserve.preserve_bytes(vault, scope="Rental", category="audio", filename="talk.mp3", data=b"FAKEBYTES")
+    binary, sidecar = vault / stub.path, vault / stub.sidecar_path
+    media_processing.reconcile_media(vault, binary, explicit=False)
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
+    worker._drain_parent_results()
+    assert parse_frontmatter(sidecar.read_text(encoding="utf-8"))[0]["asr_language"] == "en"
+    return binary, sidecar, worker
+
+
+def _check_reprocess(vault: Path, binary: Path, worker: media_worker.MediaWorker) -> None:
+    media_processing.reprocess_media(vault, binary, check_languages=True)
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
+    worker._drain_parent_results()
+
+
+def _log_lines(vault: Path) -> str:
+    log = vault / "Knowledge Base" / "log.md"
+    return log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def test_a_check_below_the_minimum_keeps_the_transcript_and_records_the_check(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine(monkeypatch, ["[0:00] first transcript"])
+    _detection(monkeypatch, [_window("en", 40.0), _window("es", MINIMUM - 0.5, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+
+    _check_reprocess(vault, binary, worker)
+
+    text = sidecar.read_text(encoding="utf-8")
+    fields = parse_frontmatter(text)[0]
+    check = preserve.asr_language_check(text)
+    assert check["result"] == "kept" and check["engine"] == "faster-whisper"
+    assert check["model"] == extract.WHISPER_MODEL and check["detection"]["check_min_seconds"] == MINIMUM
+    assert check["checked_at"]
+    assert "[0:00] first transcript" in text
+    assert "extraction_replaced_at" not in fields
+    assert prior_extraction.links_of(text) == ()
+    assert "reprocess" not in _log_lines(vault)
+
+
+def test_an_isolated_weak_window_does_not_trigger_a_re_decode(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check counts a window as a decode would choose it: a weak flip between windows of the recorded language stays in it."""
+    _engine(monkeypatch, ["[0:00] first transcript"])
+    windows = [_window("en", 30.0), _window("es", 30.0, 30.0, probability=0.6), _window("en", 30.0, 60.0)]
+    _detection(monkeypatch, windows, switch_probability=0.9)
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+
+    _check_reprocess(vault, binary, worker)
+
+    text = sidecar.read_text(encoding="utf-8")
+    assert preserve.asr_language_check(text)["result"] == "kept"
+    assert "[0:00] first transcript" in text
+
+
+def test_a_check_at_the_minimum_decodes_replacing_the_transcript(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] nueva transcripción"])
+    _detection(monkeypatch, [_window("en", 40.0), _window("es", MINIMUM, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+
+    _check_reprocess(vault, binary, worker)
+
+    text = sidecar.read_text(encoding="utf-8")
+    assert "[0:00] nueva transcripción" in text
+    assert parse_frontmatter(text)[0].get("extraction_replaced_at")
+    assert prior_extraction.links_of(text)
+
+
+def test_a_replacing_reprocess_writes_the_log_entry_the_stamp_and_keeps_ingested_into(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] segunda transcripción"])
+    _detection(monkeypatch, [_window("en", 40.0), _window("es", MINIMUM + 2.0, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    rel = sidecar.relative_to(vault).as_posix().removesuffix(".md")
+
+    _ = note_module.note(
+        vault,
+        content="## Claim\n\nCompiled before the re-decode.\n",
+        note_type="insight",
+        title="Cites the recording",
+        status="active",
+        sources=[rel],
+        relation_disposition="reviewed_none",
+        relation_review_reason="the test needs a citing note, not a relation",
+    )
+    sidecar_text = sidecar.read_text(encoding="utf-8")
+    assert parse_frontmatter(sidecar_text)[0]["ingested_into"], "the note's back-ref names it"
+
+    _check_reprocess(vault, binary, worker)
+
+    text = sidecar.read_text(encoding="utf-8")
+    fields = parse_frontmatter(text)[0]
+    assert "[0:00] segunda transcripción" in text
+    assert fields["ingested_into"], "a replacing reprocess keeps ingested_into"
+    replaced_at = fields["extraction_replaced_at"]
+    assert replaced_at
+    assert "[0:00] first transcript" in (vault / f"{prior_extraction.links_of(text)[0]}.md").read_text(
+        encoding="utf-8"
+    )
+    log = _log_lines(vault)
+    kb_rel = rel.removeprefix("Knowledge Base/")
+    assert f"reprocess | {kb_rel}" in log
+
+
+def test_check_languages_refusals_on_every_surface(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine(monkeypatch, ["[0:00] first transcript"])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    rel = sidecar.relative_to(vault).as_posix()
+
+    for kwargs in ({"language": "en"}, {"multilingual": False}):
+        with pytest.raises(media_processing.MediaProcessingError) as refused:
+            media_processing.reprocess_media(vault, binary, check_languages=True, **kwargs)
+        assert refused.value.code == "CHECK_LANGUAGES_NOT_APPLICABLE"
+    for kwargs in (
+        {"operation": "process", "check_languages": True},
+        {"operation": "reprocess", "check_languages": True, "language": "en"},
+        {"operation": "reprocess", "check_languages": True, "multilingual": False},
+        {"operation": "status", "check_languages": True},
+    ):
+        with pytest.raises(OpError) as refused:
+            commands.op_process_media(vault, path=rel, **kwargs)
+        assert refused.value.code == "CHECK_LANGUAGES_NOT_APPLICABLE"
+
+
+def test_a_check_on_an_engine_that_cannot_detect_windows_fails_without_retry(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine(monkeypatch, ["[0:00] first transcript"])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+
+    def detect_language_windows(view, *, media_type=None, vault_root=None):
+        raise extract.MultilingualUnsupported("the engine reads one language for the whole file")
+
+    monkeypatch.setattr(extract, "detect_language_windows", detect_language_windows)
+    before = sidecar.read_text(encoding="utf-8")
+
+    _check_reprocess(vault, binary, worker)
+
+    assert sidecar.read_text(encoding="utf-8") == before, "a failed check leaves the transcript where it was"
+
+
+def test_a_rejected_batch_writes_no_reprocess_log_entry(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The prior page, the stamp and the `reprocess` entry ride one batch; a batch the
+    guard rejects commits none of them."""
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] segunda transcripción"])
+    _detection(monkeypatch, [_window("en", 40.0), _window("es", MINIMUM + 2.0, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+
+    # Corrupt the sidecar after it is read so the planned write's content hash mismatches.
+    original_read = media_worker.read_guarded_text
+
+    def read_then_drift(root, path):
+        before, guard = original_read(root, path)
+        sidecar.write_text(before + "\n drift\n", encoding="utf-8")
+        return before, guard
+
+    monkeypatch.setattr(media_worker, "read_guarded_text", read_then_drift)
+    media_processing.reprocess_media(vault, binary, check_languages=True)
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
+    worker._drain_parent_results()
+
+    log = _log_lines(vault)
+    assert "reprocess" not in log
+    assert prior_extraction.links_of(sidecar.read_text(encoding="utf-8")) == ()
+
+
+SOURCE_REL = "Knowledge Base/Sources/Articles/imported-recording.md"
+
+
+def _speech_source(vault: Path, rel: str, *, stamp: str | None = None, check: dict | None = None,
+                   source: str = "detected", mode: str = "single", derivatives: list[str] = ()) -> None:
+    """A completed speech sidecar written straight to disk with the fields under test."""
+    entries = "".join(f"  - '[[{d}]]'\n" for d in derivatives)
+    fields = (
+        "type: source\nmedia_type: audio\nprocessing_state: completed\n"
+        "extracted_by: faster-whisper:test\nasr_language: en\n"
+        f"asr_language_source: {source}\nasr_language_mode: {mode}\n"
+        "asr_speech_seconds: 40.0\n"
+        f"ingested_into:{chr(10) + entries if entries else ' []'}\n"
+    )
+    if stamp is not None:
+        fields += f"extraction_replaced_at: {stamp}\n"
+    if check is not None:
+        fields += f"asr_language_check: {json.dumps(check, separators=(',', ':'))}\n"
+    target = vault / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"---\n{fields}---\n\n# Imported recording\n\n[0:00] transcript\n", encoding="utf-8")
+
+
+def _citing_note(vault: Path, slug: str, *, cites: str, updated: str, status: str = "active") -> None:
+    target = vault / "Knowledge Base" / "Notes" / "Insights" / f"{slug}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        f"---\ntitle: {slug}\ntype: insight\nstatus: {status}\nupdated: {updated}\n"
+        f"sources:\n  - '[[{cites}]]'\n---\n\n# {slug}\n\nA claim.\n",
+        encoding="utf-8",
+    )
+
+
+def _audit(vault: Path, category: str, rel: str | None = None):
+    findings = audit_module.audit(vault, categories=[category]).findings
+    if rel is not None:
+        findings = [item for item in findings if item.path == rel]
+    return findings
+
+
+def test_a_note_updated_before_the_replacement_stamp_is_an_outdated_derivative(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, stamp="2026-12-05T12:00:00Z", derivatives=["Notes/Insights/old-note"])
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-11-20")
+
+    (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
+    assert {row["reference"]: row["reason"] for row in finding.meta["derivatives"]} == {
+        "[[Notes/Insights/old-note]]": "outdated"
+    }
+    assert "in place" in finding.proposed_fix and "new note" in finding.proposed_fix
+
+
+def test_a_bare_date_updated_counts_older_than_a_same_day_stamp(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, stamp="2026-12-05T12:00:00Z", derivatives=["Notes/Insights/old-note"])
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-12-05")
+
+    (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
+    assert finding.meta["derivatives"][0]["reason"] == "outdated"
+
+
+def test_no_replacement_stamp_flags_nothing_and_an_edit_clears_the_reason(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, derivatives=["Notes/Insights/old-note"])
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-11-20")
+    assert _audit(vault, "unprocessed_source", SOURCE_REL) == []
+
+    # Stamp the source, then edit the note in place: the new `updated` clears `outdated`.
+    source = vault / SOURCE_REL
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            "asr_speech_seconds: 40.0\n", "asr_speech_seconds: 40.0\nextraction_replaced_at: 2026-12-05T12:00:00Z\n"
+        ),
+        encoding="utf-8",
+    )
+    (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
+    assert finding.meta["derivatives"][0]["reason"] == "outdated"
+
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-12-06")
+    assert _audit(vault, "unprocessed_source", SOURCE_REL) == []
+
+
+def test_the_single_language_transcript_family_lists_an_unchecked_transcript(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, derivatives=["Notes/Insights/old-note"])
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-12-06")
+
+    (finding,) = _audit(vault, "single_language_transcript", SOURCE_REL)
+    assert finding.category == "single_language_transcript" and finding.path == SOURCE_REL
+    assert finding.meta["language"] == "en" and finding.meta["speech_seconds"] == 40.0
+    assert "check_languages" in finding.proposed_fix
+
+
+def test_a_kept_language_check_takes_the_source_off_the_family(vault: Path) -> None:
+    kept = {
+        "result": "kept", "engine": "faster-whisper", "model": extract.WHISPER_MODEL,
+        "detection": dict(media_models.model_spec("speech")["faster_whisper"]["detection"]),
+        "checked_at": "2026-12-05T12:00:00Z",
+    }
+    _speech_source(vault, SOURCE_REL, check=kept)
+    assert _audit(vault, "single_language_transcript", SOURCE_REL) == []
+
+    # A check recorded under another model no longer holds: the family lists the Source again.
+    kept_other = {**kept, "model": "whisper-older"}
+    _speech_source(vault, SOURCE_REL, check=kept_other)
+    assert _audit(vault, "single_language_transcript", SOURCE_REL)
+
+
+def test_a_declared_or_multilingual_transcript_is_never_listed(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, source="requested")
+    assert _audit(vault, "single_language_transcript", SOURCE_REL) == []
+    _speech_source(vault, SOURCE_REL, mode="multilingual")
+    assert _audit(vault, "single_language_transcript", SOURCE_REL) == []
+
+
+def test_describe_carries_the_speech_facts_and_the_warning(vault: Path) -> None:
+    from exomem import find, source_coverage
+
+    _speech_source(vault, SOURCE_REL)
+    source = find._CACHE.get(vault / SOURCE_REL, vault)
+    described = source_coverage.describe(vault, source)
+    assert described["asr_language_mode"] == "single"
+    assert "check the languages" in described["language_check_warning"]
+
+    kept = {
+        "result": "kept", "engine": "faster-whisper", "model": extract.WHISPER_MODEL,
+        "detection": dict(media_models.model_spec("speech")["faster_whisper"]["detection"]),
+        "checked_at": "2026-12-05T12:00:00Z",
+    }
+    _speech_source(vault, SOURCE_REL, check=kept)
+    source = find._CACHE.get(vault / SOURCE_REL, vault)
+    assert "language_check_warning" not in source_coverage.describe(vault, source)

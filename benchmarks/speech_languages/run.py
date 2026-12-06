@@ -1,0 +1,1566 @@
+"""Real-model evaluation of multilingual speech transcription: language per chunk and code-switching.
+
+Three subcommands, one script (see README.md for the method, licences and the held-out rule):
+
+    build  recipes -> FLEURS utterances -> case WAVs + truth JSON + manifest
+    run    one arm over a case directory -> one JSONL of per-case records
+    score  case directory + run files -> per-region, per-case and per-category metrics, paired differences
+
+The run path drives the product's own decoding (`exomem.extract._get_whisper`, `_decode_audio_float32`,
+`_start_decoding`, the policy in `media_models.json`) so an arm measures what the product would do.
+Python standard library, numpy, `huggingface_hub` and the product's own dependencies only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import posixpath
+import random
+import struct
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import traceback
+import unicodedata
+import wave
+import zlib
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import NoReturn
+
+import numpy as np
+import product_arm
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+
+FLEURS_REPO = "google/fleurs"
+FLEURS_REVISION = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
+DEFAULT_ROOT = Path("/tmp/speech-languages/fleurs")  # public data only
+SAMPLE_RATE = 16_000
+COMPRESSION_RATIO_LIMIT = 2.4  # the product's compression_ratio_threshold (media_models.json decoding)
+BOOTSTRAP_SEED = 20261205
+BOOTSTRAP_RESAMPLES = 10_000
+GPU_POLL_SECONDS = 0.25
+NOISE_KINDS = ("white", "pink")  # the two generators this script implements
+
+RATE_METRICS = ("cer", "wer", "wrong_language_share", "switch_error_s", "switch_found_rate")
+COUNT_METRICS = ("repetitions", "high_compression_segments", "noise_chars", "gap_chars", "timestamp_faults", "segments")
+TIMING_METRICS = ("wall_seconds", "gpu_peak_mib")
+# The tail-resume arms (A1R, A1Rq). Each value is the experiment's setting, one reason per line.
+TAIL_MIN_S = 2.0  # speech left after a chunk's last decoded segment that is worth another decode: the bench's early-stop line
+MAX_RESUMES = 3  # each tail decode starts where the one before stopped; three rounds bound the work per chunk
+TAIL_NO_SPEECH_PROB = 0.6  # WhisperModel's no_speech_threshold default; the batched pipeline carries it but never applies it
+TAIL_LOGPROB_FLOOR = -1.0  # WhisperModel's log_prob_threshold default: only a tail that is also low-confidence counts as silence
+# The language switch rule (A1RH): a window keeps its own top-1 language when it matches the language before it or
+# is at least this sure; otherwise it decodes in the language before it. 0 never overrides, so the arm equals A1R.
+SWITCH_PROBABILITY = 0.9
+METRICS = RATE_METRICS + COUNT_METRICS + TIMING_METRICS
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def dump_json(path: Path, value) -> None:
+    path.write_text(json.dumps(value, indent=1, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def fail(message: str) -> NoReturn:
+    raise SystemExit(f"error: {message}")
+
+
+# --------------------------------------------------------------------------------------- recipes
+
+
+def load_recipes(path: Path) -> dict:
+    """The recipe file, checked for the shape `build` relies on. Languages and categories are data."""
+    recipes = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("name", "utterance_seconds", "cases"):
+        if key not in recipes:
+            fail(f"{path.name}: missing '{key}'")
+    seen = set()
+    for case in recipes["cases"]:
+        for key in ("id", "category", "gap_seconds", "seed", "parts"):
+            if key not in case:
+                fail(f"{path.name}: case {case.get('id')!r} is missing '{key}'")
+        if case["id"] in seen:
+            fail(f"{path.name}: duplicate case id {case['id']!r}")
+        seen.add(case["id"])
+        for part in case["parts"]:
+            if part.get("type") == "speech":
+                for key in ("config", "split", "utterances", "language"):
+                    if key not in part:
+                        fail(f"{path.name}: {case['id']}: speech part is missing '{key}'")
+            elif part.get("type") == "noise":
+                if part.get("kind") not in NOISE_KINDS or "seconds" not in part or "level_db" not in part:
+                    fail(f"{path.name}: {case['id']}: noise part needs kind {NOISE_KINDS}, seconds, level_db")
+            else:
+                fail(f"{path.name}: {case['id']}: part type must be 'speech' or 'noise'")
+    return recipes
+
+
+# ------------------------------------------------------------------------------------------ build
+
+
+@dataclasses.dataclass(frozen=True)
+class Utterance:
+    sentence_id: int
+    file_name: str
+    raw_text: str
+    text: str
+    samples: int
+    gender: str
+
+    @property
+    def seconds(self) -> float:
+        return self.samples / SAMPLE_RATE
+
+
+def fetch(rel_path: str, root: Path, sources: dict) -> Path:
+    """One pinned FLEURS file into the download cache; its sha256 goes into the manifest."""
+    from huggingface_hub import hf_hub_download
+
+    path = Path(
+        hf_hub_download(
+            FLEURS_REPO,
+            rel_path,
+            repo_type="dataset",
+            revision=FLEURS_REVISION,
+            cache_dir=str(root / "cache"),
+        )
+    )
+    sources[rel_path] = sha256_file(path)
+    return path
+
+
+def read_tsv(path: Path) -> list[Utterance]:
+    """FLEURS TSV columns: id, file name, raw text, text, characters, sample count, gender. No header."""
+    rows = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        cells = line.split("\t")
+        if len(cells) != 7:
+            fail(f"{path}: line {number} has {len(cells)} columns, expected 7")
+        rows.append(Utterance(int(cells[0]), cells[1], cells[2], cells[3], int(cells[5]), cells[6]))
+    return rows
+
+
+def select_utterances(recipes: dict, tables: dict) -> dict:
+    """Pick every case's utterances: seeded, within the length window, never reusing a source utterance.
+
+    A sentence id is one sentence read by several speakers, and FLEURS translates the same id into every
+    language; a case therefore never takes one id twice, and no two cases share a (config, split, id).
+    The TSV carries no speaker id, so distinct speakers cannot be enforced.
+    """
+    window = recipes["utterance_seconds"]
+    excluded = {(e["config"], int(e["sentence_id"])) for e in recipes.get("exclude", [])}
+    used: set[tuple[str, str, int]] = set()
+    plan: dict[str, list] = {}
+    for case in recipes["cases"]:
+        case_ids: set[int] = set()
+        picks = []
+        for index, part in enumerate(case["parts"]):
+            if part["type"] != "speech":
+                picks.append(None)
+                continue
+            config, split = part["config"], part["split"]
+            low = part.get("min_seconds", window["min"])
+            high = part.get("max_seconds", window["max"])
+            by_id: dict[int, list[Utterance]] = {}
+            for row in tables[(config, split)]:
+                if low <= row.seconds <= high and (config, row.sentence_id) not in excluded:
+                    by_id.setdefault(row.sentence_id, []).append(row)
+            candidates = sorted(
+                sid
+                for sid in by_id
+                if sid not in case_ids and (config, split, sid) not in used
+            )
+            rng = random.Random(f"{case['seed']}|{index}|{config}|{split}")
+            rng.shuffle(candidates)
+            if len(candidates) < part["utterances"]:
+                fail(
+                    f"{case['id']}: part {index} needs {part['utterances']} utterances of {config}/{split} "
+                    f"({low}-{high} s); only {len(candidates)} remain"
+                )
+            chosen = []
+            for sid in candidates[: part["utterances"]]:
+                chosen.append(rng.choice(sorted(by_id[sid], key=lambda row: row.file_name)))
+                case_ids.add(sid)
+                used.add((config, split, sid))
+            picks.append(chosen)
+        plan[case["id"]] = picks
+    return plan
+
+
+def extract_utterances(tar_path: Path, wanted: set[str], dest: Path) -> None:
+    """Write only the wanted WAVs from a FLEURS tar. Member names are matched by base name, never used as paths."""
+    dest.mkdir(parents=True, exist_ok=True)
+    missing = {name for name in wanted if not (dest / name).exists()}
+    if not missing:
+        return
+    with tarfile.open(tar_path, "r:gz") as archive:
+        for member in archive:
+            name = posixpath.basename(member.name)
+            if member.isreg() and name in missing:
+                handle = archive.extractfile(member)
+                if handle is None:
+                    continue
+                (dest / name).write_bytes(handle.read())
+                missing.discard(name)
+                if not missing:
+                    break
+    if missing:
+        fail(f"{tar_path.name} does not contain {len(missing)} expected files, e.g. {sorted(missing)[0]}")
+
+
+def read_wav(path: Path) -> np.ndarray:
+    """Mono 16 kHz samples as float64 in [-1, 1] from a RIFF WAV of 16-bit PCM or 32-bit float.
+
+    FLEURS ships 32-bit float WAVs, which the standard library's `wave` module cannot read.
+    """
+    data = path.read_bytes()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        fail(f"{path.name}: not a RIFF WAVE file")
+    position, fmt, body = 12, None, None
+    while position + 8 <= len(data):
+        tag, size = data[position : position + 4], struct.unpack_from("<I", data, position + 4)[0]
+        chunk = data[position + 8 : position + 8 + size]
+        if tag == b"fmt ":
+            fmt = struct.unpack_from("<HHIIHH", chunk)
+        elif tag == b"data":
+            body = chunk
+            break
+        position += 8 + size + (size & 1)
+    if fmt is None or body is None:
+        fail(f"{path.name}: no fmt or data chunk")
+    form, channels, rate, _, _, bits = fmt
+    if channels != 1 or rate != SAMPLE_RATE:
+        fail(f"{path.name}: expected mono {SAMPLE_RATE} Hz, got {channels} channels at {rate} Hz")
+    if (form, bits) == (1, 16):
+        return np.frombuffer(body[: len(body) // 2 * 2], dtype="<i2").astype(np.float64) / 32768
+    if (form, bits) == (3, 32):
+        return np.frombuffer(body[: len(body) // 4 * 4], dtype="<f4").astype(np.float64)
+    fail(f"{path.name}: unsupported WAV format {form} at {bits} bits")
+
+
+def write_wav(path: Path, samples: np.ndarray) -> None:
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(SAMPLE_RATE)
+        wav.writeframes(samples.astype("<i2").tobytes())
+
+
+#: Every utterance is brought to this active-speech level before a part's `gain_db` applies. FLEURS clips
+#: differ by tens of dB as recorded; one recorder in one room does not, and an unlevelled mix makes VAD
+#: drop whole utterances in every whole-file arm, which measures the corpus and not the engine.
+SPEECH_LEVEL_DB = -26.0
+#: Frames this far below the loudest 20 ms frame are pauses and do not count towards the speech level.
+ACTIVE_FRAME_RANGE_DB = 30.0
+
+
+def speech_level_db(samples: np.ndarray) -> float:
+    """The RMS level in dBFS of the frames that hold speech: 20 ms frames within ACTIVE_FRAME_RANGE_DB of the loudest."""
+    frame = SAMPLE_RATE // 50
+    count = len(samples) // frame
+    if count == 0:
+        fail("an utterance shorter than one 20 ms frame cannot be levelled")
+    power = np.mean(samples[: count * frame].reshape(count, frame) ** 2, axis=1)
+    loudest = float(np.max(power))
+    if loudest <= 0:
+        fail("an utterance of digital silence cannot be levelled")
+    active = power[power >= loudest * 10 ** (-ACTIVE_FRAME_RANGE_DB / 10)]
+    return 10 * math.log10(float(np.mean(active)))
+
+
+def make_noise(kind: str, seconds: float, level_db: float, rng: np.random.Generator) -> np.ndarray:
+    """Float noise at the given RMS level in dBFS."""
+    count = int(round(seconds * SAMPLE_RATE))
+    signal = rng.standard_normal(count)
+    if kind == "pink":
+        spectrum = np.fft.rfft(signal)
+        frequency = np.fft.rfftfreq(count, 1 / SAMPLE_RATE)
+        frequency[0] = frequency[1]
+        signal = np.fft.irfft(spectrum / np.sqrt(frequency), count)
+    return signal * (10 ** (level_db / 20) / math.sqrt(float(np.mean(signal**2))))
+
+
+def synthesize_case(case: dict, picks: list, audio_dir: Path) -> tuple[np.ndarray, dict]:
+    """The case audio (int16) and its truth: speech and noise regions in seconds, gaps of digital silence between."""
+    gap = np.zeros(int(round(case["gap_seconds"] * SAMPLE_RATE)))
+    pieces: list[np.ndarray] = [gap]
+    regions = []
+    cursor = len(gap)
+    clipped = 0
+
+    def place(signal: np.ndarray, region: dict) -> None:
+        nonlocal cursor, clipped
+        clipped += int(np.sum(np.abs(signal) > 1.0))
+        region["start"] = round(cursor / SAMPLE_RATE, 3)
+        cursor += len(signal)
+        region["end"] = round(cursor / SAMPLE_RATE, 3)
+        pieces.extend((np.clip(signal, -1.0, 32767 / 32768), gap))
+        cursor += len(gap)
+        regions.append(region)
+
+    for index, (part, chosen) in enumerate(zip(case["parts"], picks, strict=True)):
+        if part["type"] == "noise":
+            rng = np.random.default_rng([int(case["seed"]), index])
+            noise = make_noise(part["kind"], part["seconds"], part["level_db"], rng)
+            place(
+                noise,
+                {
+                    "kind": "noise", "noise_kind": part["kind"], "level_db": part["level_db"],
+                    "language": None, "config": None, "utterance_id": None, "reference_text": "",
+                },
+            )
+            continue
+        gain_db = part.get("gain_db", 0.0)
+        for utterance in chosen:
+            source = audio_dir / part["config"] / part["split"] / utterance.file_name
+            raw = read_wav(source)
+            source_level = speech_level_db(raw)
+            samples = raw * 10 ** ((SPEECH_LEVEL_DB - source_level + gain_db) / 20)
+            place(
+                samples,
+                {
+                    "kind": "speech", "language": part["language"], "config": part["config"],
+                    "split": part["split"], "utterance_id": utterance.file_name.removesuffix(".wav"),
+                    "sentence_id": utterance.sentence_id, "reference_text": utterance.text,
+                    "raw_text": utterance.raw_text, "gender": utterance.gender, "gain_db": gain_db,
+                    "source_level_db": round(source_level, 2), "level_db": round(SPEECH_LEVEL_DB + gain_db, 2),
+                    "scored_wer": part.get("wer", True), "source_sha256": sha256_file(source),
+                },
+            )
+    audio = np.concatenate(pieces)
+    truth = {
+        "case_id": case["id"], "category": case["category"], "seed": case["seed"],
+        "gap_seconds": case["gap_seconds"], "sample_rate": SAMPLE_RATE, "clipped_samples": clipped,
+        "duration_seconds": round(len(audio) / SAMPLE_RATE, 3), "regions": regions,
+    }
+    return np.round(audio * 32768).astype(np.int16), truth
+
+
+def cmd_build(args: argparse.Namespace) -> None:
+    recipes_path = Path(args.recipes).resolve()
+    recipes = load_recipes(recipes_path)
+    root = Path(args.root)
+    out = Path(args.out) if args.out else root / "cases" / recipes["name"]
+    only = set(args.only or [])
+    unknown = only - {case["id"] for case in recipes["cases"]}
+    if unknown:
+        fail(f"unknown case ids: {sorted(unknown)}")
+
+    sources: dict[str, str] = {}
+    tables = {}
+    for config, split in sorted({(p["config"], p["split"]) for c in recipes["cases"] for p in c["parts"] if p["type"] == "speech"}):
+        tables[(config, split)] = read_tsv(fetch(f"data/{config}/{split}.tsv", root, sources))
+    plan = select_utterances(recipes, tables)  # over every case, so a subset build picks the same utterances
+
+    cases = [case for case in recipes["cases"] if not only or case["id"] in only]
+    wanted: dict[tuple[str, str], set[str]] = {}
+    for case in cases:
+        for part, chosen in zip(case["parts"], plan[case["id"]], strict=True):
+            if chosen:
+                wanted.setdefault((part["config"], part["split"]), set()).update(u.file_name for u in chosen)
+    audio_dir = root / "audio"
+    for (config, split), names in sorted(wanted.items()):
+        tar_path = fetch(f"data/{config}/audio/{split}.tar.gz", root, sources)
+        extract_utterances(tar_path, names, audio_dir / config / split)
+
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_cases = {}
+    for case in cases:
+        samples, truth = synthesize_case(case, plan[case["id"]], audio_dir)
+        write_wav(out / f"{case['id']}.wav", samples)
+        dump_json(out / f"{case['id']}.truth.json", truth)
+        manifest_cases[case["id"]] = {
+            "category": case["category"],
+            "duration_seconds": truth["duration_seconds"],
+            "wav_sha256": sha256_file(out / f"{case['id']}.wav"),
+            "truth_sha256": sha256_file(out / f"{case['id']}.truth.json"),
+        }
+        print(f"{case['id']:<34} {case['category']:<12} {truth['duration_seconds']:>7.1f} s", file=sys.stderr)
+    dump_json(
+        out / "manifest.json",
+        {
+            "recipes": recipes["name"],
+            "recipes_sha256": sha256_file(recipes_path),
+            "fleurs": {"repo": FLEURS_REPO, "revision": FLEURS_REVISION, "license": "CC BY 4.0"},
+            "source_files": dict(sorted(sources.items())),
+            "speech_level_db": SPEECH_LEVEL_DB,
+            "cases": manifest_cases,
+        },
+    )
+    print(f"built {len(cases)} cases into {out}")
+
+
+# ------------------------------------------------------------------------------------------ cases
+
+
+@dataclasses.dataclass
+class Case:
+    case_id: str
+    category: str
+    wav: Path
+    truth: dict | None  # None for an arbitrary audio file
+
+
+def load_cases(directory: Path) -> tuple[list[Case], str]:
+    """The cases in a build directory, each file checked against the manifest. Also the manifest's sha256."""
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.exists():
+        fail(f"{directory} has no manifest.json; run `build` first")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    cases = []
+    for case_id, entry in sorted(manifest["cases"].items()):
+        wav, truth_path = directory / f"{case_id}.wav", directory / f"{case_id}.truth.json"
+        if sha256_file(wav) != entry["wav_sha256"] or sha256_file(truth_path) != entry["truth_sha256"]:
+            fail(f"{case_id}: files differ from the manifest; rebuild {directory}")
+        cases.append(Case(case_id, entry["category"], wav, json.loads(truth_path.read_text(encoding="utf-8"))))
+    return cases, sha256_file(manifest_path)
+
+
+# ------------------------------------------------------------------------------- capture and arms
+
+
+class Capture:
+    """Every `detect_language` call the engine makes, mapped to the audio window it ran on.
+
+    `phase` is "file" while the product's file-level detection runs (it runs eagerly inside
+    `transcribe()`), and "chunk" for the per-window detections of `multilingual=True`.
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.phase = "file"
+        self.items: list[dict] = []  # one per audio window, in call order
+        self.calls = 0
+        self.chunks: list[dict] = []  # batched path: one per VAD chunk, in the order segments are yielded
+        self.last_chunk_capture: int | None = None  # sequential path: the latest per-window detection
+        self.truth: list[dict] | None = None  # the truth speech regions, set when per-chunk detection is replaced
+        self.routed: list[str | None] | None = None  # the truth language of each chunk in the batch being decoded
+        self.resume: dict | None = None  # {"drop_silent": bool} when the batched path resumes after an early stop
+        self.round = 0  # 0 for a chunk's first decode; 1.. for its tail decodes
+        self.switch: dict | None = None  # {"probability": T, "previous": language, "lookahead": bool} when the switch rule is on
+        self.parents: list[str] | None = None  # switch rule, tail decodes: the language each tail's parent decode used
+        self.ahead: list[str | None] | None = None  # look-ahead rule, tail decodes: the next main chunk's top-1 language
+
+    def record(self, result):
+        """Record one `detect_language` call and return what the engine should see.
+
+        That is the model's answer, except in a routing run: there each per-chunk window shows the truth
+        language of its chunk as a one-hot distribution, and the model's own top three stay in `detected`.
+        A chunk with no truth speech in it keeps the model's answer (`routed` False).
+        """
+        call, self.calls = self.calls, self.calls + 1
+        routed = self.routed if self.phase == "chunk" else None
+        if routed is not None and len(routed) != len(result):
+            raise CaptureMismatch(f"{len(result)} detections for {len(routed)} routed chunks")
+        shown = []
+        for position, window in enumerate(result):
+            dist = [[token[2:-2], round(float(prob), 5)] for token, prob in window]
+            item = {"phase": self.phase, "call": call, "dist": dist}
+            if self.round:
+                item["round"] = self.round  # a tail decode: the audio after a chunk's early stop
+            if self.switch is not None and self.phase == "chunk":
+                top, probability = dist[0]
+                before = self.parents[position] if self.round else self.switch["previous"]
+                # Look-ahead: only a next main chunk of the same batch that returns to the language before holds a
+                # weak change back; a batch's last chunk has no next chunk, so nothing holds it.
+                if self.round:
+                    following = self.ahead[position]
+                else:
+                    following = result[position + 1][0][0][2:-2] if position + 1 < len(result) else None
+                if self.switch["lookahead"] == "same":  # A1RHL: the next chunk shares the new language
+                    confirmed = following == top
+                elif self.switch["lookahead"] == "leaves":  # A1RHS: the next chunk does not return to the one before
+                    confirmed = following is None or following != before
+                else:
+                    confirmed = False
+                chosen = top if top == before or probability >= self.switch["probability"] or confirmed else before
+                item.update(chosen=chosen, overridden=chosen != top, confirmed=confirmed and top != before)
+                if not self.round:
+                    self.switch["previous"] = chosen  # tails never move the language that the next main chunk is compared with
+                if chosen != top:  # the library takes the first entry; put the chosen language there
+                    window = [entry for entry in window if entry[0] == f"<|{chosen}|>"] + [
+                        entry for entry in window if entry[0] != f"<|{chosen}|>"]
+                    if window[0][0] != f"<|{chosen}|>":
+                        raise CaptureMismatch(f"the detection holds no entry for the chosen language {chosen!r}")
+            language = routed[position] if routed is not None else None
+            if routed is not None:
+                item["routed"] = language is not None
+            if language is not None:
+                item.update(dist=[[language, 1.0]], detected=dist[:3])
+                window = [(f"<|{language}|>", 1.0)]
+            shown.append(window)
+            self.items.append(item)
+            if self.phase == "chunk":
+                self.last_chunk_capture = len(self.items) - 1
+        return result if routed is None and self.switch is None else shown
+
+
+class RecordingModel:
+    """The loaded CTranslate2 model with every call delegated; `detect_language` is also recorded."""
+
+    def __init__(self, real, capture: Capture, device: str | None = None):
+        self._real = real
+        self._capture = capture
+        if device is not None:
+            self.device = device  # verification only: lets the product's own CUDA branch run on a CPU
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def detect_language(self, *args, **kwargs):
+        return self._capture.record(self._real.detect_language(*args, **kwargs))
+
+
+class CaptureMismatch(RuntimeError):
+    """The captured detections do not line up with the chunks or segments the engine produced."""
+
+
+def chunk_intervals(clips: list[dict], offset: float, duration: float) -> list[tuple[float, float]]:
+    """The speech a chunk holds, as (start, end) seconds in the file's own time.
+
+    `clips` is the file's VAD speech list in samples (`options.clip_timestamps`). A chunk is a run of them
+    joined end to end; its `offset` and `duration` count seconds of that joined audio. The chunk's own
+    `segments` list is not used: faster-whisper 1.2.1's `collect_chunks` leaves the first segment of every
+    chunk after the first out of it.
+    """
+    low, high = round(offset * SAMPLE_RATE), round((offset + duration) * SAMPLE_RATE)
+    intervals, joined = [], 0
+    for clip in clips:
+        length = clip["end"] - clip["start"]
+        first, last = max(joined, low), min(joined + length, high)
+        if last > first:
+            intervals.append(((clip["start"] + first - joined) / SAMPLE_RATE, (clip["start"] + last - joined) / SAMPLE_RATE))
+        joined += length
+    if abs(sum(b - a for a, b in intervals) - duration) > 0.01:
+        raise CaptureMismatch(f"the VAD speech list does not add up to the chunk at {offset:.3f} s ({duration:.3f} s)")
+    return intervals
+
+
+def routed_language(truth_regions: list[dict], intervals: list[tuple[float, float]]) -> str | None:
+    """The truth language with the most speech time inside the chunk (the earlier region on a tie); None without any."""
+    seconds: dict[str, float] = {}
+    for region in truth_regions:
+        amount = sum(overlap(a, b, region["start"], region["end"]) for a, b in intervals)
+        if amount > 0:
+            seconds[region["language"]] = seconds.get(region["language"], 0.0) + amount
+    return max(seconds, key=seconds.__getitem__) if seconds else None
+
+
+def capturing_pipeline(base: type, capture: Capture) -> type:
+    """A BatchedInferencePipeline whose `forward` tags each batch's detections and keeps its chunk metadata.
+
+    With `capture.resume` set it also resumes after an early stop: see `resume_tails`.
+    """
+
+    class CapturingPipeline(base):
+        def resume_tails(self, features, tokenizer, chunks_metadata, options, outputs, main) -> list[list[dict]]:
+            """Decode the audio a chunk's decode left behind, and append the tails' segments to `outputs`.
+
+            A chunk whose last segment ends more than TAIL_MIN_S before its speech does is decoded again from
+            that segment's end to its speech end: the chunk's own mel frames from there, padded to the full window
+            as the library pads them, through the library's own `forward` (so `generate_segment_batched`, which
+            detects each tail's language, and `_split_segments_by_timestamps`). All tails of a round decode as one
+            batch. A tail that stops early starts the next round, at most MAX_RESUMES rounds per chunk.
+            `main` holds each chunk's detection index; with the switch rule on, a tail is compared with the language
+            of the decode before it (its chunk's, then the previous round's).
+            Returns one list of tail records per chunk.
+            """
+            from faster_whisper.audio import pad_or_trim
+
+            fps = self.model.frames_per_second
+            tails: list[list[dict]] = [[] for _ in outputs]
+            start: dict[int, float] = {}  # chunk position -> where its next tail starts, seconds into the chunk
+            used = {position: capture.items[index].get("chosen") for position, index in enumerate(main)} if capture.switch else {}
+            for position, (meta, segments) in enumerate(zip(chunks_metadata, outputs, strict=True)):
+                if segments:  # a chunk without a decoded segment would only repeat the same input
+                    ended = segments[-1]["end"] - meta["offset"]
+                    if meta["duration"] - ended > TAIL_MIN_S:
+                        start[position] = ended
+            for number in range(1, MAX_RESUMES + 1):
+                if not start:
+                    break
+                positions, windows, metas = list(start), [], []
+                for position in positions:
+                    meta, begin = chunks_metadata[position], start[position]
+                    last = min(round(meta["duration"] * fps), features.shape[-1])
+                    windows.append(pad_or_trim(features[position][:, round(begin * fps) : last]))
+                    metas.append({"offset": meta["offset"] + begin, "duration": meta["duration"] - begin})
+                before, capture.round = len(capture.items), number
+                capture.parents = [used[position] for position in positions] if capture.switch else None
+                capture.ahead = [capture.items[main[position + 1]]["dist"][0][0] if position + 1 < len(main) else None
+                                 for position in positions] if capture.switch else None
+                try:
+                    results = super().forward(np.stack(windows), tokenizer, metas, options)
+                finally:
+                    capture.round, capture.parents, capture.ahead = 0, None, None
+                indices = range(before, len(capture.items))
+                if len(indices) != len(positions):
+                    raise CaptureMismatch(f"{len(indices)} detections for {len(positions)} tails")
+                begun, start = start, {}
+                for position, segments, index in zip(positions, results, indices, strict=True):
+                    meta, begin = chunks_metadata[position], begun[position]
+                    if capture.switch:
+                        used[position] = capture.items[index]["chosen"]
+                    # The no-speech rule reads the whole tail: its segments share one probability and one score.
+                    silent = bool(segments) and capture.resume["drop_silent"] and (
+                        segments[0]["no_speech_prob"] > TAIL_NO_SPEECH_PROB and segments[0]["avg_logprob"] < TAIL_LOGPROB_FLOOR)
+                    record = {"round": number, "from_s": round(begin, 3), "capture": index, "dropped": silent,
+                              "no_speech_prob": round(float(segments[0]["no_speech_prob"]), 4) if segments else None,
+                              "avg_logprob": round(float(segments[0]["avg_logprob"]), 4) if segments else None,
+                              "n_segments": 0, "to_s": None, "recovered_s": 0.0}
+                    tails[position].append(record)
+                    if silent:
+                        capture.items[index]["dropped"] = True
+                        continue
+                    for segment in segments:
+                        # A tail is padded to the full window, and the decoder can stamp a segment's end inside the padding.
+                        segment["end"] = min(segment["end"], meta["offset"] + meta["duration"])
+                    outputs[position].extend(segments)
+                    ended = segments[-1]["end"] - meta["offset"] if segments else begin
+                    record.update(n_segments=len(segments), to_s=round(ended, 3), recovered_s=round(max(ended - begin, 0.0), 3))
+                    if ended > begin and meta["duration"] - ended > TAIL_MIN_S:
+                        start[position] = ended
+            return tails
+
+        def forward(self, features, tokenizer, chunks_metadata, options):
+            if type(self) is not CapturingPipeline:
+                # The product wrapped this pipeline in its own per-window decoding, so a stand-in would stack its
+                # resume and rule on the product's: stand-in arms measure the library path on the base code.
+                fail(f"the product in {REPO / 'src'} already wraps the batched pipeline ({type(self).__name__}); "
+                     "run stand-in arms from a checkout whose src/ is the base commit's (README, 'Stand-in arms')")
+            before, previous = len(capture.items), capture.phase
+            capture.phase = "chunk"
+            routed = None
+            if capture.truth is not None:
+                routed = [
+                    routed_language(capture.truth, chunk_intervals(options.clip_timestamps, meta["offset"], meta["duration"]))
+                    for meta in chunks_metadata
+                ]
+            capture.routed = routed
+            if capture.switch is not None and capture.switch["previous"] is None:
+                capture.switch["previous"] = tokenizer.language_code  # the file-level detection, as the library resolved it
+            try:
+                outputs = super().forward(features, tokenizer, chunks_metadata, options)
+                new = list(range(before, len(capture.items)))
+                if new and len(new) != len(chunks_metadata):
+                    raise CaptureMismatch(f"{len(new)} detections for a batch of {len(chunks_metadata)} chunks")
+                main = [len(output) for output in outputs]
+                tails = None
+                if capture.resume is not None:
+                    if options.word_timestamps:
+                        raise CaptureMismatch("tail resume does not handle word timestamps")
+                    tails = self.resume_tails(features, tokenizer, chunks_metadata, options, outputs, new)
+            finally:
+                capture.phase, capture.routed = previous, None
+            for position, (meta, output) in enumerate(zip(chunks_metadata, outputs, strict=True)):
+                chunk = {
+                    "offset": meta["offset"], "duration": meta["duration"],
+                    "n_segments": len(output), "main_segments": main[position], "capture": new[position] if new else None,
+                    "routed_language": routed[position] if routed else None,
+                }
+                if tails is not None:
+                    chunk.update(tails=tails[position], resumes=len(tails[position]),
+                                 dropped_tails=sum(1 for t in tails[position] if t["dropped"]),
+                                 recovered_s=round(sum(t["recovered_s"] for t in tails[position]), 3))
+                capture.chunks.append(chunk)
+            return outputs
+
+    return CapturingPipeline
+
+
+@dataclasses.dataclass
+class Decoded:
+    segments: list[dict]
+    file_language: dict | None
+    decoding: str
+    speech_seconds: float | None
+    captures: list[dict]
+    chunks: list[dict]
+    capture_check: dict
+
+
+class Session:
+    """The product's loaded Whisper model, its speech policy, and the capture around them."""
+
+    def __init__(self, device: str, model: str, batch_size: int | None, force_batched: bool, chunk_seconds: int | None = None,
+                 force_sequential: bool = False, switch_probability: float | None = None):
+        os.environ["EXOMEM_ASR_DEVICE"] = device
+        os.environ["EXOMEM_WHISPER_MODEL"] = model
+        sys.path.insert(0, str(REPO / "src"))  # this checkout's product code, not an editable install elsewhere
+        import ctranslate2
+        import faster_whisper
+
+        from exomem import extract, media_models
+
+        self.extract, self.faster_whisper, self.ctranslate2 = extract, faster_whisper, ctranslate2
+        self.policy = copy.deepcopy(media_models.model_spec("speech")["faster_whisper"])
+        if batch_size is not None:  # the override holds on either device
+            self.policy["batched"]["batch_size"] = self.policy["batched"]["cpu_batch_size"] = batch_size
+        if force_sequential:  # a batch size of 0 is the product's own sequential path
+            self.policy["batched"]["batch_size"] = self.policy["batched"]["cpu_batch_size"] = 0
+        if chunk_seconds is not None:  # the batched pipeline's `chunk_length`: the longest VAD chunk
+            self.policy["batched"]["options"]["chunk_length"] = chunk_seconds
+        self.chunk_seconds = chunk_seconds
+        self.model_name, self.device, self.force_batched = extract.WHISPER_MODEL, device, force_batched
+        self.force_sequential = force_sequential
+        self.switch_probability = switch_probability
+        self.whisper = extract._get_whisper()
+        self.real = self.whisper.model
+        self.capture = Capture()
+        self.whisper.model = RecordingModel(self.real, self.capture, "cuda" if force_batched else None)
+
+    def describe(self) -> dict:
+        return {
+            "model": self.model_name,
+            "device": self.device,
+            "compute_type": getattr(self.real, "compute_type", None),
+            "batch_size": self.policy["batched"]["batch_size" if self.device == "cuda" else "cpu_batch_size"],
+            "chunk_seconds": self.chunk_seconds,
+            "policy_revision": self.policy["revision"],
+            "policy": self.policy,
+            "forced_batched": self.force_batched,
+            "forced_sequential": self.force_sequential,
+            "switch_probability": self.switch_probability,
+            "faster_whisper": self.faster_whisper.__version__,
+            "ctranslate2": self.ctranslate2.__version__,
+            "exomem_module": self.extract.__file__,
+        }
+
+    def load_audio(self, path: Path) -> np.ndarray:
+        return self.extract._decode_audio_float32(path)
+
+    def decode(self, audio: np.ndarray, *, language: str | None, multilingual: bool,
+               route: list[dict] | None = None, resume: dict | None = None, switch: str | None = None) -> Decoded:
+        """One decode under the product's policy. A forced `language` skips detection altogether.
+
+        `route` is a list of truth speech regions: every per-chunk detection is then replaced by the truth
+        language of its chunk. That needs the batched path, the only one that shows its chunks. `resume` is
+        `{"drop_silent": bool}` to resume each early-stopped chunk (see `capturing_pipeline`); batched path only.
+        `switch` applies the language switch rule at `self.switch_probability` to every window: "causal" (A1RH) or
+        "lookahead" (A1RHL: the next main chunk of the same batch may confirm a change); batched path only.
+        """
+        supported = self.whisper.supported_languages
+        for wanted in [language, *(region["language"] for region in route or [])]:
+            if wanted is not None and wanted not in supported:
+                fail(f"the model does not support language code {wanted!r}")
+        capture, extract = self.capture, self.extract
+        capture.reset()
+        capture.truth = route
+        capture.resume = resume
+        capture.switch = {"probability": self.switch_probability, "previous": None, "lookahead": {"lookahead": "same", "leaves": "leaves"}.get(switch)} if switch else None
+        original, runs_on_cuda = self.faster_whisper.BatchedInferencePipeline, extract._runs_on_cuda
+        # The product builds its batched pipeline by name inside `_start_decoding`; the subclass is the only
+        # way to see each batch's chunks without editing the installed library. Restored below.
+        self.faster_whisper.BatchedInferencePipeline = capturing_pipeline(original, capture)
+        if self.force_sequential:
+            # The base code takes its sequential branch only when the model is not on CUDA, so the harness answers
+            # "not on CUDA" for this one call; the model itself stays on the GPU. (Newer code also reads batch size 0.)
+            extract._runs_on_cuda = lambda model: False
+        try:
+            segments, info, decoding = extract._start_decoding(
+                self.whisper, self.policy, audio, language=language, multilingual=multilingual
+            )
+            if decoding != extract.DECODING_BATCHED:
+                # A CUDA out-of-memory error in the batched attempt falls back to this sequential decode;
+                # whatever the failed attempt captured per chunk does not belong to this path.
+                for item in capture.items:
+                    if item["phase"] == "chunk":
+                        item["phase"] = "aborted_batched"
+                capture.chunks.clear()
+                capture.last_chunk_capture = None
+            capture.phase = "chunk"  # `transcribe()` has returned: file-level detection is over
+            produced = [(segment, capture.last_chunk_capture) for segment in segments]
+        finally:
+            self.faster_whisper.BatchedInferencePipeline = original
+            extract._runs_on_cuda = runs_on_cuda
+        if (route is not None or resume is not None or switch) and decoding != extract.DECODING_BATCHED:
+            raise CaptureMismatch(f"routing, tail resume and the switch rule need the batched path; this decode ran {decoding}")
+        # produced[i][1] was read when segment i was yielded; a segment of the sequential path gets the
+        # detection of its own window because the generator yields only after that window's detection.
+        if decoding == extract.DECODING_BATCHED:
+            flat = []  # a chunk's own segments take its detection; each tail's segments take the tail's
+            for chunk in capture.chunks:
+                flat += [chunk["capture"]] * chunk["main_segments"]
+                for tail in chunk.get("tails", []):
+                    flat += [tail["capture"]] * tail["n_segments"]
+            if len(flat) != len(produced):
+                raise CaptureMismatch(f"{len(flat)} chunk-mapped segments for {len(produced)} segments")
+            capture_of = flat
+        else:
+            capture_of = [index for _, index in produced]
+
+        file_language = {
+            "language": info.language,
+            "probability": round(float(info.language_probability), 5),
+            "top3": [[lang, round(float(p), 5)] for lang, p in (info.all_language_probs or [])[:3]] or None,
+            "forced": language is not None,
+        }
+        records = []
+        for (segment, _), index in zip(produced, capture_of, strict=True):
+            if index is not None and capture.items[index].get("routed"):
+                item = capture.items[index]  # the truth language; its probability is not a measurement
+                found = (item["dist"][0][0], None, item["detected"], "routed")
+            elif index is not None:
+                item = capture.items[index]
+                dist = item["dist"]
+                chosen = item.get("chosen", dist[0][0])  # the switch rule's language, else the window's own top-1
+                found = (chosen, dict(dist)[chosen], dist[:3], "switch_override" if item.get("overridden") else "chunk_detection")
+            elif language is not None:
+                found = (language, None, None, "forced")
+            else:
+                found = (file_language["language"], file_language["probability"], file_language["top3"], "file_detection")
+            records.append(
+                {
+                    "start": round(float(segment.start), 3), "end": round(float(segment.end), 3),
+                    "text": segment.text.strip(), "language": found[0], "language_probability": found[1],
+                    "top3": found[2], "language_source": found[3], "capture": index,
+                }
+            )
+        chunk_items = [item for item in capture.items if item["phase"] == "chunk"]
+        used = len({index for index in capture_of if index is not None})
+        check = {
+            "decoding": decoding, "multilingual": multilingual, "segments": len(records),
+            "segments_without_language": sum(1 for r in records if r["language"] is None),
+            "file_detections": sum(1 for item in capture.items if item["phase"] == "file"),
+            "aborted_batched_detections": sum(1 for item in capture.items if item["phase"] == "aborted_batched"),
+            "chunk_detections": len(chunk_items),
+            "chunks": len(capture.chunks) if decoding == extract.DECODING_BATCHED else None,
+            "windows_without_segments": len(chunk_items) - used,
+        }
+        if resume is not None:
+            check["tail_detections"] = sum(len(chunk["tails"]) for chunk in capture.chunks)
+            check["tails_dropped"] = sum(chunk["dropped_tails"] for chunk in capture.chunks)
+            check["recovered_seconds"] = round(sum(chunk["recovered_s"] for chunk in capture.chunks), 3)
+        if switch:
+            check["switch_overrides"] = sum(1 for item in chunk_items if item.get("overridden"))
+            check["switch_confirmations"] = sum(1 for item in chunk_items if item.get("confirmed"))
+        if route is not None:
+            check["segments_routed"] = sum(1 for r in records if r["language_source"] == "routed")
+            check["segments_unrouted"] = len(records) - check["segments_routed"]  # no truth speech in their chunk
+            check["chunks_unrouted"] = sum(1 for chunk in capture.chunks if chunk["routed_language"] is None)
+        if not multilingual:
+            check["ok"] = check["chunk_detections"] == 0 and check["segments_without_language"] == 0
+        elif decoding == extract.DECODING_BATCHED:
+            check["ok"] = (check["chunk_detections"] == check["chunks"] + check.get("tail_detections", 0)
+                           and check["segments_without_language"] == 0)
+        else:  # the engine's windows are not countable from outside; every segment must still carry a detection
+            check["ok"] = check["segments_without_language"] == 0
+        return Decoded(
+            records, file_language, decoding, _number(getattr(info, "duration_after_vad", None)),
+            [dict(item, index=i) for i, item in enumerate(capture.items)], list(capture.chunks), check,
+        )
+
+
+def _number(value) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+@dataclasses.dataclass(frozen=True)
+class Arm:
+    """One way to transcribe a case. A new arm is one entry in ARMS: a `decode` and, optionally, a `transform`."""
+
+    name: str
+    description: str
+    decode: Callable[[Session, Case, np.ndarray], Decoded]
+    transform: Callable[[np.ndarray], np.ndarray] = lambda audio: audio  # applied to the whole case audio first
+    needs_truth: bool = False  # the arm reads the case's truth, so it cannot run on an arbitrary --audio file
+    batched_only: bool = False  # the arm reads the batched path's chunks, so it cannot run sequentially
+    resume: dict | None = None  # tail resume after an early stop: {"drop_silent": bool}
+    switch: str | None = None  # the language switch rule on every window, "causal" or "lookahead" (needs a tail-resume arm)
+    product: bool = False  # the product's own decode: it runs on the commit under test, never from a stand-in copy
+
+
+def decode_whole_file(multilingual: bool, resume: dict | None = None,
+                      switch: str | None = None) -> Callable[[Session, Case, np.ndarray], Decoded]:
+    def decode(session: Session, case: Case, audio: np.ndarray) -> Decoded:
+        return session.decode(audio, language=None, multilingual=multilingual, resume=resume, switch=switch)
+
+    return decode
+
+
+def decode_oracle_isolated(session: Session, case: Case, audio: np.ndarray) -> Decoded:
+    """Each speech region decoded alone with its true language forced. Noise regions are not decoded."""
+    segments, paths, speech, checks = [], set(), 0.0, []
+    for region in case.truth["regions"]:
+        if region["kind"] != "speech":
+            continue
+        piece = audio[int(round(region["start"] * SAMPLE_RATE)) : int(round(region["end"] * SAMPLE_RATE))]
+        part = session.decode(piece, language=region["language"], multilingual=False)
+        for segment in part.segments:
+            segment["start"] = round(segment["start"] + region["start"], 3)
+            segment["end"] = round(segment["end"] + region["start"], 3)
+        segments += part.segments
+        paths.add(part.decoding)
+        speech += part.speech_seconds or 0.0
+        checks.append(part.capture_check)
+    decoding = paths.pop() if len(paths) == 1 else "mixed" if paths else "none"
+    check = {"decoding": decoding, "regions_decoded": len(checks), "segments": len(segments),
+             "segments_without_language": 0, "ok": all(c["ok"] for c in checks)}
+    return Decoded(segments, None, decoding, speech, [], [], check)
+
+
+def decode_oracle_routing(session: Session, case: Case, audio: np.ndarray) -> Decoded:
+    """The A1 decode of the whole file, with every chunk's language detection replaced by its truth language."""
+    speech = [region for region in case.truth["regions"] if region["kind"] == "speech"]
+    return session.decode(audio, language=None, multilingual=True, route=speech)
+
+
+ARMS = {
+    arm.name: arm
+    for arm in (
+        Arm("A0", "product default: no language, multilingual off (one language for the whole file)", decode_whole_file(False)),
+        Arm("A1", "multilingual=True: the language is detected again for every chunk", decode_whole_file(True)),
+        Arm("A1R", "A1, then each chunk that stopped early is decoded again from where it stopped (language detected again)",
+            decode_whole_file(True, {"drop_silent": False}), batched_only=True, resume={"drop_silent": False}),
+        Arm("A1Rq", "A1R, but a tail the no-speech rule calls silence is dropped",
+            decode_whole_file(True, {"drop_silent": True}), batched_only=True, resume={"drop_silent": True}),
+        Arm("A1RH", "A1R, and a window whose top-1 language differs from the one before it, with a probability under "
+            "--switch-probability, decodes in the one before it",
+            decode_whole_file(True, {"drop_silent": False}, switch="causal"), batched_only=True, resume={"drop_silent": False},
+            switch="causal"),
+        Arm("A1RHL", "A1RH, but the next main chunk of the same batch confirms a change: a window whose top-1 language "
+            "equals the next chunk's top-1 keeps it at any probability",
+            decode_whole_file(True, {"drop_silent": False}, switch="lookahead"), batched_only=True,
+            resume={"drop_silent": False}, switch="lookahead"),
+        Arm("A1RHS", "A1RH, but a weak change is held back only when the next main chunk of the same batch returns to the "
+            "language before it (an isolated flip); a batch's last chunk has no look-ahead and keeps its own top-1",
+            decode_whole_file(True, {"drop_silent": False}, switch="leaves"), batched_only=True,
+            resume={"drop_silent": False}, switch="leaves"),
+        Arm("OracleIsolated", "each truth region decoded alone with its true language forced", decode_oracle_isolated,
+            needs_truth=True),
+        Arm("OracleRouting", "the whole file as A1 decodes it, each chunk's detection replaced by the truth language",
+            decode_oracle_routing, needs_truth=True, batched_only=True),
+        Arm(*product_arm.ARM, product=True),
+    )
+}
+ARM_ALIASES = {"Oracle": "OracleIsolated"}  # the arm's first name; run files written under it still score
+
+
+class GpuPoll:
+    """Polls `nvidia-smi` for device 0's used memory (device-wide, so other processes count) while a case runs."""
+
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self.before = self.peak = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    @staticmethod
+    def _read() -> int | None:
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=5, check=True,
+            ).stdout
+            return int(out.splitlines()[0].strip())
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return None
+
+    def _sample(self) -> None:
+        value = self._read()
+        if value is not None and (self.peak is None or value > self.peak):
+            self.peak = value
+
+    def _loop(self) -> None:
+        while not self._stop.wait(GPU_POLL_SECONDS):
+            self._sample()
+
+    def __enter__(self):
+        if self.enabled:
+            self._sample()
+            self.before = self.peak
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        if self.enabled:
+            self._stop.set()
+            self._thread.join()
+            self._sample()
+
+    def report(self) -> dict | None:
+        if not self.enabled:
+            return None
+        return {"device": 0, "before_mib": self.before, "peak_mib": self.peak, "interval_seconds": GPU_POLL_SECONDS,
+                "scope": "device-wide memory.used", "available": self.peak is not None}
+
+
+def run_case(session: Session, arm: Arm, label: str, case: Case) -> dict:
+    settings = session.describe()
+    record = {"record": "case", "case_id": case.case_id, "category": case.category, "arm": label,
+              **{key: settings[key] for key in ("model", "compute_type", "batch_size", "chunk_seconds", "device",
+                                                "forced_sequential")}}
+    try:
+        started = time.perf_counter()
+        audio = arm.transform(session.load_audio(case.wav))
+        record["audio_seconds"] = round(len(audio) / SAMPLE_RATE, 3)
+        record["audio_load_seconds"] = round(time.perf_counter() - started, 3)
+        with GpuPoll(session.device == "cuda") as gpu:
+            started = time.perf_counter()
+            decoded = arm.decode(session, case, audio)
+            wall = time.perf_counter() - started
+        record.update(
+            status="ok", error=None, wall_seconds=round(wall, 3), gpu_memory=gpu.report(),
+            decoding=decoded.decoding, file_language=decoded.file_language, speech_seconds=decoded.speech_seconds,
+            capture_check=decoded.capture_check, segments=decoded.segments, captures=decoded.captures,
+            chunks=decoded.chunks,
+        )
+    except Exception as error:  # noqa: BLE001 - one failed case is recorded and stays in the denominator
+        # The innermost frames say where it failed, so a failed case is diagnosed from its record, not a rerun.
+        where = [f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+                 for frame in traceback.extract_tb(error.__traceback__)[-4:]]
+        record.update(status="failed", error=f"{type(error).__name__}: {error}", error_frames=where, segments=[])
+    return record
+
+
+def repo_head() -> str | None:
+    try:
+        return subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def src_dirty() -> bool | None:
+    """Whether the checkout's src/ has uncommitted changes, so the commit alone does not name the product code."""
+    try:
+        return bool(subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "src"], capture_output=True,
+                                   text=True, timeout=10, check=True).stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+STANDIN_FILE = "standin.json"  # in a stand-in copy: the commits its harness and its base product code came from
+
+
+def code_identity() -> dict:
+    """The commits this run's harness and product code came from, and whether this is a stand-in copy."""
+    marker = REPO / STANDIN_FILE
+    if not marker.exists():
+        head = repo_head()
+        return {"harness": head, "product": head, "standin_copy": False, "src_dirty": src_dirty()}
+    recorded = json.loads(marker.read_text(encoding="utf-8"))
+    if not all(isinstance(recorded.get(key), str) and len(recorded[key]) == 40 for key in ("harness", "base")):
+        fail(f"{marker} must name the harness and base commits as full SHAs (README, 'Stand-in arms')")
+    return {"harness": recorded["harness"], "product": recorded["base"], "standin_copy": True}
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    name = ARM_ALIASES.get(args.arm, args.arm)
+    if name not in ARMS:
+        fail(f"unknown arm {args.arm!r}; choose from {sorted(ARMS)}")
+    arm = ARMS[name]
+    label = args.label or arm.name  # a repeat of an arm needs its own name in the run file and the score
+    code = code_identity()
+    if arm.product and code["standin_copy"]:
+        fail(f"the {arm.name} arm measures the commit under test; run it from that checkout, not from a stand-in copy")
+    if not arm.product and not code["standin_copy"]:
+        fail(f"the {arm.name} arm is a stand-in and runs on the base commit's product code; "
+             "run it from the copy in the README's 'Stand-in arms'")
+    if bool(args.audio) == bool(args.cases):
+        fail("give exactly one of --cases DIR or --audio FILE")
+    if arm.needs_truth and args.audio:
+        fail(f"the {arm.name} arm needs the truth of a --cases build; it cannot run on an arbitrary --audio file")
+    # Every chunk is padded or trimmed to Whisper's 30-second window, so a longer chunk would lose audio.
+    if args.chunk_seconds is not None and not 1 <= args.chunk_seconds <= 30:
+        fail("--chunk-seconds takes a whole number of seconds from 1 to 30")
+    if args.switch_probability is not None and not arm.switch:
+        fail(f"--switch-probability applies to the language switch arms, not {arm.name}")
+    if args.switch_probability is not None and not 0.0 <= args.switch_probability <= 1.0:
+        fail("--switch-probability takes a probability from 0 to 1")
+    switch_probability = (SWITCH_PROBABILITY if args.switch_probability is None else args.switch_probability) if arm.switch else None
+    if args.force_sequential and arm.batched_only:
+        fail(f"the {arm.name} arm reads the batched path's chunks; it cannot run with --force-sequential")
+    if args.force_sequential and (args.force_batched or args.chunk_seconds is not None or args.batch_size is not None):
+        fail("--force-sequential cannot combine with --force-batched, --chunk-seconds or --batch-size: "
+             "the sequential path has no batches or chunk length")
+    if args.audio:
+        audio = Path(args.audio).resolve()
+        cases, manifest_sha = [Case(audio.stem, "adhoc", audio, None)], None
+    else:
+        cases, manifest_sha = load_cases(Path(args.cases))
+    out = Path(args.out)
+    done: set[str] = set()
+    if out.exists():
+        if not args.resume:
+            fail(f"{out} exists; pass --resume to continue it or choose another file")
+        for line in out.read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            if record.get("record") == "case" and record["status"] == "ok":
+                done.add(record["case_id"])
+    session = Session(args.device, args.model, args.batch_size, args.force_batched, args.chunk_seconds, args.force_sequential,
+                      switch_probability)
+    header = {"record": "run", "arm": label, "arm_class": arm.name, "arm_description": arm.description, **session.describe(),
+              **({"tail_resume": {**arm.resume, "min_s": TAIL_MIN_S, "max_rounds": MAX_RESUMES,
+                                  "no_speech_prob": TAIL_NO_SPEECH_PROB, "logprob_floor": TAIL_LOGPROB_FLOOR}} if arm.resume else {}),
+              "cases_dir": args.cases, "manifest_sha256": manifest_sha, "repo_head": code["harness"], "code": code,
+              "started_utc": datetime.now(UTC).isoformat(timespec="seconds")}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    is_new = not out.exists()
+    with out.open("w" if is_new else "a", encoding="utf-8") as handle:
+        if is_new:
+            handle.write(json.dumps(header, ensure_ascii=False) + "\n")
+        for case in cases:
+            if case.case_id in done:
+                continue
+            record = run_case(session, arm, label, case)
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.flush()
+            state = record["status"] if record["status"] != "ok" else (
+                f"{record['decoding']} {record['wall_seconds']:.1f}s segments={len(record['segments'])} "
+                f"capture_ok={record['capture_check']['ok']}")
+            print(f"{label} {case.case_id:<34} {state}", file=sys.stderr)
+            if args.audio and record["status"] == "ok":
+                for segment in record["segments"]:
+                    print(f"[{segment['start']:7.2f} {segment['end']:7.2f}] {segment['language']} {segment['text']}")
+    print(f"wrote {out}")
+
+
+# ------------------------------------------------------------------------------------------ score
+
+
+def normalise(text: str) -> str:
+    """Language-agnostic: NFKC, casefold, drop punctuation and symbols (Unicode categories P*, S*), collapse spaces."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join("".join(ch for ch in folded if unicodedata.category(ch)[0] not in "PS").split())
+
+
+def align(reference: list, hypothesis: list) -> list[tuple[str, int | None, int | None]]:
+    """Levenshtein alignment of two sequences (characters or words), in order.
+
+    Each step is ("=" or "S", reference index, hypothesis index) for a match or a substitution,
+    ("D", reference index, None) for a reference item the hypothesis lacks, or ("I", None, hypothesis index)
+    for a hypothesis item the reference lacks. The table is filled row by row with numpy, which keeps a case
+    of minutes fast; it holds 4 bytes per cell, so it does not suit hours of audio. A tie in the backtrace
+    takes the diagonal first, then the deletion.
+    """
+    m, n = len(reference), len(hypothesis)
+    codes: dict = {}
+    ref = np.fromiter((codes.setdefault(item, len(codes)) for item in reference), dtype=np.int64, count=m)
+    hyp = np.fromiter((codes.setdefault(item, len(codes)) for item in hypothesis), dtype=np.int64, count=n)
+    columns = np.arange(n + 1, dtype=np.int32)
+    table = np.empty((m + 1, n + 1), dtype=np.int32)
+    table[0] = columns
+    for i in range(1, m + 1):
+        row = np.empty(n + 1, dtype=np.int32)
+        row[0] = i
+        row[1:] = np.minimum(table[i - 1, 1:] + 1, table[i - 1, :-1] + (hyp != ref[i - 1]))
+        # row[j] = min(row[j], row[j - 1] + 1) for every j at once: min over k <= j of row[k] + (j - k)
+        table[i] = np.minimum.accumulate(row - columns) + columns
+    steps: list[tuple[str, int | None, int | None]] = []
+    i, j = m, n
+    while i or j:
+        if i and j and table[i, j] == table[i - 1, j - 1] + (ref[i - 1] != hyp[j - 1]):
+            steps.append(("=" if ref[i - 1] == hyp[j - 1] else "S", i - 1, j - 1))
+            i, j = i - 1, j - 1
+        elif i and table[i, j] == table[i - 1, j] + 1:
+            steps.append(("D", i - 1, None))
+            i -= 1
+        else:
+            steps.append(("I", None, j - 1))
+            j -= 1
+    steps.reverse()
+    return steps
+
+
+def attribute_edits(reference: list, hypothesis: list, owners: list[int], regions: int) -> tuple[list[dict], list[list]]:
+    """Align the whole hypothesis to the whole reference; give each edit to the region that owns its reference item.
+
+    `owners[k]` is the region of reference item k. A substitution or a deletion belongs to the region of the
+    reference item it touches. An insertion belongs to the region of the next reference item (the last
+    region after the final one); inside a region that is the nearest item, and at a boundary the later
+    region takes it. Also returns the hypothesis items each region received (matches, substitutions, insertions).
+    """
+    counts = [{"sub": 0, "del": 0, "ins": 0} for _ in range(regions)]
+    received: list[list] = [[] for _ in range(regions)]
+    consumed = 0  # reference items passed so far
+    for kind, ref_index, hyp_index in align(reference, hypothesis):
+        if kind == "I":
+            region = owners[min(consumed, len(owners) - 1)] if owners else 0
+            counts[region]["ins"] += 1
+            received[region].append(hypothesis[hyp_index])
+            continue
+        region = owners[ref_index]
+        consumed = ref_index + 1
+        if kind == "D":
+            counts[region]["del"] += 1
+        else:
+            counts[region]["sub"] += kind == "S"
+            received[region].append(hypothesis[hyp_index])
+    return counts, received
+
+
+def overlap(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    return max(0.0, min(a_end, b_end) - max(a_start, b_start))
+
+
+def union_length(intervals: list[tuple[float, float]]) -> float:
+    total, end = 0.0, -math.inf
+    for start, stop in sorted(intervals):
+        if stop > max(start, end):
+            total += stop - max(start, end)
+            end = stop
+    return total
+
+
+def assign_segments(regions: list[dict], segments: list[dict]) -> list[int | None]:
+    """The index of the region each segment overlaps most; None when it overlaps none."""
+    assigned = []
+    for segment in segments:
+        best, best_overlap = None, 0.0
+        for index, region in enumerate(regions):
+            amount = overlap(segment["start"], segment["end"], region["start"], region["end"])
+            if amount > best_overlap:
+                best, best_overlap = index, amount
+        assigned.append(best)
+    return assigned
+
+
+def switch_errors(speech: list[dict], segments: list[dict]) -> list[float | None]:
+    """Seconds by which each true language switch is missed; None where no boundary to that language exists.
+
+    A predicted boundary sits between two consecutive labelled segments of different languages. A true
+    switch spans the gap between the last speech of one language and the first of the next, so a boundary
+    anywhere in that gap scores 0.
+    """
+    labelled = sorted((s for s in segments if s["language"]), key=lambda s: s["start"])
+    transitions = [
+        (after["language"], (before["end"] + after["start"]) / 2)
+        for before, after in zip(labelled, labelled[1:], strict=False)
+        if before["language"] != after["language"]
+    ]
+    errors: list[float | None] = []
+    for previous, following in zip(speech, speech[1:], strict=False):
+        if previous["language"] == following["language"]:
+            continue
+        times = [t for language, t in transitions if language == following["language"]]
+        errors.append(
+            min(max(previous["end"] - t, t - following["start"], 0.0) for t in times) if times else None
+        )
+    return errors
+
+
+#: A segment may start this much before the previous one ends without counting as overlapping it.
+TIMESTAMP_SLACK_S = 0.5
+
+
+def timestamp_faults(segments: list[dict], duration: float) -> int:
+    """Segments, in the engine's own order, that break timestamp integrity.
+
+    A fault is a segment that ends before it starts, starts before 0, ends past the file, starts before the
+    previous segment started, or starts more than TIMESTAMP_SLACK_S before the previous segment ended.
+    """
+    faults, previous = 0, None
+    for s in segments:
+        bad = s["end"] < s["start"] or s["start"] < 0 or s["end"] > duration + TIMESTAMP_SLACK_S
+        if previous is not None:
+            bad = bad or s["start"] < previous["start"] or s["start"] < previous["end"] - TIMESTAMP_SLACK_S
+        faults += bad
+        previous = s
+    return faults
+
+
+def score_case(truth: dict, record: dict) -> dict:
+    """Text metrics on the whole transcript, time metrics per region.
+
+    CER and WER compare the time-ordered concatenation of every segment's text with the concatenation of every
+    speech region's reference (noise regions have none), so a segment that spans two utterances costs nothing.
+    Each edit is then given to the region that owns the aligned reference item, for the per-region figures.
+    """
+    regions, segments = truth["regions"], record["segments"]
+    ordered = sorted(segments, key=lambda s: (s["start"], s["end"]))  # a stable sort keeps the engine's order on ties
+    hypothesis = normalise(" ".join(s["text"] for s in ordered))
+    speech_ids = [i for i, r in enumerate(regions) if r["kind"] == "speech"]
+    references = [normalise(regions[i]["reference_text"]) for i in speech_ids]
+    # A region owns its text and the space that follows it, so the spans add up to the case reference.
+    spans = [text + (" " if k < len(references) - 1 else "") for k, text in enumerate(references)]
+    char_ref = "".join(spans)
+    char_owner = [k for k, span in enumerate(spans) for _ in span]
+    word_ref = [word for text in references for word in text.split()]
+    word_owner = [k for k, text in enumerate(references) for _ in text.split()]
+    char_counts, char_received = attribute_edits(list(char_ref), list(hypothesis), char_owner, len(spans)) if spans else ([], [])
+    word_counts, _ = attribute_edits(word_ref, hypothesis.split(), word_owner, len(spans)) if spans else ([], [])
+
+    assigned = assign_segments(regions, segments)  # noise and gap characters only: they are about where text appears
+    scored_regions = []
+    char_edits = word_edits = word_total = 0
+    char_ops = {"sub": 0, "del": 0, "ins": 0}
+    wrong_time = speech_time = 0.0
+    noise_chars = 0
+    position = {region_id: k for k, region_id in enumerate(speech_ids)}
+    for index, region in enumerate(regions):
+        if region["kind"] == "noise":
+            emitted = normalise(" ".join(s["text"] for s, a in zip(segments, assigned, strict=True) if a == index))
+            noise_chars += len(emitted)
+            scored_regions.append({"index": index, "kind": "noise", "start": region["start"], "end": region["end"],
+                                   "chars_emitted": len(emitted), "hypothesis": emitted})
+            continue
+        k = position[index]
+        edits = sum(char_counts[k].values())
+        entry = {"index": index, "kind": "speech", "language": region["language"], "config": region["config"],
+                 "start": region["start"], "end": region["end"], "ref_chars": len(spans[k]),
+                 "char_edits": edits, "char_ops": char_counts[k], "cer": edits / max(len(spans[k]), 1), "wer": None,
+                 "hypothesis": "".join(char_received[k]).strip()}
+        char_edits += edits
+        for name, count in char_counts[k].items():
+            char_ops[name] += count
+        if region.get("scored_wer", True):
+            words, ref_words = sum(word_counts[k].values()), len(references[k].split())
+            entry.update(wer=words / max(ref_words, 1), word_edits=words, ref_words=ref_words)
+            word_edits, word_total = word_edits + words, word_total + ref_words
+        wrong = union_length([
+            (max(s["start"], region["start"]), min(s["end"], region["end"]))
+            for s in segments
+            if s["language"] is not None and s["language"] != region["language"]
+            and overlap(s["start"], s["end"], region["start"], region["end"]) > 0
+        ])
+        duration = region["end"] - region["start"]
+        entry["wrong_language_share"] = wrong / duration
+        wrong_time, speech_time = wrong_time + wrong, speech_time + duration
+        scored_regions.append(entry)
+    gap_chars = sum(len(normalise(s["text"])) for s, a in zip(segments, assigned, strict=True) if a is None)
+    speech = [regions[i] for i in speech_ids]
+    switches = switch_errors(speech, segments)
+    found = [e for e in switches if e is not None]
+    texts = [normalise(s["text"]) for s in segments]
+    return {
+        "status": "ok",
+        "metrics": {
+            "cer": char_edits / len(char_ref) if char_ref else None,
+            "wer": word_edits / word_total if word_total else None,
+            "wrong_language_share": wrong_time / speech_time if speech_time else None,
+            "switch_error_s": sum(found) / len(found) if found else None,
+            "switch_found_rate": len(found) / len(switches) if switches else None,
+            "repetitions": sum(1 for a, b in zip(texts, texts[1:], strict=False) if a and a == b),
+            "high_compression_segments": sum(
+                1 for s in segments
+                if s["text"] and len(s["text"].encode()) / len(zlib.compress(s["text"].encode())) > COMPRESSION_RATIO_LIMIT
+            ),
+            "noise_chars": noise_chars if any(r["kind"] == "noise" for r in regions) else None,
+            "gap_chars": gap_chars,
+            "timestamp_faults": timestamp_faults(segments, truth["duration_seconds"]),
+            "segments": len(segments),
+            "wall_seconds": record.get("wall_seconds"),
+            "gpu_peak_mib": (record.get("gpu_memory") or {}).get("peak_mib"),
+        },
+        "switches": {"total": len(switches), "found": len(found), "errors": switches},
+        "decoding": record.get("decoding"),
+        "capture_ok": (record.get("capture_check") or {}).get("ok"),
+        "char_ops": char_ops,
+        "hypothesis": hypothesis,
+        "regions": scored_regions,
+    }
+
+
+def load_run(path: Path) -> tuple[dict, dict[str, dict]]:
+    header, cases = None, {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record["record"] == "run":
+            header = record
+        else:
+            cases[record["case_id"]] = record
+    if header is None:
+        fail(f"{path} has no run header")
+    return header, cases
+
+
+def aggregate(scored: list[dict], expected: int) -> dict:
+    """Per-metric mean and sum over the scored cases that have the metric; failures stay in `n_total`."""
+    result = {"n_total": expected, "n_ok": sum(1 for s in scored if s["status"] == "ok")}
+    result["n_failed"] = expected - result["n_ok"]
+    for name in METRICS:
+        values = [s["metrics"][name] for s in scored if s["status"] == "ok" and s["metrics"][name] is not None]
+        result[name] = {"n": len(values), "mean": sum(values) / len(values) if values else None,
+                        "sum": sum(values) if values and name in COUNT_METRICS else None}
+    return result
+
+
+def bootstrap_difference(differences: list[float]) -> dict:
+    """Mean paired difference with a 95% percentile interval over cases (fixed seed, 10,000 resamples)."""
+    n = len(differences)
+    if n == 0:
+        return {"n": 0, "mean": None, "lo": None, "hi": None}
+    values = np.asarray(differences, dtype=float)
+    if n == 1:
+        return {"n": 1, "mean": float(values[0]), "lo": None, "hi": None}
+    rng = np.random.default_rng(BOOTSTRAP_SEED)
+    means = values[rng.integers(0, n, size=(BOOTSTRAP_RESAMPLES, n))].mean(axis=1)
+    lo, hi = np.percentile(means, [2.5, 97.5])
+    return {"n": n, "mean": float(values.mean()), "lo": float(lo), "hi": float(hi)}
+
+
+def cmd_score(args: argparse.Namespace) -> None:
+    cases, manifest_sha = load_cases(Path(args.cases))
+    runs = {}
+    for path in args.runs:
+        header, records = load_run(Path(path))
+        if header["arm"] in runs:
+            fail(f"arm {header['arm']} appears in two run files")
+        if header.get("manifest_sha256") not in (None, manifest_sha):
+            fail(f"{path} was run on a different case build than {args.cases}")
+        runs[header["arm"]] = (header, records)
+    categories = sorted({c.category for c in cases})
+    scored: dict[str, dict[str, dict]] = {}
+    for arm, (_, records) in runs.items():
+        scored[arm] = {}
+        for case in cases:
+            record = records.get(case.case_id)
+            if record is None:
+                scored[arm][case.case_id] = {"status": "missing"}
+            elif record["status"] != "ok":
+                scored[arm][case.case_id] = {"status": "failed", "error": record.get("error")}
+            else:
+                scored[arm][case.case_id] = score_case(case.truth, record)
+
+    def ok_metrics(entry: dict) -> dict:
+        return entry if entry["status"] == "ok" else {"status": entry["status"], "metrics": dict.fromkeys(METRICS)}
+
+    summary: dict = {"cases_dir": args.cases, "manifest_sha256": manifest_sha,
+                     "normalisation": "NFKC, casefold, drop Unicode categories P* and S*, collapse whitespace",
+                     "bootstrap": {"seed": BOOTSTRAP_SEED, "resamples": BOOTSTRAP_RESAMPLES, "interval": "95% percentile"},
+                     "arms": {}, "pairs": []}
+    for arm, (header, _) in runs.items():
+        by_category = {}
+        for category in [*categories, "all"]:
+            ids = [c.case_id for c in cases if category in (c.category, "all")]
+            by_category[category] = aggregate([ok_metrics(scored[arm][i]) for i in ids], len(ids))
+        entries = [(i, e) for i, e in scored[arm].items() if e["status"] == "ok"]
+        paths: dict[str, int] = {}
+        for _, entry in entries:
+            paths[entry["decoding"]] = paths.get(entry["decoding"], 0) + 1
+        summary["arms"][arm] = {"run": {k: header.get(k) for k in ("model", "device", "compute_type", "batch_size", "chunk_seconds", "forced_batched")},
+                                "decoding_paths": paths,
+                                "capture_check_failed": [i for i, e in entries if e["capture_ok"] is not True],
+                                "aggregates": by_category, "cases": scored[arm]}
+    names = list(runs)
+    if any(p.count(":") != 1 for p in args.pair or []):
+        fail("--pair takes A:B, for example --pair A1:A0")
+    pairs = [tuple(p.split(":")) for p in args.pair] if args.pair else [(n, names[0]) for n in names[1:]]
+    for first, second in pairs:
+        if first not in runs or second not in runs:
+            fail(f"--pair {first}:{second} names an arm that has no run file")
+        by_category = {}
+        for category in [*categories, "all"]:
+            by_category[category] = {}
+            for name in METRICS:
+                differences = []
+                for case in cases:
+                    if category not in (case.category, "all"):
+                        continue
+                    a, b = scored[first][case.case_id], scored[second][case.case_id]
+                    if a["status"] == b["status"] == "ok" and a["metrics"][name] is not None and b["metrics"][name] is not None:
+                        differences.append(a["metrics"][name] - b["metrics"][name])
+                by_category[category][name] = bootstrap_difference(differences)
+        summary["pairs"].append({"difference": f"{first} - {second}", "by_category": by_category})
+    dump_json(Path(args.out), summary)
+    print_tables(summary, categories)
+    print(f"\nwrote {args.out}")
+
+
+def cell(value, spec: str = ".3f") -> str:
+    return "–" if value is None else format(value, spec)
+
+
+def print_tables(summary: dict, categories: list[str]) -> None:
+    print("| arm | category | ok/total | CER | WER | wrong-lang share | switch err s (found) | repeats | hi-compr | noise chars | gap chars | ts faults |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for arm, body in summary["arms"].items():
+        for category in [*categories, "all"]:
+            agg = body["aggregates"][category]
+            switch = agg["switch_error_s"]
+            rate = agg["switch_found_rate"]
+            print(
+                f"| {arm} | {category} | {agg['n_ok']}/{agg['n_total']} | {cell(agg['cer']['mean'])} | {cell(agg['wer']['mean'])} "
+                f"| {cell(agg['wrong_language_share']['mean'])} | {cell(switch['mean'], '.2f')} (rate {cell(rate['mean'], '.2f')}) "
+                f"| {cell(agg['repetitions']['sum'], '.0f')} | {cell(agg['high_compression_segments']['sum'], '.0f')} "
+                f"| {cell(agg['noise_chars']['sum'], '.0f')} | {cell(agg['gap_chars']['sum'], '.0f')} "
+                f"| {cell(agg['timestamp_faults']['sum'], '.0f')} |"
+            )
+    print()
+    for arm, body in summary["arms"].items():
+        paths = ", ".join(f"{path} x{count}" for path, count in sorted(body["decoding_paths"].items())) or "no case ok"
+        failed = ", ".join(body["capture_check_failed"]) or "none"
+        print(f"{arm}: decoding path {paths}; capture check failed: {failed}")
+    for pair in summary["pairs"]:
+        print(f"\nPaired difference {pair['difference']} (mean over cases, bootstrap 95% interval; an interval with 0 is no change)")
+        print("| category | n | CER | WER | wrong-lang share |")
+        print("|---|---|---|---|---|")
+        for category in [*categories, "all"]:
+            row = pair["by_category"][category]
+            cells = []
+            for name in ("cer", "wer", "wrong_language_share"):
+                d = row[name]
+                cells.append("–" if d["mean"] is None else f"{d['mean']:+.3f} [{cell(d['lo'], '+.3f')}, {cell(d['hi'], '+.3f')}] n={d['n']}")
+            print(f"| {category} | {row['cer']['n']} | " + " | ".join(cells) + " |")
+
+
+# ----------------------------------------------------------------------------------------- command line
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    build = commands.add_parser("build", help="download FLEURS utterances and write case WAVs, truth and a manifest")
+    build.add_argument("--recipes", required=True, help="recipes-dev.json or recipes-heldout.json")
+    build.add_argument("--out", help="case directory (default: <root>/cases/<recipe name>)")
+    build.add_argument("--root", default=str(DEFAULT_ROOT), help="download cache, extracted audio and cases")
+    build.add_argument("--only", nargs="+", metavar="CASE_ID", help="build only these cases (the picks match a full build)")
+    build.set_defaults(handler=cmd_build)
+
+    run = commands.add_parser("run", help="decode every case with one arm; one JSONL record per case")
+    run.add_argument("--arm", required=True, help=f"one of {', '.join(ARMS)} (Oracle is the old name of OracleIsolated)")
+    run.add_argument("--label", help="name for this run in the file and the score (default: the arm name); use it for repeats")
+    run.add_argument("--cases", help="case directory from `build`")
+    run.add_argument("--audio", help="one arbitrary audio file instead of --cases (no truth, so no Oracle arm)")
+    run.add_argument("--out", required=True, help="JSONL file to write")
+    run.add_argument("--device", required=True, choices=("cuda", "cpu"))
+    run.add_argument("--model", default="large-v3")
+    run.add_argument("--batch-size", type=int, help="override the policy's batched batch_size")
+    run.add_argument("--chunk-seconds", type=int, metavar="N",
+                     help="longest VAD chunk of the batched path, passed as its chunk_length (default: the library's 30)")
+    run.add_argument("--switch-probability", type=float, metavar="T",
+                     help=f"A1RH: a window with a new top-1 language keeps it only from this probability up (default {SWITCH_PROBABILITY}; "
+                          "0 never overrides)")
+    run.add_argument("--resume", action="store_true", help="append to --out, skipping cases it already holds")
+    run.add_argument("--force-batched", action="store_true",
+                     help="verification only: report the model as on CUDA, so a CPU run takes the CUDA batch size; never measure with it")
+    run.add_argument("--force-sequential", action="store_true",
+                     help="decode with the product's sequential path (WhisperModel.transcribe, policy options) even on CUDA; "
+                          "records decoding=sequential. Not with OracleRouting, --chunk-seconds or --batch-size")
+    run.set_defaults(handler=cmd_run)
+
+    score = commands.add_parser("score", help="metrics per region, case and category; paired differences between arms")
+    score.add_argument("--cases", required=True)
+    score.add_argument("--runs", nargs="+", required=True, help="one JSONL per arm")
+    score.add_argument("--out", required=True, help="summary JSON to write")
+    score.add_argument("--pair", nargs="+", metavar="A:B", help="differences A minus B (default: every arm minus the first)")
+    score.set_defaults(handler=cmd_score)
+
+    args = parser.parse_args()
+    args.handler(args)
+
+
+if __name__ == "__main__":
+    main()
