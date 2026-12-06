@@ -1634,7 +1634,7 @@ def _admitted_receipt_writer(
             continue
         except request_budget.ReadBudgetExhausted:
             if kept_out:
-                # The deadline met the next attempt before it reached the lock again: the lock kept the read out.
+                # An attempt after the lock kept the read out met the deadline: the read answers the lock it waited for.
                 raise store.GovernanceStoreBusy() from None
             raise
         with admitted:

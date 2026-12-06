@@ -397,22 +397,15 @@ def _attempts_outside_the_guard(deadline: float | None, unbounded: float, attemp
     """
     until = time.monotonic() + unbounded if deadline is None else deadline
     pause = _LOCK_PAUSE_SECONDS[0]
-    kept_out: sqlite3.Error | None = None
     while True:
         try:
             return attempt()
         except sqlite3.Error as error:
             if not _locked_out(error) or deadline is not None and _queued_read():
                 raise
-            kept_out = error
             time.sleep(max(0.0, min(pause, until - time.monotonic())))
             if time.monotonic() >= until:
                 raise  # the lock outlasted the read: it reports the lock, never a deadline met mid-attempt
-        except request_budget.ReadBudgetExhausted:
-            if kept_out is not None:
-                # The deadline met the next attempt before it reached the lock again: the lock kept the read out.
-                raise kept_out from None
-            raise
         pause = min(2 * pause, _LOCK_PAUSE_SECONDS[1])
 
 
