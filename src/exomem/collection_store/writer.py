@@ -2705,11 +2705,13 @@ class CollectionWriter:
 
     def _hold(self, manifest, error, candidate, why, hold, resumed=None, key=None):
         if error.code not in records._CANDIDATE_CONTENT_CODES:
-            raise error
+            # Raised before any write, so the rollback leaves a known outcome; a plain error reads as unknown on replay.
+            raise records._DefiniteCandidateRejection(error.code, error.reason, error.details) from error
         if not records._holding_enabled(manifest, hold):
             raise records._DefiniteCandidateRejection(error.code, error.reason, error.details) from error
         if not records._held_directory_is_outside_source(manifest):
-            return collections.CollectionError(
+            # No hold row was written, so the refusal and its missing hold are a known outcome.
+            return records._DefiniteCandidateRejection(
                 error.code,
                 error.reason,
                 {**error.details, "warnings": [records._HOLD_FAILED_WARNING]},
@@ -2722,7 +2724,7 @@ class CollectionWriter:
         path = f"{records._held_directory(manifest)}/{reference}.md"
         encoded = _json(records._encode_held_value(candidate))
         if len(encoded.encode()) > records._MAX_HELD_BYTES:
-            return collections.CollectionError(
+            return records._DefiniteCandidateRejection(
                 error.code,
                 error.reason,
                 {**error.details, "warnings": [records._HOLD_FAILED_WARNING]},
@@ -2795,7 +2797,8 @@ class CollectionWriter:
         self.handle.release_cache.touch(manifest.collection_id,
                                        governance.held_identity(manifest.collection_id, reference))
         self._precommit(manifest)
-        result = collections.CollectionError(
+        # Definite, as the file backend's hold: the refusal and its held copy are both known to be committed.
+        result = records._DefiniteCandidateRejection(
             error.code,
             error.reason,
             {
