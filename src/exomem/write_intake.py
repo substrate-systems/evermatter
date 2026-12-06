@@ -2358,9 +2358,9 @@ def _finish_failed(
     if not unknown and not confirmed_cleanup:
         from . import write_intake_kept
 
-        # A later applied save to the same target clears this failure from the notice; it needs the key, which the
-        # row records just after it publishes the failure. A save that lands in that gap leaves the row to its owner.
-        write_intake_kept.record_failed_target(vault_root, claim.command, claim.arguments, claim.principal, claim.id)
+        # The same call sent again and applied clears this failure from the notice. The row records its digest just
+        # after it publishes the failure; a call that lands in that gap leaves the row to its owner.
+        write_intake_kept.record_failed_call(vault_root, claim.arguments, claim.id)
 
 
 # --------------------------------------------------------------------------- acceptance
@@ -3785,8 +3785,9 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int,
                          f"named, then redeem {each} with the call in its entry.")
     if own_failed and not cloud:
         # The agent prepares a dismissal and only the person confirms it; the local command is in the diagnostics.
-        sentences.append(f"If the person no longer wants {_plural(own_failed, 'that save', 'one of those saves')}, "
-                         "you can prepare its dismissal for them to confirm.")
+        from .write_intake_settle import DISMISSAL_OFFER
+
+        sentences.append(DISMISSAL_OFFER)
     return " ".join(sentences)
 
 
@@ -4044,6 +4045,16 @@ def _stored_details_admitted(root: Path, who: RequestPrincipal | None, *, record
     if record and admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
         delivery.stored_details = True
     return admitted
+
+
+def _registration_reach(who: RequestPrincipal | None, details: bool) -> tuple[str, str] | None:
+    """The key range of the client registration whose failed saves the notice names to `who`, or None.
+
+    The notice names every failed save of the caller's registration to an unrestricted direct sign-in that passes the
+    stored-details check (`details`), so `review_memory` reads and the review's dismissal reach the same set.
+    """
+    scopes = _unsettled_scopes(who)
+    return write_intake_access.registration_range(scopes[0]) if scopes and details else None
 
 
 def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
@@ -4673,7 +4684,10 @@ def read(
                 raise _unchecked_reference(delivery if verified_at_transport else None)
             if login is not auth_sessions.OriginLogin.VALID:
                 raise reference_unavailable(started_at)
+        from .write_intake_kept import KEPT, REDEEMING
+
         details = _stored_details_admitted(vault_root, principal)
+        reach = _registration_reach(principal, details)
         row, position, kept = None, None, None
         try:
             reader = _bounded_receipt_snapshot(vault_root) if signed else _store(vault_root, mode="read")
@@ -4685,9 +4699,14 @@ def read(
                 else:
                     conn.execute("BEGIN")
                     binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
-                if write_intake_access.exact_lookup_matches(conn, binding, current, scopes):
+                own = write_intake_access.exact_lookup_matches(conn, binding, current, scopes)
+                # Another login's failed or kept save of the caller's registration, which the notice names to the caller
+                # (`_registration_reach`); its other saves stay with their own login.
+                if own or write_intake_access.in_range(binding, reach):
                     columns = _receipt_columns(full=True, details=details)
                     row = conn.execute(f"SELECT {columns} FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                    if row is not None and not own and row["state"] not in (FAILED, KEPT):
+                        row = None
                     if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
                         position = _position(conn, row["seq"], scopes)
                     if row is not None:
@@ -4703,7 +4722,6 @@ def read(
         local_recovery = principal is None or principal.administrative_ingress
         view = _view(row, full=True, position=position, details=details,
                      local_recovery=local_recovery, kept=kept)
-        from .write_intake_kept import KEPT, REDEEMING
 
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
             QUEUED: "Accepted and waiting. Check the receipt for its outcome.",

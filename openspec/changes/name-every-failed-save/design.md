@@ -8,7 +8,7 @@ See proposal.md for the five defects. The owner's goal is that a write lands, or
 
 ## Goals / Non-Goals
 
-**Goals:** Label a definite refusal as failed. Finish a receipt lookup in the same call. Save documented observation syntax. Name each failed save, with its reason, to the client that sent it, until the person dismisses it or a later save to the same target clears it. Stop a stale lifecycle slot from refusing every edit.
+**Goals:** Label a definite refusal as failed. Finish a receipt lookup in the same call. Save documented observation syntax. Name each failed save, with its reason, to the client that sent it, until the person dismisses it or its own call sent again clears it. Stop a stale lifecycle slot from refusing every edit.
 
 **Non-Goals:** A new intake state or table, and any index other than the partial one that the first recorded key creates. A new disclosure basis. A change to the count rows or their triggers. Early refusal of episode limits. A retry of an unproven commit.
 
@@ -44,29 +44,29 @@ A client registration is the audience, the issuer family, the client's issuer an
 
 A named line is stored display text. `write_intake._stored_details_admitted` decides whether the caller may read it, and it includes `connector_boundary.unrestricted`. A caller that fails it, and any other client registration, gets the count line alone. That keeps the earlier count-only rule where it protects something.
 
-A named line is what the agent repeats to the person, so it holds the tool, the note, the reason and the next step, and no code or reference. The codes and references go in one `Diagnostics:` line after the names (`AGENTS.md`, make correct agent behaviour the default).
+A named line is what the agent repeats to the person, so it holds the note, the plain reason and the next step, and no code, reference, tool name or raw refusal text. The `Diagnostics:` line after the names holds each save's reference, code, tool and the refusal's own words (`AGENTS.md`, make correct agent behaviour the default).
 
 The notice records no delivery, because a reply that never arrives would otherwise lose the name.
 
-### A failure clears by a later applied save to its target, or by the person
+### A failure clears by its own call sent again, or by the person
 
-A later applied save to the same target clears a named failure, whatever its arguments and from any scope of the same registration, provided the caller of that save passes the stored-details check and both saves stand in for each other. The save is the person's answer for that target. The same call sent again and applied clears a queued failure whatever its effect. A caller that fails the check clears only its own scope's rows, so a restricted login cannot hide a failure that it may not read.
+A named queued failure clears in four ways only: its own call sent again and applied, a redeem, a settlement as committed, and the person's dismissal. A later save to the same target does not clear it. An edit or a Records update changes only part of its target, so a later one cannot be told from a correction, and a failure that clears on a guess leaves the person unaware that a change was lost. Ruling: the intake never decides that a different save stands in for a failed one. The agent offers a dismissal once a corrected save has landed, and the person confirms it.
 
-The notice names a row as clearable only when the row has a recorded target and a later save may stand in for it.
-
-- The intake records whether a save stands in for a later save to its key (`Custody.answerable`) in an `answerable` column that the first write adds, so no format version changes. A row from before the column answers as it did. A `create` or an `update` writes what its key names, so a later one to that key is the correction. An `append` stands in only where its key names one row of a collection (a record row), because the later save writes that row. Any other `append` is one of many independent additions under its key: an observation on a note, or an episode on a subject. Both saves must stand in, so an observation never clears a failed edit of the same note, because the edit is keyed to the whole note, and an episode never clears another episode. Ruling: a create, and an append to one named row, also clear, because a later save to that row is the correction.
-- A queued failure also records the digest of its own call, in a `resend_digest` column that is not `argument_digest`, which marks a row that holds its input for a redeem. The same call sent again and applied clears the row whatever its effect, because a queued failure holds no input to redeem and its own resend is the only act that supersedes it. A corrected observation cannot be told from an unrelated one, so it clears nothing: the line says to send the corrected line, and that the agent can then prepare the dismissal of this one for the person to confirm.
-- A `kept` row has its target from the keep. A queued save that ended `failed` with a known refusal records its target, answerability and call digest when it ends, through a partial index that is created with the first key written. A later applied save supersedes both kinds in one pass, bounded to 64 rows of the target. A store that is locked for that read leaves the rows for the next settle and logs it; it is never read as a store with no index.
-- A save that the owner settled as not landed is cleared only from the saver's own login, so another login's notice does not say that a later save clears it.
+- A queued save that ended `failed` with a known refusal records the digest of its own call in a `resend_digest` column that the first such failure adds, so no format version changes. The column is not `argument_digest`, which marks a row that holds its input for a redeem. A partial index over it is created with the first digest written, so a store with none carries none and the settle read skips it. The same call sent again and applied, from any sign-in of the registration whose caller passes the stored-details check, supersedes the row. A caller that fails the check clears only its own sign-in's rows, so a restricted login cannot hide a failure that it may not read. One pass supersedes at most 64 rows.
+- A `kept` row keeps its earlier rules unchanged: its own call sent again closes it, and a later save to its target in the same scope supersedes it with its input kept and redeemable. This change adds no clearing for it.
 - A not-confirmed row (outcome unknown) is never cleared this way: a later save to the target does not prove that the earlier one landed or did not. Its line tells the agent to read the target to check whether the save landed before it sends anything, then to tell the person, who settles it in review (`keep-every-write-attempt`, decision 12).
-- A row with no recorded target, and any row the notice does not name as clearable, ends by its own call sent again or by the person's dismissal. Its line says to send the corrected line, and that the agent can then prepare the dismissal of this one for the person to confirm.
+- Any other named failure ends by its own call sent again or by the person's dismissal. Its line says to correct it and send it again, and that once the corrected save has landed the agent can prepare the dismissal of the failed one for the person to confirm. One sentence says this, addressed to the agent, in the notice line and in the reply's `user_summary`.
 - A refused Records save whose candidate the collection kept names the held candidate and the `held` argument that releases it with the corrected value.
 
-Gap: a save that a replay applies does not clear its target's failures, because the intake keeps no capture inside a replay. A corrective save that queued behind a busy boundary leaves the earlier failure named until its own row applies and a later save, or the person, clears it. The count stays honest in the meantime.
+Gap: a save that a replay applies does not close the failure of its own call, because the intake keeps no capture inside a replay. The failure stays named until the person, or a later identical call that does not queue, clears it. The count stays honest in the meantime. A save that lands between a failure's publication and the recording of its call leaves the row to the person.
+
+### The review reads and dismisses what the notice names
+
+Every save that the notice names to a caller is readable and its dismissal preparable by that caller. The set is the caller's own saves, including a failed queued save with no kept input, and every failed or kept save of the same client registration for a caller that passes the stored-details check and is not a delegated session. This is the disclosure decision above, stated once for the notice, `review_memory` and the review's dismissal. `write_intake._registration_reach` computes the key range, and the read and the prepare use it. Another client registration, and a caller that fails the check, get `QUEUED_WRITE_NOT_FOUND` as before. A failed queued save takes a dismissal only: settling an outcome stays with the saves that the intake keeps.
 
 ### A reply says only what the caller can act on
 
-A failed save of another login, or of an older sign-in that no login owns yet, is a count for the operator's local list. The save reply's `user_summary` names only the caller's own saves. The counts and the local `evermatter intake list` step sit in the `unsettled_writes` block's `diagnostics`. For the caller's own failed save the summary says in plain words that the agent can prepare its dismissal for the person to confirm, and the local `evermatter intake dismiss <ref>` command sits in the same `diagnostics`, because a person in a chat cannot run it.
+A failed save of another login, or of an older sign-in that no login owns yet, is a count for the operator's local list. The save reply's `user_summary` names only the caller's own saves. The counts and the local `evermatter intake list` step sit in the `unsettled_writes` block's `diagnostics`. For the caller's own failed save the summary carries the same dismissal sentence as the notice, and the local `evermatter intake dismiss <ref>` command sits in the `diagnostics`, because a person in a chat cannot run it.
 
 ### The notice read stays under its bound
 
@@ -97,7 +97,8 @@ This change widens the final login check in two places and hands a receipt refer
 ## Risks / Trade-offs
 
 - A name shows a note's title to a login of the sender's own registration. The stored-details basis, which every stored-save disclosure already uses, gates it.
-- A later save to the same target clears a failure for the whole registration. A login of the same client that is not the sender can hide a failure from the sender's other logins. The stored-details check bounds that, and the person's review still lists the row until it is dismissed.
+- The same call sent again clears a failure for the whole registration. A login of the same client that is not the sender can hide a failure from the sender's other logins by sending its call. The stored-details check bounds that, and the person's review still lists the row until it is dismissed.
+- A later sign-in of the registration can read and prepare the dismissal of an earlier sign-in's failure. The person still confirms every dismissal, so no login removes a save alone.
 - A lookup that is slower than one round never completes. The rounds are equal on purpose; a longer round would widen the window in which a foreign reference can be told from a missing one. A round is now as long as its three checks, so a refused or missing reference waits that long, and a lookup that cannot verify repeats until the 20 s total.
 - A wire call that never translated names its tool, and the collection only when its custody parses.
 - The notice shows the listed tool name, not the wire tool.

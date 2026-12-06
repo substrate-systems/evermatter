@@ -49,13 +49,13 @@ When the login or the store cannot be verified within one round, the service SHA
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first: what each was, which note, why (the public message and remediation) and what to do, in plain words. It SHALL put the codes and references in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
+After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first: which note, why (the public remediation) and what to do, in plain words with no tool name or raw refusal text. It SHALL put each save's reference, code, tool and the refusal's own words in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
 
 #### Scenario: A failed save is named until it is cleared
 
 - **WHEN** a login's save fails with a public refusal
-- **THEN** every owner reply to that login carries a line that names the tool, the note and the message
-- **AND** a diagnostics line carries the code and the reference, and no named line does
+- **THEN** every owner reply to that login carries a line that names the note and the plain reason
+- **AND** a diagnostics line carries the reference, the code, the tool and the refusal's words, and no named line does
 - **AND** the lines go when the owner dismisses the save
 
 #### Scenario: A later sign-in of the same client is told
@@ -84,45 +84,40 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 - **WHEN** the registration holds seven failed saves
 - **THEN** the notice names the newest five and says "And 2 more; see review."
 
-### Requirement: A later applied save to the same target clears a named failure
+### Requirement: A named failure clears only by its own call, a redeem, a settlement or the person
 
-A failed save SHALL leave the notice when a later save to its target applies, from any scope of the same client registration whose caller may read stored details, if both saves are a `create`, an `update` or an `append` to one named row. Any other failed save SHALL leave only when its own call is sent again and applies, or by the person's dismissal. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL NOT clear.
-
-#### Scenario: A later sign-in's corrected save clears the earlier login's failure
-
-- **WHEN** one login's save of a note fails and a later sign-in of the same client saves that note with other content and it applies
-- **THEN** the notice names that failure no longer
-- **AND** a failed save of another note stays named
-
-#### Scenario: A corrective resend clears a queued failure
-
-- **WHEN** a queued save ends failed with a public refusal and the sender then saves the same target and it applies
-- **THEN** the sender's next notice names no failure
-
-#### Scenario: An unrelated observation does not clear a failed one
-
-- **WHEN** a queued observation added to a note ends failed and a later observation is added to the same note and applies
-- **THEN** the notice still names the failed observation and says that the agent can prepare its dismissal once it has sent the corrected line
-
-#### Scenario: An observation does not clear a failed edit of the same note
-
-- **WHEN** a queued edit of a note ends failed and an observation is then added to that note and applies
-- **THEN** the notice still names the failed edit
-
-#### Scenario: A second episode on a subject does not clear a failed one
-
-- **WHEN** a refused episode names a subject and a later episode on that subject applies
-- **THEN** the notice still names the refused episode
+A queued failure SHALL leave the notice only when its own call is sent again and applies, from any scope of the same client registration whose caller may read stored details, or when the person dismisses it. A later save to the same target SHALL NOT clear it. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL leave only when it is settled or dismissed.
 
 #### Scenario: The same call sent again clears a queued failure
 
 - **WHEN** a queued observation ends failed and the same call is then sent again and applies
 - **THEN** the sender's next notice names no failure
 
+#### Scenario: A later sign-in's identical call clears the earlier login's failure
+
+- **WHEN** one login's queued save fails and a later sign-in of the same client sends the same call and it applies
+- **THEN** the notice names that failure no longer
+- **AND** a failed save of another call stays named
+
 #### Scenario: A caller that may not read stored details clears only its own
 
-- **WHEN** a login with a connector restriction applies a save to the target of another login's failure
+- **WHEN** a login with a connector restriction sends the same call as another login's failure and it applies
 - **THEN** that failure stays named to the registration's other logins
+
+#### Scenario: An unrelated edit does not clear a failed edit
+
+- **WHEN** a queued edit of a note ends failed and another edit of that note applies
+- **THEN** the notice still names the failed edit
+
+#### Scenario: A corrected save leaves the failed one named
+
+- **WHEN** a queued update ends failed and the agent sends a corrected update that applies
+- **THEN** the notice still names the failed update and says that the agent can prepare its dismissal for the person to confirm
+
+#### Scenario: An unrelated observation does not clear a failed one
+
+- **WHEN** a queued observation added to a note ends failed and a later observation is added to the same note and applies
+- **THEN** the notice still names the failed observation
 
 #### Scenario: A not-confirmed save stays until it is settled
 
@@ -131,29 +126,44 @@ A failed save SHALL leave the notice when a later save to its target applies, fr
 
 ### Requirement: A named line says only what the agent can do with that save
 
-A named line SHALL say to fix the cause and send the save again, and that a save to the same place clears it, only for a save that a later save clears. For any other failed save, the line SHALL say to send the corrected line, and that the agent can then prepare the dismissal of this one for the person to confirm. For a not-confirmed save, the line SHALL tell the agent to read the target and check whether the save landed before it sends anything.
+A named line SHALL say to correct the cause and send the save again, and that once the corrected save has landed the agent can prepare the failed one's dismissal for the person to confirm. For a not-confirmed save, it SHALL tell the agent to read the target and check whether the save landed before it sends anything. One sentence SHALL say the dismissal, addressed to the agent, in the notice and in the reply's `user_summary`.
 
-#### Scenario: A save that clears says to send it again
+#### Scenario: A failed save says to correct it and how it is dismissed
 
-- **WHEN** a failed save has a recorded target
-- **THEN** its line says to fix the cause and send it again
-- **AND** it says that a save to the same place clears it and that after a save under another title the agent can prepare its dismissal for the person to confirm
+- **WHEN** a save failed with a public refusal
+- **THEN** its line says to correct it and send it again
+- **AND** it says that once the corrected save has landed the agent can prepare the dismissal of the failed one for the person to confirm
 
 #### Scenario: A refused row that the collection held names its release
 
 - **WHEN** a queued record add ends failed because a value had the wrong type and the collection kept the row as a held candidate
-- **THEN** its line names the field and says to send it again with the held candidate's identifier and the corrected value
-
-#### Scenario: A save that does not clear says how it is dismissed
-
-- **WHEN** a failed save has no recorded target
-- **THEN** its line says to send the corrected line and that the agent can then prepare the dismissal of this one for the person to confirm
+- **THEN** its line says to send it again with the held candidate's identifier and the corrected value
 
 #### Scenario: A not-confirmed save says to check first
 
 - **WHEN** a save is not confirmed
 - **THEN** its line says to read the target and check whether it landed
 - **AND** it does not say to send the save again
+
+### Requirement: The review reads and dismisses every save that the notice names
+
+A caller SHALL read, and prepare the dismissal of, every save that the notice names to it: its own failed or kept saves, a failed queued save included, and a failed or kept save of another sign-in of its client registration when it may read stored details. A caller that may not, and another registration, SHALL get `QUEUED_WRITE_NOT_FOUND`. A failed queued save SHALL take a dismissal only.
+
+#### Scenario: A queued save that failed in its replay is dismissed by its sender
+
+- **WHEN** a queued save ends failed in its replay and its sign-in prepares the dismissal and the person confirms it
+- **THEN** the save is removed and the notice names no failure
+
+#### Scenario: A later sign-in of the same client reads and prepares the dismissal
+
+- **WHEN** the notice names an earlier sign-in's failed save to a later sign-in of the same client
+- **THEN** that sign-in reads the save by its reference and prepares its dismissal
+- **AND** another client registration gets `QUEUED_WRITE_NOT_FOUND` for the same reference
+
+#### Scenario: A caller that may not read stored details gets nothing
+
+- **WHEN** a later sign-in with a connector restriction names the earlier sign-in's save by its reference
+- **THEN** its read and its prepare answer `QUEUED_WRITE_NOT_FOUND`
 
 ### Requirement: Naming failed saves reads a bounded number of rows
 

@@ -43,6 +43,12 @@ _VERSION_COLUMNS = (
 )
 
 
+#: What the agent does with a failed save that only the person's dismissal ends: the one sentence that the notice and the
+#: reply that lists unsettled saves both carry, addressed to the agent. A corrected save does not clear the failed one.
+DISMISSAL_OFFER = ("Once the corrected save has landed, or if the person no longer wants the failed one, prepare "
+                   "its dismissal for the person to confirm.")
+
+
 def input_not_kept(targeted: bool) -> str:
     """What a row without arguments says once it is settled as not landed, and on each redeem."""
     from . import write_intake_kept
@@ -68,20 +74,29 @@ def require_confirmation_available(ref: str | None = None) -> None:
 
 
 def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -> dict[str, Any]:
-    """Record a decision on the kept row `ref` for the person to confirm; change nothing else."""
-    from . import write_intake, write_intake_redeem
+    """Record a decision on the row `ref` for the person to confirm; change nothing else.
+
+    The row is a kept save, or a failed queued save for a `dismiss`. It is the caller's own, or one that the save
+    notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
+    """
+    from . import write_intake, write_intake_access, write_intake_redeem
     from .governance.principal import current_principal
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
-    caller = write_intake_redeem.access(current_principal())
+    principal = current_principal()
+    caller = write_intake_redeem.access(principal)
+    # Read before the transaction opens: the stored-details check can reach the issuer and the policy.
+    reach = write_intake._registration_reach(principal, write_intake._stored_details_admitted(  # noqa: SLF001
+        Path(vault_root), principal))
     base = _service_base()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
-            row = (
-                _row(conn, intake_id) if write_intake_redeem.owns(conn, intake_id, caller) else None
-            )
+            named = write_intake_redeem.owns(conn, intake_id, caller) or (
+                reach is not None and write_intake_access.in_range(
+                    conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone(), reach))
+            row = _row(conn, intake_id, queued=decision == DISMISS) if named else None
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)
             _check_open(row, decision)
@@ -106,7 +121,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     except FileNotFoundError:
         raise write_intake.reference_unavailable(caller.started_at, lookup=False) from None
     link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
-    asked = _asked(decision, outcome, row["title"])
+    asked = _asked(decision, outcome, row["title"], row["kept_custody"])
     return {
         "user_summary": "Prepared: nothing changes until the person confirms it at the link.",
         "for_the_person": (
@@ -228,7 +243,7 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
         )
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
-            row = _row(conn, intake_id)
+            row = _row(conn, intake_id, queued=False)
             if row is None:
                 raise _not_found(intake_id)
             _check_open(row, SETTLE)
@@ -242,7 +257,8 @@ def settle(vault_root: Path, ref: Any, outcome: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- the row
 
 
-def _row(conn: Any, intake_id: str, *, preview: bool = False) -> Any:
+def _row(conn: Any, intake_id: str, *, preview: bool = False, queued: bool = True) -> Any:
+    """The kept row `intake_id`; a failed queued save too when `queued`, which only a `dismiss` takes."""
     from . import write_intake, write_intake_access
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
@@ -257,7 +273,7 @@ def _row(conn: Any, intake_id: str, *, preview: bool = False) -> Any:
         f"target_item IS NOT NULL AS targeted, {title} AS title, "
         f"{preview_columns}{write_intake_access.unresolved_effect_sql()} AS unresolved, "
         f"{_VERSION_COLUMNS} "
-        "FROM intake WHERE id = ? AND kept_custody = 1",
+        f"FROM intake WHERE id = ? AND (kept_custody = 1 OR ({int(queued)} AND state = 'failed'))",
         (intake_id,),
     ).fetchone()
 
@@ -403,11 +419,11 @@ def _service_base() -> str | None:
     return base
 
 
-def _asked(decision: str, outcome: Any, title: Any) -> str:
-    """The sentence that tells the person what they confirm."""
+def _asked(decision: str, outcome: Any, title: Any, kept: Any = True) -> str:
+    """The sentence that tells the person what they confirm; `kept` is false for a failed queued save."""
     named = f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "a save"
     if decision == DISMISS:
-        return f"Your assistant asks you to remove {named}, which Evermatter kept."
+        return f"Your assistant asks you to remove {named}, {'which Evermatter kept' if kept else 'which did not save'}."
     if outcome == LANDED:
         return f"Your assistant found that {named} was saved, and asks you to confirm it."
     return (
@@ -428,7 +444,7 @@ def _command_reply(intake_id: str, decision: str, outcome: Any, row: Any) -> dic
         command = f"evermatter intake settle {ref} --{str(outcome).replace('_', '-')}"
     return {
         "user_summary": "Not changed: only the person can decide this, with the command below.",
-        "for_the_person": f"{_asked(decision, outcome, row['title'])} On the machine that runs "
+        "for_the_person": f"{_asked(decision, outcome, row['title'], row['kept_custody'])} On the machine that runs "
         "Evermatter, "
         f"run: {command}",
         "prepared": {

@@ -79,9 +79,6 @@ class Named:
     held: str | None
     #: When a kept save was told to its sender; the notice names it once its grace has ended.
     told_at: float | None
-    #: Whether a later applied save to the same target clears this one. A save with no recorded target, or one
-    #: that no other save stands in for, does not clear that way, so its line asks for the corrected line.
-    clearable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,36 +96,29 @@ def _clip(text: str | None) -> str:
 
 
 def _named_line(save: Named) -> str:
-    """One named save as the agent repeats it to the person: plain words, with no code or reference."""
-    what = save.tool if save.label is None else f'{save.tool} "{save.label}"'
+    """One named save as the agent repeats it to the person: plain words, with no code, reference or tool name."""
+    from .write_intake_settle import DISMISSAL_OFFER
+
+    what = f'"{save.label}"' if save.label else "a save with no title"
     if save.outcome == NOT_CONFIRMED:
         return (f"Not confirmed: {what}. It may have landed. Read its target to check whether it did before you "
                 "send anything again, then tell the person; they settle it in review.")
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
-        return f"Saved, but its follow-up failed: {what}. {_DISMISS}"
-    reason = " ".join(part for part in (_clip(save.message), _clip(save.remediation)) if part)
+        return f"Saved, but its follow-up failed: {what}. {DISMISSAL_OFFER}"
+    # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
+    # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
+    reason = _clip(save.remediation) or "Evermatter refused it; the diagnostics line below has its words."
     if save.held:
         # Sending the same value again is refused again: the held candidate is the way to correct and keep it.
         fix = _HELD.format(held=_clip(save.held))
-        how = f"{fix} {_CLEARS_AFTER}" if save.clearable else f"{fix} {_DISMISS}"
     else:
-        how = _CLEARS if save.clearable else _RESEND
-    return f"Not saved: {what}.{' ' + reason if reason else ''} {how}"
+        fix = "Correct it and send it again."
+    return f"Not saved: {what}. {reason} {fix} {DISMISSAL_OFFER}"
 
 
-#: What a line says to do with a save that a later save to its target clears, and what it says of a save elsewhere.
-_CLEARS_AFTER = ("A later save to the same place clears it; after a save to another place, I can prepare its "
-                 "dismissal for you to confirm.")
-_CLEARS = f"Fix that and send it again. {_CLEARS_AFTER}"
 #: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by
 #: the refusal, and the held argument releases the candidate with the correction.
 _HELD = "The refused row is kept as a held candidate: send it again with held={held} and the corrected value."
-#: What a line says of a save that no other save to its place clears, an added observation for one. The same call
-#: sent again and landed clears it, so the line speaks of the corrected one, which only the person's dismissal ends.
-_RESEND = ("If the change is still wanted, send the corrected line; then I can prepare the dismissal of this one for "
-           "you to confirm.")
-#: What a line says for a save that nothing but its owner clears (the agent prepares, the person confirms).
-_DISMISS = "The person must dismiss it in review; the diagnostics line below holds its reference."
 
 
 def lines(counts: Counts) -> list[str]:
@@ -149,8 +139,14 @@ def lines(counts: Counts) -> list[str]:
             found.append(f"And {more} more; see review.")
         found.append("Tell the person what failed and why.")
         # Codes and references are for the agent's tools and the person's review; they are not the answer.
-        found.append("Diagnostics: " + "; ".join(f"{save.ref} {save.code or save.outcome}" for save in counts.named))
+        found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
     return [*found, FULL_LINE] if counts.full else found
+
+
+def _diagnostics(save: Named) -> str:
+    """The reference, code, tool and the refusal's own words of one named save, for the agent's tools."""
+    words = f": {_clip(save.message)}" if save.message else ""
+    return f"{save.ref} {save.code or save.outcome} {save.tool}{words}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,20 +377,19 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
             holding.setdefault(scope, set()).add(state)
     named: list[Named] = []
     for scope in list(holding)[:_NAMED_SCOPES]:
-        named += _named(conn, scope, own=scope == scopes[0], failed=write_intake.FAILED in holding[scope],
+        named += _named(conn, scope, failed=write_intake.FAILED in holding[scope],
                         kept=write_intake_kept.KEPT in holding[scope], in_grace=in_grace)
     named.sort(key=lambda save: -save.seq)
     return tuple(named[:NAMED_LIMIT + in_grace])
 
 
-def _named(conn: sqlite3.Connection, scope: str, *, own: bool, failed: bool, kept: bool,
-           in_grace: int) -> list[Named]:
+def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in_grace: int) -> list[Named]:
     """The scope's newest failed and kept saves, in at most two indexed seeks of a few rows each.
 
     A kept save still in its grace is read too, so that it is named once its grace ends with no
-    store change; the notice drops it until then. `own` is whether the scope is the caller's own login.
+    store change; the notice drops it until then.
     """
-    from . import write_intake, write_intake_access, write_intake_kept, write_intake_settle
+    from . import write_intake, write_intake_access, write_intake_kept
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
@@ -402,12 +397,8 @@ def _named(conn: sqlite3.Connection, scope: str, *, own: bool, failed: bool, kep
     reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END "
                      f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
                                                         ("remediation", "remediation"), ("held", "held.held_id")))
-    # A later save to the row's target clears it only where the row recorded a target and a later save may stand in
-    # for it (`Custody.answerable`); any other row clears by its own call sent again, or by the person's dismissal.
-    answered = write_intake_kept.answerable_sql(conn, "intake")
     columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
                f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
-               f"intake.target_collection IS NOT NULL AND intake.target_item IS NOT NULL AND {answered} AS targeted, "
                f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
     rows = []
     if failed:
@@ -430,9 +421,6 @@ def _named(conn: sqlite3.Connection, scope: str, *, own: bool, failed: bool, kep
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
-        # A save that the owner settled as not landed is cleared only from its own login (`write_intake_kept`).
-        clearable=bool(row["targeted"]) and not row["unresolved"]
-        and (own or row["error_code"] != write_intake_settle.NOT_LANDED_CODE),
     ) for row in rows]
 
 

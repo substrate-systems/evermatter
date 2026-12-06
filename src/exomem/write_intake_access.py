@@ -496,6 +496,17 @@ def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
         return False
 
 
+def in_range(row: sqlite3.Row | None, span: tuple[str, str] | None) -> bool:
+    """Whether the stored receipt `row` belongs to a scope in the key range `span` (`registration_range`)."""
+    if row is None or span is None:
+        return False
+    try:
+        record = json.loads(row["principal"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return isinstance(record, Mapping) and (scope := recorded_scope(record)) != _INVALID_SCOPE and span[0] <= scope < span[1]
+
+
 def same_legacy_family(
     conn: sqlite3.Connection, current: Mapping[str, Any], stored: Mapping[str, Any],
 ) -> bool:
