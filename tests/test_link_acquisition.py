@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import ipaddress
 import json
 import ssl
 import threading
@@ -77,7 +78,8 @@ def origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
         .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=1))
         .not_valid_after(now + datetime.timedelta(hours=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(
+            [x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
         .sign(key, hashes.SHA256()))
     cert_path, key_path = tmp_path / "origin.crt", tmp_path / "origin.key"
     cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))

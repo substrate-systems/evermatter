@@ -34,6 +34,8 @@ MAX_RETRY_AFTER_SECONDS = 30
 MAX_RETRIES = 3
 #: A fetch of robots.txt or tdmrep.json reads at most this much; a longer file is cut, as crawlers do.
 POLICY_FILE_BYTES = 512 * 1024
+#: The biggest transfer the small lane takes, on a personal server and in the Cloud broker. A bigger one waits for the large lane.
+SMALL_LANE_BYTES = 25 * 1024 * 1024
 #: The audio route may follow this many redirects; every other route keeps `client_artifacts.MAX_REDIRECTS`.
 AUDIO_REDIRECTS = 6
 # nosemgrep: ep-word-set -- the closed states a deployment setting may override a row to; the service implements exactly these.
@@ -154,6 +156,19 @@ def largest_cap(setting: Setting, host: str) -> int:
     row = host_row(host)
     candidates = [row] if row is not None else [r for r in link_providers.rows() if r.mime]
     return max((r.max_bytes for r in candidates if verdict(r, host, setting).state == "on"), default=0)
+
+
+def media_type(content_type: str | None) -> str | None:
+    """The media type of a `Content-Type` value, without its parameters, lower-cased."""
+    return (content_type or "").split(";", 1)[0].strip().lower() or None
+
+
+def redirect_limit(content_type: str | None) -> int:
+    """Redirects the final response may have taken: a podcast enclosure passes more measurement hops than a page does."""
+    # `audio/` is the media-type registry's own top-level type, a closed set that the specification fixes.
+    if (media_type(content_type) or "").startswith("audio/"):
+        return AUDIO_REDIRECTS
+    return artifacts.MAX_REDIRECTS
 
 
 # --- robots.txt ---------------------------------------------------------------------------------------------

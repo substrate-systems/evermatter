@@ -27,9 +27,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import acquisition_fetch, context_refs, link_providers, private_state
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
-from . import context_refs, link_providers, private_state
 from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
@@ -57,9 +57,9 @@ MAX_OPEN_JOBS = 5
 #: The most characters a `url` may have. On Cloud the gateway signs a grant only for a URL up to this long, so the cell
 #: refuses a longer one with its fix before it looks for a grant.
 MAX_URL_CHARS = 2048
-#: The biggest transfer the small lane takes. A bigger one waits for the large lane.
-SMALL_LANE_BYTES = 25 * 1024 * 1024
 _BUSY_RETRY_MS = 30_000
+#: The longest a Cloud fetch holds its broker response while it waits for the large lane; past it the fetch ends as busy.
+_PROMOTE_SECONDS = 60.0
 #: Hold lifetime left that a resumed filing still trusts; a shorter one fetches again.
 _HOLD_MARGIN_SECONDS = 120
 
@@ -93,6 +93,8 @@ class Address:
     canonical: str
     fetch: str
     host: str
+    #: The string the call carried, with any padding: on Cloud the gateway signs the digest of exactly this string.
+    raw: str = ""
 
 
 def validate_address(value: object) -> Address:
@@ -129,7 +131,7 @@ def validate_address(value: object) -> Address:
         )
     # A fragment is never sent to an origin, and the hardened fetcher refuses one.
     fetch = parts._replace(fragment="").geturl()
-    return Address(text, canonical, fetch, (parts.hostname or "").lower())
+    return Address(text, canonical, fetch, (parts.hostname or "").lower(), value if isinstance(value, str) else text)
 
 
 # --------------------------------------------------------------------------- the records
@@ -287,27 +289,45 @@ class Acquirer:
             return  # the service is stopping: the open record resumes at the next start
         record = _read(self.vault_root, job_id) or record
         if result is not None:
-            record.update(state=_CLOSED, result=result, updated_at=_now())
+            # The grant is a bearer credential that the job no longer needs.
+            record.update(state=_CLOSED, result=result, updated_at=_now(), grant=None)
             _write(self.vault_root, record)
         self._finish(record)
 
     # ----- lanes
 
     @contextlib.contextmanager
-    def lane(self, name: str) -> Iterator[None]:
-        gate = self._large if name == "large" else self._small
-        gate.acquire()
+    def lane(self, name: str) -> Iterator[Lane]:
+        held = Lane(self, name)
+        self._gate(name).acquire()
         try:
-            yield
+            yield held
         finally:
-            gate.release()
+            self._gate(held.name).release()
 
-    def lane_free(self, name: str) -> bool:
-        gate = self._large if name == "large" else self._small
-        if gate.acquire(blocking=False):
-            gate.release()
-            return True
-        return False
+    def _gate(self, name: str) -> threading.Semaphore:
+        return self._large if name == "large" else self._small
+
+
+class Lane:
+    """The lane one job holds. It can move from the small lane to the large one when the response proves too big."""
+
+    def __init__(self, acquirer: Acquirer, name: str) -> None:
+        self.acquirer = acquirer
+        self.name = name
+
+    def promote(self, *, timeout: float) -> None:
+        """Take the large lane and give up the small one, for a response that cannot be fetched again.
+
+        A holder of the large lane never waits for the small one, so waiting here while holding the small lane cannot
+        deadlock. A large lane that stays busy past `timeout` ends the fetch as busy.
+        """
+        if self.name == "large":
+            return
+        if not self.acquirer._large.acquire(timeout=timeout):
+            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the large lane is busy", cause="busy")
+        self.acquirer._small.release()
+        self.name = "large"
 
 
 _ACQUIRERS: dict[Path, Acquirer] = {}  # nosemgrep: ep-word-dict -- one acquirer per vault, keyed by the vault path.
@@ -374,9 +394,10 @@ def acquire(
             "outcome": REFUSED, "reason": "this sign-in cannot start a fetch that runs after the call ends",
             "fix": f"sign in as the owner, or {_SAVE_TEXT}"}, title=title)
     _check_kind(vault_root, source_kind)
-    grant = cloud_grant_or_refusal()
-    if isinstance(grant, dict):
-        return _reply_for(None, grant, title=title)
+    try:
+        grant = cloud_grant(address.raw)
+    except _Stop as stop:
+        return _reply_for(None, {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}, title=title)
     found = sources_by_url.lookup(vault_root, address.canonical)
     if found["state"] == "unknown":
         return _reply_for(None, _busy("the check for an earlier save could not finish"), title=title)
@@ -392,7 +413,7 @@ def acquire(
         .isoformat().replace("+00:00", "Z"),
         "principal": write_intake.principal_record(principal), "scopes": scopes, "surface": write_intake.surface_record(),
         "request": {
-            "title": title, "given": address.given, "canonical": address.canonical, "fetch": address.fetch,
+            "title": title, "given": address.given, "raw": address.raw, "canonical": address.canonical, "fetch": address.fetch,
             "source_kind": source_kind, "domain": domain, "projects": projects, "tags": tags, "why": why,
             "sensitivity": sensitivity, "document_form": document_form,
             "existing_link_only": {"ref": link_only["ref"], "path": link_only["path"]} if link_only else None,
@@ -414,9 +435,21 @@ def _busy(why: str) -> dict[str, Any]:
             "retry_after_ms": _BUSY_RETRY_MS}
 
 
-def cloud_grant_or_refusal() -> dict[str, Any] | None:
-    """On Cloud, the acquire grant the gateway signed for this call, or the refusal when it signed none; None elsewhere."""
-    return None
+def cloud_grant(raw_url: str) -> dict[str, Any] | None:
+    """On Cloud, the acquire grant the gateway signed for this call; None on a personal server.
+
+    A Cloud cell whose gateway signed no grant for this address refuses the call: it cannot fetch the link itself.
+    The grant is kept in the job's record until the job closes, because the thread that uses it runs after the call.
+    """
+    from . import cloud_artifact_transport
+    from .cloud_cell import cloud_mode_enabled
+
+    if not cloud_mode_enabled():
+        return None
+    token = cloud_artifact_transport.acquire_grant(raw_url)
+    if token is None:
+        raise _Stop(REFUSED, "this service cannot fetch links yet", _SAVE_TEXT)
+    return {"token": token, "presented": False}
 
 
 def _check_kind(vault_root: Path, supplied: str | None) -> None:
@@ -507,8 +540,9 @@ class _Job:
         self.request = record["request"]
         self.setting = policy.load_setting()
         self.address = Address(self.request["given"], self.request["canonical"], self.request["fetch"],
-                               (urlsplit(self.request["fetch"]).hostname or "").lower())
+                               (urlsplit(self.request["fetch"]).hostname or "").lower(), self.request["raw"])
         self.lane = record.get("lane", "small")
+        self.held: Lane
         self.cap = 0
         self.reservation: policy.Reservation | None = None
         self.row: link_providers.ProviderRow | None = None
@@ -581,9 +615,10 @@ class _Job:
     def _fetch_in_lane(self, scratch: Path) -> _Fetched | None:
         """Fetch once the job holds its lane. A response too big for the small lane fetches again in the large lane."""
         while True:
-            with self.acquirer.lane(self.lane):
+            with self.acquirer.lane(self.lane) as held:
                 if self.acquirer.stopped:
                     return None
+                self.held = held
                 try:
                     return self._fetch(scratch)
                 except _NeedsLargeLane:
@@ -592,66 +627,40 @@ class _Job:
 
     def _fetch(self, scratch: Path) -> _Fetched:
         self._note(phase="fetching")
-        self._site_policy(scratch)
         chosen: dict[str, Any] = {}
-        file = {"file_id": "link", "download_url": self.address.fetch}
 
-        def attempt() -> artifacts.StagedArtifact:
-            # A fresh budget for each attempt: the gate narrows it, and a repeat after a reset must not inherit the bytes read.
-            budget = artifacts.FetchBudget(
-                max_file_bytes=policy.largest_cap(self.setting, self.address.host), max_total_bytes=1 << 40,
-                min_bytes_per_second=artifacts.MIN_BYTES_PER_SECOND)
-            return artifacts.stage_direct_artifact(
-                file, budget, directory=scratch, user_agent=policy.USER_AGENT, max_redirects=policy.AUDIO_REDIRECTS,
-                final_redirect_limit=_redirect_limit, gate=lambda response: self._gate(response, chosen),
-                cancelled=self.acquirer._stop)
+        def gate(response: artifacts.FetchResponse) -> int | None:
+            return self._gate(response, chosen)
 
-        staged = self._with_retries(attempt)
+        if self.record["grant"] is not None:
+            staged = self._through_broker(scratch, gate)
+        else:
+            stop = self.acquirer._stop
+            reservation = acquisition_fetch.site_policy(self.address.fetch, scratch, stop=stop)
+            if reservation is not None:
+                self._reserved(reservation)
+            staged = acquisition_fetch.fetch_item(
+                self.address.fetch, scratch, max_bytes=policy.largest_cap(self.setting, self.address.host), stop=stop, gate=gate)
         return _Fetched(staged, chosen["row"], chosen["headers"], self.reservation)
 
-    def _with_retries(self, call: Callable[[], Any]) -> Any:
-        """Run `call`, repeating it after a reset or a short throttle, at most `MAX_RETRIES` times; any other failure ends it."""
-        for attempt in range(policy.MAX_RETRIES + 1):
-            try:
-                return call()
-            except artifacts.SafeFetchError as error:
-                wait = policy.retryable(error)
-                if wait is None or attempt == policy.MAX_RETRIES or self.acquirer.stopped:
-                    raise
-                self.acquirer._stop.wait(wait)
-        raise AssertionError("unreachable")
+    def _through_broker(self, scratch: Path, gate: Callable[[artifacts.FetchResponse], int | None]) -> artifacts.StagedArtifact:
+        """Present the job's grant once. The broker fetches under it: the site-policy reads and the narrow retries are its own."""
+        from . import cloud_artifact_transport
 
-    def _site_policy(self, scratch: Path) -> None:
-        """Read the origin's robots.txt and tdmrep.json before the item: one request each, nothing more."""
-        origin = f"https://{urlsplit(self.address.fetch).netloc}"
-        robots_status, robots_body = self._policy_file(origin + "/robots.txt", scratch)
-        verdict = policy.robots_allows(robots_status, robots_body, self.address.fetch)
-        if verdict == "disallowed":
-            raise _Stop(REFUSED, policy.REASON_ROBOTS, f"{_SAVE_TEXT}, or give a different address")
-        if verdict == "unavailable":
-            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "robots.txt could not be read", cause="robots_unavailable")
-        _status, tdm_body = self._policy_file(origin + "/.well-known/tdmrep.json", scratch)
-        reservation = policy.tdm_rule(tdm_body, urlsplit(self.address.fetch).path or "/")
-        if reservation is not None:
-            self._reserved(reservation)
-
-    def _policy_file(self, url: str, scratch: Path) -> tuple[int | None, bytes | None]:
-        """A site-policy file's status and bytes. A 4xx or 5xx answer is a status; a failure to connect ends the job."""
-        budget = artifacts.FetchBudget(max_file_bytes=policy.POLICY_FILE_BYTES, max_total_bytes=policy.POLICY_FILE_BYTES)
+        grant = self.record["grant"]
+        if grant["presented"]:
+            # A restart ended the grant's only use; presenting it again would be refused as a replay.
+            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the grant was used before a restart", cause="restarted")
+        self._note(grant={**grant, "presented": True})
         try:
-            staged = self._with_retries(lambda: artifacts.stage_direct_artifact(
-                {"file_id": "policy", "download_url": url}, budget, directory=scratch, user_agent=policy.USER_AGENT,
-                cancelled=self.acquirer._stop))
+            return cloud_artifact_transport.stage_cloud_acquisition(
+                self.address.raw, grant=grant["token"], max_bytes=policy.largest_cap(self.setting, self.address.host),
+                scratch=scratch, gate=gate, stop=self.acquirer._stop)
         except artifacts.SafeFetchError as error:
-            if error.cause == "status":
-                return error.status, None
-            if error.cause == "too_large":
-                return None, None
+            if error.cause == "tdm_reserved":
+                # The broker never fetches a page whose site reserves its pages, whatever the cell's column says.
+                raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "") from error
             raise
-        try:
-            return 200, staged.path.read_bytes()
-        finally:
-            staged.path.unlink(missing_ok=True)
 
     def _reserved(self, reservation: policy.Reservation) -> None:
         """A hosted or business deployment keeps only the link when the site reserves its pages; a personal one records it."""
@@ -662,7 +671,7 @@ class _Job:
     def _gate(self, response: artifacts.FetchResponse, state: dict[str, Any]) -> int | None:
         """Choose the row from the final response, apply the policy to it, and return the byte cap, before a body byte is read."""
         content_type = response.headers.get("content-type")
-        row = policy.host_row(self.address.host) or policy.content_row(_media_type(content_type)) or policy.fallback_row()
+        row = policy.host_row(self.address.host) or policy.content_row(policy.media_type(content_type)) or policy.fallback_row()
         verdict = policy.verdict(row, self.address.host, self.setting)
         if verdict.state == "link-only":
             raise _Stop(SAVED_LINK_ONLY, verdict.reason or row.reason or "this service keeps only the link for this kind of address", "")
@@ -674,9 +683,14 @@ class _Job:
             self._reserved(header)
         declared = response.headers.get("content-length", "")
         size = int(declared) if declared.isascii() and declared.isdigit() else None
-        needs_large = (size or row.max_bytes) > SMALL_LANE_BYTES
+        needs_large = (size or row.max_bytes) > policy.SMALL_LANE_BYTES
         if needs_large and self.lane != "large":
-            raise _NeedsLargeLane
+            if self.record["grant"] is None:
+                raise _NeedsLargeLane
+            # A grant is single-use, so a response in hand cannot be fetched again: take the large lane in place.
+            self.held.promote(timeout=_PROMOTE_SECONDS)
+            self.lane = "large"
+            self._note(lane="large")
         state.update(row=row, headers=dict(response.headers))
         self.cap = row.max_bytes
         return row.max_bytes
@@ -793,18 +807,6 @@ CITATION_RECORD = "citation-record"
 
 def _staging(vault_root: Path) -> Path:
     return private_state.store(vault_root, STAGING)
-
-
-def _media_type(content_type: str | None) -> str | None:
-    return (content_type or "").split(";", 1)[0].strip().lower() or None
-
-
-def _redirect_limit(content_type: str | None) -> int:
-    """Redirects the final response may have taken: a podcast enclosure passes more measurement hops than a page does."""
-    # `audio/` is the media-type registry's own top-level type, a closed set that the specification fixes.
-    if (_media_type(content_type) or "").startswith("audio/"):
-        return policy.AUDIO_REDIRECTS
-    return artifacts.MAX_REDIRECTS
 
 
 def _magic_agrees(path: Path, row: link_providers.ProviderRow) -> bool:

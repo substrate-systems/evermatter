@@ -1,0 +1,311 @@
+"""link-acquisition on Cloud: a cell fetches a link through the artifact broker under a gateway-signed `acquire` grant.
+
+The broker cases drive the real ASGI app. The cell cases run the command that `save_source` runs, the real HTTP wire to
+a broker served by uvicorn, and a local TLS origin. Only DNS is stubbed (see `test_link_acquisition.origin`) and the
+cell's literal broker address, which a test cannot bind. A cell serves the 2026-07-28 protocol, which the in-memory MCP
+client of the personal-path tests does not speak, so the cell cases call the command as the fixture's owner.
+"""
+
+# ruff: noqa: F811 - fixtures imported from the personal-path module are redefined as test arguments
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+import uuid
+from types import SimpleNamespace
+
+import httpx
+import jwt
+import pytest
+import uvicorn
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from duplicate_fixtures import index
+from fastmcp.server import dependencies
+from test_link_acquisition import ARTICLE, Page, _pages, origin, upload_env  # noqa: F401 - fixtures
+
+from exomem import acquisition_broker, cloud_artifact_transport, link_acquisition
+from exomem import artifact_broker as broker_module
+from exomem.cloud_artifact_transport import (
+    ACQUIRE_MAX_BYTES,
+    ACQUIRE_PATH,
+    GRANT_HEADER,
+    url_digest,
+)
+from exomem.governance import principal
+
+CELL = "cell-one"
+
+
+class Gateway:
+    """Stands in for the Cloud gateway: signs `acquire` grants with the key that the broker trusts."""
+
+    def __init__(self) -> None:
+        self.key = Ed25519PrivateKey.generate()
+
+    @property
+    def public_pem(self) -> str:
+        return self.key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+    def grant(self, url: str, *, window: int = 900, **changes) -> str:
+        now = int(time.time() * 1000)
+        claims = {
+            "v": 1, "aud": "exomem-artifact-broker", "jti": str(uuid.uuid4()), "op": "acquire", "sub": CELL,
+            "url_sha256": url_digest(url), "max_bytes": ACQUIRE_MAX_BYTES, "issued_ms": now,
+            "exp": now // 1000 + window, **changes,
+        }
+        return jwt.encode(claims, self.key, algorithm="EdDSA")
+
+
+@pytest.fixture
+def gateway() -> Gateway:
+    return Gateway()
+
+
+@pytest.fixture
+def broker(origin, gateway, monkeypatch):
+    monkeypatch.setattr(acquisition_broker, "ORIGIN_PORTS", frozenset({origin.port}))
+    app = broker_module.ArtifactBroker(gateway.public_pem)
+    yield app
+    app.acquisition.executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _acquire(app, grant: str, url: str, *, max_bytes: int = ACQUIRE_MAX_BYTES):
+    async def call():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
+            return await client.post(
+                ACQUIRE_PATH, json={"url": url, "cell": CELL, "max_bytes": max_bytes},
+                headers={"Authorization": f"Bearer {grant}"})
+
+    return asyncio.run(call())
+
+
+# --- the broker ----------------------------------------------------------------------------------------------
+
+
+def test_the_broker_refuses_a_grant_signed_for_another_address(broker, gateway, origin):
+    origin.serve("/article", ARTICLE)
+
+    response = _acquire(broker, gateway.grant(origin.url("/other")), origin.url("/article"))
+
+    assert response.status_code == 403
+    assert origin.requests == []
+
+
+def test_the_broker_matches_the_digest_of_the_given_string_then_drops_the_fragment(broker, gateway, origin):
+    origin.serve("/article", ARTICLE)
+    given = origin.url("/article#part")
+
+    response = _acquire(broker, gateway.grant(given), given)
+
+    assert response.status_code == 200 and response.content == ARTICLE
+    assert [path for path, _agent in origin.requests if path.startswith("/article")] == ["/article"]
+
+
+def test_the_broker_refuses_a_grant_it_has_already_used(broker, gateway, origin):
+    origin.serve("/article", ARTICLE)
+    grant = gateway.grant(origin.url("/article"))
+
+    first = _acquire(broker, grant, origin.url("/article"))
+    again = _acquire(broker, grant, origin.url("/article"))
+
+    assert (first.status_code, again.status_code) == (200, 403)
+    assert [path for path, _agent in origin.requests].count("/article") == 1
+
+
+def test_a_full_used_grant_table_ends_busy_and_leaves_file_grants_alone(
+        broker, gateway, origin, monkeypatch):
+    origin.serve("/article", ARTICLE)
+    broker.acquisition.grants.capacity = 1
+    assert _acquire(broker, gateway.grant(origin.url("/article")), origin.url("/article")).status_code == 200
+
+    full = _acquire(broker, gateway.grant(origin.url("/article")), origin.url("/article"))
+    metrics = broker.acquisition.metrics().decode()
+
+    assert full.status_code == 503 and full.json()["cause"] == "busy"
+    assert 'exomem_artifact_broker_acquire_saturated{pool="grants"} 1' in metrics
+    file_grant = jwt.encode({
+        "v": 1, "aud": "exomem-artifact-broker", "sub": CELL, "op": "save_evidence", "jti": str(uuid.uuid4()),
+        "issued_ms": int(time.time() * 1000), "exp": int(time.time()) + 60,
+        "handles": [cloud_artifact_transport.descriptor_digest({"file_id": "f", "download_url": "https://files.example/a"})],
+        "max_files": 8, "max_bytes": 104857600,
+    }, gateway.key, algorithm="EdDSA")
+    file = {"file_id": "f", "download_url": "https://files.example/a"}
+    assert broker.claim(file_grant, {"file": file, "index": 0, "cell": CELL, "operation": "save_evidence"}) is not None
+
+
+def test_the_broker_repeats_a_short_throttle_under_the_one_grant_use(broker, gateway, origin):
+    origin.serve_in_turn("/article", Page(429, b"", {"Retry-After": "0"}), Page(200, ARTICLE))
+
+    response = _acquire(broker, gateway.grant(origin.url("/article")), origin.url("/article"))
+
+    assert response.status_code == 200
+    assert [path for path, _agent in origin.requests].count("/article") == 2
+
+
+def test_the_broker_aborts_a_body_over_the_cap_the_cell_sent(broker, gateway, origin):
+    origin.serve("/article", ARTICLE)
+
+    response = _acquire(broker, gateway.grant(origin.url("/article")), origin.url("/article"), max_bytes=len(ARTICLE) - 1)
+
+    assert response.status_code == 502 and response.json()["cause"] == "too_large"
+
+
+def test_a_job_ends_busy_when_no_slot_frees_before_the_grant_window_ends(broker, gateway, origin, monkeypatch):
+    origin.serve("/article", ARTICLE)
+    broker.acquisition.pools = acquisition_broker.Pools(small=1, large=1)
+
+    async def call():
+        assert await broker.acquisition.pools.take("small", timeout=1)  # the only small slot stays taken
+        grant = gateway.grant(origin.url("/article"), window=2)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=broker), base_url="http://broker") as client:
+            return await client.post(
+                ACQUIRE_PATH, json={"url": origin.url("/article"), "cell": CELL, "max_bytes": ACQUIRE_MAX_BYTES},
+                headers={"Authorization": f"Bearer {grant}"})
+
+    response = asyncio.run(call())
+
+    assert response.status_code == 503 and response.json()["cause"] == "busy"
+    assert 'exomem_artifact_broker_acquire_saturated{pool="small"} 1' in broker.acquisition.metrics().decode()
+    assert origin.requests == []
+
+
+def test_attachment_fetches_still_get_a_slot_while_every_acquisition_slot_is_taken(broker, gateway):
+    async def hold_every_slot():
+        pools = broker.acquisition.pools
+        for name in ("small", "large"):
+            for _ in range(pools.slots[name]):
+                assert await pools.take(name, timeout=1)
+
+    asyncio.run(hold_every_slot())
+    file = {"file_id": "f", "download_url": "https://files.example/a"}
+    grant = jwt.encode({
+        "v": 1, "aud": "exomem-artifact-broker", "sub": CELL, "op": "save_source", "jti": str(uuid.uuid4()),
+        "issued_ms": int(time.time() * 1000), "exp": int(time.time()) + 60,
+        "handles": [cloud_artifact_transport.descriptor_digest(file)], "max_files": 8, "max_bytes": 104857600,
+    }, gateway.key, algorithm="EdDSA")
+
+    assert broker.claim(grant, {"file": file, "index": 0, "cell": CELL, "operation": "save_source"}) is not None
+
+
+def test_a_redirect_to_another_origin_gets_that_origins_site_policy_read_first(broker, gateway, origin):
+    origin.serve("/go", b"", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    response = _acquire(broker, gateway.grant(origin.url("/go")), origin.url("/go"))
+
+    assert response.status_code == 200
+    # The same local server answers for both origins: one robots.txt read for each of them.
+    assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
+
+
+def _save(upload_env, arguments: dict) -> dict:
+    """The reply of `save_source(title, url)` for the fixture's owner."""
+    vault, who, *_ = upload_env
+    index(vault)  # the catalogue that answers "already saved?"
+    with principal.request_scope(who):
+        return link_acquisition.acquire(vault, title=arguments["title"], url=arguments["url"])
+
+
+# --- a cell through the wire -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cell(upload_env, broker, gateway, monkeypatch):
+    """A Cloud cell whose broker is served over real HTTP. `cell.sign(url)` sets the grant the next call arrives with."""
+    server = uvicorn.Server(uvicorn.Config(broker, host="127.0.0.1", port=0, log_level="error", access_log=False))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert server.started, "the broker did not start"
+    port = server.servers[0].sockets[0].getsockname()[1]
+
+    class Local(cloud_artifact_transport._PrivateConnection):
+        def connect(self) -> None:  # the cell's literal address is a cluster IP; the test broker listens here
+            self.host, self.port = "127.0.0.1", port
+            super().connect()
+
+    grant = {"value": None}
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "cell-bearer-" + "x" * 40)
+    monkeypatch.setenv("EXOMEM_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
+    monkeypatch.setattr(cloud_artifact_transport, "_PrivateConnection", Local)
+    monkeypatch.setattr(dependencies, "get_access_token", lambda: SimpleNamespace(claims={"sub": CELL, "iss": "exomem-cloud-cell"}))
+    monkeypatch.setattr(
+        dependencies, "get_http_headers", lambda **_kw: {GRANT_HEADER: grant["value"]} if grant["value"] else {})
+    try:
+        yield SimpleNamespace(
+            sign=lambda url, **changes: grant.update(value=gateway.grant(url, **changes)),
+            withhold=lambda: grant.update(value=None))
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+def test_a_cell_saves_an_article_through_the_broker(cell, broker, origin, upload_env):
+    origin.serve("/article", ARTICLE)
+    arguments = {"title": "Notes on tides", "url": origin.url("/article")}
+    cell.sign(arguments["url"])
+
+    reply = _save(upload_env, arguments)
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "ready")
+    (page,) = _pages(upload_env[0])
+    assert "neap tide" in page.read_text(encoding="utf-8")
+    assert page.with_suffix("").read_bytes() == ARTICLE
+    assert broker.acquisition.pools.in_use == {"small": 0, "large": 0}
+
+
+def test_an_origin_throttle_reaches_the_cell_as_a_retry_hint(cell, origin, upload_env):
+    origin.serve("/slow", b"", status=429, headers={"Retry-After": "120"})
+    cell.sign(origin.url("/slow"))
+
+    reply = _save(upload_env, {"title": "Slow", "url": origin.url("/slow")})
+
+    assert (reply["outcome"], reply["retry_after_ms"]) == ("failed", 120_000)
+    assert [path for path, _agent in origin.requests].count("/slow") == 1
+
+
+def test_a_feed_over_its_rows_cap_is_refused_naming_the_cap(cell, origin, upload_env):
+    origin.serve("/feed.xml", b"a" * (5 * 1024 * 1024 + 1), content_type="application/rss+xml")
+    cell.sign(origin.url("/feed.xml"))
+
+    reply = _save(upload_env, {"title": "Long feed", "url": origin.url("/feed.xml")})
+
+    assert reply["outcome"] == "refused" and "5 MiB" in reply["reason"]
+
+
+def test_a_job_whose_grant_predates_a_broker_restart_ends_failed_with_the_restart_failure(
+        cell, broker, origin, upload_env):
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/article"))
+    broker.started_ms = int(time.time() * 1000) + 60_000  # the broker restarted after the gateway signed the grant
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "failed" and reply["reason"] == "the service restarted; call again"
+    assert reply["retry_after_ms"] > 0 and origin.requests == []
+
+
+def test_a_cell_without_a_grant_refuses_and_fetches_nothing(cell, origin, upload_env):
+    origin.serve("/article", ARTICLE)
+    cell.withhold()
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "refused" and "save the text with content and keep url" in reply["next_step"]
+    assert origin.requests == [] and not _pages(upload_env[0])
+
+
+def test_the_cell_checks_the_address_bound_before_it_looks_for_a_grant(cell, upload_env):
+    cell.withhold()
+    url = "https://site.example/a?" + "x" * link_acquisition.MAX_URL_CHARS
+
+    with pytest.raises(ValueError, match="URL_TOO_LONG: shorten the address .remove tracking parameters. or save the text with content"):
+        _save(upload_env, {"title": "Long address", "url": url})
+
