@@ -238,22 +238,23 @@ run "controller_staging_key_is_limited_to_cells" {
 run "only_the_executor_key_can_write_exports" {
   command = plan
 
-
   # The unscoped cellctl_staging key is left out: the second step of "Scope the staging keys" deletes it.
   # A key reaches an object under exports/ when it has no name prefix, or its prefix and exports/ share a start.
   # The key custodian is account-wide and holds no file capability: it can only mint keys, which the key watcher pins.
   assert {
+    # Only the scope attributes are read: a whole key carries its sensitive secret, which crashes the failure report.
     condition = toset([
       for name, key in {
-        cellctl_staging  = b2_application_key.cellctl_staging_cells
-        executor_staging = b2_application_key.executor_staging
-        cellctl_backup   = b2_application_key.cellctl_backup_list
-        watcher_backup   = b2_application_key.key_watcher_backup_list
-        lock_extender    = b2_application_key.lock_extender
-        key_custodian    = b2_application_key.key_custodian
+        cellctl_staging  = { capabilities = b2_application_key.cellctl_staging_cells.capabilities, bucket_ids = b2_application_key.cellctl_staging_cells.bucket_ids, name_prefix = b2_application_key.cellctl_staging_cells.name_prefix }
+        executor_staging = { capabilities = b2_application_key.executor_staging.capabilities, bucket_ids = b2_application_key.executor_staging.bucket_ids, name_prefix = b2_application_key.executor_staging.name_prefix }
+        cellctl_backup   = { capabilities = b2_application_key.cellctl_backup_list.capabilities, bucket_ids = b2_application_key.cellctl_backup_list.bucket_ids, name_prefix = b2_application_key.cellctl_backup_list.name_prefix }
+        watcher_backup   = { capabilities = b2_application_key.key_watcher_backup_list.capabilities, bucket_ids = b2_application_key.key_watcher_backup_list.bucket_ids, name_prefix = b2_application_key.key_watcher_backup_list.name_prefix }
+        lock_extender    = { capabilities = b2_application_key.lock_extender.capabilities, bucket_ids = b2_application_key.lock_extender.bucket_ids, name_prefix = b2_application_key.lock_extender.name_prefix }
+        key_custodian    = { capabilities = b2_application_key.key_custodian.capabilities, bucket_ids = b2_application_key.key_custodian.bucket_ids, name_prefix = b2_application_key.key_custodian.name_prefix }
       } : name
+      # A key with no bucket list is account-wide, so it reaches the staging bucket too.
       if length(setintersection(key.capabilities, ["writeFiles", "deleteFiles"])) > 0 &&
-      try(contains(key.bucket_ids, "mock-staging-bucket"), false) &&
+      try(contains(key.bucket_ids, "mock-staging-bucket"), true) &&
       (key.name_prefix == null || startswith("exports/x", key.name_prefix) || startswith(key.name_prefix, "exports/"))
     ]) == toset(["executor_staging"])
     error_message = "Only the executor's key, and the unscoped key until it is deleted, may write or delete under exports/ in the staging bucket."

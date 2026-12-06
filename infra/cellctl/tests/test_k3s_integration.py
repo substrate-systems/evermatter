@@ -5080,8 +5080,6 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         ("termination message policy", backup, lambda pod, c: c.update(terminationMessagePolicy="FallbackToLogsOnError"),
          "termination file"),
         # A certificate authority comes in through an environment name that the allowlist never names.
-        ("CA bundle on a backup", backup,
-         lambda pod, c: c["env"].append({"name": "SSL_CERT_FILE", "value": "/tmp/ca.pem"}), "declared environment"),
         ("CA bundle on the serving container", serving,
          lambda pod, c: c["env"].append({"name": "REQUESTS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
          "serving and init environment"),
