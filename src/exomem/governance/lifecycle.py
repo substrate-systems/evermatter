@@ -67,6 +67,8 @@ RECOVERY_NOT_EXACT = (
 class LifecycleError(Exception):
     code: str
     reason: str
+    # What a busy identity domain says to retry with; a caller that answers a client keeps it. Empty otherwise.
+    details: dict[str, Any] = field(default_factory=dict)
 
     def __str__(self) -> str:
         return f"{self.code}: {self.reason}"
@@ -674,7 +676,7 @@ def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]
                 filesystem.flush_directory(parent).require()
     except OpError as exc:
         # A busy identity domain refuses like any other marker failure, so callers still roll back.
-        raise LifecycleError(exc.code, exc.message) from exc
+        raise LifecycleError(exc.code, exc.message, exc.details) from exc
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be installed safely") from exc
 
@@ -689,7 +691,7 @@ def _unlink_durable(vault_root: Path, path: Path) -> None:
             with directory.require() as parent:
                 _unlink_lifecycle_name(vault_root, filesystem, route, parent, route.held_relative.name)
     except OpError as exc:
-        raise LifecycleError(exc.code, exc.message) from exc
+        raise LifecycleError(exc.code, exc.message, exc.details) from exc
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be removed safely") from exc
 

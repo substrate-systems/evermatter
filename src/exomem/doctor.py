@@ -1225,6 +1225,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
                 details={"held": {"since": hold["since"], "entries": entries,
                                   "source": "the last publication attempt"}},
             )
+    no_folder = False
     try:
         with os.scandir(parent) as found:
             workspaces = sorted(
@@ -1232,7 +1233,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
                 if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
             )
     except FileNotFoundError:
-        workspaces = []
+        workspaces, no_folder = [], True
     except OSError as error:
         return _check(
             "collection_replica_workspaces", "warn",
@@ -1256,6 +1257,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     if unknown is not None:
         details["hold"] = "unknown"
         notes.append(f"Whether publication is held is unknown: the collection store cannot be read ({unknown}).")
+    if no_folder and not notes:
+        return None  # A vault without collections has no staging folders to report on.
     if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
@@ -4796,7 +4799,9 @@ def _check_recall_canary() -> DoctorCheck:
         if state in ("failed", "old-success-after-failed-execution", "invalid-cases")
         else "warn"
     )
-    message = f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor."
+    # The adapter names what refused when it cannot read its configuration, without private values.
+    refusal = f" ({observed['refusal']})" if observed.get("refusal") else ""
+    message = f"Read-only MCP canary: {state}{refusal}. Delivery reaches the local unit, journal and doctor."
     remedy = "Inspect the independent observer with python -m exomem.canary_systemd status."
     if state == "invalid-cases":
         from .recall_canary import CASE_TOOLS

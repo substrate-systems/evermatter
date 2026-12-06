@@ -177,6 +177,10 @@ _IDEMPOTENCY_WAIT_SECONDS = 5.0
 _IDEMPOTENCY_POLL_INTERVAL_SECONDS = 0.025
 _IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS = 10.0
 _FOREGROUND_CLAIM_READ_SECONDS = 0.05
+#: How long the exclusive inventory sample keeps the domains it won while it waits for the next one. A
+#: busy domain is held by a short reader or by a long owner; this is long enough to outwait readers and
+#: short enough that the owners of the won domains do not wait out a long holder.
+_HELD_DOMAIN_WAIT_SECONDS = 0.25
 _COMMITTED_FAILURE_MESSAGE = "The batch workspace cleanup is incomplete."
 _COMMITTED_FAILURE_REMEDIATION = (
     "Do not retry the write; committed destinations are preserved. Reconcile retained "
@@ -6725,6 +6729,14 @@ class LeaseManager:
                 )
             )
 
+        def wait_alone(stack: ExitStack, mutation: VaultMutationCoordinator, label: str) -> None:
+            # The deadline is checked here, not only inside the wait, so a retry loop cannot outlive
+            # it; a lock still busy then is refused by name.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise _mutation_busy(kind=mutation.kind, name=mutation.name)
+            stack.enter_context(mutation.hold(timeout_seconds=remaining, **hold_args(label)))
+
         if not exclusive and not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
             # and it holds only its own domains. It takes them in the exclusive scanner's sorted
@@ -6739,15 +6751,27 @@ class LeaseManager:
             return
 
         if exclusive:
-            # Wait for each domain in sorted order and keep each one won, then for the gate. A sample
-            # that released every lock at each busy domain missed its deadline while readers kept
-            # domains busy. Holding won domains while waiting adds no cycle: a name changer only
-            # tries locks while it holds one, every scanner takes this order, and a domain-only
-            # owner never asks for the gate. Until the scanner reaches the gate, owners of domains
-            # it does not hold yet keep publishing.
+            # Take the domains in sorted order, each within a short wait, and keep what is won. A
+            # sample that released every domain at each busy one missed its deadline while readers
+            # kept domains busy. A domain still busy after that wait has a long holder: release the
+            # won domains, so their owners run, wait for it alone, then take the domains again in
+            # order. Nothing waits long while it holds a domain, so no cycle forms. The gate comes
+            # last: a name changer only tries locks while it holds one, and a domain-only owner
+            # never asks for the gate.
             with ExitStack() as domains_stack, ExitStack() as gate_stack:
-                for domain, mutation in domain_locks:
-                    enter(domains_stack, mutation, domain)
+                index = 0
+                while index < len(domain_locks):
+                    domain, mutation = domain_locks[index]
+                    patience = min(_HELD_DOMAIN_WAIT_SECONDS, max(0.0, deadline - time.monotonic()))
+                    if domains_stack.enter_context(
+                        mutation.try_hold(wait_seconds=patience, **hold_args(domain))
+                    ):
+                        index += 1
+                        continue
+                    domains_stack.close()
+                    wait_alone(domains_stack, mutation, domain)
+                    domains_stack.close()
+                    index = 0
                 enter(gate_stack, gate, "gate")
                 generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
                 if allow_domain_reads:
@@ -6769,16 +6793,8 @@ class LeaseManager:
                 won: tuple[str, VaultMutationCoordinator] | None = None
                 while True:
                     if won is not None:
-                        # The deadline is checked here, not only inside the wait, so the retry
-                        # loop cannot outlive it; a lock still busy then is refused by name.
                         label, mutation = won
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0.0:
-                            raise _mutation_busy(kind=mutation.kind, name=mutation.name)
-                        stack = gate_stack if label == "gate" else domains_stack
-                        stack.enter_context(
-                            mutation.hold(timeout_seconds=remaining, **hold_args(label))
-                        )
+                        wait_alone(gate_stack if label == "gate" else domains_stack, mutation, label)
                         held.add(label)
                         won = None
                     for label, mutation in admission:

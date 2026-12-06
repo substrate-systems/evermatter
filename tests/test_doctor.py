@@ -1309,6 +1309,11 @@ def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path:
     }
 
 
+def test_doctor_shows_no_replica_workspace_check_for_a_vault_without_collections(tmp_path: Path) -> None:
+    """A vault that never had collections has no staging folders, so a pass line there says nothing true."""
+    assert doctor_module._check_kept_replica_workspaces(tmp_path) is None
+
+
 def test_warm_exits_zero_when_only_the_withheld_torch_models_are_unavailable(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
