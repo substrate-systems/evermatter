@@ -23,8 +23,8 @@
 ## 4. Facts and guidance
 
 - [x] 4.1 `asr_hints` (each term with its source and page or collection), `asr_hints_dropped`, `asr_hints_withheld`, `asr_hints_state`, `asr_hints_vocabulary` as extraction facts, moved to the prior page on reprocess; the compile proposal shows the applied terms and their sources
-- [ ] 4.2 The media workflow skill: find an existing vocabulary in the collection inventory; add a misheard name to it (creating one on first use, scoped by a family tag where it fits; many terms through the bulk row path) or to the recording's hints; say when hints are off on the engine; find transcripts that hold the misheard form with a lexical search; reprocess them; keep the scaffold generic
-- [ ] 4.3 A user note
+- [x] 4.2 The media workflow skill: find an existing vocabulary in the collection inventory; add a misheard name to it (creating one on first use, scoped by a family tag where it fits; many terms through the bulk row path) or to the recording's hints; say when hints are off on the engine; find transcripts that hold the misheard form with a lexical search; reprocess them; keep the scaffold generic
+- [x] 4.3 A user note
 
 ## 5. Proof
 
