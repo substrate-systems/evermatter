@@ -394,6 +394,45 @@ def test_a_corrected_save_of_the_same_title_names_the_failed_queued_save_as_answ
     assert reviewed["user_summary"].startswith("The queued save failed, and a later save wrote the same target.")
 
 
+def test_a_corrected_save_that_queues_too_names_the_failed_queued_save_as_answered(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: a corrected save that queued behind a backlog committed in the drainer's replay, which settled
+    nothing, so the failed save stayed "not confirmed" in exactly the backlog the turns exist for."""
+    _writer, holder = managers
+    real_command_named = write_intake.command_named
+    sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+    monkeypatch.setattr(write_intake, "command_named", real_command_named)
+
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(_command("remember"), vault, _corrected(
+        vault, sent, content=sent["content"].replace("must not lose", "must never lose"))))
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+    block = _unsettled(vault)
+    (entry,) = block["saves"]
+    assert (entry["ref"], entry["later_save"]) == (ref, True)
+    assert "not confirmed" not in block["summary"]
+
+
+def test_a_reader_without_stored_details_is_not_asked_to_read_the_failed_content(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect it guards: the later-save sentence sends the agent to read the failed save's content, which a login
+    without stored-details access cannot read, so it could only report the save as checked without checking."""
+    _writer, holder = managers
+    sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+    _send(_command("remember"), vault, _corrected(vault, sent, content=sent["content"].replace(
+        "must not lose", "must never lose")))
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args: False)
+
+    block = _unsettled(vault)
+
+    (entry,) = block["saves"]
+    assert (entry["ref"], entry["later_save"]) == (ref, True)
+    assert "not confirmed" in block["summary"]
+    assert "a later save wrote the same target" not in block["summary"]
+
+
 def test_a_later_save_does_not_mark_a_queued_save_whose_outcome_is_unknown(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:

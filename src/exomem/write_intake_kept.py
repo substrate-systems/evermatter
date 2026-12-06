@@ -50,8 +50,9 @@ _KEY_SHARE = 0.5
 FORMULA_VERSION = 6
 #: The index of a failed queued save's exact target key, which a later save of that target looks up (`failure_target`).
 FAILED_TARGET_INDEX = "intake_failed_target"
-#: The index of the failed queued saves that a later save of their target answered, per scope.
-LATER_SAVE_INDEX = "intake_later_save"
+#: The count of failed queued saves per scope that a later save of their target answered. Triggers keep it, so the
+#: block reads one row per scope whatever the backlog.
+LATER_COUNTS = "intake_later_counts"
 #: The wait for a failed save's target key, on the drainer's thread after the replay. A read that needs longer leaves
 #: the failure unkeyed, listed as not confirmed.
 _FAILURE_KEY_SECONDS = 1.0
@@ -210,16 +211,31 @@ def _answerable_failure_sql() -> str:
 
 
 def _install_later_save(conn: sqlite3.Connection) -> None:
-    """The column and indexes that mark a failed queued save answered by a later save; one seek once installed."""
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
-                    (LATER_SAVE_INDEX,)).fetchone() is not None:
+    """The column, index and per-scope count that mark a failed queued save answered by a later save."""
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                    (LATER_COUNTS,)).fetchone() is not None:
         return
     if "later_save_at" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN later_save_at REAL")
     conn.execute(f"CREATE INDEX IF NOT EXISTS {FAILED_TARGET_INDEX} "
                  "ON intake(target_collection, target_item, scope) WHERE state = 'failed' AND kept_custody = 0")
-    conn.execute(f"CREATE INDEX {LATER_SAVE_INDEX} ON intake(scope) "
-                 "WHERE state = 'failed' AND later_save_at IS NOT NULL")
+    conn.execute("DROP INDEX IF EXISTS intake_later_save")  # an unreleased build counted marks on this index
+    conn.execute(f"CREATE TABLE {LATER_COUNTS} (scope TEXT PRIMARY KEY, n INTEGER NOT NULL)")
+    member = "{row}.state = 'failed' AND {row}.later_save_at IS NOT NULL"
+    add = (f"INSERT INTO {LATER_COUNTS} (scope, n) SELECT COALESCE(NEW.scope, ''), 1 WHERE {member.format(row='NEW')} "
+           "ON CONFLICT(scope) DO UPDATE SET n = n + 1")
+    remove = (f"UPDATE {LATER_COUNTS} SET n = n - 1 "
+              f"WHERE {member.format(row='OLD')} AND scope = COALESCE(OLD.scope, '')")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS intake_later_insert AFTER INSERT ON intake "
+                 f"WHEN {member.format(row='NEW')} BEGIN {add}; END")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS intake_later_update AFTER UPDATE OF state, later_save_at, scope ON intake "
+                 f"WHEN ({member.format(row='OLD')}) OR ({member.format(row='NEW')}) BEGIN {remove}; {add}; END")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS intake_later_delete AFTER DELETE ON intake "
+                 f"WHEN {member.format(row='OLD')} BEGIN {remove}; END")
+    # Marks only land on rows of the failed-target index (`_answerable_failure_sql` needs kept_custody 0).
+    conn.execute(f"INSERT INTO {LATER_COUNTS} (scope, n) SELECT COALESCE(scope, ''), COUNT(*) "
+                 f"FROM intake INDEXED BY {FAILED_TARGET_INDEX} "
+                 "WHERE state = 'failed' AND kept_custody = 0 AND later_save_at IS NOT NULL GROUP BY 1")
 
 
 def _charge(row: str, sign: str) -> list[str]:
@@ -972,19 +988,20 @@ def _written_key(vault_root: Path, attempt: Attempt,
     return target, None, None
 
 
-def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture | None:
+def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling: bool = False) -> Capture | None:
     """The input of a covered save that the intake may keep, or None where it keeps nothing.
 
     None for a call inside an intake replay or a redeem (its own row is the entry), a caller whose
     authority the intake may not replay (a delegated session has no stored principal, so no scope),
-    a read-only Cloud cell, and a call that is no covered save.
+    a read-only Cloud cell, and a call that is no covered save. `settling` reads a committed save's identity to
+    settle the rows it answers: a replay runs under the login that sent it, so its commit settles like an inline one.
     """
     from . import cloud_cell, write_intake, write_intake_access
     from .commands import save_custody
     from .governance import principal as principal_module
     from .governance.egress import is_vault_root
 
-    if write_intake._REPLAY.get() is not None or cloud_cell.cloud_read_only_enabled():  # noqa: SLF001
+    if (write_intake._REPLAY.get() is not None and not settling) or cloud_cell.cloud_read_only_enabled():  # noqa: SLF001
         return None
     if write_intake._REDEEM.get() is not None:  # noqa: SLF001
         return None  # a redeem's outcome is written onto its own row
@@ -1172,8 +1189,8 @@ def record_failure_target(conn: sqlite3.Connection, intake_id: str, generation: 
 
 def forget_later_save(conn: sqlite3.Connection, seq: int) -> None:
     """Clear the later-save mark of the row at `seq`, in the caller's write transaction, when it queues again."""
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
-                    (LATER_SAVE_INDEX,)).fetchone() is not None:
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                    (LATER_COUNTS,)).fetchone() is not None:
         conn.execute("UPDATE intake SET later_save_at = NULL WHERE seq = ?", (seq,))
 
 
@@ -1201,7 +1218,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
 
     if not write_intake.store_path(vault_root).exists():
         return  # a short-lived process with no store: nothing was ever kept here
-    captured = capture(vault_root, command, leaf)
+    captured = capture(vault_root, command, leaf, settling=True)
     if captured is None:
         return
     # A kept file save is found by its files' bytes, which a retry sends again under new handles.

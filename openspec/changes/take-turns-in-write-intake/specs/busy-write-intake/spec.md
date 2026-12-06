@@ -22,7 +22,7 @@ A login is the receipt scope that the intake records for a save. Its oldest open
 
 ### Requirement: Only appends are overtaken, and only by appends and creates
 
-A save SHALL run before an earlier open save of another login only when the earlier save is an append and the later save is an append or a create. The effect SHALL be the one that the save's operation entry declares, recorded when the save is accepted; a save that may change a declaration SHALL count as an update. A save whose operation declares no effect, and a save accepted before the effect was recorded, SHALL keep strict order with every other login's saves.
+A save SHALL run before an earlier open save of another login only when the earlier save is an append and the later save is an append or a create. The effect SHALL be the one its operation entry declares, recorded at acceptance; a save that may change a declaration, or an append that pins its container's version, SHALL count as an update. A save whose operation declares no effect, and a save accepted before the effect was recorded, SHALL keep strict order with every other login's saves.
 
 #### Scenario: No save runs before another login's earlier create
 
@@ -42,6 +42,12 @@ A save SHALL run before an earlier open save of another login only when the earl
 - **AND** login B then queues an `add_record` to that collection
 - **THEN** login A's save is applied first
 
+#### Scenario: An append that pins its page's version is not overtaken
+
+- **WHEN** login A queues an observation add that pins its page's hash
+- **AND** login B then queues an observation add to that page
+- **THEN** login A's save is applied first
+
 #### Scenario: A save accepted by an earlier release keeps strict order
 
 - **WHEN** a save accepted by an earlier release is still open
@@ -49,7 +55,13 @@ A save SHALL run before an earlier open save of another login only when the earl
 
 ### Requirement: A failed queued save is marked when a later save of its target commits
 
-A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed. A save that the resend rule queues again SHALL lose its mark.
+A queued create or update that fails with nothing committed SHALL record its exact target key and receipt scope. When a covered save of the same scope and key later commits, inline or from the queue, the failed save SHALL be marked, found by an indexed lookup. It SHALL stay failed, keep its arguments and stay listed until it is dismissed or redeemed. A save that the resend rule queues again SHALL lose its mark.
+
+#### Scenario: A corrected save that queues too marks the failed save
+
+- **WHEN** a queued `remember` save fails with nothing committed
+- **AND** the same login's corrected `remember` of the same title queues and then commits
+- **THEN** the failed save is marked
 
 #### Scenario: A save of another login does not mark the failed save
 
@@ -71,7 +83,7 @@ A queued create or update that fails with nothing committed SHALL record its exa
 
 ### Requirement: The unsettled block names a later save of a failed save's target
 
-A marked failed save's `unsettled_writes` entry SHALL carry `later_save: true`. The block's summary SHALL name it in a sentence that says a later save wrote the same target, names the review call that reads its content, and asks the agent to check that the target holds it and to send only what is missing. The summary SHALL NOT count it among the saves that are not confirmed; the `failed` total still counts it.
+A marked failed save's `unsettled_writes` entry SHALL carry `later_save: true`. The block's summary SHALL name it in a sentence that says a later save wrote the same target, names the review call that reads its content, and asks the agent to check that the target holds it and to send only what is missing. The summary SHALL NOT count it among the saves that are not confirmed; `failed` still counts it. A reader without stored details, and a Cloud cell, SHALL get the not-confirmed sentence.
 
 #### Scenario: A corrected resend answers the failed save
 
@@ -80,6 +92,12 @@ A marked failed save's `unsettled_writes` entry SHALL carry `later_save: true`. 
 - **THEN** the next reply's `unsettled_writes` still names the failed save, with `later_save: true`
 - **AND** the summary says that a later save wrote the same target and asks the agent to check that it holds this content
 - **AND** the summary does not call the failed save not confirmed, and `failed` still counts it
+
+#### Scenario: A reader without stored details keeps the not-confirmed sentence
+
+- **WHEN** a failed save is marked
+- **AND** a login that may not read stored details reads the block
+- **THEN** the summary calls the failed save not confirmed, and its entry still carries `later_save: true`
 
 ## MODIFIED Requirements
 

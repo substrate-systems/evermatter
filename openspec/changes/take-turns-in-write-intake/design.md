@@ -34,7 +34,7 @@ A row that another live process is applying still holds every claim, as today, s
 
 ### 3. Only appends are overtaken, and only by appends and creates
 
-At acceptance the intake records `turn_effect`, the effect that the save's operation entry declares (`Custody.effect`: `create`, `append` or `update`). It reads the effect from the registry and the arguments, with no vault read. A save that may change a declaration (`may_change_declaration`, which the intake already records as `declaration_change`) counts as an update. An `add_record` that makes a new collection or adds a field is such a save: a later save of another login may name what it declares.
+At acceptance the intake records `turn_effect`, the effect that the save's operation entry declares (`Custody.effect`: `create`, `append` or `update`). It reads the effect from the registry and the arguments, with no vault read. A save that may change a declaration (`may_change_declaration`, which the intake already records as `declaration_change`) counts as an update. An `add_record` that makes a new collection or adds a field is such a save: a later save of another login may name what it declares. An append that pins its container's version also counts as an update. The operation entry declares those arguments as `Custody.pins`, such as `expected_hash` on an observation add and `expected_container_hash` on a row append. Another login's append there first would make it refuse as stale.
 
 A login head may run before the earlier open saves of other logins only when two conditions hold:
 
@@ -46,17 +46,16 @@ Both checks are seeks: on `intake_state` for any earlier open save, and on the p
 A save can be hurt by reordering in two ways, and the rule closes both without reading names:
 
 - A later save may depend on an earlier one. A create makes a thing that a later save could name, so no save runs before another login's earlier create. A Records or Planning append adds a row too. But an agent's edit through `edit_record` or `edit_plan_item` names a row by its versioned row id, which these tools require (`public_tools._not_a_record_key`). That id exists only after the append commits, so such an edit cannot depend on another login's queued append.
-- A later save may break an earlier one. An update can make an earlier guarded edit stale, change text that an earlier edit expects, or move a page that an earlier append names. So an update never runs before another login's earlier save. A create, or an append that changes no declaration, changes nothing that an earlier append expects.
+- A later save may break an earlier one. An update can make an earlier guarded edit stale, change text that an earlier edit expects, or move a page that an earlier append names. So an update never runs before another login's earlier save. A create, or an append that changes no declaration, changes nothing that an earlier unpinned append expects.
 
 A save whose operation declares no custody, such as a Records `discard`, and every row accepted before this change have no `turn_effect`. They keep strict order with every other login's saves.
 
 The rule gives up fairness wherever another login's earlier save is a create or an update. One login's backlog of creates still holds another login's saves, as today.
 
-Three outcomes can still change:
+Two outcomes can still change:
 
 - When two logins add the same Records row key, which of the two saves the store refuses as a duplicate can flip.
 - A grouped `record_memory` or `plan_memory` call that names a row by its key, not through the agent tools, can run before another login's queued append of that row. It then refuses as missing, with its input kept.
-- A grouped append that pins `expected_container_hash`, which the agent tools do not send, refuses as stale when another login's append to the same collection runs first. It keeps its input. The registry declares guards only for updates, so the intake cannot see this pin as declared data.
 
 ### 4. The head wait and the refusal-lookup limit count per save
 
@@ -76,9 +75,9 @@ When a queued create or update fails with nothing committed, the drainer reads i
 - a Source batch with attached files;
 - an append, whose key names its container (a page, a collection or an episode), so a later save there says nothing about this content.
 
-When a covered save commits, `settle_resend` looks up failed rows of the same scope with that key on the partial index `intake_failed_target`. It marks each row with `later_save_at`. The row stays `failed`, keeps its arguments, and stays in `unsettled_writes` and in owner review. Its entry carries `later_save: true`.
+When a covered save commits, inline or in the drainer's replay, `settle_resend` looks up failed rows of the same scope with that key on the partial index `intake_failed_target`. A replay runs under the login that sent it, so a corrected save that queued behind a backlog settles like one that ran at once. It marks each row with `later_save_at`. The row stays `failed`, keeps its arguments, and stays in `unsettled_writes` and in owner review. Its entry carries `later_save: true`.
 
-The block counts marked rows per scope with one seek on the partial index `intake_later_save (scope)`. It names them in their own sentence: a later save wrote the same target, so read this save's content through the queued-write review with its ref, check that the target holds it, and send only what is missing. The "not confirmed" sentence counts the other saves. The `failed` total, the owner's notice and the dismissal sentence still count every failed save. `_requeue_at_tail` clears the mark, because a save that queues again is open, and a new failure decides its mark again.
+The block reads the number of marked rows per scope from `intake_later_counts`, one row per scope that triggers on `intake` keep, as `intake_unknown_counts` does. So the read does not grow while marked rows wait for the owner's dismissal. It names them in their own sentence: a later save wrote the same target, so read this save's content through the queued-write review with its ref, check that the target holds it, and send only what is missing. The "not confirmed" sentence counts the other saves. The `failed` total, the owner's notice and the dismissal sentence still count every failed save. A reader that cannot read stored details, and a Cloud cell, cannot read the failed save's content, so for them the block keeps the "not confirmed" sentence; the entry still carries `later_save: true`. The queued-write list shows the mark too. `_requeue_at_tail` clears the mark, because a save that queues again is open, and a new failure decides its mark again.
 
 A failed row that kept its input (`kept_custody = 1`, settled `not_landed`) is superseded and leaves the block, as `keep-every-write-attempt` specifies. Its custody keeps it redeemable in owner review. A failed queued row has no custody, so marking it, not superseding it, keeps it in front of the agent until the owner dismisses it.
 
@@ -87,4 +86,5 @@ A failed row that kept its input (`kept_custody = 1`, settled `not_landed`) is s
 - [A login with many scopes] One person with several logins gets several turns. → This matches the stated scope: separate clients and machines are separate logins.
 - [Fairness behind creates and updates] One login's backlog of creates or updates still holds other logins. → This is today's behaviour. Loosening it needs a target identity that the intake cannot read at acceptance.
 - [A vault-wide hold] During a long `MUTATION_BUSY` hold, each login's oldest save runs its own head wait. So one hold can end one save per login, where today it ends one save. → Each ended save keeps its input and can be redeemed or sent again. Turns gain nothing during such a hold.
-- [Rollback] An earlier release ignores `turn_effect`, `later_save_at` and the new partial indexes. It drains in strict order and lists the marked rows as "not confirmed" again.
+- [Benefit] Updates, and appends that pin a version, from another login still wait for a backlog of appends, so the one-turn bound holds for appends and creates only.
+- [Rollback] An earlier release ignores `turn_effect`, `later_save_at`, `intake_later_counts` and the new partial indexes. It drains in strict order and lists the marked rows as "not confirmed" again.

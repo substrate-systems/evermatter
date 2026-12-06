@@ -118,8 +118,8 @@ MAX_BACKOFF_SECONDS = 30.0
 #: Long enough for an ordinary boundary wait (99% of direct commits waited under 1.6 s on a busy
 #: personal service), short enough that a busy caller gets its receipt at once.
 _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
-#: How long retryable refusals may hold the save at the head of the queue, and every save behind it, before it
-#: fails with its input kept (operator decision, 2026-11-30).
+#: How long retryable refusals may hold a save at the head of its login's queue, and every save that waits for it,
+#: before it fails with its input kept (operator decision, 2026-11-30).
 _DEFAULT_HEAD_WAIT_SECONDS = 30 * 60.0
 #: What a receipt says of a file that the boundary refused in a partly stored batch: while the service retries it,
 #: after the head wait ended its retries, after a later pass failed without writing, and after one that may have.
@@ -1672,7 +1672,8 @@ def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
     Read from the registry and the arguments alone, because acceptance runs inside the caller's answer budget. None
     when the operation declares no custody: such a save keeps strict order. A save that may change a declaration
     (`may_change_declaration`), such as an append that creates a collection or adds a field, counts as an update: a
-    later save of another login may name what it declares.
+    later save of another login may name what it declares. So does an append that pins its container's version
+    (`Custody.pins`): another login's append there would make it refuse as stale.
     """
     from .commands import save_custody
 
@@ -1683,7 +1684,9 @@ def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
         return None
     if custody is None:
         return None
-    return "update" if may_change_declaration(command, arguments) else custody.effect
+    if may_change_declaration(command, arguments) or custody.pinned(arguments):
+        return "update"
+    return custody.effect
 
 
 def _claim_head(vault_root: Path) -> _Claim | float | None:
@@ -2312,7 +2315,7 @@ def _gave_up(code: str) -> dict[str, Any]:
     held = "could not verify the login that sent this save" if code == LOGIN_UNREADABLE else "retried this save"
     return {
         "code": code,
-        "message": f"the service {held} for {_head_wait_text()} and gave up so the saves behind it can run",
+        "message": f"the service {held} for {_head_wait_text()} and gave up so the saves waiting for it can run",
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
     }
@@ -2340,7 +2343,7 @@ def _gave_up_source_rest(result: Mapping[str, Any], busy: Sequence[int], cause: 
     """The failure of a partly stored batch whose busy files the boundary still refused at the end of the head wait."""
     return _incomplete_batch(
         cause, _source_progress(result, busy, _GAVE_UP_FILE_REASON),
-        f"it retried the rest for {_head_wait_text()} and gave up so the saves behind it can run",
+        f"it retried the rest for {_head_wait_text()} and gave up so the saves waiting for it can run",
         "Send the same save again to retry the files that failed on this receipt, "
         "or dismiss this receipt to free the copies it keeps.",
     )
@@ -2517,7 +2520,7 @@ def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | Non
                      now: float) -> bool:
     """Queue a gave-up save with no effect again at the tail of the queue; False once it no longer qualifies.
 
-    At its old place it would become the head again and hold every save behind it for another head wait.
+    At its old place it would become the head again and hold every save that waits for it for another head wait.
     `seq` is both the queue order and the key of the side tables, whose triggers follow the move. The resend's
     own retry window replaces the binding the give-up kept open, so a later settlement follows the normal window.
     """
@@ -3404,7 +3407,7 @@ class Admission:
                 intake_id, self.origin, self.origin_ttl, self.command.name, encoded,
                 _json(self.principal), _json(self.surface) if self.surface else None,
                 QUEUED, now, now, now, reason, int(may_change_declaration(self.command, self.arguments)),
-                turn_effect(self.command, json.loads(self.encoded)),
+                turn_effect(self.command, self.arguments),
             ),
         ).lastrowid
         if title is not None:
@@ -3602,6 +3605,7 @@ def _journal_queued(admission: Admission, intake_id: str, reason: str, started: 
 
 
 def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Scopes) -> int | None:
+    """The open saves the reader can see that arrived up to `seq`. Logins take turns, so it bounds the wait."""
     if scopes is None:
         return conn.execute(
             "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
@@ -4027,8 +4031,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                             "intake.target_item IS NOT NULL AS targeted, intake.kept_custody AS custody, "
                             if write_intake_kept.ready(conn) else "0 AS holds, 0 AS targeted, 0 AS custody, ")
             # A failed save that a later save of its target answered (`write_intake_kept.settle_resend`).
-            answered = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
-                                    (write_intake_kept.LATER_SAVE_INDEX,)).fetchone() is not None
+            answered = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                                    (write_intake_kept.LATER_COUNTS,)).fetchone() is not None
             kept_columns += "intake.later_save_at IS NOT NULL AS later, " if answered else "0 AS later, "
             columns = ("intake.id, intake.command, intake.state, intake.seq, "
                        f"intake.error_code, {kept_columns} intake.commit_reached, "
@@ -4056,8 +4060,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 ).fetchone()[0]
                 if answered:
                     own_later += conn.execute(
-                        f"SELECT COUNT(*) FROM intake INDEXED BY {write_intake_kept.LATER_SAVE_INDEX} "
-                        "WHERE scope = ? AND state = 'failed' AND later_save_at IS NOT NULL", (scope,),
+                        f"SELECT COALESCE(SUM(n), 0) FROM {write_intake_kept.LATER_COUNTS} WHERE scope = ?", (scope,),
                     ).fetchone()[0]
                 # The counts table gives the open total; only saves still inside the wait are counted row by
                 # row, so the read never grows with an old backlog.
@@ -4138,13 +4141,17 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 save["resend"] = input_not_kept(bool(row["targeted"]))
         saves.append(save)
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
+    # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
+    # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
+    later = own_later if details and not cloud else 0
     block: dict[str, Any] = {
         "state": "ready",
         "summary": _unsettled_sentence(
-            [names[save["ref"]] for save in saves if save["state"] != KEPT and not save.get("later_save")],
-            own - own_later, own_failed, others, older_unresolved,
+            [names[save["ref"]] for save in saves
+             if save["state"] != KEPT and not (later and save.get("later_save"))],
+            own - later, own_failed, others, older_unresolved,
             [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
-            later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=own_later,
+            later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
         ),
         "saves": saves,
         "queued": own_queued,
@@ -4284,12 +4291,25 @@ def _applied_result(row: sqlite3.Row) -> dict[str, Any] | None:
 
 def _later_save(conn: sqlite3.Connection, seq: int) -> bool:
     """Whether a later save of its target answered the failed save at `seq` (`write_intake_kept.settle_resend`)."""
-    from .write_intake_kept import LATER_SAVE_INDEX
+    from .write_intake_kept import LATER_COUNTS
 
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
-                    (LATER_SAVE_INDEX,)).fetchone() is None:
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                    (LATER_COUNTS,)).fetchone() is None:
         return False
     return conn.execute("SELECT 1 FROM intake WHERE seq = ? AND later_save_at IS NOT NULL", (seq,)).fetchone() is not None
+
+
+def _later_saves(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> set[int]:
+    """The failed rows among `rows` that a later save of their target answered, in one lookup."""
+    from .write_intake_kept import LATER_COUNTS
+
+    sequences = [row["seq"] for row in rows if row["state"] == FAILED]
+    if not sequences or conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                                     (LATER_COUNTS,)).fetchone() is None:
+        return set()
+    marks = ", ".join("?" for _ in sequences)
+    return {row[0] for row in conn.execute(
+        f"SELECT seq FROM intake WHERE seq IN ({marks}) AND later_save_at IS NOT NULL", sequences)}
 
 
 def _kept_columns(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> dict[int, sqlite3.Row]:
@@ -5033,13 +5053,15 @@ def read(
             # One extra row shows whether another page follows.
             rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after)
             kept = _kept_columns(conn, rows[:cap])
+            later = _later_saves(conn, rows[:cap])
             coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
             if after is not None and after[0] == _OPEN_SEGMENT and not coverage:
                 position = _open_before(conn, scopes, after[1])
     except FileNotFoundError:
-        counts, rows, kept, coverage = {}, [], {}, {}
+        counts, rows, kept, later, coverage = {}, [], {}, set(), {}
     more, rows = len(rows) > cap, rows[:cap]
-    # Open saves come first in arrival order, so a running count of them is each one's queue position.
+    # Open saves come first in arrival order, so a running count of them is each one's place in arrival order.
+    # Logins take turns, so a save can run before some of the saves counted ahead of it.
     items = []
     for row in rows:
         if row["state"] in _OPEN_STATES:
@@ -5048,6 +5070,8 @@ def read(
         else:
             items.append(_view(row, full=False, position=None, details=details,
                                kept=kept.get(row["seq"])))
+            if row["seq"] in later:
+                items[-1]["later_save"] = True
     from .write_intake_kept import KEPT
 
     page: dict[str, Any] = {

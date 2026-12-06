@@ -123,6 +123,18 @@ def test_an_append_that_makes_a_collection_is_not_overtaken(vault: Path, manager
     assert _claims(vault, 3) == ["a-append", "a-new-collection", "b-append"]
 
 
+def test_an_append_that_pins_its_page_version_is_not_overtaken(vault: Path, managers, logins) -> None:
+    """Defect it guards: an append that pins its page's hash refuses as stale, with no retry, when another
+    login's later append to that page runs first."""
+    pinned = ("observe_memory", {**_APPEND[1], "expected_hash": "sha256:invented"})
+    _queue(vault, logins["a"], "a-append")
+    _queue(vault, logins["a"], "a-pinned", pinned)
+    _queue(vault, logins["b"], "b-append")
+    _index_scopes(vault)
+
+    assert _claims(vault, 3) == ["a-append", "a-pinned", "b-append"]
+
+
 def test_an_update_never_runs_before_another_logins_earlier_save(vault: Path, managers, logins) -> None:
     """Defect it guards: an edit that runs before another login's earlier save can make that save's guard
     stale, or edit text that the earlier save was about to change."""

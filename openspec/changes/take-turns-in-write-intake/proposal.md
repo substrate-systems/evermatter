@@ -15,7 +15,7 @@ A second defect shows in every reply's `unsettled_writes` block. A queued save t
 ## What Changes
 
 - The drainer takes turns between logins. A login is a receipt scope, the key that the intake already records for each save. Saves of one login still apply in acceptance order.
-- A save runs before an earlier save of another login only when the earlier save is an append and the later save is an append or a create. The effect is the one that the operation entry already declares (`Custody.effect`), recorded at acceptance. A save that may change a declaration, such as an `add_record` that makes a collection, counts as an update. Every other pair keeps today's order: nothing runs before another login's earlier create or update, an update runs before nothing, and a save with no declared effect keeps strict order.
+- A save runs before an earlier save of another login only when the earlier save is an append and the later save is an append or a create. The effect is the one that the operation entry already declares (`Custody.effect`), recorded at acceptance. A save that may change a declaration, such as an `add_record` that makes a collection, counts as an update, and so does an append that pins its container's version. Every other pair keeps today's order: nothing runs before another login's earlier create or update, an update runs before nothing, and a save with no declared effect keeps strict order.
 - The head wait and the refusal-lookup limit count per save.
 - A store whose receipt-scope index is not ready yet drains in acceptance order, as today.
 - A queued create or update that failed with nothing committed records its exact target key. When the same login later commits a save of that key, the failed save stays failed and listed, and its `unsettled_writes` entry gains `later_save: true`. The summary names it in its own sentence: a later save wrote the same target, so check that it holds this content and send only what is missing. The summary no longer counts it as "not confirmed"; the `failed` total still does.
@@ -29,7 +29,8 @@ A second defect shows in every reply's `unsettled_writes` block. A queued save t
 ## Impact
 
 - `src/exomem/write_intake.py`: the claim, the head wait, the refusal-lookup count, the effect column and index, and the `unsettled_writes` wording.
-- `src/exomem/write_intake_kept.py`: the target key of a failed queued save, its lookup when a later save commits, and clearing the mark when the save queues again.
+- `src/exomem/write_intake_kept.py`: the target key of a failed queued save, its lookup when a later save commits inline or from the queue, its per-scope count, and clearing the mark when the save queues again.
+- `src/exomem/operation_entries.py`: `Custody.pins`, the arguments that pin an append's container version.
 - `src/exomem/writer_lease.py`: a committed save settles the intake rows it answers before its reply reads `unsettled_writes`, so the resend's own reply already names the answered save.
 - Agent-facing output: `unsettled_writes` entries can carry `later_save: true`, and the block's summary gains one sentence. No tool, argument or configuration changes.
 - This change archives after `unify-durable-write-receipts` and `keep-every-write-attempt`, which add or modify the requirements it modifies.
