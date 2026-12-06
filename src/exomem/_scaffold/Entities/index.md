@@ -2,7 +2,7 @@
 
 Typed nodes referenced from compiled notes. Each entity is a single page with frontmatter declaring its type.
 
-See [[_Schema/references/page-types|page-types § entity]] and [[_Schema/references/operations|operations § link]].
+See the skill's `page-types` reference (§ entity) and its `writing` reference (§ Linking discipline).
 
 ## By type
 
