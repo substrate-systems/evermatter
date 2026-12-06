@@ -1763,6 +1763,52 @@ def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_envi
         assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
 
 
+def _canonical_cel(expression: str) -> str:
+    """Whitespace, JSON list literals and the command variable in one form: the chart writes `\\u0026` and
+    `variables.jobCommand` where the image-admission copy writes `&` and `cmd`."""
+    text, out, decoder, index = " ".join(expression.split()), [], json.JSONDecoder(), 0
+    while index < len(text):
+        if text.startswith('["', index):
+            vector, index = decoder.raw_decode(text, index)
+            out.append(json.dumps(vector, separators=(",", ":")))
+        else:
+            out.append(text[index])
+            index += 1
+    return "".join(out).replace("variables.jobCommand", "cmd")
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
+    """The failure: the chart's backup, restore or verification command changes and the copy in
+    infra/image-admission keeps the old one. Under the floor, admission then refuses every legitimate Job."""
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    chart = {role: _canonical_cel(_admission_expression(documents, message)).split(f"name != '{role}' || ", 1)[1]
+             for role, message in (("backup", "A backup Job must"), ("restore", "A restore Job must"),
+                                   ("restic-verify", "A backup verification Job must"))}
+    workload = next(doc for doc in yaml.safe_load_all((REPO_ROOT / "infra/image-admission/workload-qualification.yaml")
+                                                       .read_text(encoding="utf-8")))
+    (floor_rule,) = [rule["expression"] for rule in workload["spec"]["validations"]
+                     if rule["message"].startswith("Under the backup retention floor")]
+    copy = _canonical_cel(floor_rule)
+
+    assert chart["backup"].replace("['daily', 'hourly', 'none']", "['hourly', 'none']") in copy
+    assert "daily" not in copy
+    assert chart["restore"] in copy
+    # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
+    shape, rest = chart["restic-verify"].split(" && int(", 1)
+    assert shape in copy
+    assert "cmd == " + rest.split(" && cmd == ", 1)[1].split(" && variables.target", 1)[0] in copy
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
