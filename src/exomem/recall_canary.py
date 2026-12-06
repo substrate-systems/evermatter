@@ -245,9 +245,12 @@ def _canary_result(result, expected, *, diagnostics=None) -> tuple[str, str | No
             return outcome, "unexpected-state"
     except (KeyError, IndexError):
         return outcome, "missing-state"
+    from .context_refs import stored
+
     for reference in expected.references:
         try:
-            if _at_path(data, reference.path) == reference.value:
+            # A case file written before the scheme flip names the old scheme; both spellings hold.
+            if stored(_at_path(data, reference.path)) == stored(reference.value):
                 continue
         except (KeyError, IndexError):
             pass

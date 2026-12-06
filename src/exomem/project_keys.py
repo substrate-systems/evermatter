@@ -1,6 +1,6 @@
 """Project-key registry — single source of truth lives in the vault.
 
-`Knowledge Base/_Schema/project-keys.yaml` declares every valid `project:`
+`<managed root>/_Schema/project-keys.yaml` declares every valid `project:`
 value for research-notes and every valid entry for the `projects:` list on
 insights/failures/patterns/production-logs.
 
@@ -19,9 +19,12 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import yaml
 
@@ -30,23 +33,49 @@ from .vault import (
     FILENAME_STYLES,
     InvalidSlugError,
     PathGuard,
+    PathGuardError,
     PlannedWrite,
     UnparseableFilenameStyleError,
     batch_atomic_write,
     corrected_title_name,
     folder_variants,
     kb_root,
-    managed_root_rel,
+    read_bounded_guarded_bytes,
     read_bytes_without_pinning,
     read_guarded_text,
 )
 
+if TYPE_CHECKING:
+    from .governance.principal import RequestPrincipal
+    from .vault_store.read import PageMeta
+
 log = logging.getLogger(__name__)
 
 
-def registry_relpath() -> str:
-    """The project registry's vault-relative path: the path a release decision names it by."""
-    return managed_join("_Schema/project-keys.yaml")
+def registry_relpath(vault_root: Path | None = None) -> str:
+    """The project registry's vault-relative path: the path a release decision names it by.
+
+    `vault_root` names the vault whose layout keeps the schema folder; a call without it reads
+    the `nested` path, for a caller that holds no vault.
+    """
+    if vault_root is None:
+        return managed_join("_Schema/project-keys.yaml")
+    from . import layout  # imported here: `layout` imports the registries that import this module
+
+    return layout.schema_relpath(vault_root, "project-keys.yaml")
+
+
+def project_folder_parent(vault_root: Path) -> Path | None:
+    """The folder that holds a folder for each project, or None in a `root` vault.
+
+    A `root` vault files every page flat in its area, so no project has a folder there and a
+    project key creates none.
+    """
+    from . import layout  # imported here: `layout` imports the registries that import this module
+
+    if layout.of(vault_root) is layout.Layout.ROOT:
+        return None
+    return kb_root(vault_root) / "Notes" / "Research"
 
 
 # Fallback used when project-keys.yaml is missing or malformed. A neutral
@@ -128,23 +157,44 @@ class ProjectKeyPlan:
         return tuple(item.key for item in self.introductions)
 
 
-def load_project_registry(vault_root: Path) -> ProjectRegistry:
+def registry_admitted(
+    vault_root: Path, *, unrestricted: bool, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> bool:
+    """Use the context's existing open owner view, otherwise require full project storage release."""
+    from .governance import egress
+
+    return unrestricted or egress.release_level_for_path_only(
+        vault_root, registry_relpath(vault_root), principal=principal, purpose=purpose,
+    ) >= egress.LEVEL_FULL
+
+
+def load_project_registry(vault_root: Path, *, max_bytes: int | None = None) -> ProjectRegistry:
     """Read `_Schema/project-keys.yaml` and return a typed registry.
 
     Returns a fallback registry on any read/parse failure, with a warning
     logged so service-log readers can see the misconfiguration.
     """
-    path = Path(vault_root) / registry_relpath()
+    relative = registry_relpath(vault_root)
+    path = Path(vault_root) / relative
+
+    def read_registry() -> bytes:
+        # Both readers use the canonical store when it owns the registry.
+        if max_bytes is None:
+            return read_bytes_without_pinning(path, vault_root)
+        return read_bounded_guarded_bytes(vault_root, relative, limit=max_bytes)[0]
+
+    return _load_project_registry(path, read_registry)
+
+
+def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> ProjectRegistry:
     try:
-        # A store-mode vault keeps this registry in its store; the file is only a projection.
-        text = read_bytes_without_pinning(path, vault_root).decode("utf-8")
-        data = yaml.safe_load(text) or {}
+        data = yaml.safe_load(read_registry().decode("utf-8")) or {}
     except (FileNotFoundError, NotADirectoryError):
         log.warning(
             "project-keys.yaml missing at %s; using built-in fallback set", path
         )
         return _fallback_registry()
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, PathGuardError, UnicodeError, yaml.YAMLError) as e:
         log.warning(
             "project-keys.yaml unreadable (%s); using built-in fallback set", e
         )
@@ -157,6 +207,50 @@ def load_project_registry(vault_root: Path) -> ProjectRegistry:
         )
         return _fallback_registry()
     return registry
+
+
+#: Keep only the immutable domains for one current store file per vault we serve.
+_DOMAIN_CACHE: dict[tuple[Path, str], tuple[str, Mapping[str, tuple[str, ...]]]] = {}
+_DOMAIN_CACHE_LOCK = threading.Lock()
+_DOMAIN_CACHE_CAP = 32
+
+
+def cached_project_domains(root: Path, meta: PageMeta) -> Mapping[str, tuple[str, ...]] | None:
+    """Reuse an admitted project mapping after proving the stored overlay's current bytes."""
+    with _DOMAIN_CACHE_LOCK:
+        cached = _DOMAIN_CACHE.get((root, meta.path))
+    return cached[1] if cached is not None and cached[0] == meta.sha256 else None
+
+
+def load_project_domains(root: Path, *, max_bytes: int) -> Mapping[str, tuple[str, ...]]:
+    """Read the domains from an already-admitted project registry under the caller's snapshot."""
+    from .vault_store import read
+
+    relative = registry_relpath(root)
+
+    def stored_domains() -> Mapping[str, tuple[str, ...]]:
+        with read.snapshot(root) as view:
+            meta = view.page_meta(relative)
+            if meta is None or meta.size > max_bytes:
+                return load_project_registry(root, max_bytes=max_bytes).project_to_domains
+            cached = cached_project_domains(root, meta)
+            if cached is not None:
+                return cached
+            page = view.page(relative)
+        if page is None:
+            return load_project_registry(root, max_bytes=max_bytes).project_to_domains
+        loaded = _load_project_registry(root / relative, lambda: page.body)
+        domains = MappingProxyType(loaded.project_to_domains)
+        with _DOMAIN_CACHE_LOCK:
+            if len(_DOMAIN_CACHE) >= _DOMAIN_CACHE_CAP:
+                _DOMAIN_CACHE.pop(next(iter(_DOMAIN_CACHE)))
+            _DOMAIN_CACHE[(root, relative)] = (page.meta.sha256, domains)
+        return domains
+
+    stored = read.from_store(root, relative, stored_domains)
+    if stored is not None:
+        return stored
+    return load_project_registry(root, max_bytes=max_bytes).project_to_domains
 
 
 #: The parsed `filename_style` of each registry file, keyed by the file's bytes, so that naming a
@@ -185,7 +279,8 @@ def filename_style(vault_root: Path) -> str | None:
     answer is cached by those bytes, so the cache is correct when the file changes. A refusal
     is not cached: it is rare and must name the file's current state.
     """
-    path = Path(vault_root) / registry_relpath()
+    where = registry_relpath(vault_root)
+    path = Path(vault_root) / where
     try:
         raw = read_bytes_without_pinning(path, vault_root)
     except FileNotFoundError:
@@ -322,13 +417,10 @@ def reuse_folder_spelling(folder: str, existing: Iterable[str]) -> str:
     return next(iter(folder_variants(names, folder)), folder)
 
 
-# The managed-root path of the folder that holds each registered project's research folder.
-RESEARCH_PARENT = ("Notes", "Research")
-
-
-def research_parent_rel() -> str:
-    """The vault-relative folder that holds each registered project's research folder."""
-    return "/".join((managed_root_rel(), *RESEARCH_PARENT))
+def project_parent_rel(vault_root: Path) -> str | None:
+    """The vault-relative folder that holds each registered project's research folder, or None in a `root` vault."""
+    parent = project_folder_parent(vault_root)
+    return None if parent is None else parent.relative_to(vault_root).as_posix()
 
 
 def child_folder_names(directory: Path) -> list[str]:
@@ -464,7 +556,7 @@ def plan_project_keys(
     if type(keys) not in {list, tuple} or len(keys) > 64:
         raise ValueError("project key plan must contain at most 64 keys")
     root = Path(vault_root)
-    path = root / registry_relpath()
+    path = root / registry_relpath(root)
     try:
         text, guard = read_guarded_text(root, path)
         path_exists = True
@@ -485,7 +577,10 @@ def plan_project_keys(
     introductions: list[ProjectKeyIntroduction] = []
     replay_by_key = {item.key: item for item in replay_introductions}
     seen: set[str] = set()
-    known_folders = sorted(set(proposed_folders.values()) | set(child_folder_names(kb_root(root).joinpath(*RESEARCH_PARENT))))
+    parent = project_folder_parent(root)
+    known_folders = sorted(
+        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(parent)))
+    )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):
             raise ValueError(
@@ -543,9 +638,10 @@ def plan_project_keys(
             f"    folder: {folder.strip()}\n"
             f"    category: {item.category}\n"
         )
-    project_directories = tuple(
-        kb_root(root).joinpath(*RESEARCH_PARENT, item.folder)
-        for item in introductions
+    project_directories = (
+        ()
+        if parent is None
+        else tuple(parent / item.folder for item in introductions)
     )
     write = PlannedWrite(
         path,
@@ -589,6 +685,7 @@ def register_project_key(
         return key, plan.registry.folder_for(key) or folder or _title_case_slug(key), False
     batch_atomic_write(plan.writes, vault_root=vault_root)
     introduction = plan.introductions[0]
-    folder_path = kb_root(vault_root).joinpath(*RESEARCH_PARENT, introduction.folder)
-    folder_path.mkdir(parents=True, exist_ok=True)
+    parent = project_folder_parent(vault_root)
+    if parent is not None:
+        (parent / introduction.folder).mkdir(parents=True, exist_ok=True)
     return key, introduction.folder, True

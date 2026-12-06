@@ -6,14 +6,24 @@ import json
 
 import pytest
 
+from exomem import context_refs
 from exomem import source_result_attribution as attribution
 
 SOURCE_A = "exomem://memory/11111111-1111-4111-8111-111111111111"
 SOURCE_B = "exomem://memory/22222222-2222-4222-8222-222222222222"
 
 
+def stored_refs(refs):
+    """A recipe keeps a Source by its stored spelling; a ref in either scheme names that Source."""
+    return set(map(context_refs.stored, refs))
+
+
 def owned(result, source):
-    return {item.path for item in attribution.recipe(result).contributions if source in item.source_refs}
+    return {
+        item.path
+        for item in attribution.recipe(result).contributions
+        if context_refs.stored(source) in stored_refs(item.source_refs)
+    }
 
 
 def test_result_field_move_keeps_advisory_ownership_separate_from_primary() -> None:
@@ -172,7 +182,7 @@ def test_corrected_source_owns_proposal_title_excerpt_and_guidance(vault, source
 
         assert result["suggested_title"] == "Current transcript"
         assert result["source_excerpts"][0]["excerpt"] == "Corrected original text"
-        assert original.ref not in attribution.recipe(result).sources
+        assert context_refs.stored(original.ref) not in stored_refs(attribution.recipe(result).sources)
         assert ("suggested_title",) in owned(result, corrected.ref)
         assert ("source_excerpts", 0) in owned(result, corrected.ref)
         assert ("semantic_compilation", "full_source_reads", 0) in owned(result, corrected.ref)
@@ -216,7 +226,8 @@ def test_mixed_artifacts_keep_source_ordinals_and_partial_summary_through_compac
         assert ("semantic_compilation", "preparation_route", "args", "sources", 0) in owned(projected, refs[0])
         assert ("semantic_compilation", "preparation_route", "args", "sources", 1) in owned(projected, refs[1])
         assert all(
-            any(item.path == ("summary", "stored") and item.action == "count" and ref in item.source_refs
+            any(item.path == ("summary", "stored") and item.action == "count"
+                and context_refs.stored(ref) in stored_refs(item.source_refs)
                 for item in attribution.recipe(projected).contributions)
             for ref in refs
         )
@@ -226,7 +237,38 @@ def test_mixed_artifacts_keep_source_ordinals_and_partial_summary_through_compac
         assert retired["semantic_compilation"]["full_source_reads"][1] == projected["semantic_compilation"]["full_source_reads"][1]
         assert retired["summary"]["stored"] is None
         assert retired["source_projection"]["state"] == "partial"
-        assert refs[0] not in json.dumps(retired)
+        assert not any(spelling in json.dumps(retired) for spelling in context_refs.spellings(refs[0]))
+
+
+def test_every_page_of_a_many_file_save_is_named_for_citation_by_its_own_source(vault, source_schema, tmp_path, monkeypatch) -> None:
+    """A save of more files than the guidance routes list still names every saved page in `cite_as`, so a
+    note that cites from it misses none, and each path is owned by its Source so custody can withhold it."""
+    import hashlib
+
+    from exomem import client_artifacts, commands, source_coverage
+
+    count = source_coverage.COMPILATION_SOURCES_LISTED + 2
+    staged = []
+    for ordinal in range(count):
+        body = f"original {ordinal}".encode()
+        path = tmp_path / f"original-{ordinal}.bin"
+        path.write_bytes(body)
+        staged.append(client_artifacts.StagedArtifact(
+            f"file-{ordinal}", path, len(body), hashlib.sha256(body).hexdigest(),
+            "application/octet-stream", path.name,
+        ))
+    monkeypatch.setattr(client_artifacts, "stage_artifact", lambda *args, **kwargs: staged.pop(0))
+    with attribution.scope():
+        leaf = commands.op_capture_source(
+            vault, source_schema, title="Many originals", source_kind="session",
+            files=[{"download_url": f"https://example.invalid/file-{ordinal}", "file_id": f"file-{ordinal}"}
+                   for ordinal in range(count)],
+        )
+
+        assert leaf["cite_as"] == [row["page"] for row in leaf["files"]]
+        assert len(leaf["cite_as"]) == count
+        for index, row in enumerate(leaf["files"]):
+            assert ("cite_as", index) in owned(leaf, row["ref"])
 
 
 def test_artifact_adoption_replay_keeps_ownership_when_public_row_has_no_ref(vault, source_schema, tmp_path, monkeypatch) -> None:

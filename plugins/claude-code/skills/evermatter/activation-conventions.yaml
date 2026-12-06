@@ -14,7 +14,7 @@
 # your agent makes on your explicit request (subject `activation-conventions`).
 #
 # YOUR OVERRIDE: copy this file's shape (not its shipped values) to
-# `<vault>/<Knowledge Base>/_Schema/activation-conventions.yaml` and edit it
+# `<vault>/<managed root>/_Schema/activation-conventions.yaml` and edit it
 # there. The override grammar is different from the shipped shape below: it
 # names what to ADD and, where allowed, what to DROP.
 #
@@ -50,6 +50,7 @@
 #     skills_turn_max_chars: 800                   # an overflowing catalogue's turn items, 0..8000
 #     domain_profile_max_chars: 1200               # one domain's profile lines, 0..8000
 #     profiles_max_chars: 2400                     # all profiles served in one response, 0..8000
+#     domain_registers_max_chars: 1200             # the registers of the served domains, 0..8000
 #     profile_semantic_floor: 0.5                  # a profile page's best chunk score that selects it, 0..1
 #     profile_lexical_floor: 8.5                   # a profile page's keyword score that selects it, 0..100
 #     profile_domains_max: 2                       # domains whose profile one turn selects, 1..8
@@ -144,6 +145,7 @@ resolution:
 # turn from their authored descriptions (0..6; 0 turns selection off), and each selected method
 # carries at most `method_contract_max_chars` of its body (0..8000). `domain_profile_max_chars` caps one domain's profile lines
 # (0..8000) and `profiles_max_chars` all the profiles that one response serves (0..8000).
+# `domain_registers_max_chars` caps the registers of those domains: the vocabulary keys tied to them (0..8000).
 # A turn selects a domain's profile page when its best chunk scores at least `profile_semantic_floor`
 # against the turn (0..1) or its keyword score reaches `profile_lexical_floor` (0..100). At most
 # `profile_domains_max` domains (1..8) are selected, and each is followed by its parent domains.
@@ -166,6 +168,7 @@ budgets:
   method_contract_max_chars: 2400
   domain_profile_max_chars: 1200
   profiles_max_chars: 2400
+  domain_registers_max_chars: 1200
   profile_semantic_floor: 0.5
   profile_lexical_floor: 8.5
   profile_domains_max: 2

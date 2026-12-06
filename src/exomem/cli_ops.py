@@ -66,6 +66,13 @@ def _not_found_remediation() -> str:
     return f"Check the path; try `{_listed_tool('ask_memory')}` to locate it."
 
 
+def _unresolved_source_remediation() -> str:
+    # The text lives with the closure that raises the refusal; the import is late because `source_closure` reaches this module through `find`.
+    from . import source_closure
+
+    return source_closure.UNRESOLVED_REMEDIATION
+
+
 #: A search the request's deadline stopped inside a read that its answer needs (`find.SearchDeadlineReached`).
 SEARCH_DEADLINE_REACHED = "SEARCH_DEADLINE_REACHED"
 
@@ -170,11 +177,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "STALE_PLAN_CONTAINER": "Re-read the collection and retry with its current container hash.",
     "STALE_PLAN_ITEM": "Re-read the exact plan and retry with its current item version.",
     "INVALID_PLAN_RELATION": "Use valid authorized same-collection Planning relationships.",
-    "UNRESOLVED_SOURCE_CITATION": (
-        "Capture the original material as governed Source or Evidence, then retry the "
-        "unchanged derived write with that governed reference; otherwise remove the "
-        "unsupported citation explicitly."
-    ),
+    "UNRESOLVED_SOURCE_CITATION": _unresolved_source_remediation,
     "INVALID_PLAN_CONTINUATION": "Restart the Planning query without this continuation.",
     "INVALID_CONTINUATION": "Restart governed recall without this continuation.",
     "CONTINUATION_STALE": "Read the view again from its first page, without this continuation.",
@@ -200,8 +203,8 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     ),
     "CREATE_ONLY_CONFLICT": "Choose an unused collection path or inspect the existing collection.",
     "UNSUPPORTED_MEDIA": "Use a supported audio, video, image, document, or text-media extension.",
-    "MEDIA_NOT_FOUND": "Check the governed Knowledge Base path and original filename.",
-    "MEDIA_PATH_OUTSIDE_KB": "Choose a media artifact inside the governed Knowledge Base.",
+    "MEDIA_NOT_FOUND": "Check the governed path and original filename.",
+    "MEDIA_PATH_OUTSIDE_KB": "Choose a media artifact inside the managed root.",
     "MEDIA_PATH_ACCESS_DENIED": (
         "Move the artifact to a writable governed subtree or update _access.yaml policy."
     ),
@@ -457,6 +460,10 @@ def error_dict(exc: Exception) -> dict:
     `OpError` carries its fields directly; a leaf-contract `ValueError`
     ("CODE: reason") is parsed into {code, message}; anything else is `INTERNAL`.
     """
+    return _with_kept(_error_dict(exc), exc)
+
+
+def _error_dict(exc: Exception) -> dict:
     semantic_payload = semantic_validation_error_dict(exc)
     if semantic_payload is not None:
         return semantic_payload
@@ -581,10 +588,22 @@ def public_refusal(exc: Exception) -> dict[str, Any] | None:
     An exception without a code is a fault and returns `None`.
     """
     if isinstance(exc, OpError):
-        return exc.as_public_dict()
+        return _with_kept(exc.as_public_dict(), exc)
     if semantic_validation_error_dict(exc) is None and leaf_contract_code(exc) is None:
         return None
     return error_dict(exc)
+
+
+def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
+    """Add what the write-intake seam kept of a refused save (`write_intake_kept.mark`)."""
+    kept = getattr(exc, "kept", None)
+    if kept is None:
+        return payload
+    lead = getattr(exc, "kept_lead", None)
+    return {**payload, "kept": kept, "fate": exc.kept_fate,  # type: ignore[attr-defined]
+            "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {}),  # type: ignore[attr-defined]
+            # The answer budget ended this save (`save_answer.busy_answer`): the reply gives it the busy form.
+            **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
 
 
 def http_status_for(code: str) -> int:

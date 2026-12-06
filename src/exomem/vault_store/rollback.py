@@ -23,6 +23,7 @@ from uuid import uuid4
 from .. import epistemic_graph, held_fs, lexstore, memory_refs, state_migration, vault
 from ..cli_ops import OpError
 from ..collection_store import admission, connection, custody, schema
+from ..governance import trusted_views
 from . import (
     alias_portability,
     marker,
@@ -624,14 +625,15 @@ def _export_relationships(
     authority_check: Callable[[], None],
 ) -> dict[str, str]:
     """Keep each identity and current edge on disk before dropping its canonical rows."""
-    if conn.execute("SELECT 1 FROM store_unit_ids LIMIT 1").fetchone() is None:
+    if conn.execute(f"SELECT 1 FROM {relationships.unit_source(conn)} LIMIT 1").fetchone() is None:
         return {}
     factory = conn.row_factory
     conn.row_factory = sqlite3.Row
     try:
         history = conn.execute(
             "SELECT h.*,r.source_unit_id,r.relation_type,r.target_unit_id,r.target_page_path,r.target_page_ref"
-            " FROM store_relationship_history h JOIN store_relationships r ON r.id=h.relationship_id"
+            f" FROM {trusted_views.source(conn, 'store_relationship_history')} h"
+            f" JOIN {relationships.edge_source(conn)} r ON r.id=h.relationship_id"
             " ORDER BY h.revision,h.relationship_id,h.action"
         )
         projection.write_file(
@@ -675,7 +677,7 @@ def _export_relationships(
                 digests[rel] = artifact.sha256
     if reference_paths:
         rows = conn.execute(
-            "SELECT id,parent_path,anchor,parent_ref FROM store_unit_ids "
+            f"SELECT id,parent_path,anchor,parent_ref FROM {relationships.unit_source(conn)} "
             "WHERE parent_path IN (SELECT value FROM json_each(?)) ORDER BY parent_path,anchor,id",
             (json.dumps(reference_paths),),
         )

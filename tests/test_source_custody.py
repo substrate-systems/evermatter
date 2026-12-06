@@ -14,6 +14,7 @@ from test_confined_writers import citing as citing  # noqa: F401
 from exomem import (
     capture_attempts,
     commands,
+    context_refs,
     curation,
     curation_witness,
     memory_refs,
@@ -50,8 +51,9 @@ def test_capture_publishes_canonical_custody_before_a_lost_terminal(vault, attem
         manifest, _ = source_custody.read_manifest(vault, target["source_ref"])
     assert manifest.publication == "published"
     assert manifest.allocated_hash == target["source_hash"]
-    assert any(memory_refs.ref_from_markdown(path.read_text()) == target["source_ref"]
-               for path in (vault / "Knowledge Base/Sources").rglob("*.md"))
+    # The settled answer echoes the attempt's custody key, which keeps the stored scheme.
+    assert any(context_refs.stored(memory_refs.ref_from_markdown(path.read_text()))
+               == target["source_ref"] for path in (vault / "Knowledge Base/Sources").rglob("*.md"))
     # The birth is canonical, so a lost terminal cannot leave the copy census unknown.
     assert manifest.generated_birth is not None and manifest.coverage_complete is True
 
@@ -179,7 +181,7 @@ def test_sealed_binary_original_uses_whole_source_custody(vault, source_schema, 
                 assert copy.outcome == "present"
                 assert native.observe(copy.owner.version, destination=True).matching is True
                 if image.whole_source_ref is not None:
-                    assert image.whole_source_ref == saved.ref
+                    assert image.whole_source_ref == memory_refs.canonical_memory_ref(saved.ref)
                     whole.append(copy)
                     if image.image_sha256 == hashlib.sha256(original).hexdigest():
                         originals.append(copy)
@@ -262,7 +264,8 @@ def test_issued_capture_keeps_custody_when_erasure_policy_becomes_unavailable(va
     settled = call("settle_source_capture", reservation=ticket)
     assert settled["custody_state"] == "complete"
     source = (vault / captured["source"]["path"]).read_text()
-    assert settled["owned_targets"][0]["source_ref"] == memory_refs.ref_from_markdown(source)
+    assert settled["owned_targets"][0]["source_ref"] == memory_refs.canonical_memory_ref(
+        memory_refs.ref_from_markdown(source))
 
 
 def test_settlement_closes_and_reports_owned_allocation_without_canonical_readers(vault, attempts, registered_custody, monkeypatch):
@@ -375,7 +378,9 @@ def test_metadata_scope_rejects_unbound_payload_before_service_authority(vault, 
         write = source_custody.prepare_enrollment(vault, reference=reference, source_hash="1" * 64).writes[0]
         if invalid == "wrong-reference":
             other_ref = memory_refs.memory_ref(memory_refs.new_id())
-            write.content = write.content.replace(reference, other_ref)
+            # The manifest holds the stored spelling of each reference.
+            write.content = write.content.replace(memory_refs.canonical_memory_ref(reference),
+                                                  memory_refs.canonical_memory_ref(other_ref))
         elif invalid == "extra-payload":
             write.content = json.dumps({**json.loads(write.content), "unowned": "bytes"})
         else:
@@ -449,7 +454,8 @@ def test_semantic_origin_without_sources_field_reserves_its_exact_input_root(vau
         manifest, _ = source_custody.read_manifest(vault, reference)
     assert (vault / committed.path).exists()
     assert manifest.dependency.state == "present"
-    assert manifest.reservations["semantic_writes"].source_ref == reference
+    reserved = manifest.reservations["semantic_writes"].source_ref
+    assert reserved == memory_refs.canonical_memory_ref(reference)
 
 
 def test_retirement_fence_rejects_a_prepared_source_closure(vault, attempts, registered_custody):

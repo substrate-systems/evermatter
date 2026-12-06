@@ -783,10 +783,16 @@ class Session:
         )
 
     async def mutate_released(self, tool: str, **arguments: Any) -> dict[str, Any]:
-        """A write on the compatible service, which answers in the released reply shape."""
-        return loop._released_mutation_diagnostics(
-            await self.call(tool, **arguments, response_detail="full"), operation=tool
-        )
+        """A write on the compatible service, which answers in its release's reply shape.
+
+        A release before the nested ``diagnostics.operational`` reply answers at the top; a later one,
+        such as the readers release before a writer flip, nests the operational fields.
+        """
+        result = await self.call(tool, **arguments, response_detail="full")
+        diagnostics = result.get("diagnostics") if isinstance(result, dict) else None
+        if isinstance(diagnostics, dict) and "operational" in diagnostics:
+            return loop._mutation_diagnostics(result, operation=tool)
+        return loop._released_mutation_diagnostics(result, operation=tool)
 
     async def refused(self, code: str, tool: str, **arguments: Any) -> None:
         try:
@@ -945,7 +951,10 @@ class Journey:
                 raise RuntimeError(
                     f"service '{label}' did not start ({error})\n--- {log.name} tail ---\n{tail}"
                 ) from error
-            yield Session(client, self.timeout, process_observation=observation, public=python is None)
+            # An earlier release lists the grouped commands. A later one, such as the readers release
+            # before a writer flip, lists the public tools as this release does.
+            public = python is None or "record_memory" not in {tool.name for tool in await client.list_tools()}
+            yield Session(client, self.timeout, process_observation=observation, public=public)
 
     def observed_server(self, label: str, *arguments: str, process_observation=None) -> list[str]:
         """Launch the same installed module with temporary failure-only observation."""
@@ -2012,20 +2021,26 @@ async def compatible_rollback(copied: Journey, settled: dict[str, Any]) -> dict[
                                          columns=["occurred_on", "title", "status"], limit=20)
             row = next(row for row in rows["rows"] if row["record_id"] == NATIVE_RECORDS_KEY)
             title = row["title"] + " (rollback)"
+            # A release with the public tools names an item by its row `id`, which carries its version; an
+            # earlier release takes the item key with both guards.
+            target = ({"item_id": row["id"]} if service.public else
+                      {"item_key": NATIVE_RECORDS_KEY, "expected_container_hash": rows["snapshot"],
+                       "expected_item_version": row["item_version"]})
             changed = await service.mutate_released(
-                "record_memory", action="update", collection=records, item_key=NATIVE_RECORDS_KEY,
-                changes={"title": title}, expected_container_hash=rows["snapshot"],
-                expected_item_version=row["item_version"], why="verify the compatible application write")
+                "record_memory", action="update", collection=records, changes={"title": title},
+                why="verify the compatible application write", **target)
             plan = await service.call("plan_memory", action="query", collection=planning, limit=20, lifecycle="all")
             label = next(key for key, values in PLAN_ITEMS.items() if "priority" in values)
             item = copied.file_collections["plan_ids"][label]
             row = next(row for row in plan["rows"] if row["plan_id"] == item)
             priority = PLAN_ITEMS[label]["priority"]
             expect(row["priority"] != priority, "the rollback fixture has no distinct Planning update")
+            target = ({"item_id": row["id"]} if service.public else
+                      {"plan_id": item, "expected_container_hash": plan["snapshot"],
+                       "expected_item_version": row["item_version"]})
             await service.mutate_released(
-                "plan_memory", action="update", collection=planning, plan_id=item, changes={"priority": priority},
-                expected_container_hash=plan["snapshot"], expected_item_version=row["item_version"],
-                why="verify the compatible application Planning write")
+                "plan_memory", action="update", collection=planning, changes={"priority": priority},
+                why="verify the compatible application Planning write", **target)
             expected = {**settled,
                 "records": [(key, title if key == NATIVE_RECORDS_KEY else value, status)
                             for key, value, status in settled["records"]],
@@ -2366,7 +2381,8 @@ def run(args: argparse.Namespace) -> int:
     }
     with journey.step("setup: init the vault, start the lease coordinator"):
         loop._run(
-            [str(journey.executable), "init", "--vault", str(journey.vault)],
+            # Nested: the journey's paths name the wrapper folder, and an older release reads only nested vaults.
+            [str(journey.executable), "init", "--vault", str(journey.vault), "--layout", "nested"],
             env=loop._clean_env(journey.home, journey.vault),
             cwd=journey.work,
             timeout=60,

@@ -24,6 +24,10 @@ An experiment page MAY carry an `outcome:` frontmatter field whose value is exac
 - **WHEN** a caller patches an insight page's frontmatter with `outcome` set to `confirmed`
 - **THEN** the write is refused because the field is experiment-only
 
+#### Scenario: A promoted child of experiment takes an outcome
+- **WHEN** a vault promotes `field-trial` under `experiment`, and a caller patches a `field-trial` page's frontmatter with `outcome` set to `confirmed`
+- **THEN** the write succeeds and the field is recorded
+
 #### Scenario: Outcome shares the unit verdict vocabulary
 - **WHEN** the accepted experiment outcome values and the accepted unit verdict values are compared
 - **THEN** they are the same set of keys

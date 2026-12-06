@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "exomem": {
+    "evermatter": {
       "type": "http",
-      "url": "https://exomem.substratesystems.io/mcp"
+      "url": "https://mcp.evermatter.ai/mcp"
     }
   }
 }

@@ -18,9 +18,9 @@ from typing import Any
 import yaml
 from yaml.resolver import BaseResolver
 
-from . import source_taxonomy, vault
+from . import layout, note_types, source_taxonomy, vault
+from .kbdir import managed_root
 from .text_scripts import comparison_words
-from .vault import kb_root
 
 #: Families whose resolution a public receipt may carry. Each family keeps its
 #: own registry and authority; only the bounded identity record is shared.
@@ -147,7 +147,7 @@ def resolve_notes_domain(
             "a vocabulary decision is only valid for a nearby domain preparation",
         )
 
-    parent = kb_root(root) / "Notes" / "Experiments"
+    parent = _experiments_parent(root)
     parent_guard = vault.DirectoryCensusGuard.capture(
         root, parent.relative_to(root).as_posix(), max_entries=256
     )
@@ -162,6 +162,17 @@ def resolve_notes_domain(
         registry_guard=registry_guard,
         parent_guard=parent_guard,
     )
+
+
+def _experiments_parent(root: Path) -> Path:
+    """The area folder of the shipped `experiment` type under the vault's layout.
+
+    The census guard watches the folder that the domain projection lives in, so it must follow the
+    layout: `Notes/Experiments` below the wrapper in `nested`, a top-level folder in `root`.
+    """
+    lay = layout.of(root)
+    area = layout.area_folder(note_types.Basis(root).resolve("experiment").require(), lay)
+    return managed_root(root, layout=lay) / str(area)
 
 
 @dataclass(frozen=True)
@@ -370,7 +381,7 @@ def _resolve_bound_notes_domain(
             canonical, match_kind = decision["canonical"], "decision-reuse"
         else:
             raise VocabularyResolutionError("STALE_VOCABULARY_BINDING", "domain decision requires fresh validation")
-    parent = kb_root(root) / "Notes" / "Experiments"
+    parent = _experiments_parent(root)
     parent_guard = vault.DirectoryCensusGuard.capture(root, parent.relative_to(root).as_posix(), max_entries=256)
     folder = _projection_folder(taxonomy, canonical, parent)
     parent_guard.recheck(root)
@@ -394,9 +405,13 @@ class SourceDomainBinding:
     match_kind: str
     snapshot: str
     registry_guard: vault.PathGuard
+    #: True in a `root` vault, where a source is filed by its kind alone and the domain is frontmatter.
+    flat: bool = False
 
     @property
     def segments(self) -> tuple[str, ...]:
+        if self.flat:
+            return (source_taxonomy.SOURCES_ROOT, self.kind.path_label)
         return (source_taxonomy.SOURCES_ROOT, self.kind.path_label, self.destination_folder)
 
     def as_dict(self) -> dict[str, str]:
@@ -404,7 +419,9 @@ class SourceDomainBinding:
             "family": "domain",
             "requested": self.domain.raw,
             "canonical": self.domain.key,
-            "destination": self.destination_folder,
+            # A `root` vault files a source by its kind alone, so the domain projection folder is not
+            # where it lands: the receipt names the kind folder instead.
+            "destination": "/".join(self.segments) if self.flat else self.destination_folder,
             "match_kind": self.match_kind,
             "snapshot": self.snapshot,
         }
@@ -423,7 +440,8 @@ def resolve_source_domain(vault_root: Path, *, kind: object, domain: object) -> 
     taxonomy, registry_guard, snapshot = _strict_taxonomy(root)
     kind_resolution = taxonomy.resolve_kind_for_write(kind)
     resolved = taxonomy.resolve_domain_for_write(domain)
-    parent = kb_root(root) / source_taxonomy.SOURCES_ROOT / kind_resolution.path_label
+    lay = layout.of(root)
+    parent = managed_root(root, layout=lay) / source_taxonomy.SOURCES_ROOT / kind_resolution.path_label
     return SourceDomainBinding(
         taxonomy=taxonomy,
         kind=kind_resolution,
@@ -432,6 +450,7 @@ def resolve_source_domain(vault_root: Path, *, kind: object, domain: object) -> 
         match_kind=_match_kind(domain, resolved),
         snapshot=snapshot,
         registry_guard=registry_guard,
+        flat=lay is layout.Layout.ROOT,
     )
 
 

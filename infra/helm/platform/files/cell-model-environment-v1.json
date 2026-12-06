@@ -1,0 +1,12 @@
+{
+  "canonicalPrefix": "EXOMEM_",
+  "aliasPrefixes": ["EVERMATTER_", "KB_MCP_"],
+  "names": [
+    "EXOMEM_ACTIVATION_PACKET",
+    "EXOMEM_ACTIVATION_TURN_SLICE",
+    "EXOMEM_DISABLE_CLIP",
+    "EXOMEM_EMBED_BACKEND",
+    "EXOMEM_PASSAGE_MATRIX_BYTES",
+    "EXOMEM_WHISPER_MODEL"
+  ]
+}

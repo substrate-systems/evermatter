@@ -8,10 +8,9 @@ import re
 from collections.abc import Callable, Set
 from dataclasses import dataclass
 from datetime import date, timedelta
-from functools import lru_cache
 from typing import Any, NamedTuple
 
-from . import lifecycle_statuses, note_types
+from . import lifecycle_statuses, note_types, text_scripts
 from .find_types import Hit
 from .ranking_config import DEFAULT_RANKING, RankingConfig
 
@@ -678,42 +677,10 @@ _RERANKER_COVERAGE: dict[str, RerankerCoverage] = {
 #: undeclared too.
 _UNDECLARED_RERANKER = RerankerCoverage(None, cross_lingual=True)
 
-#: Block-name markers that split the declared unspaced blocks into scripts; any
-#: other unspaced block (CJK, Kangxi, the ideographic planes) is Han.
-_UNSPACED_SCRIPT_MARKERS = (
-    ("Hiragana", "kana"),
-    ("Katakana", "kana"),
-    ("Kana", "kana"),
-    ("Hangul", "hangul"),
-    ("Thai", "thai"),
-    ("Lao", "lao"),
-    ("Khmer", "khmer"),
-    ("Myanmar", "myanmar"),
-)
-
 
 def reranker_coverage(model_name: str) -> RerankerCoverage:
     """The declared coverage of `model_name`; an undeclared reranker is not gated."""
     return _RERANKER_COVERAGE.get(model_name, _UNDECLARED_RERANKER)
-
-
-@lru_cache(maxsize=4096)
-def _letter_script(character: str) -> str:
-    from . import text_scripts
-
-    if text_scripts.is_scriptio_continua(character):
-        code_point = ord(character)
-        for start, end, name in text_scripts.SCRIPTIO_CONTINUA_BLOCKS:
-            if start <= code_point <= end:
-                for marker, script in _UNSPACED_SCRIPT_MARKERS:
-                    if marker in name:
-                        return script
-                return "han"
-    return text_scripts.uniform_letter_script(character) or "other"
-
-
-_ASCII_LETTER = re.compile(r"[A-Za-z]")
-_NON_ASCII = re.compile(r"[^\x00-\x7f]+")
 
 
 def dominant_script(text: str) -> str | None:
@@ -721,24 +688,10 @@ def dominant_script(text: str) -> str | None:
 
     Read from the declared Unicode blocks in `text_scripts`, after NFKC, so a
     full-width Latin letter is Latin. Scripts the table does not declare read as
-    "other". No language is detected. ASCII letters are counted in bulk, so an
-    English page costs one regex pass.
+    "other". No language is detected. The count and the vote live in `text_scripts`;
+    this names the winner by the established lowercase script name.
     """
-    import unicodedata
-
-    normalized = unicodedata.normalize("NFKC", text or "")
-    counts: dict[str, int] = {}
-    ascii_letters = len(_ASCII_LETTER.findall(normalized))
-    if ascii_letters:
-        counts["latin"] = ascii_letters
-    for run in _NON_ASCII.findall(normalized):
-        for character in run:
-            if unicodedata.category(character).startswith("L"):
-                script = _letter_script(character)
-                counts[script] = counts.get(script, 0) + 1
-    if not counts:
-        return None
-    return min(counts, key=lambda script: (-counts[script], script))
+    return text_scripts.main_script(text_scripts.by_script_name(text_scripts.letter_counts(text)))
 
 
 def reranker_reads_query(coverage: RerankerCoverage, query: str) -> bool:

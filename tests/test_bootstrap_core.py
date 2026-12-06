@@ -26,6 +26,7 @@ from exomem import (
     commands,
     mutation_terminal,
     prominence,
+    request_budget,
     source_taxonomy,
     workflow_skills,
 )
@@ -57,7 +58,7 @@ CORE_HEADROOM_WARNING_BYTES = 512
 #: what is not, so the exclusion never reads as a rule against identity numbers.
 SECTION_BYTE_CEILINGS = {
     "authoring": 23_140,
-    "vocabulary": 11_900,
+    "vocabulary": bootstrap_core.VOCABULARY_SECTION_MAX_BYTES,
     # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
     # before-recommending rules the compact profile serves (speak-plainly-to-agents).
     "records_planning": 6_600,
@@ -86,6 +87,34 @@ def test_full_bootstrap_exposes_public_references_without_growing_compact(monkey
         assert name.startswith("references/") and name in sources
         assert url.endswith("/src/exomem/_scaffold/_Schema/" + name)
     assert "references" not in _bootstrap(monkeypatch, "balanced", None)
+
+
+def test_bootstrap_reports_due_state_skipped_when_no_time_remains(monkeypatch) -> None:
+    complete = _bootstrap(monkeypatch, "balanced", None, populated=True)
+    with request_budget.bound_to(0):
+        limited = _bootstrap(monkeypatch, "balanced", None, populated=True)
+
+    assert complete["due_state"]
+    assert limited["workflow"] == complete["workflow"]
+    assert "due_state" not in limited
+    assert limited["budget"]["skipped"] == ["bootstrap.due_state"]
+    assert limited["budget"]["truncated"] == []
+
+
+def test_bootstrap_keeps_its_instructions_when_the_due_read_stops_on_a_busy_store(monkeypatch) -> None:
+    from exomem import due_state
+
+    def busy(*_args, **_kwargs):
+        raise request_budget.ReadBudgetExhausted("bootstrap.due_state")
+
+    complete = _bootstrap(monkeypatch, "balanced", None)
+    monkeypatch.setattr(due_state, "served", busy)
+    with request_budget.bound_to(50):
+        limited = _bootstrap(monkeypatch, "balanced", None)
+
+    assert limited["workflow"] == complete["workflow"]
+    assert "due_state" not in limited
+    assert limited["budget"]["truncated"] == ["bootstrap.due_state"]
 
 
 def _root() -> pathlib.Path:

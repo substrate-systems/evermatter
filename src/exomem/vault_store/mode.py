@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from .. import semantic_index, state_migration, state_paths
+from .. import request_budget, semantic_index, state_migration, state_paths
 from ..collection_store import capability, connection, schema
 from . import resident_catalogue
 
@@ -191,6 +191,15 @@ def _stored_row(vault_root: Path, statement: str) -> tuple | None:
     path = connection.store_path(vault_root)
     if not path.is_file():
         return None
+    if request_budget.store_read_checkpoint() is not None:
+        # A cold mode read must use the same deadline as the store read it guards.
+        try:
+            with connection.store_reader(path, oldest=schema.VAULT_STORE_SCHEMA_VERSION) as reader:
+                return reader.execute(statement).fetchone()
+        except connection.CollectionStoreError as error:
+            if error.code == "COLLECTION_STORE_SCHEMA_PENDING":
+                return None
+            raise
     reader, found = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
     with closing(reader):
         if found < schema.VAULT_STORE_SCHEMA_VERSION:

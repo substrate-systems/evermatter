@@ -17,7 +17,15 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, write_rule
 from test_page_citations import publish
 
-from exomem import dreamer, dreamer_families, dreamer_store, duplicate_facts, freshness, upkeep
+from exomem import (
+    dreamer,
+    dreamer_families,
+    dreamer_store,
+    duplicate_facts,
+    freshness,
+    memory_refs,
+    upkeep,
+)
 from exomem.collection_store import connection
 from exomem.governance import egress, membership, policy
 from exomem.governance.principal import owner_principal, request_scope
@@ -106,7 +114,7 @@ def test_a_restated_fact_opens_one_item_per_candidate_and_writes_nothing_else(wo
     store, vault = world
     service_page(vault, "Notes/Widget Service.md", "Widget Service", WIDGET,
                  "The Widget Service runs in the home office on a spare laptop.", "Backups finish before dawn.")
-    link = f"exomem://memory/{WIDGET}"
+    link = memory_refs.memory_ref(WIDGET)
     row(store, SERVICES, 1, "Widget Service", "home office", link)   # restated: the unit holds the value and the name
     row(store, SERVICES, 2, "Gadget Service", "garage", link)        # no unit holds this value
     row(store, SERVICES, 3, "Widget", "home office", "Nowhere Page")  # the link resolves to no page

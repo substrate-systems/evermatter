@@ -41,6 +41,13 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`.
 
+A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
+`more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
+in `projection.omitted_columns`: name `columns` or pass `options={"detail": "full"}` to read them. A row too large for
+one reply arrives as a `fragment` with an empty `rows`: join the `text` of the fragments in order of `start`, then parse
+the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
+queries keep their own reply formats and bounds.
+
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
 stale id refuses with the current one. Preserve provenance and verify the updated row. Do not infer that a
@@ -87,11 +94,25 @@ guards, and never replay an obsolete intent blindly.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
 
+**Authoring a Planning manifest.** `records.describe` carries a known-good example under
+`examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
+`item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
+`horizon`, and `health`, each `type: string`. The vault's planning-values registry governs the values of
+all but `title` and `lifecycle`, a fixed `active`/`archived` set. `scaffold: true`, the create and validate
+default, supplies any of the eight a draft omits and lists them in a warning; it rebuilds the frontmatter, so
+comments in it are not kept. Validate it with `plans.validate`, create it with `plans.create`, never the
+`records.*` route.
+
 **Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
 name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
 `query_records()` or `query_plan_items()`, because a title does not identify a collection. `recorded_in` is the only
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
+
+**A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
+tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then the
+calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
+rows.
 
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
@@ -204,7 +225,7 @@ later turn, a date, a measurement), add the field in the same call: `add_record`
 `options={"new_fields": [<the fields of item or changes that the collection does not declare>]}`. Under `silent`,
 the server adds each field, typed from its value, and writes the row, and the reply names the fields it added.
 Never put the fact into another field, such as a status: that mixes who said what. Under `advisory`, or when an
-automatic collection would pass 12 fields, the call is refused with the proposal and the confirmed `revise` that
+automatic collection would pass 12 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
 adds the fields. Propose them, make that call after the user confirms, then write the row or resume its held
 candidate. A write that names an undeclared field without `new_fields` is refused with the same next step.
 

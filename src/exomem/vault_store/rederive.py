@@ -121,8 +121,9 @@ def is_overlay_source(
 
     The schema overlay is the one folder that ownership gives to the store as pages, and the access
     policy is one file beside it; both come from the loaders' own paths, so a new registry file
-    needs no entry here. Two kinds of overlay file are not inputs. The loaders read the live overlay
-    files, and only the registry tools read a kept version under the history folder, at request
+    needs no entry here. Three kinds of overlay file are not inputs. A registry may declare that
+    no page's rows read it (`RegistrySpec.page_input`), as the domain ties do. The loaders read the
+    live overlay files, and only the registry tools read a kept version under the history folder, at request
     time. A door's record of its own work (a relation review; `policy.is_workflow_state_path`) is
     compiled by no loader, and every create and edit writes one; a registry overlay that a binding
     places in such a folder is still an input. ``overlays`` gives the bound overlay paths
@@ -137,10 +138,20 @@ def is_overlay_source(
         return True
     if not rel.startswith(schema_folder) or rel.startswith(history):
         return False
+    if _feeds_no_page(root, rel):
+        return False
     if not governance_policy.is_workflow_state_path(rel):
         return True
     bound = configured_overlays(root) if overlays is None else overlays()
     return bound is None or rel in bound
+
+
+def _feeds_no_page(root: Path, rel: str) -> bool:
+    """A domain tie ranks its entry at request time and derives no page again."""
+    from ..vocabulary import registry_specs
+
+    overlays = configured_overlays(root, (spec for spec in registry_specs().values() if not spec.page_input))
+    return overlays is not None and rel in overlays
 
 
 def configured_overlays(root: Path, specs: Iterable[object] | None = None) -> frozenset[str] | None:
@@ -176,9 +187,10 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     kinds and labels when they interpret the stored headings (`semantic_index.current_parent_index_state`,
     `semantic_contract.enrich_page_state`). So a put of a semantic-language overlay that changes only
     kind or label heading data (`semantic_language_registry.overlay_heading_change`) leaves every row
-    as a full pass would derive it. Any other overlay source, a delete or move of a language overlay,
-    unreadable bindings, and a language change beside the headings keep the pass. Call it inside the
-    commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
+    as a full pass would derive it. A put that only registers new keys of label registries
+    (`_registers_labels_only`) changes none either. Any other overlay source, a delete or move of an
+    overlay, unreadable bindings, and a language change beside the headings keep the pass. Call it inside
+    the commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
     """
     from .. import semantic_language_registry
 
@@ -190,8 +202,12 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     if languages is None:
         return True
     for rel in sources:
-        if rel not in languages or rel not in puts:
+        if rel not in puts:
             return True
+        if rel not in languages:
+            if not _registers_labels_only(tx, root, rel, puts[rel]):
+                return True
+            continue
         row = tx.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
         try:
             before = None if row is None else bytes(row[0]).decode("utf-8")
@@ -201,6 +217,38 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
         if semantic_language_registry.overlay_heading_change(before, after) is None:
             return True
     return False
+
+
+def _registers_labels_only(tx: Connection, root: Path, rel: str, put: bytes) -> bool:
+    """Whether the put of the overlay at ``rel`` only adds keys to registries that hold labels.
+
+    A registry that promotes with ``auto-register`` holds labels, which no derived row reads by key,
+    so a key that no entry held before can change none. Every registry that stores its entries in
+    ``rel`` must be of that kind, and each must keep every entry it had exactly as it was: a rename,
+    a removal, an edit of an attribute or an alias, or a text that no registry can read keeps the
+    pass. The decision reads the registries' own entries, so no key or name is listed here.
+    """
+    from ..vocabulary import instances, registry, registry_specs
+
+    try:
+        specs = [
+            matched for spec in registry_specs().values()
+            if (matched := instances.match_overlay(root, spec, rel)) is not None
+        ]
+        if not specs or any(spec.promotion != "auto-register" for spec in specs):
+            return False
+        row = tx.execute("SELECT body FROM store_pages WHERE path = ?", (rel,)).fetchone()
+        before = None if row is None else bytes(row[0]).decode("utf-8")
+        after = put.decode("utf-8")
+        added = False
+        for spec in specs:
+            old, new = registry.effective_entries(spec, before), registry.effective_entries(spec, after)
+            if any(new.get(key) != entry for key, entry in old.items()):
+                return False
+            added = added or len(new) > len(old)
+        return added
+    except Exception:  # noqa: BLE001 - an overlay that cannot be compared keeps the pass: it costs time, never correctness
+        return False
 
 
 def record_overlay_change(tx: Connection, revision: int) -> None:

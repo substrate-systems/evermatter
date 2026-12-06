@@ -17,7 +17,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import reserved_paths, sidecar_store
+from . import index_paths, reserved_paths, sidecar_store
 from .kbdir import managed_split_parts
 
 _SEMANTIC_ISOLATION_CURSOR_KEY = "semantic_isolation_cursors:v1"
@@ -564,7 +564,6 @@ def _connect_readonly(vault_root: Path, *, deadline: float | None = None) -> sql
         with reserved_paths._identity_coordination_scope(
             vault_root,
             descriptor_ids=("deferred-index-store",),
-            identity_may_change=False,
             deadline=deadline,
         ):
             # A deadline bounds the wait for a lock; it does not refuse one at once.
@@ -1096,8 +1095,14 @@ def _safe_markdown_rel_path(
 
 
 def _semantic_admission(vault_root: Path, rel: str) -> bool | None:
-    """True/false for a present leaf; None means absent and remains retryable."""
+    """True/false for a present leaf; None means absent and remains retryable.
+
+    A page that is never embedded (`index_paths.is_embeddable_path`) owes no vectors. Its row
+    would never be published, so the drain would retry it for ever and the queue would never empty.
+    """
     path = Path(vault_root).joinpath(*rel.split("/"))
+    if not index_paths.is_embeddable_path(path):
+        return False
     if not os.path.lexists(path):
         return None
     from . import recall_policy
@@ -2900,8 +2905,6 @@ def _status(vault_root: Path | None, *, table: str) -> dict[str, Any]:
 
 
 def _embedding_sidecar(vault_root: Path) -> Path:
-    from . import index_paths
-
     return index_paths.sidecar_path(vault_root)
 
 

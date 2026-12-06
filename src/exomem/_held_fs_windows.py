@@ -1196,7 +1196,10 @@ class WindowsHeldFilesystem(HeldFilesystem):
         except OSError as error:
             return HeldResult(error=_error(error))
 
-    def iter_names(self, parent: HeldDirectory) -> Iterator[str]:
+    def iter_names(
+        self, parent: HeldDirectory, *, keep_file: Callable[[str], bool] | None = None,
+    ) -> Iterator[str]:
+        # This iterator retains every name. It does not interpret file kinds.
         try:
             checked = self._check_directory(parent)
             yield from self._entries(checked)

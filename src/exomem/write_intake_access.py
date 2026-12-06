@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -16,7 +17,10 @@ import anyio
 
 from . import auth_sessions, cloud_cell, request_budget
 from .governance.principal import LOCAL_INGRESS_ISSUER_FAMILY, OWNER_AUDIENCE, RequestPrincipal
+from .log_events import log_event
 from .mutation_terminal import COMMITTED_FAILURE_CODE
+
+_log = logging.getLogger(__name__)
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
 _BINDING_FIELDS = (
@@ -45,6 +49,9 @@ _UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 _ISSUER_RELEASE_SECONDS = 0.25
 # A check can first wait this long for an earlier check from the same login or client.
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
+# A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
+# made the status-read allowance refuse valid logins' saves. Reads keep the short allowance.
+_ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
@@ -215,18 +222,35 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
     # A reservation already belongs to this request, so only a check without one waits for a slot.
-    wait = 0.0 if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS
-    seconds = wait + _ISSUER_RELEASE_SECONDS
+    check = _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_RELEASE_SECONDS
+    wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
+    seconds = wait + check
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
-    deadline = time.monotonic() + seconds
+    started = time.monotonic()
+    deadline = started + seconds
+    unavailable_at = "issuer"
     try:
-        return request_budget.bounded_blocking_call(
+        state = request_budget.bounded_blocking_call(
             lambda: auth_sessions.origin_login_state_sync(principal, require_owner=True),
             remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=wait > 0, slot_seconds=wait,
         )
+    except request_budget.BlockingCallTimeout as error:
+        state = auth_sessions.OriginLogin.UNREADABLE
+        unavailable_at = error.phase
     except TimeoutError:
-        return auth_sessions.OriginLogin.UNREADABLE
+        state = auth_sessions.OriginLogin.UNREADABLE
+    if state is auth_sessions.OriginLogin.UNREADABLE:
+        from .command_surface import canonical_request_id, peek_request_id
+
+        log_event(_log, logging.INFO, "receipt_issuer_unavailable", fields={
+            "request_id": canonical_request_id(peek_request_id()),
+            "admission": admission,
+            "exact": exact or reservation is not None,
+            "phase": unavailable_at,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+        })
+    return state
 
 
 def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:
@@ -595,7 +619,8 @@ def _scope_schema_exists(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_scope_progress'").fetchone() is not None
 
 
-def _project(row: str) -> str:
+def receipt_scope_sql(row: str) -> str:
+    """The SQL of `recorded_scope` over `row`'s stored principal: the scope a receipt projects."""
     principal = f"{row}.principal"
     fields = ", ".join(f"json_extract({principal}, '$.{field}')" for field in _BINDING_FIELDS)
     signed = " AND ".join(f"json_type({principal}, '$.{field}') IS 'text' "
@@ -615,6 +640,11 @@ def _project(row: str) -> str:
         THEN json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
                                          json_extract({principal}, '$.origin_session.session_id')))
         ELSE '{_INVALID_SCOPE}' END"""
+    return scope
+
+
+def _project(row: str) -> str:
+    scope = receipt_scope_sql(row)
     alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
     return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.accepted_at, {row}.finished_at, "
             f"{retry_deadline_sql(row)}")

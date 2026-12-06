@@ -105,7 +105,7 @@ restore it.
 
 ## Reserved administration paths
 
-`_Governance/**` and Evermatter's internal state files, including `Knowledge Base/.governance.sqlite` and its
+`_Governance/**` and Evermatter's internal state files, including `.governance.sqlite` and its
 transactional siblings, are reserved administration state. Generic browse, read, move, delete, transfer, dataset
 and media operations hide or refuse them on purpose. Use the `governance.*` operations for policy inspection and
 lifecycle changes. Do not retry a reserved-path refusal with a different spelling, alias, link or file system

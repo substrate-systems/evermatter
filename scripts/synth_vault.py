@@ -496,7 +496,7 @@ def gen_note_cases(root: Path, rels: list[str], profile: dict, fixture: dict) ->
     The read case pins the exact page; the search case requires a non-empty ranked answer, and the
     recall case requires source-bound collection material from the default map.
     """
-    from exomem import vault
+    from exomem import context_refs, vault
 
     spec = profile["cases"]
     size = spec["per_group"]
@@ -522,12 +522,14 @@ def gen_note_cases(root: Path, rels: list[str], profile: dict, fixture: dict) ->
                                 "title": {"const": collection["title"]},
                                 "description": {"const": collection["description"]}}}
                 for collection in collections]
+    # The served map keeps the scheme of the release that serves it, so either spelling passes.
+    map_refs = [f"{scheme}://map" for scheme in context_refs.SCHEMES]
     recall_schema = {
         "type": "object", "required": ["abstained", "map"],
         "properties": {
             "abstained": {"const": False},
             "map": {"type": "object", "required": ["ref", "state", "items"],
-                    "properties": {"ref": {"const": "exomem://map"}, "state": {"const": "ready"},
+                    "properties": {"ref": {"enum": map_refs}, "state": {"const": "ready"},
                                    "items": {"type": "array", "contains": {"anyOf": material}}}},
         },
     }

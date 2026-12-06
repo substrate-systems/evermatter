@@ -7,6 +7,8 @@ the row's values, and says so in the same reply. Everything else about the schem
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import yaml
 from test_automatic_collection import WHY, file_create, records_manifest
@@ -154,7 +156,8 @@ def test_an_undeclared_field_under_advisory_capture_is_refused_with_the_confirme
 
 
 def test_an_unknown_field_next_to_another_refusal_carries_no_new_fields_retry(build):
-    refusal, = add_record(build, {"item": {**CLAIM, "title": 7}})
+    # A boolean has no exact text form, so the title stays refused beside the unknown field.
+    refusal, = add_record(build, {"item": {**CLAIM, "title": True}})
 
     assert "new_fields" not in str(refusal["error"].get("retry"))
 
@@ -180,6 +183,23 @@ def test_an_automatic_collection_at_the_field_bound_refuses_one_more_field(file_
     assert error["maximum"] == automatic_collection.MAX_FIELDS
     assert "one_more" not in declared(file_vault)
     assert "thirteenth" not in {row["title"] for row in rows(file_vault)}
+
+
+def test_a_guessed_field_beside_imported_ones_counts_against_the_bound(file_vault):
+    """Eleven guessed fields and three that a saved import fills: the twelfth guess is added, the thirteenth refused."""
+    names = ["title", *(f"f{n}" for n in range(1, 14))]
+    mapping = {"format": "csv", "mapping": {"fields": {name: name for name in names[-3:]}}}
+    commands.op_record_memory(
+        file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"), why=WHY, automatic=True,
+        manifest_text=records_manifest("Ledger", fields=14).replace(
+            "\n---\n", f"\nimports: {json.dumps({'export': mapping})}\n---\n", 1),
+    )
+
+    assert append(file_vault, item={"title": "one", "guess": "x"}, new_fields=["guess"])["added_fields"] == {"guess": "string"}
+    with pytest.raises(OpError) as refused:
+        append(file_vault, item={"title": "two", "another": "x"}, new_fields=["another"])
+
+    assert refused.value.as_public_dict()["fields"] == automatic_collection.MAX_FIELDS + 1
 
 
 def wide_ledger(vault, **flags):
@@ -281,7 +301,7 @@ def test_a_declared_field_adds_nothing_and_its_value_is_judged_by_the_row(file_v
     # A date-shaped string for a string field is a valid row, whatever type the value would have given a new field.
     again = append(file_vault, item={"title": "second", "f1": "2026-11-20"}, new_fields=["f1"])
     with pytest.raises(OpError) as refused:
-        append(file_vault, item={"title": "third", "f1": 5}, new_fields=["f1"])
+        append(file_vault, item={"title": "third", "f1": True}, new_fields=["f1"])
 
     assert again["operation"] == "append" and "added_fields" not in again and "automatic" not in again
     # The row's own validation refuses a value the declared type does not take, and the field stays as declared.

@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 
-from exomem import entity_types, epistemic_graph
+from exomem import context_refs, entity_types, epistemic_graph, memory_refs
 from exomem import vocabulary_projection as projection
 from exomem.governance.principal import library_scope
 
@@ -205,7 +205,7 @@ def test_real_generic_edge_and_independent_sources_produce_bounded_work(tmp_path
     assert item.family == "relation-type/v1"
     assert len(item.target_versions) == 2
     assert len(item.evidence) == 2
-    assert all(ref.startswith("exomem://memory/") for ref, _ in item.target_versions)
+    assert all(ref.startswith(memory_refs.REF_PREFIX) for ref, _ in item.target_versions)
     assert result["signals"][0]["independent_origins"] == 2
     assert result["signals"][0]["selected_relation"] is None
 
@@ -306,7 +306,7 @@ def test_ambiguous_ordinary_note_anchor_keeps_path_identity(tmp_path):
     assert len(result["items"]) == 1
     refs = {entry.ref for entry in result["items"][0].evidence}
     assert path in refs
-    assert f"exomem://memory/{identity}" not in refs
+    assert not set(context_refs.spellings(memory_refs.memory_ref(identity))) & refs
 
 
 @pytest.mark.parametrize("ordinary_note", [False, True])

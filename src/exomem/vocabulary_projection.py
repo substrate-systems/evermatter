@@ -35,7 +35,7 @@ def _live_snapshot(vault_root: Path, path: str, target_hash: str, generation: st
         return False
     try:
         anchor = connection.execute(
-            "SELECT source_hash FROM graph_nodes WHERE node_key=?",
+            f"SELECT source_hash FROM {epistemic_graph.trusted_source(connection, 'graph_nodes')} WHERE node_key=?",
             (epistemic_graph._file_key(path),),
         ).fetchone()
         return anchor is not None and anchor[0] == target_hash and _generation(connection) == generation
@@ -71,7 +71,8 @@ def _source_rows(connection, path: str, after: str = ""):
     field, relation = epistemic_graph.declared_sources_binding()
     rows = connection.execute(
         "SELECT DISTINCT t.path, t.source_hash, t.exomem_id, t.page_type "
-        "FROM graph_edges e JOIN graph_nodes t ON t.node_key=e.dst_key "
+        f"FROM {epistemic_graph.trusted_source(connection, 'graph_edges')} e JOIN {epistemic_graph.trusted_source(connection, 'graph_nodes')} t "
+        "ON t.node_key=e.dst_key "
         "WHERE e.src_key=? AND e.relation_type=? "
         "AND e.source_anchor=? AND t.kind='file' "
         "AND t.page_type IN ('source', 'evidence') AND t.path > ? ORDER BY t.path LIMIT ?",
@@ -82,7 +83,8 @@ def _source_rows(connection, path: str, after: str = ""):
             memory_refs.normalize_id(source_id)
             and len(
                 connection.execute(
-                    "SELECT node_key FROM graph_nodes WHERE exomem_id=? AND kind='file' LIMIT 2",
+                    f"SELECT node_key FROM {epistemic_graph.trusted_source(connection, 'graph_nodes')} "
+                    "WHERE exomem_id=? AND kind='file' LIMIT 2",
                     (source_id,),
                 ).fetchall()
             )
@@ -158,7 +160,8 @@ def _note_pairs(connection, path, known_types, after):
         comparison = ">=" if inclusive else ">"
         return connection.execute(
             "SELECT DISTINCT t.path, t.source_hash, t.exomem_id, t.page_type "
-            "FROM graph_edges e JOIN graph_nodes t ON t.node_key=e.dst_page_key "
+            f"FROM {epistemic_graph.trusted_source(connection, 'graph_edges')} e JOIN {epistemic_graph.trusted_source(connection, 'graph_nodes')} t "
+            "ON t.node_key=e.dst_page_key "
             "WHERE e.source_path=? AND t.kind='file' "
             f"AND (exomem_edge_behaves({epistemic_graph.EDGE_COLUMNS}, 'plain_link') = 1 "
             f"OR exomem_edge_relation({epistemic_graph.EDGE_COLUMNS}) = ?) "
@@ -191,7 +194,7 @@ def _note_pairs(connection, path, known_types, after):
 
 def _anchor(connection, path):
     return connection.execute(
-        "SELECT path, source_hash, exomem_id, page_type FROM graph_nodes WHERE node_key=?",
+        f"SELECT path, source_hash, exomem_id, page_type FROM {epistemic_graph.trusted_source(connection, 'graph_nodes')} WHERE node_key=?",
         (epistemic_graph._file_key(path),),
     ).fetchone()
 
@@ -205,8 +208,9 @@ def _candidate_rows(connection, path, known_types, anchor, after):
         rows = connection.execute(
             "SELECT s.path, s.source_hash, s.exomem_id, s.page_type, "
             "t.path, t.source_hash, t.exomem_id, t.page_type "
-            "FROM graph_edges e JOIN graph_nodes s ON s.node_key=e.src_key "
-            "JOIN graph_nodes t ON t.node_key=e.dst_page_key "
+            f"FROM {epistemic_graph.trusted_source(connection, 'graph_edges')} e JOIN {epistemic_graph.trusted_source(connection, 'graph_nodes')} s "
+            "ON s.node_key=e.src_key "
+            f"JOIN {epistemic_graph.trusted_source(connection, 'graph_nodes')} t ON t.node_key=e.dst_page_key "
             "WHERE e.source_path=? AND s.kind='file' AND t.kind='file' "
             f"AND exomem_edge_relation({epistemic_graph.EDGE_COLUMNS}) = ? "
             "AND (s.path, t.path) > (?, ?) "
@@ -308,7 +312,8 @@ def for_write(vault_root: Path, *, path: str, continuation: str | None = None) -
         anchor_ref = anchor[0] if anchor is not None else None
         if note_pair and memory_refs.normalize_id(anchor[2]):
             matches = connection.execute(
-                "SELECT path, source_hash FROM graph_nodes WHERE exomem_id=? AND kind='file' LIMIT 2",
+                f"SELECT path, source_hash FROM {epistemic_graph.trusted_source(connection, 'graph_nodes')} "
+                "WHERE exomem_id=? AND kind='file' LIMIT 2",
                 (anchor[2],),
             ).fetchall()
             if matches == [(anchor[0], anchor[1])]:
@@ -357,7 +362,8 @@ def for_write(vault_root: Path, *, path: str, continuation: str | None = None) -
                     memory_refs.normalize_id(entity_id)
                     and len(
                         connection.execute(
-                            "SELECT node_key FROM graph_nodes WHERE exomem_id=? AND kind='file' LIMIT 2",
+                            f"SELECT node_key FROM {epistemic_graph.trusted_source(connection, 'graph_nodes')} "
+                            "WHERE exomem_id=? AND kind='file' LIMIT 2",
                             (entity_id,),
                         ).fetchall()
                     )

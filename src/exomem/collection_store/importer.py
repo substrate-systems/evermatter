@@ -40,6 +40,7 @@ import decimal
 import fnmatch
 import gzip
 import hashlib
+import io
 import json
 import logging
 import math
@@ -88,6 +89,7 @@ from . import (
 from .import_modes import (  # noqa: F401 - MODES, READ_ONLY_MODES: public names
     HEADER_FORMATS,
     MODES,
+    PATH_BYTES,
     READ_ONLY_MODES,
 )
 from .import_modes import MODE_FIELDS as _MODE_FIELDS
@@ -131,7 +133,7 @@ JSON_TYPES = ("number", "string", "boolean", "null", "object", "array")
 _CHUNK = 1 << 16
 _LISTED = 20
 _PREVIEW_PATHS = 64
-_PATH_BYTES = 256
+_PATH_BYTES = PATH_BYTES
 _JOB_PREFIX = "import-job:"
 _JOB_TOKEN = re.compile(r"import-job:([0-9a-f]{32})")
 _BOM = b"\xef\xbb\xbf"
@@ -159,12 +161,23 @@ def contract() -> dict[str, Any]:
                 "vault path of a preserved Sources or Evidence file, or of an export manifest, "
                 "which preserve_artifacts returns for a held zip with archive=members; preview and start. "
                 "Pasted text, a URL and a note page are not sources: preserve the file's own bytes with "
-                "save_evidence (an original with save_source) and pass the path that returns"
+                "save_evidence (an original with save_source) and pass the path that returns. A Source page "
+                "that adoption filed with the original between fence lines reads as that original, in every "
+                "format; the job binds the original's SHA-256, so a note that later cites the page does not "
+                "pause it"
             ),
             "format": (
-                f"{', '.join(FORMATS)}; csv is RFC 4180 UTF-8 with a header row; json-document "
+                f"{', '.join(FORMATS)}; a preview derives it from the file when absent; csv is RFC 4180 UTF-8 with a "
+                "header row; json-document "
                 "is one JSON document whose rows mapping.rows names; markdown-table is one preserved "
                 "Markdown page whose table mapping.table names (see markdown_table)"
+            ),
+            "title": "preview without a collection only: the drafted collection's title",
+            "natural_key": "preview without a collection only: the key candidate that the draft takes as its key",
+            "draft": (
+                "preview only: revise, with a collection, drafts draft.revise, which adds the fields of the file that "
+                "the collection lacks and saves the mapping; create, without one, drafts draft.create even where "
+                "collections lists one that holds the file's ids. The previews in a reply carry it where it applies"
             ),
             "check_sum": (
                 "preview only: {field, group_by?}. field is a number or integer target field; the preview "
@@ -241,7 +254,8 @@ def contract() -> dict[str, Any]:
         "saved": (
             "preview and start may pass mapping as a name: imports.<name> in the manifest holds "
             "{format, mapping, members?}, checked at every revise; preview's mapping.absent counts "
-            "the sampled rows without each mapped path"
+            "the sampled rows without each mapped path. A refresh through it rewrites every field the mapping "
+            "names, even one a person edited, and keeps the rest"
         ),
         "zone_rules": {"package": "tzdata", "version": import_time.version()},
         "position": (
@@ -263,6 +277,11 @@ def contract() -> dict[str, Any]:
             "rows sharing a natural key: the last valid occurrence wins whatever the batching, and status "
             "counts each earlier one as collapsed_in_source. A row that restates a row stored before the "
             "job is counted again as restated_existing, within updated or unchanged; duplicates is the sum. "
+            "A restated row changes only the fields the mapping names: it keeps every other field, such as "
+            "one a person set or another mapping filled, a named field the row lacks is cleared, and a "
+            "sources list gains the file's link when the row changes. A changed instant drops its stored offset. "
+            "A required field the mapping does not name comes from the stored row, so a row that matches none is "
+            "rejected. A derived collection replaces the whole row. "
             "A batch that commits rows puts its counts in its receipt as import_batch; uncommitted holds the "
             "counts of batches that committed none, so the totals equal the receipts plus uncommitted. "
             "uncommitted is null on a derived collection, which writes no batch receipts, and for a job "
@@ -285,6 +304,18 @@ def contract() -> dict[str, Any]:
             f"the read, or when the read reached the {PREVIEW_HOLD_SECONDS:g} s preview budget between rows; "
             "survey then gives rows_read and the counts so far as partial_counts. Only full carries the "
             "source's counts; columns, unparsed_cells and check_sum are null unless coverage is full"
+        ),
+        "draft": (
+            "A preview without a collection lists the file's tables, or reads the one mapping.rows names, and drafts "
+            "draft.create and draft.start, ready to send; draft.next leads with the capture rule that a save reply's "
+            "tables section states, and says when to send them. collections names each collection that already holds "
+            "some of its ids, with a refresh preview per fitting saved import and an extension preview. When one of "
+            "them carries such a call, no create is drafted: draft.next leads with that call, and draft.own_collection "
+            "is the preview that drafts the create for rows that need a collection of their own. A preview of "
+            "a collection with draft: revise and a mapping that is not saved drafts draft.revise and draft.start; "
+            "no other preview of a collection drafts. After a save whose "
+            "reply lists tables, the text of its tables section leads with which tables to keep under the vault's "
+            "capture setting: follow it"
         ),
         "markdown_table": (
             "The page is parsed as GitHub-flavoured Markdown, so a row of fewer cells than the header reads "
@@ -448,6 +479,16 @@ class _Request:
     reimport: str | None = None
     saved: str | None = None
     check_sum: tuple[str, str | None] | None = None
+    #: A preview without a collection: the drafted collection's title, and the candidate that is its key.
+    title: str | None = None
+    natural_key: str | None = None
+    #: The draft that a preview asks for (`DRAFTS`); a preview of a collection drafts nothing without it.
+    draft: str | None = None
+
+
+#: The drafts that an import preview may ask for.
+# nosemgrep: ep-word-set -- The import request grammar fixes these drafts.
+DRAFTS = ("create", "revise")
 
 
 def _parse_request(raw: Any) -> _Request:
@@ -464,7 +505,8 @@ def _parse_request(raw: Any) -> _Request:
             expected=f"<= {MAX_REQUEST_BYTES} bytes",
         )
     # nosemgrep: ep-word-set -- The import request grammar fixes these keys.
-    keys = ["check_sum", "continuation", "format", "mapping", "members", "mode", "reimport", "source_ref"]
+    keys = ["check_sum", "continuation", "draft", "format", "mapping", "members", "mode", "natural_key", "reimport",
+            "source_ref", "title"]
     unknown = sorted(set(raw) - set(keys))
     if unknown:
         _invalid(f"import_request.{unknown[0]}", "unknown import_request key", allowed=keys)
@@ -496,6 +538,16 @@ def _parse_request(raw: Any) -> _Request:
             allowed=["all"],
             expected="members",
         )
+    if "draft" in supplied and raw["draft"] not in DRAFTS:
+        _invalid("import_request.draft", "unsupported draft", allowed=list(DRAFTS))
+    named = {"title": raw.get("title"), "natural_key": raw.get("natural_key")}
+    if type(named["natural_key"]) is list and len(named["natural_key"]) == 1:
+        # A collection's natural_key is a list of fields, so an agent may send a draft's one field in that shape.
+        named["natural_key"] = named["natural_key"][0]
+    for name, value in named.items():
+        if name in supplied and (type(value) is not str or not value.strip() or len(value.encode()) > _PATH_BYTES):
+            _invalid(f"import_request.{name}", "natural_key names one field" if name == "natural_key"
+                     else f"{name} is a short text", expected="string")
     job_id = None
     if "continuation" in supplied:
         matched = (
@@ -507,6 +559,7 @@ def _parse_request(raw: Any) -> _Request:
     return _Request(
         mode, raw.get("source_ref"), raw.get("format"), raw.get("mapping"), job_id, members,
         raw.get("reimport"), check_sum=_check_sum(raw["check_sum"]) if "check_sum" in supplied else None,
+        title=named["title"], natural_key=named["natural_key"], draft=raw.get("draft"),
     )
 
 
@@ -606,9 +659,75 @@ def _resolved(writer, row: Mapping[str, Any], manifest, request: _Request) -> _R
 class Source:
     ref: str
     path: Path
-    guard: vault.PathGuard | _BoundGuard
+    guard: vault.PathGuard | _BoundGuard | _FencedGuard
     members: tuple[_Member, ...] = ()
     canonical_ref: str | None = None
+
+
+#: A job binding's ``source.read`` when the job reads the original that a Source page fences, not the page.
+FENCED_ORIGINAL = "fenced-original"
+#: The room a fenced Source page's own lines (front matter, back-references, metadata) get beyond the original.
+_FENCED_PAGE_ROOM = 1 << 20
+
+
+def _fenced_page_bytes() -> int:
+    """The largest page read for a fenced original: adoption fences at most its inline text limit."""
+    from ..adoption_plan import INLINE_TEXT_MAX_BYTES
+
+    return INLINE_TEXT_MAX_BYTES + _FENCED_PAGE_ROOM
+
+
+def _fenced_original(page: bytes) -> bytes | None:
+    """The exact original that a Source page fences, as adoption wrote it, or None when the page holds none."""
+    from ..source_coverage import fenced_capture
+
+    try:
+        text = fenced_capture(page.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    return None if text is None else text.encode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class _FencedGuard:
+    """The original that a Source page fences, bound by its own digest and size (keep-fields-an-import-does-not-name).
+
+    A note that cites the Source adds a back-reference to the page's front matter, so the page's bytes are not the
+    job's identity: the original between the fences is. Each read takes the page again through a fresh guard.
+    """
+
+    root: Path
+    ref: str
+    sha256: str
+    size: int
+
+    def read(self) -> bytes:
+        try:
+            path, relative = vault.resolve_under_vault(self.root, self.ref, must_exist=True, must_be_file=True)
+            info = os.lstat(path)
+            if info.st_size > _fenced_page_bytes():
+                raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
+            guard = vault.PathGuard.capture(self.root, relative, leaf_policy="generation",
+                                            expected_generation=vault.stat_generation(info))
+            with _open_source(Source(relative, path, guard)) as handle:
+                original = _fenced_original(handle.read())
+            guard.recheck(self.root)
+        except (vault.VaultPathError, OSError) as error:
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
+        if original is None or (hashlib.sha256(original).hexdigest(), len(original)) != (self.sha256, self.size):
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
+        return original
+
+    def recheck(self, root: Path) -> None:
+        self.read()
+
+
+def _content_proof(bound: Mapping[str, Any]) -> str | None:
+    """The digest a bound job's release check proves: the source's bytes, or none for a fenced original.
+
+    Egress classifies a Markdown page from its current bytes, and a fenced job binds the original, not the page.
+    """
+    return None if bound.get("read") == FENCED_ORIGINAL else bound["sha256"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -687,7 +806,7 @@ def _bound_refusal() -> Iterator[None]:
 
 
 def resolve_source(
-    root: Path, operation: governance.OperationAuthorization, reference: Any
+    root: Path, operation: governance.OperationAuthorization, reference: Any, *, fenced: bool | None = None
 ) -> tuple[Source, str, int]:
     """The one gate from a source ref to readable bytes, with their SHA-256 and size.
 
@@ -698,6 +817,9 @@ def resolve_source(
     or it is released: a withheld file is refused unread, in the time an absent
     one takes. Absent, unpreserved, withheld and malformed refs refuse
     identically; there is no filesystem-path, URL or executable form.
+
+    A released Markdown page that fences an original, as adoption files a data file, reads as that original: the
+    digest and size are the original's. ``fenced`` is a bound job's own answer; None decides from the page.
     """
     found: list[tuple[Source, str, int]] = []
 
@@ -734,6 +856,14 @@ def resolve_source(
             canonical_ref = None
         source = dataclasses.replace(source, canonical_ref=canonical_ref)
         source.guard.recheck(root)
+        original = None if fenced is False else _released_original(root, source, *proved[0])
+        if original is not None:
+            digest, size = hashlib.sha256(original).hexdigest(), len(original)
+            source = dataclasses.replace(source, guard=_FencedGuard(root, relative, digest, size))
+            found.append((source, digest, size))
+            return True
+        if fenced:
+            return False  # The page no longer fences an original, so the bound source is gone.
         found.append((source, *proved[0]))
         return True
 
@@ -742,7 +872,23 @@ def resolve_source(
     return found[0]
 
 
+def _released_original(root: Path, source: Source, digest: str, size: int) -> bytes | None:
+    """The original a released Markdown page fences, read from the bytes its release proved, or None."""
+    # Adoption files a fenced original as a Markdown page with a file at its path, so no other extension, and no
+    # filing that only a shared archive holds, can hold one; ``_FencedGuard`` re-reads that file at each batch.
+    if not source.ref.endswith(".md") or isinstance(source.guard, _BoundGuard) or size > _fenced_page_bytes():
+        return None
+    with _open_source(source) as handle:
+        page = handle.read()
+    source.guard.recheck(root)
+    if hashlib.sha256(page).hexdigest() != digest:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source changed while it was read")
+    return _fenced_original(page)
+
+
 def _open_source(source: Source):
+    if isinstance(source.guard, _FencedGuard):
+        return io.BytesIO(source.guard.read())
     if isinstance(source.guard, _BoundGuard):
         return _BoundStream(source.guard)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -1728,6 +1874,23 @@ class Plan:
     signed: bool = False  # markdown-table only: a number cell may lead with +, as a ledger writes it; csv keeps rejecting it
 
     @property
+    def targets(self) -> frozenset[str]:
+        """Every declared field this mapping writes; an import keeps a stored row's other fields."""
+        times = (self.instant, self.offset, self.local_date, self.local_datetime)
+        return frozenset(spec.target for spec in self.fields) | {name for name in times if name is not None}
+
+    def unnamed(self, manifest) -> frozenset[str]:
+        """The fields the mapping does not name, which an import keeps from a stored row.
+
+        A log heading's note is one of them, declared or not. A derived collection replaces its rows whole, so it
+        keeps none.
+        """
+        if manifest.derived:
+            return frozenset()
+        note = records._log_note_field(manifest)
+        return frozenset((*manifest.schema.fields, *([note] if note else ()))) - self.targets
+
+    @property
     def zoned(self) -> bool:
         return any(basis.zone is not None for basis in self.bases)
 
@@ -2612,9 +2775,19 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         "activity": _activity(writer, job, checkpoint["byte"], total),
         "resumable": state == "partial" and reason in _RESUMABLE,
         "cancellable": job.state == "running" or (job.state == "partial" and job.reason in _RESUMABLE),
+        **({"status": _status_call(job)} if state == "running" else {}),
         **warnings,
         **_reference_report(writer, job, state),
     }
+
+
+def _status_call(job: _Job) -> dict[str, Any]:
+    """The call that reads a running job's progress, spelled for the serving surface."""
+    from .. import capabilities
+
+    return capabilities.active_call_route("record_memory", {
+        "action": "import", "collection": job.collection_id,
+        "import_request": {"mode": "status", "continuation": _JOB_PREFIX + job.id}})
 
 
 def _reference_report(writer, job: _Job, state: str) -> dict:
@@ -2688,7 +2861,7 @@ def _grant(writer, job: _Job, operation) -> None:
     ):
         raise _Lost
     source = bound["source"]
-    if not operation.allows_file(source["ref"], content_sha256=source["sha256"]):
+    if not operation.allows_file(source["ref"], content_sha256=_content_proof(source)):
         raise _Lost
     if login is auth_sessions.OriginLogin.UNREADABLE:
         raise _Unreadable
@@ -2753,7 +2926,8 @@ def _proofs(writer) -> dict[str, Source]:
 def _prove(writer, job: _Job, operation) -> Source:
     bound = job.binding["source"]
     try:
-        source, sha256, size = resolve_source(writer.root, operation, bound["ref"])
+        source, sha256, size = resolve_source(
+            writer.root, operation, bound["ref"], fenced=bound.get("read") == FENCED_ORIGINAL)
         if (sha256, size) != (bound["sha256"], bound["bytes"]):
             raise _Lost
         if "members" in bound:
@@ -2859,21 +3033,24 @@ def _rejected_at(outcome: Mapping[str, Any]) -> str:
 
 
 def _identify(
-    manifest, values: Mapping[str, Any], source_ref: str, *, root: Path | None
+    manifest, values: Mapping[str, Any], source_ref: str, *, root: Path | None,
+    unnamed: frozenset[str] = frozenset(),
 ) -> tuple[str | None, dict[str, Any] | None, tuple[str, str, dict[str, Any]] | None]:
     """One mapped row's natural key and stored values by the writer's own rule, or its refusal data.
 
-    A batch and the whole-source preview both prepare rows here, so they cannot disagree.
+    A batch and the whole-source preview both prepare rows here, so they cannot disagree. A required field in
+    ``unnamed`` may be absent: the stored row that the key matches supplies it (``Plan.unnamed``).
     """
     try:
-        stored = records._bulk_row_values(manifest, values, source_ref, root=root)
+        stored = records._bulk_row_values(manifest, values, source_ref, root=root, kept=unnamed)
         return collections.derived_item_key(manifest, stored), stored, None
     except collections.CollectionError as error:
         return None, None, (error.code, error.reason, error.details)
 
 
 def _collapse(
-    rows: list[tuple[Row, dict[str, Any]]], manifest, source_ref: str, *, root: Path | None, logged: bool = False
+    rows: list[tuple[Row, dict[str, Any]]], manifest, source_ref: str, *, root: Path | None, logged: bool = False,
+    unnamed: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[Row, dict[str, Any]]], int, list[_PreparedRow]]:
     """Keep each natural key's last occurrence in a batch, by the writer's own identity rule.
 
@@ -2885,7 +3062,8 @@ def _collapse(
     if not (manifest.schema.natural_key or logged):
         return rows, 0, []
     prepared = [
-        _PreparedRow(*_identify(manifest, values, source_ref, root=root), _preparation_token(values))
+        _PreparedRow(*_identify(manifest, values, source_ref, root=root, unnamed=unnamed),
+                     _preparation_token(values))
         for _, values in rows
     ]
     if not manifest.schema.natural_key:
@@ -3235,6 +3413,10 @@ class _Settlement:
         positions = {id(row): index for index, (row, _) in enumerate(batch.rows)}
         self._kept_prepared = tuple(((row.ordinal, row.start, row.end), prepared[positions[id(row)]])
                                    for row, _ in kept) if prepared else ()
+
+    def unnamed(self, manifest) -> frozenset[str]:
+        """The fields the writer keeps from a stored row (``bulk_inputs``), by ``Plan.unnamed``."""
+        return self.plan.unnamed(manifest)
 
     def prepared_row(self, index, manifest, reference, source, item):
         """Reuse only the same declaration, source proof, kept position and exact mapped content."""
@@ -3622,7 +3804,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
         return "authority_lost"
     sequence = job.checkpoint["batch"]
     logged = "members" in job.binding["source"]  # an export member's log hashes every row
-    kept, superseded, prepared = _collapse(batch.rows, manifest, proof.ref, logged=logged, root=root)
+    kept, superseded, prepared = _collapse(
+        batch.rows, manifest, proof.ref, logged=logged, root=root, unnamed=plan.unnamed(manifest))
     version = manifest.schema.version
     boundary = writer_lease.active_manager()._mutation_coordinator_for(root)
     held = mutation_lock.last_mutation_timing(boundary)
@@ -4002,12 +4185,20 @@ _PROGRESS = {
 }
 
 
-def dispatch(vault_root: Path, writer, collection: str, raw: Any) -> dict[str, Any]:
+def dispatch(vault_root: Path, writer, collection: str | None, raw: Any) -> dict[str, Any]:
     """Serve one validated ``record_memory`` import request on the bound store writer."""
     from .preview import _mutate
 
     request = _parse_request(raw)
     root = Path(vault_root)
+    if collection is None:
+        if request.mode != "preview":
+            _invalid("collection", f"{request.mode} names the collection that the import writes to", expected="collection")
+        if request.draft == "revise":
+            _invalid("import_request.draft", "a revise extends a collection: name the collection", expected="collection")
+        from . import import_draft
+
+        return import_draft.preview(root, writer, request, raw)
     if request.mode == "preview":
         return _preview(root, writer, collection, request)
     if request.mode == "status":
@@ -4028,7 +4219,7 @@ def _visible(writer, collection: str, job_id: str) -> _Job:
     try:
         row = writer._collection(collection, facade_profile="records")[0]
         source = job.binding["source"]
-        released = writer._operation.allows_file(source["ref"], content_sha256=source["sha256"])
+        released = writer._operation.allows_file(source["ref"], content_sha256=_content_proof(source))
     except collections.CollectionError:
         _job_not_found()
     if row["collection_id"] != job.collection_id or not released:
@@ -4113,7 +4304,8 @@ def _start(root: Path, writer, collection: str, request: _Request) -> dict[str, 
     binding = {
         "version": 1,
         "principal": background_principal.record(who),
-        "source": {"ref": source.ref, "sha256": sha256, "bytes": size},
+        "source": {"ref": source.ref, "sha256": sha256, "bytes": size,
+                   **({"read": FENCED_ORIGINAL} if isinstance(source.guard, _FencedGuard) else {})},
         "target": _lineage(writer.connection, cid),
         "mapping": {
             "format": request.format,
@@ -4145,7 +4337,7 @@ def _start(root: Path, writer, collection: str, request: _Request) -> dict[str, 
             operation = writer._fresh_authorization()
             try:
                 operation.require_collection(cid, complete=True)
-                if not operation.allows_file(source.ref, content_sha256=sha256):
+                if not operation.allows_file(source.ref, content_sha256=_content_proof(binding["source"])):
                     _source_not_found()
                 source.guard.recheck(root)
             except vault.PathGuardError:
@@ -4553,14 +4745,19 @@ class _Survey:
     """Every row of the source through a batch's own preparation, holding no row: counts, the first
     coordinates of each rejection code, and one 8-byte digest per natural key."""
 
-    def __init__(self, writer, manifest, source_ref: str, collection_id: str, *,
+    def __init__(self, writer, manifest, source_ref: str, collection_id: str, *, unnamed: frozenset[str] = frozenset(),
                  cells: _Cells | None = None, sums: _Sums | None = None) -> None:
         self.writer, self.manifest, self.source_ref, self.collection_id = writer, manifest, source_ref, collection_id
         self.cells, self.sums = cells, sums
+        self.unnamed = unnamed
+        #: The required fields a row takes from the stored row its key matches, as the job's merge does.
+        self.kept_required = tuple(name for name, spec in manifest.schema.fields.items()
+                                   if spec.required and name in unnamed)
         self.rows = self.inserts = self.matched = self.collapsed = 0
         self.rejects: dict[str, dict[str, Any]] = {}
         self.sample_keys: list[dict[str, Any]] = []
         self.digests: set[int] = set()
+        self.unmatched: set[int] = set()  # keys whose rows the job refuses: they lack a required kept field
         self.stopped: dict[str, Any] | None = None
         self.out_of_time = False
 
@@ -4571,45 +4768,63 @@ class _Survey:
             cell = self.cells.rejected.get(row.ordinal) if self.cells is not None and code == _INVALID_VALUE else None
             found["first"].append({"row": row.ordinal, "byte": row.start, "at": at or None, **(cell or {})})
 
-    def _stored(self, keys: list[str]) -> int:
-        """How many of these item keys the collection already holds, read in its own short snapshot."""
+    def _stored(self, keys: list[str]) -> set[str]:
+        """Which of these item keys the collection holds as current rows, read in its own short snapshot."""
+        if not keys or self.manifest.derived:
+            return set()
         with self.writer.read_snapshot():
             marks = ",".join("?" * len(keys))
-            return self.writer.connection.execute(
-                f"SELECT COUNT(*) FROM items WHERE collection_id=? AND item_key IN ({marks})",
+            return {found for (found,) in self.writer.connection.execute(
+                f"SELECT item_key FROM items WHERE collection_id=? AND item_key IN ({marks})",
                 (self.collection_id, *keys),
-            ).fetchone()[0]
+            )}
 
     def take(self, batch: Batch) -> None:
         self.rows += len(batch.rows) + len(batch.rejections)
         for row, code, at in batch.rejections:
             self._reject(row, code, at)
-        fresh: list[str] = []
+        keyed: list[tuple[Row, str, int, Mapping[str, Any], str | None, bool]] = []
         for row, values in batch.rows:
-            key, _, refusal = _identify(self.manifest, values, self.source_ref, root=self.writer.root)
+            key, stored, refusal = _identify(
+                self.manifest, values, self.source_ref, root=self.writer.root, unnamed=self.unnamed)
             if refusal is not None:
                 self._reject(row, refusal[0], refusal[2].get("field") if isinstance(refusal[2], Mapping) else None)
-            elif key is None:
+                continue
+            # A row that matches no current row is new, so it must hold every required field itself.
+            lacking = next((name for name in self.kept_required if name not in stored), None)
+            if key is None:
+                if lacking is not None:
+                    self._reject(row, "SCHEMA_REQUIRED_FIELD", lacking)
+                    continue
                 self.inserts += 1  # an incomplete natural key takes a generated identity: always new
                 if self.sums is not None:
                     self.sums.add(None, values)
+                continue
+            digest = int.from_bytes(hashlib.blake2b(key.encode(), digest_size=8).digest(), "big")
+            keyed.append((row, key, digest, values, lacking, digest not in self.digests))
+            self.digests.add(digest)
+        held = self._stored([key for _, key, _, _, _, first in keyed if first])
+        refused = set(self.unmatched)  # by an earlier batch: the job refuses each such key once more in this one
+        for row, key, digest, values, lacking, first in keyed:
+            if digest in refused:
+                self._reject(row, "SCHEMA_REQUIRED_FIELD", lacking)
+                refused.discard(digest)
+            elif not first:
+                self.collapsed += 1
+                if len(self.sample_keys) < _LISTED:
+                    self.sample_keys.append({"key": key, "row": row.ordinal, "byte": row.start})
+                if digest in self.unmatched:
+                    continue  # the job keeps this later row and refuses it as it refused the first
+            elif key in held:
+                self.matched += 1
+            elif lacking is not None:
+                self._reject(row, "SCHEMA_REQUIRED_FIELD", lacking)
+                self.unmatched.add(digest)
+                continue
             else:
-                digest = int.from_bytes(hashlib.blake2b(key.encode(), digest_size=8).digest(), "big")
-                if self.sums is not None:
-                    self.sums.add(digest, values)  # a later row with this key replaces the earlier one, as in the job
-                if digest in self.digests:
-                    self.collapsed += 1
-                    if len(self.sample_keys) < _LISTED:
-                        self.sample_keys.append({"key": key, "row": row.ordinal, "byte": row.start})
-                else:
-                    self.digests.add(digest)
-                    fresh.append(key)
-        if self.manifest.derived:
-            self.inserts += len(fresh)
-        elif fresh:
-            matched = self._stored(fresh)
-            self.matched += matched
-            self.inserts += len(fresh) - matched
+                self.inserts += 1
+            if self.sums is not None:
+                self.sums.add(digest, values)  # a later row with this key replaces the earlier one, as in the job
         if batch.stop is not None:
             row, code, at = batch.stop
             self.rows += 1
@@ -4707,16 +4922,30 @@ def _window_limit(who: principal_module.RequestPrincipal) -> dict[str, Any]:
 
 
 def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str, Any]:
+    from . import import_draft
+
     deadline = time.monotonic() + PREVIEW_HOLD_SECONDS
     with writer.read_snapshot():
         row, manifest, declared = writer._collection(collection, facade_profile="records")
         # Raw shape previews cannot attest to field-only disclosure; a refused recipient asks the owner to preview.
         if not writer._operation.field_plan(manifest).owner:
             _source_not_found()
+        if request.title is not None or request.natural_key is not None:
+            _invalid("import_request.title" if request.title is not None else "import_request.natural_key",
+                     "only a preview without a collection drafts a new collection's title and key")
+        if request.draft == "create":
+            _invalid("import_request.draft", "a preview with a collection drafts a revise; a create drafts without one",
+                     allowed=["revise"])
         request = _resolved(writer, row, manifest, request)
         _require_page(request)
         _require_members(manifest, request)
         source, sha256, size = resolve_source(root, writer._operation, request.source_ref)
+        if request.format is None:
+            with _open_source(source) as stream:
+                found = import_draft.derived_format(source, stream.read(64))
+            if found is None:
+                _invalid("import_request.format", "the file's format cannot be told from its name", allowed=list(FORMATS))
+            request = dataclasses.replace(request, format=found)
         members = () if request.members is None else _export(root, source.ref, sha256, request.members)
         plan, findings, rows = None, [], None
         if request.mapping is not None:
@@ -4762,7 +4991,7 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
     survey = None
     if plan is not None:
         survey = _Survey(
-            writer, manifest, source.ref, row["collection_id"],
+            writer, manifest, source.ref, row["collection_id"], unnamed=plan.unnamed(manifest),
             cells=_Cells(plan) if counted else None, sums=sums,
         )
         try:
@@ -4770,12 +4999,21 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
                 _surveyed(survey, plan, reader, deadline)
         except (_Lost, OSError, vault.PathGuardError):
             _source_not_found()
-    produced = (
-        None
-        if plan is None
-        else {spec.target for spec in plan.fields}
-        | {name for name in (plan.instant, plan.offset, plan.local_date, plan.local_datetime) if name}
-    )
+    # Only the preview that asks for it drafts the revise. It runs after the survey, with the lookup's own time.
+    drafted = None
+    if request.draft == "revise":
+        if request.saved is not None or not isinstance(request.mapping, Mapping):
+            drafted = {"none": "a saved import is already in the manifest: a revise drafts from a mapping object"}
+        elif request.members is not None or request.format == "markdown-table":
+            drafted = {"none": "a revise drafts from a json, ndjson or csv file, not from export members or a page"}
+        else:
+            try:
+                drafted = import_draft.extension(root, writer, row, manifest, manifest_text, request, source, size,
+                                                 deadline)
+            except (collections.CollectionError, connection.CollectionStoreError, OpError) as error:
+                # The draft is a hint beside the preview: a refusal while making it names why, and the preview stands.
+                drafted = {"none": f"no extension could be drafted: {getattr(error, 'reason', None) or error}"}
+    produced = None if plan is None else plan.targets
     inferred = {
         target: path
         for target in manifest.schema.fields
@@ -4842,6 +5080,7 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
             "encoding": encoding,
         },
         "recommended_declarations": recommended,
+        **({"draft": drafted} if drafted is not None else {}),
         "errors": sample.errors,
         "limits": {
             "preview_rows": PREVIEW_ROWS,

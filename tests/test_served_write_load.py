@@ -57,7 +57,7 @@ from exomem.mutation_terminal import reply_leaf
 from exomem.request_latency_contract import load_contract
 from exomem.vault_store import derivation, projector, read, rederive, write
 from exomem.write_intake import ACCEPTED_REFUSALS, UNCERTAIN_REFUSALS
-from exomem.writer_lease import LeaseConfig, LeaseCoordinatorClient
+from exomem.writer_lease import TRANSIENT_WRITER_CODES, LeaseConfig, LeaseCoordinatorClient
 
 REPORT = os.environ.get("EXOMEM_SERVED_WRITE_DRILL_REPORT")
 WHY = "Measure the served write path on generated data."
@@ -71,6 +71,9 @@ CONFLICT_REFUSALS = {
     "same_title": ("DRAFT_DESTINATION_OCCUPIED", "PATH_GUARD_CHANGED"),
     "same_page": ("STALE_EDIT",),
 }
+# The warm-up waits out what a caller retries: the accepted refusals and the writer-authority
+# refusals that the product classes as transient. A measured save records each one instead.
+WARM_RETRIES = ACCEPTED_REFUSALS | TRANSIENT_WRITER_CODES
 
 
 @dataclass(frozen=True)
@@ -240,9 +243,6 @@ def save(root, case, index, scheduled, dispatched, client):
         "records_routing_calls": spans.get("post_commit.records_routing", {}).get("count"),
         "filter_fallback": sorted(
             spans.get("store.terminal_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
-        ),
-        "advice_fallback": sorted(
-            spans.get("store.advice_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
         ),
         "advice_unavailable": advice_unavailable,
         "cut_reply": (result.get("withheld") or {}).get("reason") if committed is True else None,
@@ -610,7 +610,7 @@ def half_report(root, cell, cases, conflicts, occupancy, contract, start_overlay
         )
     return {
         "pid": os.getpid(),
-        "worker_advice_instrumented": runtime.worker_writes_enabled() and hasattr(server, "read_write_advice"),
+        "worker_advice_instrumented": runtime.worker_writes_enabled(),
         "samples": rows, "wall_seconds": end - wall, "process_cpu_seconds": cpu_after - cpu_before,
         "scripted_saves": len(cases), "overlay_change": overlay,
         "configured_saves_per_second": rate, "configured_clients": clients,
@@ -653,7 +653,6 @@ def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None)
     cut_replies = Counter(row["cut_reply"] for row in rows if row["cut_reply"] is not None)
     filter_fallback = Counter(reason for row in tool_rows for reason in row["filter_fallback"])
     worker_advice_instrumented = all(half["worker_advice_instrumented"] for half in halves)
-    advice_fallback = Counter(reason for row in tool_rows for reason in row["advice_fallback"])
     advice_marked = [row for row in tool_rows if row["terminal_outcome_known"] and not row["cut_reply"]]
     advice_unavailable = Counter(
         row["advice_unavailable"] for row in advice_marked if row["advice_unavailable"] is not None
@@ -730,10 +729,6 @@ def arm_report(cell, halves, contract, *, stage, vault_at_target, baseline=None)
             "conflict_outcomes": {kind: sorted(row["outcome"] for row in conflict_rows if row["conflict"] == kind)
                                   for kind in CONFLICT_REFUSALS} if conflict_rows else None,
             "filter_fallback_by_reason": {reason: count / len(tool_rows) for reason, count in filter_fallback.items()},
-            "advice_fallback_by_reason": (
-                {reason: count / len(tool_rows) for reason, count in advice_fallback.items()}
-                if worker_advice_instrumented and tool_rows else None
-            ),
             "advice_unavailable_by_reason": (
                 {reason: count / len(advice_marked) for reason, count in advice_unavailable.items()}
                 if worker_advice_instrumented and advice_marked else None
@@ -905,7 +900,7 @@ def warm_half(root, half, cell):
         try:
             semantic_contract.warm_corpus_context(root)
         except OpError as error:
-            if error.code not in ACCEPTED_REFUSALS:
+            if error.code not in WARM_RETRIES:
                 raise
             refusal = error.code
         else:
@@ -914,7 +909,7 @@ def warm_half(root, half, cell):
             if result["committed"] is True:
                 break
             refusal = result["code"]
-            assert refusal in ACCEPTED_REFUSALS, refusal
+            assert refusal in WARM_RETRIES, refusal
         assert time.monotonic() < deadline, ("the save path never warmed", cell, half, refusal)
         time.sleep(0.1)
     derived(root, seconds=WARM_TIMEOUT_SECONDS)
@@ -980,6 +975,9 @@ def measure_half(root, state, arm_dir, vault_id, cell, half, saves, pages, timeo
                 "EXOMEM_STORE_WRITE_WORKER": "1" if half[0] == "B" else "0",
                 "EXOMEM_WRITER_LEASE_VAULT_ID": vault_id,
                 "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "lease"),
+                # The product's lease floor and default (`doctor`, `writer_lease`): the fixture's
+                # shorter lease lets a starved renewal fence a live save, which no service runs.
+                "EXOMEM_WRITER_LEASE_TTL": "30",
             },
             timeout=timeout, check=False,
         )

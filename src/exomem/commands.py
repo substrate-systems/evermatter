@@ -109,6 +109,7 @@ from . import import_windows as import_windows_module
 from . import install_info as install_info_module
 from . import kind_takeover as kind_takeover_module
 from . import knowledge_packs as knowledge_packs_module
+from . import layout as layout_module
 from . import lifecycle_statuses as lifecycle_statuses_module
 from . import link as link_module
 from . import link_summary as link_summary_module
@@ -220,6 +221,7 @@ from .kbdir import (
     kb_page_target,
     managed_join,
     managed_root,
+    managed_root_label,
     managed_root_rel,
     managed_split,
 )
@@ -1295,7 +1297,7 @@ def op_bootstrap(
         ),
         "review_route": {"default_limit": 4, **vocabulary_operation("review_memory", {"mode": "vocabulary"})},
         "context": vocabulary_operation(
-            "review_item_context", {"ref": "exomem://review/vocabulary/<item>"}
+            "review_item_context", {"ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"}
         ),
         "question": vocabulary_operation(
             "review_memory",
@@ -1316,7 +1318,7 @@ def op_bootstrap(
         "decision": {
             **vocabulary_operation(
                 "triage_memory",
-                {"action": "decide-vocabulary", "ref": "exomem://review/vocabulary/<item>"},
+                {"action": "decide-vocabulary", "ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"},
             ),
             "fields": [
                 "item_ref",
@@ -1964,7 +1966,7 @@ def op_bootstrap(
                 f"run {call_text('connect_memory', {'operation': 'suggest-links'})} and, when directional meaning matters, suggest-relations on the draft",
                 (
                     "write accepted note-level edges under `## Relations`, for example "
-                    "`- supports [[Knowledge Base/Notes/Research/example-target]]`; "
+                    f"`- supports [[{layout_module.example_note_path('Research', 'example-target')}]]`; "
                     "Dataview-style `supports:: [[...]]` fields are not relation syntax"
                 ),
                 f"write with create_note, {tools_text('observe_memory', 'write')}, edit_note, supersede_note, capture_source, preserve_evidence, or {tools_text('connect_memory', 'write')}",
@@ -2133,7 +2135,7 @@ def op_bootstrap(
                     + (
                         f"{call_text('memory_settings', {'change': {'notices': {'<family>': 'quiet'}, }, })}, or 'off' or 'normal'"
                         if public
-                        else f"{call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
+                        else f"{call_text('triage_memory', {'ref': f'{context_refs.SCHEME}://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
                     )
                     + ". quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it"
                 ),
@@ -2250,7 +2252,7 @@ def op_bootstrap(
                     "validate_call": {
                         "tool": "edit_note",
                         "arguments": {
-                            "path": "Knowledge Base/Notes/Research/example.md",
+                            "path": layout_module.example_note_path("Research", "example.md"),
                             "why": "refresh relation review",
                             "operation": {
                                 "kind": "replace_string",
@@ -2263,7 +2265,7 @@ def op_bootstrap(
                     "commit_call": {
                         "tool": "edit_note",
                         "arguments": {
-                            "path": "Knowledge Base/Notes/Research/example.md",
+                            "path": layout_module.example_note_path("Research", "example.md"),
                             "why": "refresh relation review",
                             "operation": {
                                 "kind": "replace_string",
@@ -2522,18 +2524,32 @@ def op_bootstrap(
     #
     # Inside the command's own disclosure boundary: this aggregates across pages,
     # so the release plane has to decide every path before anything is counted.
+    due_stage = "bootstrap.due_state"
     due_block: dict | None = None
+    budget = request_budget_module.current()
+    check = request_budget_module.current_checkpoint()
+    if check is None and budget is not None:
+        check = request_budget_module.ReadCheckpoint(budget)
     try:
         from . import due_state as due_state_module
 
-        with egress_module.disclosure_boundary(vault_root, "bootstrap"):
-            due_block = due_state_module.served(vault_root)
+        if not request_budget_module.skipped_at_deadline(due_stage):
+            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                request_budget_module.checkpoint()
+                due_block = due_state_module.served(vault_root)
+                request_budget_module.checkpoint()
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
+    except request_budget_module.ReadBudgetExhausted:
+        if budget is None:
+            raise
+        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
+        due_block = None
+        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
     try:
@@ -2557,6 +2573,7 @@ def op_bootstrap(
         **{key: compact_payload[key] for key in first if key in compact_payload},
         **compact_payload,
     }
+    bootstrap_core_module.fit_vocabulary_descriptions(compact_payload)
     if profile != "compact":
         core_payload = None
     else:
@@ -2604,6 +2621,8 @@ def op_bootstrap(
             due_state_module.mark_emitted(due_block, vault_root=vault_root)
         except Exception:  # noqa: BLE001 — a ledger write never breaks a bootstrap
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
+    if budget is not None and (budget_block := budget.as_response_block()) is not None:
+        result = {**result, "budget": budget_block}
     return result
 
 
@@ -2844,7 +2863,7 @@ def op_find(
     explain: bool = False,
     purpose: str | None = None,
 ) -> list[RetrievalHit] | FindEnvelope:
-    """Search / find / look up / query / retrieve / recall pages in the Knowledge Base (KB vault): notes, sources, insights, failures, patterns, experiments, entities. Hybrid semantic + keyword search, read-only. Deterministic entity cues may add an abstention-aware `referents` envelope block without changing hits. Filters are AND'd; tag/project lists are OR'd within.
+    """Search / find / look up / query / retrieve / recall pages in the Evermatter vault: notes, sources, insights, failures, patterns, experiments, entities. Hybrid semantic + keyword search, read-only. Deterministic entity cues may add an abstention-aware `referents` envelope block without changing hits. Filters are AND'd; tag/project lists are OR'd within.
 
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
@@ -2888,10 +2907,12 @@ def op_find(
         continuation: Opaque governed-projection continuation returned by a prior page.
             It is bound to the same principal, authorization session, purpose, request,
             and retained projected snapshot. Omit for the first page.
-        scope: "kb" (default) searches Knowledge Base/ only. "vault"
-            searches the whole vault, including sibling folders
-            (Tracking/, Reference/, Finance/, ... and curated,
-            read-only trees kept outside Knowledge Base/). "kb-only" is
+        scope: "kb" (default) searches the managed root only: in a
+            nested vault a folder inside the vault, in a root vault the
+            vault root itself. Paths in these descriptions are relative to
+            it. "vault" searches the whole vault, including sibling
+            folders (Tracking/, Reference/, Finance/, ... and curated,
+            read-only trees kept outside the managed root). "kb-only" is
             the strict form of "kb": it can never widen even on
             request. `_Schema/`, `_trash/`, `_attachments/`, and
             `.obsidian/` are excluded under every scope. NOTE: an
@@ -2951,7 +2972,7 @@ def op_find(
             neutral knowledge lookup.
         widen_outside_kb: When true (OFF by default), scope="kb" also
             RESERVES up to `limit - 1` slots for pages outside
-            Knowledge Base/, so content in sibling folders is not
+            the managed root, so content in sibling folders is not
             silently invisible; reserved hits carry `outside_kb: true`.
             Out-of-KB recall is BM25/keyword (the vector sidecar is
             KB-scoped) over the maintained catalogue, with a relaxed
@@ -3013,7 +3034,7 @@ def op_find(
         excerpt[, outside_kb]
         [, status][, superseded_by][, signals]}. `outside_kb: true` is
         present only on hits the "kb" auto-widen pulled from beyond
-        Knowledge Base/ (the `path` also shows the sibling folder).
+        the managed root (the `path` also shows the sibling folder).
         `status` + `superseded_by` appear only when a hit is NOT plain
         `active` — i.e. a superseded tombstone (or draft) — so you can tell
         it from a live conclusion and follow `superseded_by` to the replacement.
@@ -3715,7 +3736,7 @@ def op_search(
     limit: int = 10,
     scope: str = "kb",
 ) -> SearchResponse:
-    """Search the Knowledge Base with a portable metadata-only response. Read-only.
+    """Search the vault with a portable metadata-only response. Read-only.
 
     This is the conservative companion to `find`: it returns result IDs, titles,
     URLs, and string metadata only. It never returns note excerpts, graph/ranking
@@ -3729,7 +3750,7 @@ def op_search(
         projects: Optional project filter; values are OR'd within the filter.
         tags: Optional tag filter; values are OR'd within the filter.
         limit: Maximum number of results. Capped to 50.
-        scope: "kb" for Knowledge Base first, or "vault" to search the broader vault.
+        scope: "kb" for the managed root first, or "vault" to search the broader vault.
 
     Returns:
         {"results": [{"id", "title", "url", "metadata"}, ...]}. `id` is the
@@ -3810,7 +3831,7 @@ def op_fetch(
     id: str,
     max_chars: int = 3000,
 ) -> FetchResponse:
-    """Fetch one Knowledge Base document by `search` result ID with bounded text. Read-only.
+    """Fetch one document by `search` result ID with bounded text. Read-only.
 
     This is a bounded read step between metadata-only `search` and full `get`.
     It returns the markdown body without raw frontmatter and caps body text at
@@ -4050,27 +4071,32 @@ def op_graph_context(
         {available, reason, seeds, nodes, edges, truncation}. Nodes and edges
         carry source path/anchor/hash provenance and relation metadata.
     """
+    from .graph_released import governed_reads
+
     if path:
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
             path = _resolve_memory_identifier(vault_root, path)
-    context = epistemic_graph_module.graph_context(
-        vault_root,
-        path=path,
-        query=query,
-        unit_ref=unit_ref,
-        categories=categories,
-        kinds=kinds,
-        depth=depth,
-        relation_types=relation_types,
-        node_types=node_types,
-        max_nodes=max_nodes,
-        max_edges=max_edges,
-        traversal_profile=traversal_profile,
-        registry_scope=registry_scope,
-        keep=egress_module.restricted_release_filter(vault_root, purpose=purpose),
-        seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
-    )
+    with governed_reads(vault_root, purpose=purpose) as restricted_store:
+        context = epistemic_graph_module.graph_context(
+            vault_root,
+            path=path,
+            query=query,
+            unit_ref=unit_ref,
+            categories=categories,
+            kinds=kinds,
+            depth=depth,
+            relation_types=relation_types,
+            node_types=node_types,
+            max_nodes=max_nodes,
+            max_edges=max_edges,
+            traversal_profile=traversal_profile,
+            registry_scope=registry_scope,
+            keep=egress_module.restricted_release_filter(vault_root, purpose=purpose),
+            seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
+            refuse_deadline=restricted_store,
+            governed=restricted_store,
+        )
     # A neighborhood is provenance: a sub-notice page must not appear as a
     # seed, a node, or an edge endpoint (design D4 / graph-find-ranking).
     guarded = egress_module.guard_graph_context(vault_root, context, purpose=purpose)
@@ -4142,12 +4168,21 @@ def _resolve_source_kind_argument(
 ) -> str:
     """Collapse the two names for the source-kind axis into the kind to file under.
 
+    Neither supplied is refused for an agent and recorded as `unclassified` when no
+    agent is in the loop (`add.capture_kind`).
+    """
+    return add_module.capture_kind(
+        vault_root, _supplied_source_kind(source_type, source_kind), unattended=_unattended_capture()
+    )
+
+
+def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> str | None:
+    """The kind a capture names, from either of its two names, or None when it names none.
+
     `source_kind` is the preferred name and `source_type` the original; they are
     the same axis, so a conflict between them cannot be resolved by preferring
     one. Refusing is the only honest answer — silently ignoring an explicit
-    argument is worse than a visible error. Neither supplied is refused for an
-    agent and recorded as `unclassified` when no agent is in the loop
-    (`add.capture_kind`).
+    argument is worse than a visible error. It reads no vault state.
     """
     supplied_type = (source_type or "").strip()
     supplied_kind = (source_kind or "").strip()
@@ -4165,9 +4200,7 @@ def _resolve_source_kind_argument(
                 )
         except source_taxonomy.TaxonomyError as exc:
             raise ValueError(f"INVALID_SOURCE: {exc}") from exc
-    return add_module.capture_kind(
-        vault_root, supplied_kind or supplied_type or None, unattended=_unattended_capture()
-    )
+    return supplied_kind or supplied_type or None
 
 
 def _unattended_capture() -> bool:
@@ -4260,7 +4293,7 @@ def op_add(
     projects: list[str] | None = None,
     raw_protection: bool = False,
 ) -> dict:
-    """Capture raw content as an immutable source page in the Knowledge Base.
+    """Capture raw content as an immutable source page in the managed root.
 
     Writes a frontmatter-compliant page to Sources/<Kind>/[<Domain>/]YYYY-MM-DD-<slug>.md
     and updates Sources/index.md, the top-level index.md (Recent activity
@@ -4314,7 +4347,7 @@ def op_audit(
     detail: Literal["actionable", "full"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
-    """Audit / lint / health-check the Knowledge Base: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
+    """Audit / lint / health-check the vault: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
 
     Returns a structured report Claude can read to propose follow-up
     edits via `note`/`add`. Does NOT modify anything.
@@ -4404,7 +4437,7 @@ def op_attention(
     limit: int = 25,
     state: str = "open",
 ) -> dict:
-    """Your review queue: the one ranked list of what in the Knowledge Base needs your attention today. Read-only.
+    """Your review queue: the one ranked list of what in the vault needs your attention today. Read-only.
 
     Composes the six default measurement-only epistemic queues into a single
     list, ranked by Reciprocal Rank Fusion over each queue's own ordering — a
@@ -4720,7 +4753,7 @@ def op_provenance_report(
         key: Filter to rows carrying this provenance key.
         value: With key, require this exact value.
         path: Restrict the scan to one vault-relative file (else the whole
-            Knowledge Base is walked).
+            managed root is walked).
 
     Returns:
         {findings: [{path, line_number, row_text, tags}], summary:
@@ -4756,7 +4789,7 @@ def op_propose_compilation(
     Args:
         sources: Vault-relative paths/wikilinks to the source(s) to compile.
             Same path conventions as `note.sources` (brackets and the
-            leading `Knowledge Base/` are tolerated).
+            leading `<managed root>/` are tolerated).
         suggested_title: Optional title override; otherwise one is derived
             from the source titles.
 
@@ -4796,9 +4829,9 @@ def op_get(
 ) -> GetResponse:
     """Read / open / fetch / load the full contents of a KB or vault page by path. Returns frontmatter + body (+ raw content on request).
 
-    Reads anywhere under the vault root — not just `Knowledge Base/`.
+    Reads anywhere under the vault root — not just the managed root.
     This lets you cite from curated, read-only sibling folders (e.g.
-    `Reference/`) kept outside Knowledge Base/ when compiling. Those are
+    `Reference/`) kept outside the managed root when compiling. Those are
     read-only by convention (marked in `_access.yaml`); `get` honors that
     by only reading.
 
@@ -4807,9 +4840,9 @@ def op_get(
 
     Args:
         path: Vault-relative path. Accepted shapes:
-            - `Knowledge Base/Notes/Insights/foo.md`
+            - `<managed root>/Notes/Insights/foo.md`
             - `Reference/Strategy.md`
-            - `Notes/Insights/foo` (auto-prepends `Knowledge Base/` if
+            - `Notes/Insights/foo` (auto-prepends `<managed root>/` if
               literal path doesn't resolve; auto-adds `.md`).
         frontmatter_only: If true, return ONLY the frontmatter (no body) —
             cheap for scanning many files by field (folds in the former
@@ -5435,6 +5468,10 @@ def op_replace(
     }
     try:
         predecessor_hash = _replacement_predecessor_hash(vault_root, old_path)
+        if not validate_only:
+            from .write_intake_bound_target import remember_hash
+
+            remember_hash(vault_root, old_path, predecessor_hash)
         if validate_only:
             result = replace_module.replace(
                 vault_root,
@@ -5904,11 +5941,8 @@ def op_preserve(
     # The facets the sidecar's own frontmatter carries, so `claims.match`
     # decides an Evidence write exactly as the recompute will.
     routing_facets = {"type": ["source"], "tags": routing_tags}
-    with call_spans_module.span("post_commit.records_routing"):
-        routing = semantic_writes._records_routing_from_terms(
-            vault_root, routing_terms, routing_facets
-        )
-    try:
+
+    def observe(routing: Mapping[str, Any] | None) -> None:
         from . import due_state
 
         with (
@@ -5924,8 +5958,32 @@ def op_preserve(
                 observation_aliases=(str(result.path or ""),),
                 facets=routing_facets,
             )
-    except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
-        log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
+
+    from . import due_state_queue, write_advice
+
+    # On the S1 arm the drainer routes the observation as the owner, so its stored route is
+    # owner-level, as a rebuild stores it. There a failure is a lost update, which starts the rebuild.
+    queued = due_state_queue.offer(
+        vault_root,
+        lambda: observe(
+            semantic_writes._records_routing_from_terms(vault_root, routing_terms, routing_facets)
+        ),
+    )
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # A store-mode save routes its reply on its request worker, after the commit.
+        payload[write_advice.SLOT_KEY] = collector.defer(
+            semantic_writes.TermsRoutingAdvice(vault_root, routing_terms, routing_facets)
+        )
+        return payload
+    with call_spans_module.span("post_commit.records_routing"):
+        routing = semantic_writes._records_routing_from_terms(
+            vault_root, routing_terms, routing_facets
+        )
+    if not queued:
+        try:
+            observe(routing)
+        except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
+            log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )
@@ -5976,7 +6034,7 @@ def op_note(
     topics: str | list[str] | None = None,
     sensitivity: list[str] | None = None,
 ) -> dict:
-    """Create a compiled note in the Knowledge Base.
+    """Create a compiled note in the managed root.
 
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
@@ -6035,9 +6093,9 @@ def op_note(
         projects: List of project keys (plural). Optional for insight,
             failure, pattern, production-log. __PROJECT_KEYS_HINT__
         sources: Vault-relative wikilinks to existing pages this note draws
-            from, e.g. `["Knowledge Base/Sources/Articles/2026-05-18-foo"]`
-            or `["[[Knowledge Base/Sources/Articles/2026-05-18-foo]]"]`.
-                Brackets and the leading `Knowledge Base/` are tolerated. Every
+            from, e.g. `["<managed root>/Sources/Articles/2026-05-18-foo"]`
+            or `["[[<managed root>/Sources/Articles/2026-05-18-foo]]"]`.
+                Brackets and the leading `<managed root>/` are tolerated. Every
                 non-empty entry must already resolve to authorized captured Source
                 or Evidence material. A URL, connector ID, remote file ID, working
                 script, or derivative summary is not a substitute: capture the
@@ -6324,7 +6382,7 @@ def op_create_file(
     - Existing files unless `overwrite=true`.
 
     Args:
-        path: Vault-relative, e.g. `Knowledge Base/Identity/Career.md`.
+        path: Vault-relative, e.g. `<managed root>/Identity/Career.md`.
             Forward or back slashes accepted. Path-escape guarded.
         content: File body (or full file if `frontmatter` is None). Text
             only; for binaries use the /upload endpoint.
@@ -6402,14 +6460,13 @@ def op_overview(
 
     Answers "what does this vault look like?" in ONE call — use this instead
     of reading files one by one for structural questions. Reports totals,
-    whether a `Knowledge Base/` tree is present, a depth/breadth-capped folder
+    whether a managed root is present, a depth/breadth-capped folder
     tree (per-folder file counts, frontmatter coverage %, wikilink/md-link
     counts, dominant filename patterns, sample names), junk candidates
     (zero-byte files, sync-conflict duplicates like `note 2.md`), largest and
     oldest-unmodified files, and skipped items. Restricted store readers see
     counts from admitted files and no skipped directory names. Lists are capped.
-    Works on vaults with no initialized
-    `Knowledge Base/` (`kb.present` false).
+    Works on vaults with no initialized managed root (`kb.present` false).
 
     Args:
         path: Vault-relative subtree to report on. Empty string (default)
@@ -6457,7 +6514,7 @@ def op_adopt(
     notes, media, records, or project folders. `mode="scan-only"` returns a
     bounded read-only adoption report: what Evermatter found, which content is
     governed versus read-only input, likely knowledge packs, and safe next
-    actions. Explicit write modes only write under `Knowledge Base/`:
+    actions. Explicit write modes only write under the managed root:
     `save-manifest` saves the report, `copy-as-sources` copies selected
     legacy text files into governed Sources with original path/hash provenance,
     and `compile-selected` copies selected legacy files when needed then returns
@@ -6474,7 +6531,7 @@ def op_adopt(
         include_hidden: Include hidden files/directories in the scan.
         samples: Sample filename count per folder.
         pack_limit: Maximum knowledge-pack suggestions to return.
-        manifest_path: Optional markdown destination under Knowledge Base/ for
+        manifest_path: Optional markdown destination under the managed root for
             save-manifest. A default under _Adoption/ is used when omitted.
         selected_paths: Explicit vault-relative legacy files for copy-as-sources or compile-selected.
         semantic_max_files: Maximum Markdown files read by the scan-only semantic census.
@@ -6681,11 +6738,11 @@ def op_delete(
     apply to files; `recursive` applies to folders.
 
     Deletes are NEVER permanent at this layer. The file moves to
-    `Knowledge Base/_trash/YYYY-MM-DD/HHMMSS-<sanitized-original-path>.md`
+    `<managed root>/_trash/YYYY-MM-DD/HHMMSS-<sanitized-original-path>.md`
     with a `.meta.json` sidecar capturing original path, timestamp,
     inbound link count, and which force-flags were used. Recovery is
     `move_file` from the trash path back. Permanent removal happens
-    desk-side via `rm Knowledge Base/_trash/...`.
+    desk-side via `rm <managed root>/_trash/...`.
 
     Per SKILL.md rule 6, supersession via `replace` is still preferred
     for compiled material. Use this op for scratch, mistakes outside the
@@ -6840,7 +6897,7 @@ def op_append_to_file(
 def op_list_trash(vault_root: Path, date: str | None = None) -> dict:
     """Tier 2: enumerate recoverable trash entries. Read-only.
 
-    Walks Knowledge Base/_trash/YYYY-MM-DD/ and parses each .meta.json
+    Walks <managed root>/_trash/YYYY-MM-DD/ and parses each .meta.json
     sidecar. Returns entries most-recent-first with original path,
     timestamp, kind (file or directory), and which force-flags fired
     at trash time. Also surfaces drift: orphan_sidecars (sidecars with
@@ -6878,7 +6935,7 @@ def op_recover_from_trash(
 
     Args:
         trash_path: Vault-relative path to the trashed entry
-            (under `Knowledge Base/_trash/...`).
+            (under `<managed root>/_trash/...`).
         restore_path: Optional override; defaults to the original
             location from the sidecar.
         allow_curated: Required if restoring into a curated tree.
@@ -6912,7 +6969,7 @@ def op_list_inbound_links(
 
     Useful before `move_file` (preview what update_wikilinks will touch)
     or `delete_file` (preview what would break). Matches three forms:
-    - Full path: `[[Knowledge Base/Notes/Insights/foo]]`
+    - Full path: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped: `[[Notes/Insights/foo]]`
     - Bare basename (only when unique vault-wide): `[[foo]]`
 
@@ -6934,13 +6991,10 @@ def op_list_inbound_links(
     # target's basename is unique among the pages the caller may see.
     visible = egress_module.visible_page_filter(vault_root)
     try:
-        if continuation is None:
-            result = list_inbound_links_module.list_inbound_links(vault_root, target=target, visible=visible)
-            payload = result.as_dict()
-        else:
-            payload = {"target": list_inbound_links_module.normalize_target(vault_root, target)}
+        target_norm = list_inbound_links_module.normalize_target(vault_root, target)
     except list_inbound_links_module.ListInboundLinksError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
+    payload = {"target": target_norm}
     # Release gate on the TARGET (finding N2). The dispatcher's entry filter
     # cannot reach this one: every inbound row's own `path` is the PERMITTED
     # source note, so nothing about the row looks withheld — while
@@ -6966,6 +7020,7 @@ def op_list_inbound_links(
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
     from . import entity_recurrence
+    from .graph_released import governed_reads
 
     entity_prefix = entity_recurrence.entities_prefix()
     match_target = payload["target"]
@@ -6987,24 +7042,24 @@ def op_list_inbound_links(
     refused = unseen or (
         governed and not all(_link_target_released(vault_root, page) for page in pages)
     )
-    if refused and continuation is None:
-        payload["inbound"] = []
-        payload["count"] = 0
-    elif visible is not None and continuation is None:
-        # The count is the length of the list the caller receives: a link from
-        # a page it may not see is decided here, before counting, rather than
-        # left for the entry filter to drop beside a count that still includes it.
-        payload["inbound"] = [
-            row for row in payload["inbound"] if visible(str(row.get("path") or ""))
-        ]
-        payload["count"] = len(payload["inbound"])
+    if continuation is None:
+        if refused:
+            payload.update(inbound=[], count=0)
+        else:
+            result = list_inbound_links_module.list_for_target(
+                vault_root, target_norm, visible=visible, governed=restricted,
+            )
+            payload = result.as_dict()
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
     if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
-        payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
-            vault_root,
-        ).inbound_name_mentions(admitted[0], after=continuation or "", limit=limit, reader=visible)
+        with governed_reads(vault_root) as released_only:
+            payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
+                vault_root,
+            ).inbound_name_mentions(
+                admitted[0], after=continuation or "", limit=limit, reader=visible, governed=released_only,
+            )
     if restricted:
         # The echoed `target` is the normalised form, which can be strictly
         # more specific than the input (a bare basename resolves to a full
@@ -7094,8 +7149,7 @@ def op_get_video_frames(
     `clip_match_at`/`scene_match_at` timestamp.
 
     Args:
-        path: Vault-relative path to a video file
-            (`.mp4 .mov .mkv .webm .avi .m4v .wmv .flv .mpeg .mpg`).
+        path: Vault-relative path to a video file.
         max_frames: Maximum frames to return. Default 8, capped by the
             `video_frames_tool_cap` setting (16); out-of-range values clamp
             silently and the metadata reports `max_frames_effective`. Each
@@ -8590,6 +8644,25 @@ def _op_activate_context_body(
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             log.warning("activation map unavailable; abstaining", exc_info=True)
             return _abstain(activation_result_module.UNAVAILABLE)
+        if "domain_profiles" in packet:
+            from . import domain_registers
+
+            # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
+            # own bound neither reduces `max_chars` nor counts in `used_chars`.
+            with find_types.timing_span(timings, "working_set.registers"):
+                if working_set_module.budget_exhausted("working_set.registers"):
+                    # The request cannot afford the registry reads: the registers are unknown, not absent.
+                    packet["domain_registers"] = domain_registers.unavailable()
+                else:
+                    try:
+                        with principal_module.declared_purpose_scope(purpose):
+                            packet["domain_registers"] = domain_registers.compile_block(
+                                vault_root, packet["domain_profiles"],
+                                known_generations=(held_map or {}).get("register_generations"),
+                            )
+                    except Exception:  # noqa: BLE001 - optional registers must leave the map and the profiles available
+                        log.warning("domain registers unavailable", exc_info=True)
+                        packet["domain_registers"] = domain_registers.unavailable()
         _withhold_vault_generation(vault_root, packet)
         packet["generation"]["continuity_thread"] = "absent"
         packet["generation"]["conversation"] = slice_conversation
@@ -8613,6 +8686,9 @@ def _op_activate_context_body(
                 stance_generation=working_set_runtime_module.held_session_generation(packet.get("stance")),
                 profile_generations=working_set_runtime_module.held_profile_generations(
                     packet.get("domain_profiles"), (held_map or {}).get("profile_generations"),
+                ),
+                register_generations=working_set_runtime_module.held_register_generations(
+                    packet.get("domain_registers"), (held_map or {}).get("register_generations"),
                 ),
             )
             packet["task_context"] = context_task.pin(
@@ -9478,7 +9554,7 @@ def op_remember(
         project: Required for research-note. __PROJECT_KEYS_HINT__
         projects: Cross-project keys. __PROJECT_KEYS_HINT__
         sources: Wikilinks to governed pages this draws from, e.g.
-            ["Knowledge Base/Sources/Articles/2026-05-18-example"]; each gets
+            ["<managed root>/Sources/Articles/2026-05-18-example"]; each gets
             this note in its `ingested_into:`. Omitting on research-note,
             insight, failure or pattern only warns.
         bridge_of: Source paths or stable refs for a cross-domain bridge;
@@ -9600,7 +9676,7 @@ def op_edit_memory(
     unrelated edits leave legacy citations alone.
 
     Author typed relations under `## Relations`, for example
-    `- supports [[Knowledge Base/Notes/Research/example-target]]`.
+    `- supports [[<managed root>/Notes/Research/example-target]]`.
     Dataview `supports:: [[...]]` is not supported relation syntax.
     See references/writing.md.
 
@@ -9798,7 +9874,7 @@ def op_observe_memory(
         is_in_managed_root(resolved_path)
     ):
         raise ValueError(
-            f"INVALID_PATH: observe_memory parent reference resolves outside {managed_join('')}"
+            f"INVALID_PATH: observe_memory parent reference resolves outside {managed_root_label()}"
         )
     # Every operation, preview included, sees the same kept text, so a validate token still matches its add.
     observation_warnings: list[str] = []
@@ -10126,7 +10202,13 @@ def op_capture_source(
         if not files and not metadata_only:
             source_capture.verify_sha256(expected_sha256, hashlib.sha256(content.encode("utf-8")).hexdigest())
     if files and content:
-        raise ValueError("INVALID_SOURCE: supply content or files, not both")
+        # One Source holds one original: the text sent, or the file sent. Text that goes with a file is that
+        # file's transcription, which `transcriptions` binds to the file by its `file_id`.
+        raise ValueError(
+            "INVALID_SOURCE: send content or files, not both. To keep only the text, remove files. To keep the "
+            "original file, remove content; text you hold for a file goes in transcriptions as [{file_id, text}] "
+            "(inside options for save_source)"
+        )
     # After the caller's digest is checked against what it sent, and before anything is stored: a kept
     # Source text never holds a card number or a labelled credential. Passages are redacted one by one so
     # their keys still name whole passages.
@@ -10244,6 +10326,11 @@ def op_capture_source(
         if source_redaction_warnings:
             source["warnings"] = [*source_redaction_warnings, *(source.get("warnings") or [])]
         out = {"source": source, "text_only": True}
+        if isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True:
+            from . import table_calls
+
+            if (tables := table_calls.text_reply(vault_root, content)) is not None:
+                out["tables"] = tables
         if custody_only is True:
             out["custody_only"] = True
         if source_identity is not None:
@@ -10268,6 +10355,15 @@ def op_capture_source(
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
+    # The pages a note cites for this save, by path: a path names its file before any search row exists, and
+    # a title does not. Every saved page the caller may read is listed; one call stores at most
+    # `client_artifacts.MAX_FILES` pages, so the list stays short without the guidance routes' cap.
+    cite_as = source_coverage_module.released_source_paths(vault_root, source_paths)
+    if cite_as:
+        out["cite_as"] = cite_as
+        if source_result_attribution.active():
+            for index, path in enumerate(cite_as):
+                source_result_attribution.bind(out, source_refs.get(path, ()), paths=(("cite_as", index),))
     if compile_guidance:
         if stores_original:
             # Originals remain usable while extraction is pending; preparation is optional.
@@ -11476,7 +11572,7 @@ def _process_media(
     except ValueError as exc:
         raise OpError(
             "MEDIA_PATH_OUTSIDE_KB",
-            f"media path must be inside {managed_root_rel()}: {path}",
+            f"media path must be inside {managed_root_label()}: {path}",
         ) from exc
     from . import document_containers
 
@@ -11583,7 +11679,7 @@ def _selected_media_paths(
         except ValueError as error:
             raise OpError(
                 "MEDIA_PATH_OUTSIDE_KB",
-                f"media path must be inside {managed_root_rel()}: {value}",
+                f"media path must be inside {managed_root_label()}: {value}",
             ) from error
         relative = canonical_vault_rel(root, relative)
         if relative in seen:
@@ -12227,6 +12323,12 @@ def _carrying_due_state(vault_root: Path, result: Any) -> Any:
         return result
     if not active_mutation_committed():
         return result
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        # The batch's deltas apply on the drainer, so a block here would count before them, and
+        # no reply carries a batch's due block.
+        return result
     try:
         from . import due_state as due_state_module
 
@@ -12553,6 +12655,10 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         raise ValueError(
             "INVALID_REVIEW_ACTION: item_id replaces ref, expected_fingerprint and source_path"
         )
+    from . import write_intake
+
+    if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
+        return arguments  # a kept save is on no review queue; the leaf takes its decision itself
     if corpus_aware_module.is_write_advisory_ref(item_id):
         fingerprint = review_state_module.last_surfaced_fingerprint(
             vault_root, corpus_aware_module.parse_write_advisory_ref(item_id)
@@ -12591,13 +12697,17 @@ def op_triage_memory(
     source_path: _OptionalRelationText = None,
     decision: _VocabularyDecisionArgument = None,
     item_id: str | None = None,
+    overrides: dict[str, Any] | None = None,
+    outcome: Literal["landed", "not_landed"] | None = None,
 ) -> dict:
     """Save review decisions or attention settings; use returned refs and fingerprints.
 
     Args:
-        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`).
+        ref: `exomem://review/<id>` (also `adoption/`, `upkeep/`, `family/<family>`, a kept save).
         action: dismiss, snooze, reopen (item); quiet, off, normal (family);
-            decide-vocabulary. `off` also drops explicit review; audit is unaffected.
+            decide-vocabulary; redeem-save, settle, dismiss (kept save: settle and dismiss
+            prepare the person's confirmation). `off` also drops explicit review; audit is
+            unaffected.
         until: YYYY-MM-DD; required for snooze.
         why: Rationale led by a code (`intentional:`, `false_positive:`, `handled:`,
             `deferred:`, `too_frequent:`); required for quiet and off.
@@ -12606,7 +12716,31 @@ def op_triage_memory(
         decision: Payload for decide-vocabulary.
         item_id: The id a review reply gives one item, or a write advisory's review ref; replaces
             `ref`, `expected_fingerprint` and `source_path`. A stale id refuses with the current one.
+        overrides: For redeem-save: the fields to change in the kept save; null removes one.
+        outcome: For settle: whether the person found the save there (landed) or not.
     """
+    from . import write_intake, write_intake_redeem, write_intake_settle
+
+    if str(action or "").strip().lower() == write_intake_redeem.ACTION:
+        others = (until, why, expected_fingerprint, source_path, decision, item_id)
+        if any(value is not None for value in others):
+            raise ValueError("INVALID_REVIEW_ACTION: redeem-save accepts only ref and overrides")
+        return write_intake_redeem.redeem(vault_root, ref, overrides)
+    if overrides is not None:
+        raise ValueError("INVALID_REVIEW_ACTION: overrides is only supported by redeem-save")
+    named = item_id if item_id is not None else ref
+    if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
+        context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
+    ):
+        # A kept save's settlement or dismissal: prepared here, completed only by the person.
+        others = (until, expected_fingerprint, source_path, decision)
+        if (item_id is not None and ref is not None) or any(value is not None for value in others):
+            raise ValueError(
+                "INVALID_REVIEW_ACTION: a kept save's decision takes its ref, outcome and why")
+        chosen = str(action).strip().lower()
+        return write_intake_settle.prepare(vault_root, named, chosen, outcome, why)
+    if outcome is not None:
+        raise ValueError("INVALID_REVIEW_ACTION: outcome applies to settle on a kept save only")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
         bound = _bind_triage_arguments(
@@ -12865,16 +12999,23 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
         lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
         modes=review_ids_module.RELATION_QUEUE_MODES,
     )
-    path = arguments.get("path") or bound.get("source_path")
+    source_path = bound.get("source_path")
+    path = arguments.get("path") or source_path
     path = page_names_module.resolve_page(vault_root, path, field="path") if path else path
+    if not source_path or path != source_path:
+        raise ValueError("REVIEW_ITEM_CHANGED: the review item no longer identifies that source page")
     try:
         page = get_page_module.get_page(vault_root, path=path)
     except get_page_module.GetError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
-    return {
+    binding = {
         **arguments, "item_id": None, "ref": bound["ref"], "path": path,
         "expected_fingerprint": bound["expected_fingerprint"], "expected_hash": page.content_hash,
     }
+    from . import write_intake_relation
+
+    write_intake_relation.remember(vault_root, item_id, arguments.get("path"), binding)
+    return binding
 
 
 def op_connect_memory(
@@ -13337,7 +13478,7 @@ def op_adoption_studio(
         path: For `file`, the staged folder `_Imports/<id>`; not with `upload`. For `start`, subtree
             (default: whole vault; ask which folder). For `status`, count filed originals under it.
         include_hidden: For `start`, include hidden files.
-        initialize_kb: For `start`, bootstrap a missing Knowledge Base.
+        initialize_kb: For `start`, bootstrap a missing managed root.
         collection: For `file` or `start`, a name kept across re-imports.
         include: For `select`, paths or folder rules {path, source_kind?,
             domain?} using registered keys; {path, adopt_as: note, note_type,
@@ -14470,7 +14611,7 @@ def op_schema_memory(
             "valid": True,
             "findings": [],
             "why": why.strip(),
-            "vocabulary_receipt": vocabulary_contract.receipt_lines(
+            **vocabulary_contract.receipt(
                 entity_types_module.SPEC,
                 before,
                 after.entries,
@@ -14541,12 +14682,18 @@ def op_schema_memory(
                         return preview
                 # Validation leads with the same sentences, read before the save changes the store.
                 outcome = memory_schema_module.kind_label_outcome(vault_root, current, candidate)
+                held = _held_snapshots(vault_root, (
+                    semantic_language_registry_module.CATEGORY_SPEC,
+                    semantic_language_registry_module.KIND_SPEC,
+                    *semantic_language_registry_module.LABEL_SPECS.values(),
+                ))
                 result["saved"] = semantic_language_registry_module.save_registry(
                     vault_root,
                     proposal,
                     expected_hash=expected_hash,
                     why=why,
                 )
+                result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
                 if outcome:
                     result = {"outcome": outcome, **result}
             return result
@@ -14841,15 +14988,23 @@ def op_schema_memory(
                 set(proposal.get("upsert") or {})
                 | set(proposal.get("deprecate") or {})
             )
+            after = load_vocabulary(relation_registry_module.SPEC, vault_root)
+            upserts = proposal.get("upsert") or {}
+            notices = relation_registry_module.inherited_direction_findings(
+                before.entries, after.entries,
+                [key for key, row in upserts.items() if not (isinstance(row, dict) and row.get("direction"))],
+                "direction",
+            )
             return {
                 "subject": "relations",
                 "valid": True,
                 "why": why.strip(),
                 "changed_keys": changed_keys,
-                "vocabulary_receipt": vocabulary_contract.receipt_lines(
+                **vocabulary_contract.warnings_of(notices),
+                **vocabulary_contract.receipt(
                     relation_registry_module.SPEC,
                     before,
-                    load_vocabulary(relation_registry_module.SPEC, vault_root).entries,
+                    after.entries,
                     tuple(changed_keys),
                     saved["history"]["version"],
                 ),
@@ -14906,6 +15061,7 @@ def op_schema_memory(
                     label = relation_registry_module.normalize_relation(item["raw_relation"])
                     if current.aliases.get(label) == canonical:
                         observed.add(label)
+                held = _held_snapshots(vault_root, (relation_registry_module.SPEC,))
                 result["saved"] = relation_registry_module.save_registry(
                     vault_root,
                     proposal,
@@ -14914,6 +15070,7 @@ def op_schema_memory(
                     why=why,
                     operation="infer",
                 )
+                result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
             return result
         if save:
             raise ValueError("INVALID_SCHEMA_OPERATION: save is supported only for infer")
@@ -15057,6 +15214,31 @@ def _changed_entries(before: Any, after: Any) -> tuple[str, ...]:
     )
 
 
+def _held_snapshots(vault_root: Path, specs: Iterable[Any]) -> list[tuple[Any, Any]]:
+    """Each registry that a whole-document save may change, as it stands before the save."""
+    from .vocabulary import load as load_vocabulary
+
+    return [(spec, load_vocabulary(spec, vault_root)) for spec in specs]
+
+
+def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: str) -> dict[str, Any]:
+    """The receipt of a whole-document save, as `vocabulary_contract.receipt` builds it for one registry.
+
+    A document can register keys in several registries, so the lines and the tie steps of all of them are joined.
+    """
+    from .vocabulary import contract as vocabulary_contract
+    from .vocabulary import load as load_vocabulary
+
+    lines: list[str] = []
+    steps: list[str] = []
+    for spec, before in held:
+        after = load_vocabulary(spec, vault_root)
+        made = vocabulary_contract.receipt(spec, before, after.entries, _changed_entries(before, after), version)
+        lines.extend(made["vocabulary_receipt"])
+        steps.extend([made["next_action"]] if "next_action" in made else [])
+    return {"vocabulary_receipt": lines, **({"next_action": " ".join(steps)} if steps else {})}
+
+
 #: The generic registry contract (`add-vocabulary-registries`). A registry
 #: subject routes these here; its older operation names keep their handlers.
 _REGISTRY_OPERATIONS = frozenset({"inspect", "propose", "save", "history", "restore"})  # nosemgrep: ep-word-set -- add-vocabulary-registries defines these generic operation tokens.
@@ -15086,11 +15268,23 @@ def _registry_schema_operation(
     """One registry contract for every vocabulary subject."""
     from .vocabulary import contract, registry_spec
 
+    # A registry whose adapter has an inspect view lists the entries of one domain: `context.domain`.
+    filters_domain = operation == "inspect" and hasattr(registry_spec(subject).adapter, "inspect_view")
+    context = unexpected.get("context") if filters_domain else None
+    if context is not None:
+        if not isinstance(context, Mapping) or any(
+            value is not None for name, value in context.items() if name != "domain"
+        ):
+            raise ValueError(
+                f"INVALID_SCHEMA_ARGUMENT: {subject} inspect takes context.domain only, "
+                'e.g. {"domain": "<domain key>"}'
+            )
+        unexpected = {name: value for name, value in unexpected.items() if name != "context"}
     # The writer binds this correlation pair before the save leaf; inspect and propose never accept it.
     supplied = sorted(name for name, value in unexpected.items() if value is not None
                       and not (operation == "save" and name in ("vocabulary_ref", "vocabulary_fingerprint")))
     allowed = {
-        "inspect": {"limit", "continuation"},
+        "inspect": {"limit", "continuation", *(("context",) if filters_domain else ())},
         "propose": {"proposal"},
         "save": {"proposal", "expected_hash", "why", "review"},
         "history": set(),
@@ -15122,7 +15316,10 @@ def _registry_schema_operation(
     except instances.RegistryError as error:
         return contract.selection_refusal(subject, error)
     if operation == "inspect":
-        return contract.inspect(vault_root, spec, limit=limit, continuation=continuation)
+        return contract.inspect(
+            vault_root, spec, limit=limit, continuation=continuation,
+            domain=None if context is None else context.get("domain"),
+        )
     if operation == "history":
         return contract.history(vault_root, spec)
     if operation == "restore":
@@ -15918,6 +16115,7 @@ def op_record_memory(
     continuation: str | None = None,
     include_agent_history: bool | None = None,
     output_format: Literal["json", "markdown", "csv"] | None = None,
+    detail: Literal["full"] | None = None,
     item: dict[str, Any] | None = None,
     item_key: str | None = None,
     expected_container_hash: str | None = None,
@@ -16003,6 +16201,7 @@ def op_record_memory(
         continuation=continuation,
         include_agent_history=include_agent_history,
         output_format=output_format,
+        detail=detail,
         item=item,
         item_key=item_key,
         expected_container_hash=expected_container_hash,
@@ -16388,7 +16587,21 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if command.name == "adoption_studio" and kwargs.get("action") == "file" and kwargs.get("wait") is False:
         # Registers a stage in the cell's private filing record and files nothing, so it never waits for a filing call.
         return True
+    if invocation_dispatches_write(command, kwargs):
+        return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether a write writes only through one call that it dispatches as its own keyed save.
+
+    A redeem sends a kept save again through `invoke_command`. The outer call holds no boundary
+    and no claim, so the dispatched call takes them as a direct call does and never waits on its
+    own caller. It still writes, so its tool is a write tool.
+    """
+    from . import write_intake_redeem
+
+    return command.name == "triage_memory" and kwargs.get("action") == write_intake_redeem.ACTION
 
 
 def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -16748,6 +16961,21 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_entries.Custody | None:
+    """The custody of the write these JSON `arguments` select, read from the operation entries.
+
+    A command without operation entries reads its custody rows (`SINGLETON_CUSTODY`). None keeps
+    today's refusal: the call is no covered save.
+    """
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return operation_entries.singleton_custody(command.name, arguments)
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.custody(action, arguments)
+
+
 def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
     """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
     if (
@@ -16816,26 +17044,64 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
-#: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
-#: are the registry's own command names; each check reads no page.
-_ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
-    "remember": _note_argument_refusal,
-    "observe_memory": _observation_argument_refusal,
-    "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    operation_entries.RECORDS.command: record_memory_module.reference_refusal,
-    operation_entries.PLANS.command: plan_memory_module.reference_refusal,
+def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
+
+    Only those two are decided here: whether a named kind records a choice depends on the vault's
+    taxonomy, which a queued save could change, so the leaf decides that. A correction keeps its
+    predecessor's kind, which only the leaf reads. The missing-kind refusal lists the kinds with
+    counts taken only over the pages this caller may see, so it carries nothing the caller may not see.
+    """
+    if arguments.get("correction") is not None:
+        return None
+    try:
+        supplied = _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
+    except ValueError as error:
+        return error
+    if supplied is not None:
+        return None
+    from .cli_ops import OpError
+
+    try:
+        add_module.capture_kind(vault_root, None, unattended=_unattended_capture())
+    except OpError as error:
+        return error
+    return None
+
+
+#: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
+#: are the registry's own command names. A check decides from the arguments alone; a refusal may read the
+#: vault only to list the caller's choices.
+_ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
+    "observe_memory": lambda _vault, arguments: _observation_argument_refusal(arguments),
+    "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
+    operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    "capture_source": _source_kind_refusal,
+    "add": _source_kind_refusal,
 })
 
 
-def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> Exception | None:
-    """The refusal that a save's arguments alone are certain to get, or None.
+def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal that a busy save's arguments alone are certain to get, or None.
 
-    A queued receipt promises a save, and a replay that the arguments already condemn would
-    fail only later. Each check reads no page, so a save that depends on an earlier queued
-    save is never refused for what that save has not written yet.
+    A queued receipt promises a save, and a replay that the arguments already condemn would fail only
+    later. A reserved path comes first, as `invoke_command` checks it first.
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
+    return refusal_before_waiting(command, vault_root, arguments)
+
+
+def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal that a write's own arguments are certain to get, or None.
+
+    A write that waits, in the intake queue or behind a long write on the store thread, reaches a
+    caller whose wait ran out as an unknown outcome. So the intake and the store-thread hop both ask
+    here first. Each check decides from the arguments alone, so a save that depends on an earlier
+    queued save is never refused for what that save has not written yet.
+    """
     # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
     # the leaf never sees them, so no early check may read them as a leaf argument.
     presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
@@ -16851,7 +17117,7 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
             return error
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
-            return check(arguments)
+            return check(vault_root, arguments)
         except Exception:  # noqa: BLE001 - the leaf handles input that the early check cannot judge
             log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
     return None
@@ -16879,7 +17145,7 @@ def declared_refusal_before_queueing(
 ) -> Exception | None:
     """The refusal that a save's values get from what the vault declares, or None.
 
-    `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
+    `refusal_before_queueing` decides from the arguments alone. This one reads a declaration (a collection's manifest, and for
     Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
     A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a
@@ -16888,10 +17154,12 @@ def declared_refusal_before_queueing(
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
     cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
     between the two reads queues this one too. Every read shares one budget, and an answer after it queues the
-    save. A declaration change made outside the queue and not committed at this check, such as a direct revise
-    that holds the boundary or a saved Planning value, is not seen: the check refuses a value that the change
-    adds, and the refusal tells the caller to send it again once that change has committed. A Records update
-    also depends on its current row guards, so any open or newly accepted save leaves that check to replay.
+    save. A declaration change made outside the queue and not committed at this check, such as a
+    direct revise that holds the boundary or a saved Planning value, is not seen: the check refuses
+    a value that the change adds, and the refusal tells the caller to send it again once that change
+    has committed. A Records update, and any edit by `item_id`, also depends on its current row, so
+    any open or newly accepted save leaves that check to replay. A save in flight in this process
+    counts as open too (`_changed_in_flight`).
     """
     from . import request_budget, write_intake
 
@@ -16900,17 +17168,72 @@ def declared_refusal_before_queueing(
         return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
-    guard_sensitive = command.name == operation_entries.RECORDS.command and arguments.get("action") == "update"
+    guard_sensitive = arguments.get("item_id") is not None or (
+        command.name == operation_entries.RECORDS.command and arguments.get("action") == "update")
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
     refusal = value_refusal(vault_root, leaf_arguments, budget)
     if refusal is None or budget.remaining() <= 0:
         return None
+    if _changed_in_flight(command, leaf_arguments, refusal):
+        return None
     changed = write_intake.declaration_changed_since(
         vault_root, marker, seconds=budget.remaining(), guard_sensitive=guard_sensitive,
     )
     return refusal if changed is False else None
+
+
+def _changed_in_flight(
+    command: Command, arguments: Mapping[str, Any], refusal: Exception,
+) -> bool:
+    """Whether a save in flight in this process could change `refusal` before this save runs.
+
+    A row that the snapshot lacks, or holds at another version, changes only by a save that names
+    a row of the same head: one that adds it or edits it. An in-flight save whose target is unknown
+    names every row. Any other refusal reads the declaration, which an in-flight save that may
+    change one can change.
+    """
+    from . import collection_refs, save_answer
+
+    others = save_answer.others_in_flight()
+    if not others:
+        return False
+    row_refusals = (collection_refs.ROW_NOT_FOUND, collection_refs.ROW_STALE)
+    if getattr(refusal, "code", None) not in row_refusals:
+        return any(entry.declares for entry in others)
+    custody = save_custody(command, arguments)
+    target = custody.target_values(arguments) if custody is not None else ()
+    profile = "records" if command.name == operation_entries.RECORDS.command else "planning"
+    return any(_names_row(entry.row, target, profile) for entry in others)
+
+
+def _names_row(row: tuple[Any, ...], target: tuple[Any, ...], profile: str) -> bool:
+    """Whether an in-flight save's target `row` may name the row of `target`, each (collection, row
+    references). A row's head is the same in every spelling of its id; a reference whose head is
+    unknown names every row of its collection."""
+    from . import collection_refs
+    from .cli_ops import OpError
+
+    if not row or not target or row[0] != target[0]:
+        return not row or not target
+
+    def heads(values: tuple[Any, ...]) -> set[str] | None:
+        found = set()
+        for value in values[1:]:
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return None
+            try:
+                named = collection_refs.row_reference(value, profile=profile)
+                found.add(collection_refs.id_head(named))
+            except OpError:
+                return None
+        return found
+
+    named, wanted = heads(row), heads(target)
+    return not named or not wanted or not named.isdisjoint(wanted)
 
 
 _MCRC = frozenset({"mcp", "rest", "cli"})
@@ -17639,11 +17962,17 @@ def validate_operation_entries(commands: Iterable[Command] | None = None) -> Non
                      governance_operations.OPERATION_SPECS if command.name == "govern_memory"
                      else operation_entries.OPERATIONS[command.name].actions()),
             modes=modes.get(command.name, {}),
-            is_read_only=lambda rendering, variant, command=command: invocation_is_read_only(
+            is_read_only=lambda rendering, variant, command=command: _reads_in_coverage(
                 command, {**{name: "coverage" for name in variant.required},
                           **rendering.arguments_for(variant)}
             ),
         )
+
+
+def _reads_in_coverage(command: Command, kwargs: dict[str, Any]) -> bool:
+    """The lease's own classification; a call that writes through its dispatch is a write."""
+    reads = invocation_is_read_only(command, kwargs)
+    return reads and not invocation_dispatches_write(command, kwargs)
 
 
 def _build_product_commands() -> tuple[Command, ...]:
@@ -18281,7 +18610,7 @@ def product_front_door_catalog(
             if action in out:
                 out[action][bucket].extend(names)
     out["adopt"]["contract"] = (
-        "scan-only by default; write modes preserve originals and stay under Knowledge Base/"
+        "scan-only by default; write modes preserve originals and stay under the managed root"
     )
     out["ask"]["contract"] = (
         "retrieve with citations; prefer compiled notes, then sources/evidence for provenance"

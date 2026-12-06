@@ -51,7 +51,7 @@ With `--harness-check`, a failing step passes the check only when `known-finding
 | Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. It then runs the Substrate migrations that cellctl requires and the pin lacks, read from their own commits (`artifact_refs` in `infra/cellctl/tests/fixtures/substrate-contract.json`), with the same SQL as the cellctl live suite. |
 | Substrate | Cloned at a pinned commit (`substrate.SUBSTRATE_COMMIT`) and built with `next build`. `next start` runs in the gateway's pinned Node image on an `--internal` Docker network, so it can reach PostgreSQL and nothing else. A Traefik edge terminates TLS for `substrate.rehearsal.test`. |
 | Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.rehearsal.test`. |
-| cellctl | Deployed by the platform chart's `cellctl.yaml`, with its RBAC, admission policy and NetworkPolicies. It runs the real `run_loop`. |
+| cellctl | Deployed by the platform chart's `cellctl.yaml`, with its RBAC, admission policy and NetworkPolicies. It runs the real `run_loop`, under the chart's static seccomp profile (`cellctl.seccompProfile=Localhost`). The run copies the profile into the node and labels the node, as the k3s role does. After cellctl rolls out, a probe in its Pod requires `Seccomp: 2`, `EPERM` for splice, ptrace, `msgget`, `memfd_create`, `modify_ldt`, an `AF_TIPC` socket and a netlink socket with the audit protocol, and a working `AF_INET` socket and netlink route socket. |
 | Cell | Built from this repository's `Dockerfile --target cloud`. The run builds three variants. `v2` is the same source rebuilt with a later build time, so it has a new digest. `broken` runs `cell-init` for real but never serves. |
 | Object storage | An S3 double (Versity Gateway) on the Docker network. The real backup and restore Jobs run restic against it. |
 
@@ -244,9 +244,10 @@ This stage does not qualify production storage, the systemd launcher, natural re
 
 ## Original fixity
 
-`--original-fixity` proves `verify-stored-originals` tasks 5.1 and 5.2. It runs only on demand, as the `original-fixity` mode of the `Cloud rehearsal` workflow, after steps 1 and 2.
-The stage seeds stored originals and plain notes in the synthetic owner's cell. It measures one table rebuild and two passes, then damages one original.
-It then runs the two blocks of the restore runbook's "Restore one original" as written, and checks that the next pass and the cell's readiness count no unresolved original.
+`--original-fixity` proves `verify-stored-originals` tasks 5.1 and 5.2 and `restore-original-from-operator-offer` task 3.2. It runs only on demand, as the `original-fixity` mode of the `Cloud rehearsal` workflow, after steps 1 and 2.
+The stage seeds stored originals and plain notes in the synthetic owner's cell. It measures one table rebuild and two passes, takes a backup and sets the cell's fixity pass interval to 20 seconds.
+It then loses three originals in turn: a suffix-less filed original, the pool object that two filings share, and a damaged pool object. For each loss it runs the two blocks of the restore runbook's "Restore one original" as written, waits on the cell's own passes, and checks that each affected row is `restored` or `verified`, its bytes hash to the binding, and the cell's readiness counts no unresolved original.
+The runbook blocks open no exec session. The stage also checks that the pod, its start time and its restart count are the same before the first block and after the last.
 The stage's `runbook_deviations` list each place where the rehearsal differs from an operator's run.
 Seeding costs about 3 seconds per original on a GitHub runner, so the default 1,000 originals take about an hour of the job's 150 minutes.
 Set the workflow inputs `original_fixity_originals` and `original_fixity_mean_kib` to change the fixture.

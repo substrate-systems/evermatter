@@ -459,11 +459,13 @@ def match_origin_scope(
             if owner_ref is None:
                 return OriginScopeMatch("unavailable")
             owner = _origin_reference(owner_ref, allow_unit=False)
-            desired = (
+            # Endpoints compare in the stored spelling, so either scheme names the
+            # same peer (design D0).
+            desired = tuple(map(context_refs.stored, (
                 (owner, target["peer"])
                 if target["direction"] == "outbound"
                 else (target["peer"], owner)
-            )
+            )))
             candidates = set()
             missing = "missing"
             for fact, source, destination in relations:
@@ -483,8 +485,10 @@ def match_origin_scope(
                         missing = "unavailable"
                     continue
                 endpoints = (
-                    _origin_reference(source, allow_unit=False),
-                    _origin_reference(destination, allow_unit=False),
+                    context_refs.stored(_origin_reference(source, allow_unit=False)),
+                    context_refs.stored(
+                        _origin_reference(destination, allow_unit=False)
+                    ),
                 )
                 if endpoints == desired:
                     candidates.add(
@@ -779,7 +783,7 @@ def scan_provenance(
     """Scan note bodies for provenance tags. Read-only; no index/sidecar.
 
     Filter by `tag` ("key" or "key:value" shorthand), or explicit `key`/`value`.
-    Restrict to one file with `path` (else the whole Knowledge Base is walked).
+    Restrict to one file with `path` (else the whole managed root is walked).
     Line numbers are body-relative (provenance never lives in frontmatter).
     """
     key_f, value_f = _resolve_filter(tag, key, value)

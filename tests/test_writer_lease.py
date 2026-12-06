@@ -2828,11 +2828,15 @@ def test_unknown_selector_with_local_writer_never_executes_the_leaf(
         pytest.param("adopt_vault", {"mode": ""}, id="adopt-empty"),
         pytest.param("adopt_vault", {"mode": None}, id="adopt-explicit-none"),
         pytest.param("adopt_vault", {"mode": "future-mode"}, id="adopt-future-mode"),
-        pytest.param("observe_memory", {}, id="observe-default-add"),
-        pytest.param("observe_memory", {"operation": "add"}, id="observe-add"),
-        pytest.param("observe_memory", {"operation": "update"}, id="observe-update"),
-        pytest.param("observe_memory", {"operation": "remove"}, id="observe-remove"),
-        pytest.param("observe_memory", {"operation": "future-mode"}, id="observe-future-mode"),
+        # Complete observations: one its own arguments refuse is refused before the coordinator is asked.
+        pytest.param("observe_memory", {"path": "Notes/a.md", "category": "operating_constraint",
+                                        "content": "A claim."}, id="observe-default-add"),
+        pytest.param("observe_memory", {"path": "Notes/a.md", "operation": "add", "category": "operating_constraint",
+                                        "content": "A claim."}, id="observe-add"),
+        pytest.param("observe_memory", {"path": "Notes/a.md", "operation": "update", "unit_ref": "u-1",
+                                        "category": "operating_constraint", "content": "A claim."}, id="observe-update"),
+        pytest.param("observe_memory", {"path": "Notes/a.md", "operation": "remove", "unit_ref": "u-1"},
+                     id="observe-remove"),
         pytest.param("remember", {}, id="generic-write-capable-command"),
     ],
 )
@@ -6058,8 +6062,9 @@ def test_startup_sweep_upgrades_a_released_store_once(tmp_path: Path) -> None:
     with sqlite3.connect(database) as conn:
         migrated = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mutations'").fetchone()
         assert conn.execute(
-            "SELECT refusal_scope, refusal_receipt FROM mutations WHERE key = 'dead:legacy'"
-        ).fetchone() == (None, None)
+            "SELECT refusal_scope, refusal_receipt, arguments, receipt_root "
+            "FROM mutations WHERE key = 'dead:legacy'"
+        ).fetchone() == (None, None, None, None)
     assert _row_state(database, "dead:legacy")[0] == "completed"
 
     IdempotencyStore(database)

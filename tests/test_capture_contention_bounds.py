@@ -292,7 +292,7 @@ def test_warm_runs_after_the_replay_check() -> None:
 
     source = inspect.getsource(writer_lease.LeaseManager)
     assert source.index("completed_terminal(key, digest)") < source.index(
-        "warm_identity_catalogue_before_boundary(receipt_vault_root)"
+        "warm_identity_catalogue_before_boundary(identity_root)"
     )
 
 

@@ -4,7 +4,7 @@ The vault is edited *around* the server — directly in Obsidian, on mobile, or 
 filesystem write (Obsidian Sync, a git pull). Those bypass the writer hooks, so the
 embedding sidecar drifts until someone runs `reconcile`. This watcher closes that gap:
 it watches the complete vault for freshness and vault-scope lexical maintenance, while
-re-embedding only the `Knowledge Base/` subset through the SAME
+re-embedding only the managed root subset through the SAME
 `index_sync.upsert_after_write` dispatch the writers (and `reconcile`) use — deletes go
 through `index_sync.delete_after_remove`. Each index remains behind its own availability
 and scope gates.
@@ -1349,7 +1349,7 @@ def _background_graph_caller(method: Callable[..., Any]) -> Callable[..., Any]:
 
 
 class FileWatcher:
-    """Watch Knowledge Base/ for `.md` changes and re-embed them, debounced.
+    """Watch the managed root for `.md` changes and re-embed them, debounced.
 
     With an ``importer`` (a store-mode vault) the watcher keeps its observer, debounce, reconcile
     interval and census notes, and hands every path that the store owns to the importer instead of
@@ -1401,6 +1401,8 @@ class FileWatcher:
         self._carried_graph = None
         self._reconcile_thread: threading.Thread | None = None
         self._reconcile_stopped_cleanly = False
+        self._census_thread: threading.Thread | None = None
+        self._census_wake: threading.Event | None = None
         self._seed_published = threading.Event()
         self._seed_complete = threading.Event()
         self._seed_succeeded = False
@@ -1425,7 +1427,7 @@ class FileWatcher:
         return self._watcher_policy().reconcile_interval_seconds
 
     def _is_kb(self, path: Path) -> bool:
-        """True when `path` is under Knowledge Base/ — the subset that gets
+        """True when `path` is under the managed root — the subset that gets
         embedded. The watcher observes the whole vault (for freshness/inbound)
         but only KB markdown is re-embedded into the KB sidecar."""
         try:
@@ -1760,7 +1762,7 @@ class FileWatcher:
     @_background_graph_caller
     def _flush(self) -> None:
         """Dispatch the coalesced batch: publish freshness/inbound for every
-        changed path (vault-wide), and re-embed only the Knowledge Base subset."""
+        changed path (vault-wide), and re-embed only the managed root subset."""
         self._resolve_held_publication_intents()
         self._flush_raw()
         if self._importer is not None:
@@ -2083,7 +2085,8 @@ class FileWatcher:
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval
             log.exception("file watcher: the store sweep failed")
             return False
-        self._publish_census_if_needed()
+        if self._census_thread is None or not self._census_thread.is_alive():
+            self._publish_census_if_needed()
         if self._seed_published.is_set():
             self._recover_bindings()
         return True
@@ -2148,9 +2151,8 @@ class FileWatcher:
             log.exception("file watcher: optional inbound warm failed")
 
     def _publish_census_if_needed(self) -> None:
-        """Rebuild the free-text census that requests read, off the request path."""
-        from . import foreground_priority, readiness
-        from .governance import artifact_census
+        """Publish from reconcile when there is no separate observing store publisher."""
+        from . import readiness
 
         if (
             not self._optional_recovery_armed
@@ -2158,17 +2160,73 @@ class FileWatcher:
             or readiness.is_warming()
         ):
             return
+        self._rebuild_census(self._stop)
+
+    def _rebuild_census(self, stop: threading.Event) -> None:
+        from . import readiness
+        from .governance import artifact_census
+
+        eager = self._optional_recovery_armed and not readiness.is_warming() and mode.preload_cpu_caches()
         try:
-            with foreground_priority.bulk(stop=self._stop):
+            with foreground_priority.bulk(stop=stop):
                 artifact_census.rebuild_published(
                     self._vault_root,
-                    eager=mode.preload_cpu_caches(),
+                    eager=eager,
                     between=foreground_priority.yield_to_foreground,
+                    stop=stop,
                 )
         except foreground_priority.BulkCancelled:
             return
         except Exception:  # noqa: BLE001 - requests keep walking the vault
             log.exception("file watcher: free-text census rebuild failed")
+
+    def start_census_publisher(self) -> None:
+        """Start the observing store publisher after runtime admission."""
+        from .governance import artifact_census
+
+        with self._lifecycle_lock:
+            if (
+                self._importer is None
+                or not self._census_observer_live()
+                or (self._census_thread is not None and self._census_thread.is_alive())
+            ):
+                return
+            # Observation supplies the overlay. Importing the changes takes
+            # a separate pass and supplies no file names.
+            wake = threading.Event()
+            thread = threading.Thread(
+                target=self._run_census_publisher,
+                args=(wake, self._stop),
+                name="artifact-census",
+                daemon=True,
+            )
+            artifact_census.register_demand_wake(self._vault_root, wake, self._census_observer_live)
+            try:
+                thread.start()
+            except RuntimeError:
+                artifact_census.unregister_demand_wake(self._vault_root, wake)
+                log.exception("file watcher: census publisher could not start")
+                return
+            self._census_wake = wake
+            self._census_thread = thread
+
+    def _census_observer_live(self) -> bool:
+        return self.promotion_observation_stamp() is not None
+
+    def _run_census_publisher(self, wake: threading.Event, stop: threading.Event) -> None:
+        from .governance import artifact_census
+        from .governance.principal import library_scope
+
+        try:
+            with library_scope():
+                while not stop.is_set():
+                    wake.wait(self._reconcile_interval_seconds())
+                    wake.clear()
+                    if stop.is_set() or not self._census_observer_live():
+                        return
+                    self._rebuild_census(stop)
+        finally:
+            artifact_census.unregister_demand_wake(self._vault_root, wake)
 
     def finish_startup_recovery(self) -> None:
         """Drain deferred whole-index work after required admission.
@@ -2963,7 +3021,8 @@ class FileWatcher:
         # re-judges it through `arming.is_alive()` and the observation stamp,
         # which a degraded backend fails even while the observer thread lives.
         if any(
-            worker is not None and worker.is_alive() for worker in (self._thread, self._reconcile_thread)
+            worker is not None and worker.is_alive()
+            for worker in (self._thread, self._reconcile_thread, self._census_thread)
         ) or (
             self._observer_arming is None and observer_alive is not None and observer_alive()
         ):
@@ -3083,7 +3142,7 @@ class FileWatcher:
             observer = Observer()
             # Watch the whole vault: freshness (vault scope) and inbound links
             # index sibling folders too. The embed dispatch in _flush stays
-            # KB-filtered, so only Knowledge Base/ markdown is re-embedded.
+            # KB-filtered, so only the managed root markdown is re-embedded.
             observer.schedule(
                 _Handler(),
                 str(self._vault_root),
@@ -3180,6 +3239,10 @@ class FileWatcher:
         # No owner keeps the published census current once the watcher stops.
         from .governance import artifact_census
 
+        if self._census_wake is not None:
+            artifact_census.unregister_demand_wake(self._vault_root, self._census_wake)
+            self._census_wake.set()
+            self._census_wake = None
         artifact_census.withdraw(self._vault_root)
         self._stop_observer(observer)
         arming = self._observer_arming
@@ -3192,9 +3255,15 @@ class FileWatcher:
             self._thread.join(timeout=2)
         if self._reconcile_thread is not None:
             self._reconcile_thread.join(timeout=2)
+        census = self._census_thread
+        if census is not None:
+            census.join(timeout=2)
+            if not census.is_alive():
+                self._census_thread = None
+        # A census thread that outlives its join is an unfinished stop, like any other worker.
         if any(
             worker is not None and worker.is_alive()
-            for worker in (arming, self._thread, self._reconcile_thread)
+            for worker in (arming, self._thread, self._reconcile_thread, census)
         ) or not self._observer_stop_proven or self._lexical_handoff_failed:
             return False
         if self._reconcile_thread is not None and not self._reconcile_stopped_cleanly:

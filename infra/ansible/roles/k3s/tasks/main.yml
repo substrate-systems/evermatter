@@ -144,6 +144,11 @@
 - name: Converge the node's swap and core dump labels
   ansible.builtin.import_tasks: node_custody_labels.yml
 
+# On every node, after K3s runs: the label is applied through the server's kubectl.
+- name: Install cellctl's seccomp profile on the node
+  ansible.builtin.import_tasks: cellctl_seccomp.yml
+  tags: [cellctl_seccomp]
+
 - name: Prepare the independent retained access record
   ansible.builtin.include_role:
     name: access_record

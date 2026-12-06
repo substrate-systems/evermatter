@@ -250,9 +250,11 @@ CONTINUITY_MAX_CHARS = 8192
 CONTINUITY_MAX_REFS = 32
 CONTINUITY_MAX_ROLES = 32
 #: The profile generations a token holds (the most recently served), and the longest domain key or generation it
-#: accepts. Sixteen entries at these bounds stay far under `CONTINUITY_MAX_CHARS`, so only the method versions
-#: ever shrink to fit it. An older held profile is sent again when a later turn touches it.
+#: accepts. The register generations have their own sixteen slots under the same field bound. Sixteen of each at
+#: these bounds stay under `CONTINUITY_MAX_CHARS` with room to spare, so only the method versions ever shrink to fit
+#: it. An older held profile or register is sent again when a later turn touches its domain.
 CONTINUITY_MAX_PROFILES = 16
+CONTINUITY_MAX_REGISTERS = 16
 CONTINUITY_PROFILE_FIELD_MAX_CHARS = 64
 
 #: The token's THREAD: an opaque random value naming one keyless caller's
@@ -504,20 +506,36 @@ def held_profile_generations(
     kept, so a later turn on its domain repeats nothing. At most `CONTINUITY_MAX_PROFILES` are kept, the most
     recently served first, and the oldest are dropped.
     """
+    return _held_generations(block, "profiles", held, CONTINUITY_MAX_PROFILES)
+
+
+def held_register_generations(
+    block: Mapping[str, Any] | None, held: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """The registers a caller holds after a domain registers block, by the rules of `held_profile_generations`.
+
+    At most `CONTINUITY_MAX_REGISTERS` are kept, a bound of their own beside the profile slots.
+    """
+    return _held_generations(block, "registers", held, CONTINUITY_MAX_REGISTERS)
+
+
+def _held_generations(
+    block: Mapping[str, Any] | None, entries: str, held: Mapping[str, str] | None, limit: int,
+) -> dict[str, str]:
     served = {}
     if isinstance(block, Mapping):
         served = {
             entry["domain"]: entry["generation"]
-            for entry in block.get("profiles") or ()
+            for entry in block.get(entries) or ()
             if isinstance(entry, Mapping) and entry.get("state") in ("ready", "unchanged")
             and isinstance(entry.get("domain"), str) and isinstance(entry.get("generation"), str)
         }
     kept = {**served, **{domain: generation for domain, generation in (held or {}).items() if domain not in served}}
-    return dict(list(kept.items())[:CONTINUITY_MAX_PROFILES])
+    return dict(list(kept.items())[:limit])
 
 
-def _profile_generations(value: object) -> dict[str, str]:
-    """The valid entries of a profile-generations map, at most `CONTINUITY_MAX_PROFILES`. Never raises."""
+def _domain_generations(value: object, limit: int) -> dict[str, str]:
+    """The valid entries of a profile- or register-generations map, at most `limit`. Never raises."""
     if not isinstance(value, Mapping):
         return {}
     bound = CONTINUITY_PROFILE_FIELD_MAX_CHARS
@@ -526,7 +544,7 @@ def _profile_generations(value: object) -> dict[str, str]:
         if isinstance(domain, str) and isinstance(generation, str)
         and 0 < len(domain) <= bound and 0 < len(generation) <= bound
     }
-    return dict(list(valid.items())[:CONTINUITY_MAX_PROFILES])
+    return dict(list(valid.items())[:limit])
 
 
 def encode_continuity(
@@ -546,6 +564,7 @@ def encode_continuity(
     skills_generation: str | None = None,
     stance_generation: str | None = None,
     profile_generations: Mapping[str, str] | None = None,
+    register_generations: Mapping[str, str] | None = None,
 ) -> str:
     """Base64 of the compact JSON payload. No secret, and the refs unsigned.
 
@@ -593,7 +612,9 @@ def encode_continuity(
     if stance_generation:
         payload["stance_generation"] = str(stance_generation)
     if profile_generations:
-        payload["profile_generations"] = _profile_generations(profile_generations)
+        payload["profile_generations"] = _domain_generations(profile_generations, CONTINUITY_MAX_PROFILES)
+    if register_generations:
+        payload["register_generations"] = _domain_generations(register_generations, CONTINUITY_MAX_REGISTERS)
     if minted_ns is not None:
         payload["minted_ns"] = int(minted_ns)
     if thread:
@@ -728,7 +749,9 @@ def decode_continuity(token: str | None) -> dict[str, Any] | None:
     if isinstance(payload.get("stance_generation"), str):
         decoded["stance_generation"] = payload["stance_generation"]
     # Optional: a token minted before domain profiles holds none, and its holder is sent each profile it touches.
-    decoded["profile_generations"] = _profile_generations(payload.get("profile_generations"))
+    decoded["profile_generations"] = _domain_generations(payload.get("profile_generations"), CONTINUITY_MAX_PROFILES)
+    # Optional in the same way: a token minted before domain registers holds none.
+    decoded["register_generations"] = _domain_generations(payload.get("register_generations"), CONTINUITY_MAX_REGISTERS)
     # Optional: a token minted before the capture policy rode the packet names none.
     if isinstance(payload.get("capture_policy"), str):
         decoded["capture_policy"] = payload["capture_policy"]
@@ -1132,7 +1155,8 @@ def ensure_index(
     """Return a usable, current index — or say why there is not one yet.
 
     `warm_wait` gives the seconds a cold process may wait for its identity inventory before it
-    answers warming. Only the recall turn passes one; it is called only when the inventory is cold.
+    answers warming. Only the recall turn passes one. A pinned store request can use the
+    index during promotion, with the regular freshness and disclosure checks still in force.
 
     The third element is `index_stale`: True when the catalogue is behind the
     request's freshness key and this runtime could not bring it forward inside
@@ -1154,18 +1178,16 @@ def ensure_index(
     if not index.available():
         return DISABLED, None, False
     if _managed():
-        # Imported here: the unmanaged CLI starts a process per call and never
-        # reaches this gate, so it should not pay for the module at import.
         from . import reserved_paths
+        from .vault_store import read as store_read
 
         if not reserved_paths.identity_catalogue_ready(root):
-            # A cold private-identity inventory is built by a whole-vault walk
-            # under the all-domain identity gate, and every governed read below
-            # needs it. The walk runs in the background. A caller that passes
-            # `warm_wait` (the recall turn) waits that long for it, since a small
-            # vault warms in seconds; every other caller abstains at once.
             reserved_paths.schedule_identity_catalogue_warm(root)
-            if warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait()):
+            store_serves = (reserved_paths.identity_projection_wait(root) > 0
+                            and store_read.request_memo(root) is not None)
+            if not store_serves and (
+                warm_wait is None or not reserved_paths.await_identity_catalogue_warm(root, warm_wait())
+            ):
                 build_record.note_warming(
                     build_record.WAITING_ON_IDENTITY_INVENTORY, reserved_paths.identity_catalogue_warm_state(root)
                 )

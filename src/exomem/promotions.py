@@ -28,6 +28,7 @@ from typing import Any
 
 from . import call_spans, context_refs, markdown_relations
 from . import review_state as review_state_module
+from .governance import policy as governance_policy
 
 log = logging.getLogger(__name__)
 
@@ -188,8 +189,9 @@ def record(
 class _Resolver:
     """Resolve wikilink targets to vault paths through the process-shared writer index."""
 
-    def __init__(self, vault_root: Path) -> None:
+    def __init__(self, vault_root: Path, *, bound_wait: bool = False) -> None:
         self._root = Path(vault_root)
+        self._bound_wait = bound_wait
         self._resolver: Any = None
 
     def _factory(self) -> Any:
@@ -199,7 +201,7 @@ class _Resolver:
             # The writer's process-shared, freshness-checked resolver: the same vault-wide policy the edge was
             # authored under. A fresh `WikilinkResolver` read every page, about 6 s of CPU on every search while
             # an edge notice was open.
-            self._resolver = find.shared_resolver(self._root)
+            self._resolver = find.shared_resolver(self._root, bound_wait=self._bound_wait)
         return self._resolver
 
     def __call__(self, raw: str) -> str | None:
@@ -425,6 +427,8 @@ def subject_pages(kind: str, subject: Mapping[str, Any]) -> list[str]:
 def subject_visible(
     vault_root: Path, kind: str, subject: Mapping[str, Any],
     keep: Callable[[str], bool] | None,
+    *,
+    complete_registry_access: dict[str, bool] | None = None,
 ) -> bool:
     """Admit the original subject before disclosing its stored identity binding."""
     from .governance import egress
@@ -439,6 +443,12 @@ def subject_visible(
             )
             if contract.admission_refusal(vault_root, spec) is not None:
                 return False
+            if spec.cross_registry:
+                access = {} if complete_registry_access is None else complete_registry_access
+                if spec.name not in access:
+                    access[spec.name] = contract.raw_registry_refusal(vault_root, spec) is None
+                if not access[spec.name]:
+                    return False
             if egress.caller_restricted(vault_root):
                 # Recycled storage cannot disclose a prior instance's private key.
                 version = str(subject.get("introduced_version") or "")
@@ -547,6 +557,9 @@ def settle(vault_root: Path, promotion_id: str, why: str) -> None:
         log.debug("promotion not settled", exc_info=True)
 
 
+# A listing reads under one policy, so each registry's raw-access answer is decided once for the whole
+# list, however many kept history files its proofs read. It changes no governance.
+@governance_policy.request_policy_snapshot()
 def served_rows(
     vault_root: Path,
     *,
@@ -560,6 +573,8 @@ def served_rows(
     created or already settled, drop a promotion this audience may not see, and
     only then count. A promotion that no longer holds settles for everyone.
     """
+    from . import request_budget
+
     payload = _view(vault_root)
     if payload is None or FAMILY in review_state_module.disposition_map(payload):
         return []
@@ -590,13 +605,16 @@ def served_rows(
     except Exception:  # noqa: BLE001 - a release plane that cannot decide serves nothing
         log.debug("release filter unavailable; serving no promotions", exc_info=True)
         return []
-    resolve = _Resolver(vault_root)
+    resolve = _Resolver(vault_root, bound_wait=request_budget.current_checkpoint() is not None)
     rows: list[dict[str, Any]] = []
+    complete_registry_access: dict[str, bool] = {}
     for promotion_id, entry in open_entries:
         kind = str(entry.get("kind") or "")
         with request_scope((principal or effective_principal()).with_purpose(purpose)):
             visible = [
-                s for s in entry["subjects"] if subject_visible(vault_root, kind, s, keep)
+                s for s in entry["subjects"] if subject_visible(
+                    vault_root, kind, s, keep, complete_registry_access=complete_registry_access,
+                )
             ]
         if len(visible) != len(entry["subjects"]) or not visible:
             continue

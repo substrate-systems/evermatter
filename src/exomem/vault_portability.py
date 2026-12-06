@@ -210,7 +210,7 @@ def _is_shipped_schema(_path: str, parts: tuple[str, ...]) -> bool:
     """The governance contract, which moved to `.exomem/schema/` (#488).
 
     Registered explicitly because the rule below fails ALL hidden state closed,
-    and this content used to live under `Knowledge Base/` where it was canonical
+    and this content used to live under the managed root where it was canonical
     by default. Without this the move would silently change portability
     semantics: the archive would drop the schema, and `_valid_vault_scaffold`
     requires `SKILL.md`, so the restored vault would be refused.
@@ -1360,9 +1360,7 @@ def _preflight_entries(
         collision_key = vault_name_key(normalized)
         parent_parts = PurePosixPath(collision_key).parts
         parent_keys = {"/".join(parent_parts[:index]) for index in range(1, len(parent_parts))}
-        if parent_keys & folded or any(
-            existing.startswith(f"{collision_key}/") for existing in folded
-        ):
+        if parent_keys & folded or collision_key in directory_spellings:
             _fail("PREFIX_PATH_COLLISION", "archive file paths collide with a directory prefix")
         if collision_key in folded:
             _fail("CASE_COLLISION", "archive paths collide on a case-insensitive filesystem")
@@ -1645,6 +1643,7 @@ def verify_export_stream(
     *,
     expected_cell_id: str | None = None,
     expected_vault_id: str | None = None,
+    expected_operation_id: str | None = None,
     limits: PortabilityLimits | None = None,
 ) -> VerifiedArchive:
     """Verify archive structure, manifest policy, and every payload byte."""
@@ -1682,6 +1681,8 @@ def verify_export_stream(
                 _fail("CELL_BINDING_MISMATCH", "archive does not belong to the expected cell")
             if expected_vault_id is not None and manifest["vault_id"] != expected_vault_id:
                 _fail("VAULT_BINDING_MISMATCH", "archive does not belong to the expected vault")
+            if expected_operation_id is not None and manifest["operation_id"] != expected_operation_id:
+                _fail("OPERATION_BINDING_MISMATCH", "archive does not belong to the expected operation")
             # Header order makes the entry reads one forward pass that the archive digest shares.
             for record in sorted(records, key=lambda record: entries[record["path"]].header_offset):
                 actual_size, actual_digest = _digest_zip_entry(archive, entries[record["path"]])
@@ -1708,7 +1709,7 @@ def verify_export_stream(
 
 def _verify_required_scaffold(records: Iterable[Mapping[str, Any]]) -> None:
     paths = {str(record["path"]) for record in records}
-    # The schema is accepted at either location: `Knowledge Base/_Schema/` for an
+    # The schema is accepted at either location: `<managed root>/_Schema/` for an
     # archive taken before #488, `.exomem/schema/` for one taken after.
     if not any(managed_split(path) is not None for path in paths) or not any(
         path.startswith(managed_join("_Schema/")) or path.startswith(".exomem/schema/")

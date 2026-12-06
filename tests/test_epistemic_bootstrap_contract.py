@@ -26,6 +26,7 @@ import pytest
 
 from exomem import (
     commands,
+    context_refs,
     relation_registry,
     semantic_kinds,
     semantic_labels,
@@ -132,11 +133,14 @@ def test_compact_bootstrap_teaches_the_v1_vocabulary_consideration_loop(vault: P
     }
     assert workflow["context"]["route"] == {
         "tool": "review_item_context",
-        "args": {"ref": "exomem://review/vocabulary/<item>"},
+        "args": {"ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"},
     }
     assert workflow["decision"]["route"] == {
         "tool": "triage_memory",
-        "args": {"action": "decide-vocabulary", "ref": "exomem://review/vocabulary/<item>"},
+        "args": {
+            "action": "decide-vocabulary",
+            "ref": f"{context_refs.SCHEME}://review/vocabulary/<item>",
+        },
     }
     assert workflow["decision"]["fields"] == [
         "item_ref",

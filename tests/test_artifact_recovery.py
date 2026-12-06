@@ -620,6 +620,48 @@ def test_raw_release_and_receipt_use_the_computed_copy_digest(vault, monkeypatch
     assert not raw_protection.permits(vault, saved["path"], who, artifact_copy=copied)
 
 
+def test_a_raw_release_still_opens_a_companion_that_another_release_wrote(vault):
+    # A release on either side of the writer flip wrote the companion's identity key and references.
+    from exomem import commands, context_refs, memory_refs
+    from exomem.governance import raw_protection
+    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from exomem.writer_lease import invoke_command
+
+    govern = next(
+        command for command in commands.PRODUCT_COMMANDS if command.name == "govern_memory"
+    )
+    local = owner_principal(surface="library")
+    who = RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")
+    with request_scope(local):
+        saved = commands.op_preserve_evidence(
+            vault, scope="Archive", category="Raw", filename="coordinates.csv",
+            content="timestamp,latitude\n2026-10-01,12.345\n", raw_protection=True,
+        )
+    companion = vault / (saved["path"] + ".md")
+    written = companion.read_text(encoding="utf-8")
+    [other_key] = [key for key in memory_refs.IDENTITY_KEYS if key != memory_refs.ID_FIELD]
+    [other_scheme] = [scheme for scheme in context_refs.SCHEMES if scheme != context_refs.SCHEME]
+    assert f"original_ref: {context_refs.SCHEME}://memory/" in written
+    companion.write_text(
+        written.replace(f"{memory_refs.ID_FIELD}:", f"{other_key}:")
+        .replace(f"{context_refs.SCHEME}://", f"{other_scheme}://"),
+        encoding="utf-8",
+    )
+    with request_scope(local):
+        granted = invoke_command(
+            govern, vault, operation="grant", scope="standing",
+            grant_id="01ARZ3NDEKTSV4RRFFQ69G5FB0", path=saved["path"], audience=who.audience_id,
+            raw_release={
+                "version": 1, "surface": who.surface, "issuer_family": who.issuer_family,
+                "purpose": None, "includes_location": True,
+            },
+        )
+
+    assert granted["diagnostics"]["operational"]["ok"], granted
+    assert f"original_ref: {other_scheme}://memory/" in companion.read_text(encoding="utf-8")
+    assert raw_protection.permits(vault, saved["path"], who)
+
+
 @pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
 def test_held_original_is_released_when_the_stream_is_interrupted(vault, monkeypatch, interruption):
     import asyncio
@@ -1052,7 +1094,7 @@ def test_routed_native_read_requires_new_leaf_completion_for_each_request(vault,
             first = await client.read_resource(uri)
             assert base64.b64decode(first[0].blob) == original
             monkeypatch.setattr(artifact_recovery, "complete_native_grant", lambda grant: None)
-            with pytest.raises(MCPError, match="request authority changed"):
+            with pytest.raises(MCPError, match="AUTHORIZATION_CHANGED_BEFORE_RESULT"):
                 await client.read_resource(uri)
 
     asyncio.run(consume())

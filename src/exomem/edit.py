@@ -59,9 +59,11 @@ from . import (
 from . import find as find_module
 from .cli_ops import OpError
 from .kbdir import (
+    holds_managed_path,
     kb_page_target,
     managed_join,
     managed_relative,
+    managed_root_label,
     managed_split,
     resolve_stored_page_target,
 )
@@ -277,6 +279,10 @@ def edit(
     )
     abs_path = editable.abs_path
     rel_path = editable.rel_path
+    if not validate_only:
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(vault_root, rel_path, editable.raw_hash)
     fm_text = editable.fm_text
     body = editable.body
 
@@ -488,8 +494,8 @@ def _missing_page_error(vault_root: Path, path: str, rel: str) -> EditError:
             missing=["path"],
             reason=(
                 f"{outside} is a page in the vault, but it lies beyond the managed root "
-                f"{managed_join('')}, and governed edits apply only inside that root. "
-                f"Move the page into {managed_join('')} or refer to it by its location there."
+                f"{managed_root_label()}, and governed edits apply only inside that root. "
+                f"Move the page into {managed_root_label()} or refer to it by its location there."
             ),
         )
     return EditError(code="NOT_FOUND", missing=["path"], reason=f"file does not exist: {rel}")
@@ -533,11 +539,13 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
     try:
         resolved = candidate.resolve()
         kb_relative = resolved.relative_to(kb_root(vault_root).resolve())
+        if not holds_managed_path(vault_root, resolved):
+            raise ValueError(f"{resolved.name} is not managed content")
     except (ValueError, OSError) as e:
         raise EditError(
             code="INVALID_PATH",
             missing=["path"],
-            reason=f"path escapes {managed_join('')}: {e}",
+            reason=f"path escapes {managed_root_label()}: {e}",
         ) from None
     # A page the caller may not see is answered exactly as a missing one, and
     # never loaded (see `egress.write_target_withheld`).
@@ -604,24 +612,27 @@ def load_editable(
     edits may opt in, while metadata operations retain the strict requirement.
     Shared by `edit` and `multi_edit`.
     """
-    abs_path, rel_path = _resolve(vault_root, path)
-
-    append_only = in_append_only_tree(rel_path)
-    if append_only is not None:
-        from . import source_corrections
-
-        # A captured Source has a governed correction; other append-only material keeps the general advice.
-        route = source_corrections.correction_route(vault_root, rel_path) or (
-            "Add a corrective source instead, or compile a downstream note that supersedes the framing."
-        )
-        raise EditError(
-            code="INVALID_EDIT",
-            missing=["path"],
-            reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
-        )
-
     try:
+        abs_path, rel_path = _resolve(vault_root, path)
+        append_only = in_append_only_tree(rel_path)
+        if append_only is not None:
+            from . import source_corrections
+
+            # A captured Source has a governed correction; other append-only material keeps the general advice.
+            route = source_corrections.correction_route(vault_root, rel_path) or (
+                "Add a corrective source instead, or compile a downstream note that supersedes the framing."
+            )
+            raise EditError(
+                code="INVALID_EDIT",
+                missing=["path"],
+                reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
+            )
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)
+    except OpError as error:
+        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
+            # The edit has only read its inputs. Intake can retain the original request safely.
+            error.details.update(status="retryable", committed=False)
+        raise
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":
             raise EditError(

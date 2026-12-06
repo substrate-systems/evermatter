@@ -2448,6 +2448,23 @@ def classify_sqlite_error(error: BaseException) -> str:
     return "unknown"
 
 
+def query_defect(error: sqlite3.Error) -> bool:
+    """Whether a failed catalogue read is a defect in the query rather than a catalogue that cannot answer.
+
+    A misused connection, and a generic SQLITE_ERROR that names no missing table or column (an FTS5 MATCH
+    syntax error, a malformed statement), come from the code. A lock, a busy, corrupt or missing file, and a
+    schema that a rebuild restores are a catalogue that cannot answer now.
+    """
+    if isinstance(error, (sqlite3.ProgrammingError, sqlite3.InterfaceError)):
+        return True
+    code = getattr(error, "sqlite_errorcode", None)
+    return (
+        isinstance(code, int)
+        and code & 0xFF == sqlite3.SQLITE_ERROR
+        and classify_sqlite_error(error) != "rebuildable"
+    )
+
+
 def lexical_path(vault_root: Path) -> Path:
     from . import state_paths
 
@@ -4106,6 +4123,14 @@ def _usable() -> bool:
     return backend() != "python" and fts5_available()
 
 
+def phrase_search_enabled() -> bool:
+    """Whether `phrase_candidates` can ever answer in this process: the build has FTS5 and the switch allows it.
+
+    False means it never will, unlike a None from a catalogue that cannot answer now.
+    """
+    return _usable()
+
+
 def maintained_content_index_enabled() -> bool:
     """Whether ordinary BM25/substring recall is assigned to the sidecar."""
     return _usable()
@@ -4122,14 +4147,6 @@ def _catalog_usable() -> bool:
     rows (``LexicalStore._reads_store``).
     """
     return backend() != "python"
-
-
-def duplicate_index_configured() -> bool:
-    """Whether the configuration keeps the duplicate index at all; False is a final answer and never a reason to retry.
-
-    `payload_candidates` also answers None while the index is rebuilding or failed, which is a temporary state.
-    """
-    return _catalog_usable()
 
 
 def _term_units(units) -> list[list[object]]:
@@ -6628,7 +6645,8 @@ def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     leaves the enrichment out.
     """
     wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
-    if not wanted or not _page_catalogue_answers(vault_root):
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not wanted or not _catalog_usable():
         return {}
     return get_store(vault_root).page_file_types(wanted)
 
@@ -6646,6 +6664,43 @@ def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", lim
     return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
 
+def phrase_candidates(
+    vault_root: Path,
+    phrases: Sequence[Sequence[str]],
+    *,
+    file_types: Collection[str] = (),
+    other_than: Collection[str] = (),
+    among: Collection[str] | None = None,
+    sources_only: bool = False,
+    excluded_status: str | None = None,
+    limit: int,
+) -> list[str] | None:
+    """The pages whose text holds the most of `phrases`, best first, at most `limit` of them; None while the catalogue cannot say.
+
+    Each phrase is a run of query-side stems (`bm25.tokenize(query=True)`) that must occur in that order. A hit on a
+    part page or a frame page counts for the page it belongs to. `file_types` keeps the pages of those file types and
+    `other_than` drops those; `among` keeps only the named paths, `sources_only` keeps the pages that declare a source
+    type (Sources, whatever their kind), and `excluded_status` drops the pages with that status.
+    """
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not phrases or limit <= 0 or not _catalog_usable():
+        return None
+    return get_store(vault_root).phrase_candidates(
+        phrases, file_types=file_types, other_than=other_than, among=among,
+        sources_only=sources_only, excluded_status=excluded_status, limit=limit,
+    )
+
+
+def pages_of_types(vault_root: Path, file_types: Collection[str], *, after: str = "", limit: int) -> list[str] | None:
+    """Up to `limit` catalogued paths of `file_types` after `after`, in path order; None while the catalogue cannot say.
+
+    The caller pages by keyset, so no one read grows with the library.
+    """
+    if not file_types or not _catalog_usable():  # the store chooses its rows, as in `phrase_candidates`
+        return None
+    return get_store(vault_root).pages_of_types(file_types, after=after, limit=limit)
+
+
 def page_eligibility_rows(
     vault_root: Path, rel_paths: Iterable[str]
 ) -> dict[str, tuple[str | None, ...] | None]:
@@ -6659,15 +6714,13 @@ def page_eligibility_rows(
 
 
 def page_catalogue_kept() -> bool:
-    """Whether the configuration keeps the page catalogue at all. False is final: only a configuration change
-    brings the catalogue back, so a caller that found no row advises no retry."""
+    """Whether the configuration keeps the page catalogue, and with it the duplicate index, at all.
+
+    False is final: only a configuration change brings the catalogue back, so a caller that found no row advises
+    no retry. `payload_candidates` and `page_file_types` also answer nothing while the catalogue is rebuilding
+    or failed, which is a temporary state.
+    """
     return _catalog_usable()
-
-
-def _page_catalogue_answers(vault_root: Path) -> bool:
-    """Whether a page catalogue exists to answer a page lookup: the store's own rows in store mode, the sidecar
-    file otherwise. Store mode never rebuilds the sidecar, so its absence there says nothing about the rows."""
-    return store_rows_serve(vault_root) or _custody_catalogue_live(vault_root)
 
 
 def _custody_catalogue_live(vault_root: Path) -> bool:
@@ -7263,7 +7316,7 @@ def _membership_of_parts(rel_parts: tuple[str, ...]) -> tuple[bool, bool]:
         "/".join(dirs)
     )
     below = managed_split_parts(rel_parts)
-    in_kb = bool(below) and not any(d in find_module.EXCLUDED_DIR_NAMES for d in dirs[1:])
+    in_kb = bool(below) and not any(d in find_module.EXCLUDED_DIR_NAMES for d in below[:-1])
     return in_kb, in_vault
 
 
@@ -8022,7 +8075,6 @@ class LexicalStore:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("lexical-store",),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -8900,6 +8952,9 @@ class LexicalStore:
             "CREATE INDEX IF NOT EXISTS pages_page_type ON pages(page_type, in_kb, in_vault)"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS pages_status ON pages(status, in_kb, in_vault)")
+        # The pages of one file type in path order (`pages_of_types`): a vault with no page of the type
+        # answers from an empty range instead of a walk of every page.
+        conn.execute("CREATE INDEX IF NOT EXISTS pages_file_type ON pages(file_type, path)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS pages_updated_day ON pages(updated_day, in_kb, in_vault)"
         )
@@ -11770,7 +11825,6 @@ class LexicalStore:
                 reserved_paths._identity_coordination_scope(
                     self.vault_root,
                     descriptor_ids=("lexical-store",),
-                    identity_may_change=False,
                     deadline=deadline,
                 ),
                 reserved_paths._sqlite_owner_target_scope(
@@ -12770,13 +12824,14 @@ class LexicalStore:
 
     # -------------------------------------------------------------- search
 
-    def _note_query_failure(self, error: sqlite3.Error, message: str) -> None:
+    def _note_query_failure(self, error: sqlite3.Error, message: str, *, level: int = logging.INFO) -> None:
         """Decide retirement from a failed query, narrowly.
 
         Only a proven-fatal code (CORRUPT/NOTADB) retires the disposable
         sidecar for the process. A transient lock or an unclassified error
         degrades the current call only — the next request reopens and retries,
-        so a generic error must never set the sticky ``_failed`` flag.
+        so a generic error must never set the sticky ``_failed`` flag. `level`
+        is the log level of a failure that is not fatal.
         """
         if classify_sqlite_error(error) == "fatal":
             # A store-mode read failed on the store, not on this sidecar: nothing here retires.
@@ -12784,7 +12839,7 @@ class LexicalStore:
                 self._failed = True
             log.warning(message, error)
         else:
-            log.info(message, error)
+            log.log(level, message, error)
 
     def _serve_synced_live_catalog(
         self,
@@ -14442,6 +14497,94 @@ class LexicalStore:
             self._note_query_failure(error, "lexical file-type listing declined (%s)")
             return None
 
+    def phrase_candidates(
+        self,
+        phrases: Sequence[Sequence[str]],
+        *,
+        file_types: Collection[str],
+        other_than: Collection[str],
+        among: Collection[str] | None,
+        sources_only: bool,
+        excluded_status: str | None,
+        limit: int,
+    ) -> list[str] | None:
+        """See the module's `phrase_candidates`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        from . import bm25 as bm25_module
+
+        # Stems are runs of letters, numbers and marks, so no FTS5 syntax can hide in one; quoting makes each phrase exact.
+        # A phrase spells the index's own stream, where an accented stem stands beside its plain form.
+        match = " OR ".join(
+            '"' + " ".join(form for stem in phrase for form in bm25_module.indexed_forms(stem)) + '"'
+            for phrase in dict.fromkeys(tuple(p) for p in phrases) if phrase
+        )
+        if not match:
+            return []
+        where: list[str] = ["fts MATCH ?"]
+        params: list[object] = [match]
+        if file_types:
+            where.append(f"owner.file_type IN ({', '.join('?' for _ in file_types)})")
+            params.extend(sorted(file_types))
+        if other_than:
+            where.append(f"COALESCE(owner.file_type, '') NOT IN ({', '.join('?' for _ in other_than)})")
+            params.extend(sorted(other_than))
+        if among is not None:
+            where.append("owner.path IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(sorted(among), ensure_ascii=False))
+        if sources_only:
+            where.append("owner.source_kind IS NOT NULL")
+        if excluded_status is not None:
+            where.append("COALESCE(owner.status, '') != ?")
+            params.append(excluded_status)
+        params.append(int(limit))
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        # A part page or a frame page carries its owner in `emitted_parent_path`; the owner is the candidate.
+                        f"SELECT owner.path FROM {_FTS_PAGES} "  # noqa: S608 - fixed clauses and placeholders only
+                        "JOIN pages owner ON owner.path = COALESCE(p.emitted_parent_path, p.path) "
+                        f"WHERE {' AND '.join(where)} GROUP BY owner.path ORDER BY MIN(fts.rank) LIMIT ?",
+                        params,
+                    )
+                ]
+        except sqlite3.Error as error:
+            if query_defect(error):
+                raise
+            self._note_query_failure(error, "lexical phrase search declined (%s)", level=logging.WARNING)
+            return None
+
+    def pages_of_types(self, file_types: Collection[str], *, after: str, limit: int) -> list[str] | None:
+        """See the module's `pages_of_types`; None when this catalogue cannot answer.
+
+        One read per type walks `pages_file_type` in path order and stops at `limit`, so no read grows with the
+        pages of other types; an `IN` over several types would have the planner walk every page in path order.
+        """
+        if self._sidecar_unreadable():
+            return None
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                found = [
+                    str(path)
+                    for file_type in sorted(file_types)
+                    for (path,) in conn.execute(
+                        "SELECT path FROM pages WHERE file_type = ? AND path > ? ORDER BY path LIMIT ?",
+                        (file_type, after, int(limit)),
+                    )
+                ]
+        except sqlite3.Error as error:
+            if query_defect(error):
+                raise
+            self._note_query_failure(error, "lexical file-type listing declined (%s)", level=logging.WARNING)
+            return None
+        return sorted(found)[: int(limit)]
+
     def page_eligibility_rows(
         self, rel_paths: list[str]
     ) -> dict[str, tuple[str | None, ...] | None]:
@@ -14688,7 +14831,7 @@ class LexicalStore:
                 yield conn
 
     def tag_members_by_page(self) -> list[tuple[str, list[str]]] | None:
-        """Each Knowledge Base page's stored `page.tags` members, by path.
+        """Each managed page's stored `page.tags` members, by path.
 
         Per page rather than aggregated so a caller can drop pages its reader
         may not see, or that another subsystem owns, before it counts. None
@@ -14717,7 +14860,7 @@ class LexicalStore:
         return out
 
     def page_axis_counts(self, column: str) -> dict[str, int] | None:
-        """Knowledge Base pages per stored value of one scalar page axis.
+        """Managed pages per stored value of one scalar page axis.
 
         `column` is `source_kind` or `domain`, the canonicalized scalar columns
         a vocabulary registry counts its keys over. None when the catalogue is
@@ -14805,7 +14948,7 @@ class LexicalStore:
     ) -> tuple[dict[str, int], dict[str, int]] | None:
         """Pages per stored `page.tags` member and per written form, in SQL.
 
-        A Knowledge Base page under a directory whose lowercased name is in
+        A managed page under a directory whose lowercased name is in
         `excluded_dirs`, or under any dot directory, is not counted. The
         written form trims `whitespace` from both ends and writes ` ` and `_`
         as `-`, as the tag writers do. None when the catalogue is absent or

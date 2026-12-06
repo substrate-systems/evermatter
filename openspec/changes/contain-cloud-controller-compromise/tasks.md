@@ -19,14 +19,25 @@
 - [x] 3.2 Add the grant verifier and the URL destination check to `cell-export` and `cell-import` in report mode, and relay the signed grant from the request rows to their Jobs. `cell-restore`'s grant check and restore grants wait for task 3.5.
 - [x] 3.3 Substrate (separate repository): add the grant key and sign export and import grants on the request rows. Restore grants move to task 3.5.
 - [ ] 3.4 Accept a valid gateway proof without the bearer on `/mcp`, `/upload` and `/download`, and bind the owner from the proof (D1 migration step 1). Let the cell start without the token, and let every reader of the cell's own ID, capture's scope included, take it from `EXOMEM_CLOUD_CELL_ID`. Evidence: a rehearsal cell serves a request with only a proof, and refuses a request with neither credential.
-- [ ] 3.5 Substrate (separate repository) and `cellctl`: decide what authorizes rollback, move and operator restores. Add and relay a signed grant that binds the request ID and actual restic snapshot or clone source. Prove both restore forms refuse a grant for another source before task 5.1 enforces restores.
+- [ ] 3.5 Substrate (separate repository) and `cellctl`: add operator confirmation of the exact source and destination for manual restores. Verify the independent evidence for automatic rollback and move. Sign a grant for the exact attempt onto the confirmed current storage binding, and give it to the worker whose Pod-to-disk chain matches that binding. Prove both restore forms handle retry and refuse changed storage, expired grants and writes after the cell resumes before task 5.1 enforces restores.
+  - Operator preparation: verify the snapshot and bound target, confirm the preview in Substrate and retire expired previews.
+  - Execution: prove per-Pod exclusivity and bind the API-chain mount and unmount evidence (design, "Mounted storage evidence") to the worker for each supported storage class. Enrol a disposable cell under D3 and prove the fence through mount, cleanup and etcd recovery.
+  - Authority: issue and consume the grant for the mounted Pod. Exercise restic and clone recovery, manual undo, failed upgrade rollback, node loss and planned moves.
+  - Compatibility: prove the enforcing restore-worker image against the supported serving rollback images. Retain report mode for catalogue-prewarm cells until their serving workflow can share the fence.
+  - Undo: add the undo source for the exact recorded prior copy to the permission verifier and to Substrate's signer.
+  - Live fence: build the admission webhook (design, "Live fence failure"). Define the operator's recorded close for a fence that never clears, and the executor availability alert.
+  - Deletion: move enrolled-cell storage deletion from `cellctl` to the executor. Amend `automate-cell-storage-deletion` so that, for an enrolled cell, the executor removes the namespace after the content keys retire.
+  - [ ] Prove the granted restore live on a cluster with a CSI storage driver (the TopoLVM rehearsal), as part of worker creation.
+  - Built so far, not complete: the executor serves only the restore permission route. Substrate's route signs only restic sources in a generation repository, onto the confirmed destination. The executor reads the Pod-to-disk chain from the Kubernetes API for both TopoLVM and Hetzner volumes. No production code opens a fence, creates a restore worker or creates a storage binding.
 
 ## 4. Command pin
 
 - [ ] 4.1 Add `exomem cell-backup` and `exomem cell-restore` (restic and clone forms). Run restic with argument vectors and render every backup and restore Job through them. Keep the existing fallback until the D8 cutover is verified. Record the snapshot from an observed prune failure without advancing backup freshness. Check the restic destinations in report mode. Prove the SIGTERM report and the K3s Live backup, prune and restore against real restic.
 - [ ] 4.2 Add the admission rules for the closed pod templates, backup mode and token, trust anchors, cell ID and minimum release. Move the gateway's public key from its Secret to a chart value and pin the backup-store anchors. Prove all rendered kinds, including verification with both credential paths. Deny each change D3 forbids in the K3s Live job. Prove the physical source and writer fence, bounded admission and media collection at the fleet limit, and the fleet cost before enabling the hourly retention floor. Remove the fallback only after the D8 compatibility checks for the fleet, rollbacks and operator restores. Remove `cellctl`'s copies of the paths and excludes once the operator restore tool, script and rehearsal use the cell's definitions.
 - [ ] 4.2a Qualify signed cell images before rollout. Prove that the publisher can append eligible images but cannot alter existing entries or the floor. Verify ordinary and scratch admission with the registry unavailable and run the fleet-sized admission measurement. Prove that a pending unqualified release keeps serving and that a floor raise protects in-flight recovery.
-- [ ] 4.3 Encrypt owner exports to the grant's recipient, and serve the cell's import recipient on a gateway-authenticated route. Substrate (separate repository): the browser-side key pair, decryption after download, and recipients in the grants.
+- [ ] 4.3 Encrypt owner exports to the grant's recipient, and authenticate each import recipient reply against the verified serving Pod registration and lookup challenge. Substrate (separate repository): the browser-side key pair, verified decryption and recipients in the grants. Confirm fresh export with a new key after loss. Prove verified CLI, stopped-cell exports, serving key rotation and refusal of unsigned or unrelated import recipient replies.
+  - Publication: prove the protected source and staging binding, authenticated phase identities and exact provider version. Exercise a stopped cell, changed storage, late evidence after replacement, and bounded verification of a large archive. Verify Home and CLI accept only the version that matches the authenticated receipt.
+  - Imports: prove the exact gateway proof through the Cloud edge and the worker's recipient check. Qualify the API-chain serving mount evidence on the storage class before enrolment. Exercise the prepare-to-resume wait, stale storage, cancellation, retry, an older owner API replica and refusal of legacy grants and recipient writes after enrolment.
 
 ## 5. Enforcement
 
@@ -47,3 +58,9 @@
 ## 8. Egress (later phase)
 
 - [ ] 8.1 Add the platform egress proxy and narrow cell Job egress to it.
+
+## 9. Controller seccomp
+
+- [x] 9.1 Generate `cellctl`'s profile from containerd's default minus the D10 calls. Render it through `cellctl.seccompProfile`, install and label it through the k3s role, refuse an upgrade with no labelled node, and run the rehearsal's `cellctl` under it. Evidence: a P3 run on the pull request shows `cellctl` ready under the profile and every probed call refused. Done in #3714: its P3 rehearsal ran `cellctl` under the `Localhost` profile on disposable K3s, refused every probed call and opened the allowed sockets.
+- [ ] 9.2 Operator, after D3 enforcement (task 4.2): install the profile on every node and run P3 on the release to deploy. Then deploy with `cellctl.seccompProfile=Localhost`. Evidence: `cellctl`'s rollout completes, and its pass log shows no syscall error through one backup window.
+- [ ] 9.3 Give cells the same shape, after the image builder and the cell specs that require `RuntimeDefault` are settled.

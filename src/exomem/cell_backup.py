@@ -13,10 +13,16 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
+
 from . import cloud_cell, cloud_grant
 from .media_edge_store import URL_ENV as MEDIA_EDGE_URL_ENV
 from .originals import is_sha256
-from .reserved_paths import CATALOGUE_BACKUP_EXCLUDE_NAMES, FACE_INDEX_NAMES
+from .reserved_paths import (
+    CATALOGUE_BACKUP_EXCLUDE_NAMES,
+    FACE_INDEX_NAMES,
+    ORIGINAL_KEPT_COPY_NAMES,
+)
 
 DATA = Path("/data")
 CLONE = Path("/snapshot")
@@ -24,7 +30,7 @@ TERMINATION_LOG = Path("/dev/termination-log")
 MEDIA_MANIFEST = Path("/tmp/media-manifest.json")
 # nosemgrep: ep-word-set -- The backup/restore contract fixes these volume roots.
 BACKUP_ROOTS = ("vault", "host")
-STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES)
+STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES)
 # The closed retention names and restic flags in the Job contract.
 DAILY_RETENTION = ("--keep-daily", "7", "--keep-weekly", "4")
 RETENTION = {  # nosemgrep: ep-word-set -- the backup Job's fixed retention protocol.
@@ -236,14 +242,26 @@ def restore_main(argv: list[str]) -> int:
     source.add_argument("--from-clone", action="store_true")
     parser.add_argument("--grant")
     parser.add_argument("--operation-id")
+    parser.add_argument("--protected", action="store_true")
     try:
         args = parser.parse_args(argv)
         if (not args.from_clone and not is_sha256(args.snapshot)
                 or args.operation_id is not None and not cloud_cell.canonical_app_id(args.operation_id)
-                or args.grant is not None and not cloud_grant.valid_token_shape(args.grant)):
+                or args.grant is not None and not cloud_grant.valid_token_shape(args.grant)
+                or args.protected and (args.grant is not None or args.operation_id is None)):
             raise ValueError
     except ValueError:
         return _fail("CELL_BACKUP_INVALID_ARGUMENT")
+    if args.protected:
+        from .cloud_restore import run_protected_restore
+
+        try:
+            run_protected_restore(operation_id=args.operation_id, snapshot_id=args.snapshot,
+                                  data=DATA, clone=CLONE, roots=BACKUP_ROOTS)
+        except (OSError, ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL, subprocess.SubprocessError,
+                cloud_cell.CloudConfigError):
+            return _fail("RESTORE_PROTECTED_NOT_COMPLETE")
+        return 0
     if args.from_clone:
         return _restore_clone()
 

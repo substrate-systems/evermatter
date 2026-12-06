@@ -96,6 +96,26 @@ class WireTool:
     #: A call of this write tool can land the durable knowledge that a capture hook looks for.
     captures: bool = False
 
+    def selected_route(self, call: Mapping[str, Any]) -> Route | None:
+        """The route whose implied wire values `call` carries, the most specific one; None on a tie."""
+        fits = [route for route in self.routes if all(call.get(k) == v for k, v in route.add.items())]
+        most = max((len(route.add) for route in fits), default=-1)
+        top = [route for route in fits if len(route.add) == most]
+        return top[0] if len(top) == 1 else None
+
+    def leaf_spelling(self, route: Route, call: Mapping[str, Any]) -> dict[str, Any]:
+        """The leaf names of a call's fields under `route`, unvalidated, for reading a refused call's custody."""
+        leaf_names = {wire: leaf for leaf, wire in route.inverse.items()}
+        leaf: dict[str, Any] = {}
+        for key, value in call.items():
+            if key in route.add:
+                continue
+            if key == route.bag and isinstance(value, Mapping):
+                leaf.update(value)
+            else:
+                leaf[leaf_names.get(key, key)] = value
+        return {**leaf, **route.when}
+
     def spell(self, command: str, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The wire arguments of a grouped call this tool stands for, or None when it is not one."""
         for route in self.routes:
@@ -211,6 +231,27 @@ def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
         return value
 
     return AfterValidator(check)
+
+
+def _row_id_text(written_by: str, queried_by: str) -> BeforeValidator:
+    """Refuse a row named by anything but text, with the form that names it.
+
+    An agent that copies the query row's key and version as an object meets the accepted form here,
+    instead of a bare type error. JSON text of that object is read by the row binder.
+    """
+
+    def check(value: Any) -> Any:
+        if isinstance(value, str):
+            return value
+        from .collection_refs import ID_SLOT_RULE
+
+        raise PydanticCustomError(
+            "row_id_text",
+            "name the row by its id as text: the row `id` from the "
+            f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}",
+        )
+
+    return BeforeValidator(check, json_schema_input_type=str)
 
 
 #: The id, title or path of one page, as the page tools take it.
@@ -410,7 +451,7 @@ class CreateNote(Wire):
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
-    sources: list[str] | None = Field(default=None, description="Titles of the pages this draws from.")
+    sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
     unlinked_reason: str | None = _UNLINKED
@@ -781,7 +822,7 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 class SaveSource(Wire):
     title: str
     source_kind: str | None = Field(default=None, description="What the material is, as an open slug such as contract.")
-    content: str | None = Field(default=None, description="The original text; attached files go in `files`.")
+    content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     domain: str | None = None
@@ -982,10 +1023,10 @@ class QueryRecords(Wire):
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
-    more: str | None = Field(default=None, description="Continuation token.")
+    more: str | None = Field(default=None, description="Continuation token. Resend the same query with it.")
     timeline: dict[str, Any] | None = Field(
         default=None, description="One field's values over effective time: {field, value?, at? or from?/to?, changes?}.")
-    options: dict[str, Any] | None = Field(default=None, description="Options: aggregate, date_from, date_to, view, output_format, query (typed v1).")
+    options: dict[str, Any] | None = Field(default=None, description='Options: detail ("full"), aggregate, date_from, date_to, view, output_format, query (typed v1).')
 
 
 def _query_collection(command: str, tool: str, key: str | None):
@@ -1047,7 +1088,7 @@ class AddRecord(Wire):
     )
     body: str | None = None
     hold: bool | None = None
-    held: str | None = None
+    held: str | None = Field(default=None, description="Full held id from inspect_memory records.inspect, never a prefix.")
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,
@@ -1078,7 +1119,8 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditRecord(Wire):
     collection: str
-    record: Annotated[str, _not_a_record_key("add_record or edit_record", "query_records")] = Field(
+    record: Annotated[str, _row_id_text("add_record or edit_record", "query_records"),
+                      _not_a_record_key("add_record or edit_record", "query_records")] = Field(
         description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
@@ -1128,8 +1170,11 @@ def _add_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditPlanItem(Wire):
     collection: str
-    plan_item: Annotated[str, _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items")] = Field(
-        description="The item id that query_plan_items returned.")
+    plan_item: Annotated[
+        str,
+        _row_id_text("add_plan_item or edit_plan_item", "query_plan_items"),
+        _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items"),
+    ] = Field(description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
     status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")
@@ -1195,20 +1240,24 @@ def _list_review_items(wire: dict[str, Any], ctx: Context) -> Translated:
                              **_given({"categories": wire.get("categories"), "limit": wire.get("limit")})}
 
 
-Decision = Literal["accept", "dismiss", "snooze", "reopen", "competing"]
+Decision = Literal["accept", "dismiss", "snooze", "reopen", "competing", "settle"]
 
 #: The decisions that triage one item; `accept` records a relation and takes the connection route.
 _TRIAGE_DECISIONS = tuple(decision for decision in get_args(Decision) if decision != "accept")
 
 
 class DecideReviewItem(Wire):
-    review_item: str = Field(description="A list_review_items id, or an advisory ref.")
+    review_item: str = Field(description="A list_review_items id, advisory ref or kept-save ref.")
     decision: Decision
-    until: str | None = Field(default=None, description="For snooze: the date it comes back.")
+    outcome: Literal["landed", "not_landed"] | None = Field(
+        default=None, description="For settle, whether the person found the save.")
+    until: str | None = Field(default=None, description="Date the snooze ends.")
     why: str | None = None
-    relation: str | None = Field(default=None, description="accept: the relation to record, if several are offered.")
-    vocabulary_ref: str | None = Field(default=None, description="For accept: the decision that names a new relation.")
-    vocabulary_fingerprint: str | None = Field(default=None, description="For accept: that decision's fingerprint, to check it is the one you saw.")
+    relation: str | None = Field(
+        default=None, description="For accept, choose if several are offered.")
+    vocabulary_ref: str | None = Field(default=None, description="The new relation's decision ref.")
+    vocabulary_fingerprint: str | None = Field(
+        default=None, description="Fingerprint of that decision.")
     detail: Detail | None = _DETAIL
 
 
@@ -1217,7 +1266,8 @@ def _spell_decision(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     if arguments.get("item_id") is None or arguments.get("action") not in _TRIAGE_DECISIONS:
         return None
     return {"review_item": arguments["item_id"], "decision": arguments["action"],
-            **_given({"until": arguments.get("until"), "why": arguments.get("why"), "detail": arguments.get("response_detail")})}
+            **_given({"outcome": arguments.get("outcome"), "until": arguments.get("until"),
+                      "why": arguments.get("why"), "detail": arguments.get("response_detail")})}
 
 
 def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1230,7 +1280,8 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
     if any(wire.get(key) is not None for key in ("relation", "vocabulary_ref", "vocabulary_fingerprint")):
         raise Refusal("INVALID_ARGUMENT", "relation and the vocabulary decision apply to accept only.")
     return "triage_memory", {"action": wire["decision"], "item_id": wire["review_item"],
-                             **_given({"until": wire.get("until"), "why": wire.get("why")}), **detail}
+                             **_given({"outcome": wire.get("outcome"), "until": wire.get("until"),
+                                       "why": wire.get("why")}), **detail}
 
 
 class MemorySettings(Wire):
@@ -1427,7 +1478,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("review_memory", reverse=_spell_review_queue)], idempotent=True,
           claims=(("review_memory", "attention"), ("review_memory", "activation"), ("review_memory", "stale"), ("review_memory", "contradiction"), ("review_memory", "unprocessed-sources"), ("review_memory", "relation-debt"), ("review_memory", "relation-queue"), ("review_memory", "adoption"), ("review_memory", "upkeep"), ("review_memory", "plan-progress"), ("review_memory", "vocabulary"), ("review_memory", "procedure_approvals"),)),
     _tool("decide_review_item", "Decide review item",
-          "Record the person's decision on one review item. accept applies to a relation suggestion.",
+          "Record the person's review decision.",
           DecideReviewItem, "write", _decide_review_item,
           [Route("triage_memory", reverse=_spell_decision),
            Route("connect_memory", when={"operation": "accept-relation"},

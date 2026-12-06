@@ -110,6 +110,7 @@ def test_planning_creation_refuses_a_manifest_missing_core_fields(tmp_path: Path
             "Knowledge Base/Planning/Incomplete/_collection.md",
             incomplete,
             why="attempt invalid planning collection",
+            scaffold=False,
         )
 
 

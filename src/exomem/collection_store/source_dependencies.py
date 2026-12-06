@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 
-from .. import record_source_custody, records, source_custody, writer_lease
+from .. import context_refs, record_source_custody, records, source_custody, writer_lease
 from . import (
     bulk_inputs,
     connection,
@@ -166,6 +166,11 @@ class DependencyPlan:
     reference_set: frozenset[str] = field(init=False, repr=False)
 
     def __post_init__(self):
+        # Every reference is held in the stored scheme, like the bindings and admissions it is
+        # matched against, whichever scheme a body or an argument spelled it in.
+        self.references = tuple(dict.fromkeys(map(context_refs.stored, self.references)))
+        current = map(context_refs.stored, self.current_references)
+        self.current_references = tuple(dict.fromkeys(current))
         self.reference_set = frozenset(self.references)
         self.native_by_key = {}
         for value in self.native.values:
@@ -183,7 +188,7 @@ class DependencyPlan:
         return {value.source_ref: value.epoch_id for value in self.admissions}
 
     def require_references(self, references):
-        if not set(references) <= self.reference_set:
+        if not set(map(context_refs.stored, references)) <= self.reference_set:
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_INPUT_CHANGED", "retained Source inputs differ from their detached admission")
 
@@ -251,8 +256,8 @@ class DependencyPlan:
     def observe(self, root, witnesses):
         admissions = {value.source_ref: value for value in self.admissions}
         for reference, witness in witnesses:
-            if reference in admissions:
-                source_custody.observe_dependency(root, admissions[reference], witness=witness)
+            if (admission := admissions.get(context_refs.stored(reference))) is not None:
+                source_custody.observe_dependency(root, admission, witness=witness)
 
 
 def record_operation(method):

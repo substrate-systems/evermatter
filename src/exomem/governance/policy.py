@@ -32,11 +32,11 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
@@ -621,7 +621,16 @@ def mirror_authoring_workspace(
         root,
         descriptor_ids=("governance-tree",),
         identity_may_change=True,
-    ):
+    ), ExitStack() as exits:
+        unregistered = reserved_paths._FileEffect()
+
+        @exits.callback
+        def _drop_unregistered() -> None:
+            # A failure here returns rather than raises, so `reserved_paths._effect_registered_or_dropped`
+            # cannot see it: a file changed and left unregistered drops the warm inventory on any exit.
+            if unregistered.done:
+                reserved_paths.invalidate_identity_catalogue(root)
+
         current = observe_authoring_snapshot(root)
         if current is None:
             return "diverged"
@@ -689,6 +698,7 @@ def mirror_authoring_workspace(
                                 removed = filesystem.unlink(existing)
                                 if not removed.ok:
                                     return _workspace_mirror_failure(removed.error)
+                                unregistered.done = True
                             flushed = filesystem.flush_directory(parent)
                             if not flushed.ok:
                                 return _workspace_mirror_failure(flushed.error)
@@ -712,6 +722,7 @@ def mirror_authoring_workspace(
                             )
                             if not published.ok:
                                 return _workspace_mirror_failure(published.error)
+                            unregistered.done = True
                             flushed = filesystem.flush_directory(parent)
                             if not flushed.ok:
                                 return _workspace_mirror_failure(flushed.error)
@@ -748,6 +759,7 @@ def mirror_authoring_workspace(
             "governance-tree",
             publications,
         )
+        unregistered.done = False
     return "complete"
 
 
@@ -1358,6 +1370,27 @@ def _guarded_policy(vault_root: Path, code: str, detail: str) -> Policy:
 _REQUEST_POLICIES: ContextVar[dict[str, Policy] | None] = ContextVar(
     "exomem_request_policies", default=None
 )
+_T = TypeVar("_T")
+
+#: Answers the same read request decides once; see `request_snapshot_memo`.
+_REQUEST_DERIVED: ContextVar[dict[tuple[Any, ...], Any] | None] = ContextVar(
+    "exomem_request_policy_derived", default=None
+)
+
+
+def request_snapshot_memo(key: tuple[Any, ...], compute: Callable[[], _T]) -> _T:
+    """`compute()` once per key inside one read request's policy snapshot, and every time outside one.
+
+    Only a read opens the snapshot, and it decides as if served a moment earlier, so an answer
+    that the key's caller and the vault's governed state decide is kept for the rest of the read.
+    A write runs `outside_request_policy_snapshot` and recomputes.
+    """
+    memo = _REQUEST_DERIVED.get()
+    if memo is None or _REQUEST_POLICIES.get() is None:
+        return compute()
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
 
 
 @contextmanager
@@ -1373,9 +1406,11 @@ def request_policy_snapshot() -> Iterator[None]:
         yield
         return
     token = _REQUEST_POLICIES.set({})
+    derived = _REQUEST_DERIVED.set({})
     try:
         yield
     finally:
+        _REQUEST_DERIVED.reset(derived)
         _REQUEST_POLICIES.reset(token)
 
 
@@ -1387,9 +1422,11 @@ def outside_request_policy_snapshot() -> Iterator[None]:
     not on the one a scope read before the wait. Without an open snapshot this does nothing.
     """
     token = _REQUEST_POLICIES.set(None)
+    derived = _REQUEST_DERIVED.set(None)
     try:
         yield
     finally:
+        _REQUEST_DERIVED.reset(derived)
         _REQUEST_POLICIES.reset(token)
 
 
@@ -1546,9 +1583,11 @@ def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
         yield empty
         return
     token = _REQUEST_POLICIES.set({str(root): EMPTY_POLICY})
+    derived = _REQUEST_DERIVED.set({})
     try:
         yield True
     finally:
+        _REQUEST_DERIVED.reset(derived)
         _REQUEST_POLICIES.reset(token)
 
 

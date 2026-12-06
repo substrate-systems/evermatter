@@ -18,7 +18,9 @@ import pytest
 
 from exomem import audit as audit_module
 from exomem import due_state as due_state_module
+from exomem import memory_refs
 from exomem import review_state as review_state_module
+from exomem import structured_collections as collections
 
 FAMILY = "recurring_outcomes"
 
@@ -103,7 +105,8 @@ def _note_id(name: str) -> str:
 
 
 def _note_ref(name: str) -> str:
-    return f"exomem://memory/{_note_id(name)}"
+    """The ref a row link to the page resolves to: a new reference, in the emitted spelling."""
+    return memory_refs.memory_ref(_note_id(name))
 
 
 def _note(vault_root: Path, name: str, *, page_type: str = "failure", extra: str = "") -> str:
@@ -418,7 +421,7 @@ def test_a_finding_lists_the_first_eight_rows_with_the_total(tmp_path: Path) -> 
     assert meta["open_total"] == 10
     assert meta["first_open"] == "2026-09-01"
     assert meta["last_open"] == "2026-09-10"
-    assert meta["group"].startswith("exomem://memory/")
+    assert meta["group"].startswith(memory_refs.REF_PREFIX)
     assert meta["group_title"] == "diagnosis-a"
 
 
@@ -504,7 +507,7 @@ def test_unlinked_rows_are_counted_not_carried(tmp_path: Path) -> None:
     assert len(unlinked) == 1
     assert unlinked[0]["collection"] == INCIDENTS_PATH
     assert unlinked[0]["count"] == 2
-    assert unlinked[0]["latest"].startswith("exomem://record/")
+    assert unlinked[0]["latest"].startswith(collections.RECORD_REF_PREFIX)
     due_state_module.reconcile(tmp_path)
     entries = [
         row for row in due_state_module.served_entries(tmp_path)

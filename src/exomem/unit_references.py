@@ -11,7 +11,7 @@ from sqlite3 import Connection
 
 from . import context_refs, epistemic_graph, memory_refs, semantic_index, semantic_units, vault
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, trusted_views
 from .vault_store import mode, read, relationships, unit_anchors
 
 
@@ -81,11 +81,13 @@ def has_stored_references(tx: Connection, path: str) -> bool:
         "SELECT name FROM sqlite_schema WHERE name IN ('graph_unit_links', 'store_relationships')",
     )}
     if "graph_unit_links" in present and tx.execute(
-        "SELECT 1 FROM graph_unit_links WHERE target_path = ? AND resolution = 'unit' LIMIT 1", (path,),
+        f"SELECT 1 FROM {trusted_views.source(tx, 'graph_unit_links')} "
+        "WHERE target_path = ? AND resolution = 'unit' LIMIT 1", (path,),
     ).fetchone() is not None:
         return True
     return "store_relationships" in present and tx.execute(
-        "SELECT 1 FROM store_unit_ids AS unit CROSS JOIN store_relationships AS edge "
+        f"SELECT 1 FROM {relationships.unit_source(tx)} AS unit "
+        f"CROSS JOIN {relationships.edge_source(tx)} AS edge "
         "ON edge.target_unit_id = unit.id AND edge.retired_revision IS NULL "
         "WHERE unit.parent_path = ? LIMIT 1", (path,),
     ).fetchone() is not None
@@ -130,16 +132,17 @@ def _stored_referrer(
         by_id = {unit.id: anchors[unit.anchor] for unit in located.values() if unit.id not in relocated_ids}
         if not by_id:
             return None
+        units, edges = relationships.unit_source(tx), relationships.edge_source(tx)
         referrers = tx.execute(
             "WITH wanted(id) AS (SELECT value FROM json_each(?)) "
             "SELECT source.parent_path, edge.target_unit_id "
-            "FROM wanted CROSS JOIN store_relationships AS edge "
+            f"FROM wanted CROSS JOIN {edges} AS edge "
             "ON edge.target_unit_id = wanted.id AND edge.retired_revision IS NULL "
-            "JOIN store_unit_ids AS source ON source.id = edge.source_unit_id "
+            f"JOIN {units} AS source ON source.id = edge.source_unit_id "
             "UNION ALL SELECT COALESCE(target.parent_path, edge.target_page_path), edge.source_unit_id "
-            "FROM wanted CROSS JOIN store_relationships AS edge "
+            f"FROM wanted CROSS JOIN {edges} AS edge "
             "ON edge.source_unit_id = wanted.id AND edge.retired_revision IS NULL "
-            "LEFT JOIN store_unit_ids AS target ON target.id = edge.target_unit_id "
+            f"LEFT JOIN {units} AS target ON target.id = edge.target_unit_id "
             "WHERE COALESCE(target.parent_path, edge.target_page_path) IS NOT NULL",
             (json.dumps(list(by_id)),),
         )

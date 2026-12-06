@@ -2,7 +2,7 @@
 
 Read-only. Useful before `move_file` (to know what update_wikilinks will
 touch) or `delete_file` (to know what would break). Matches three forms:
-- `[[Knowledge Base/Notes/Insights/foo]]`  (full path)
+- `[[<managed root>/Notes/Insights/foo]]`  (full path)
 - `[[Notes/Insights/foo]]`                 (KB-stripped path)
 - `[[foo]]`                                (bare basename, only when unique)
 """
@@ -52,10 +52,20 @@ def list_inbound_links(
     target: str,
     visible: Callable[[str], bool] | None = None,
 ) -> ListInboundLinksResult:
-    target_norm = normalize_target(vault_root, target)
-    matches = find_inbound_wikilinks(vault_root, target_norm, visible=visible)
+    return list_for_target(vault_root, normalize_target(vault_root, target), visible=visible)
+
+
+def list_for_target(
+    vault_root: Path, target: str, *, visible: Callable[[str], bool] | None = None,
+    governed: bool = False,
+) -> ListInboundLinksResult:
+    """List inbound links after the caller validates and admits the normalized target."""
+    # A hub's list for a restricted caller must not refuse for a backlog of waiting pages, so it omits them.
+    matches = find_inbound_wikilinks(
+        vault_root, target, visible=visible, governed=governed, omit_waiting=governed,
+    )
     return ListInboundLinksResult(
-        target=target_norm,
+        target=target,
         inbound=[m.as_dict() for m in matches],
         count=len(matches),
     )

@@ -263,7 +263,7 @@ class JourneyRunner:
         return run, _json_payload(proc.stdout)
 
     def init_vault(self) -> CommandRun:
-        run, _ = self.run("init", "--vault", str(self.vault))
+        run, _ = self.run("init", "--vault", str(self.vault), "--layout", "nested")
         return run
 
     def note_pages(self) -> list[str]:

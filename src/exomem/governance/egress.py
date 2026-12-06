@@ -72,6 +72,7 @@ from ..collection_store.preview import (
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_root_rel, managed_split
+from ..plan_row_release import PlanRowRelease
 from ..published_admission import (
     Admission,
     AdmittedPredicate,
@@ -2232,6 +2233,36 @@ def _current_unrestricted_source_access(
         return unrestricted_source_access(vault_root, purpose=purpose, principal=principal)
 
 
+_PROMOTION_UNAVAILABLE_PATHS = object()
+
+
+@contextmanager
+def _candidate_file_proof(
+    vault_root: Path, path: str, on_unavailable: Callable[[], None] | None = None,
+) -> Iterator[Callable[[], None] | None]:
+    """Keep a temporary file refusal local to one candidate in a pinned promotion read."""
+    from ..cli_ops import OpError
+    from ..vault_store import read as store_read
+
+    memo = store_read.request_memo(vault_root)
+    if memo is None or reserved_paths.identity_projection_wait(vault_root) <= 0:
+        yield on_unavailable
+        return
+
+    def unavailable() -> None:
+        memo.setdefault(_PROMOTION_UNAVAILABLE_PATHS, set()).add(path)
+        if on_unavailable is not None:
+            on_unavailable()
+
+    try:
+        with reserved_paths.without_identity_catalogue_wait():
+            yield unavailable
+    except OpError as error:
+        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != reserved_paths.IDENTITY_WARMING_COMPONENT:
+            raise
+        unavailable()
+
+
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                                  snapshot: bytes | None = None, derived: bool = False, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
     """Independent content floors cannot be widened by owner status or grants."""
@@ -2258,26 +2289,45 @@ def _container_parents_permit(vault_root: Path, path: str, who: RequestPrincipal
     )
 
 
+def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    """Whether `who` may read a cross-registry table's raw bytes at `path`; a read request decides each table once."""
+    if not path.casefold().endswith(".yaml"):
+        return True
+    from ..vocabulary import instances
+
+    spec = instances.cross_registry_storage(Path(vault_root), path)
+    if spec is None:
+        return True
+    from ..vocabulary.contract import raw_registry_refusal
+
+    return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
-                    on_unavailable: Callable[[], None] | None = None) -> bool:
+                    on_unavailable: Callable[[], None] | None = None,
+                    _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
-    if snapshot is None and artifact_copy is None and not derived:
-        held = _held_fast_evidence(vault_root, path)
-        if held is not None:
-            from .. import document_containers
+    if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
+    with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+        if snapshot is None and artifact_copy is None and not derived:
+            held = _held_fast_evidence(vault_root, path)
+            if held is not None:
+                from .. import document_containers
 
-            # Held scopes replay against the live ceiling so a connector change still narrows the row,
-            # and a container member's current parents meet every content floor first.
-            parents = document_containers.parent_paths(held.parent) or ()
-            return (all(content_permits(vault_root, parent, who, on_unavailable=on_unavailable)
-                        for parent in parents)
-                    and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
-                    and raw_protection.permits(vault_root, path, who))
-    return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
-                                      on_unavailable=on_unavailable)
-            and _independent_content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy))
+                # Held scopes replay against the live ceiling so a connector change still narrows the row,
+                # and a container member's current parents meet every content floor first.
+                parents = document_containers.parent_paths(held.parent) or ()
+                return (all(content_permits(vault_root, parent, who, on_unavailable=unavailable)
+                            for parent in parents)
+                        and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
+                        and raw_protection.permits(vault_root, path, who))
+        return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
+                                          on_unavailable=unavailable)
+                and _independent_content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy))
+    return False
 
 
 def content_permits_filter(
@@ -2298,21 +2348,27 @@ def content_permits_filter(
     scope = state_paths.request_memo_scope()
     containers: dict[str, bool] = {}
 
-    def containers_permit(path: str) -> bool:
+    def containers_permit(path: str, unavailable: Callable[[], None] | None) -> bool:
         if read_page is not None:
             return _container_parents_permit(vault_root, path, who, snapshot=read_page(path),
-                                             on_unavailable=on_unavailable)
+                                             on_unavailable=unavailable)
         if scope is None or state_paths.request_memo_scope() is not scope:
-            return _container_parents_permit(vault_root, path, who, on_unavailable=on_unavailable)
+            return _container_parents_permit(vault_root, path, who, on_unavailable=unavailable)
         verdict = containers.get(path)
         if verdict is None:
-            verdict = _container_parents_permit(vault_root, path, who, on_unavailable=on_unavailable)
+            verdict = _container_parents_permit(vault_root, path, who, on_unavailable=unavailable)
             if verdict:
                 containers[path] = True
         return verdict
 
-    return lambda path: (containers_permit(path)
-                         and boundary(path) and raw_protection.permits(vault_root, path, who))
+    def permits(path: str) -> bool:
+        if not _registry_bytes_permitted(vault_root, path, who):
+            return False
+        with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+            return containers_permit(path, unavailable) and boundary(path) and raw_protection.permits(vault_root, path, who)
+        return False
+
+    return permits
 
 
 def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool:
@@ -2339,6 +2395,9 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     if withheld:
         from ..vault_store import read
 
+        memo = read.request_memo(vault_root)
+        if memo is not None and rel_path in memo.get(_PROMOTION_UNAVAILABLE_PATHS, ()):
+            return False
         try:
             if read.owned_meta(vault_root, rel_path) is None:
                 with open(Path(vault_root) / rel_path, "rb"):
@@ -2646,7 +2705,21 @@ def _stored_admission_many(
     return answers
 
 
+def _withhold_warming_path(decide_path):
+    @functools.wraps(decide_path)
+    def guarded(vault_root: Path, rel_path: str, **kwargs):
+        on_unavailable = kwargs.get("on_unavailable")
+        with _candidate_file_proof(vault_root, rel_path, on_unavailable) as unavailable:
+            if unavailable is not on_unavailable:
+                kwargs["on_unavailable"] = unavailable
+            return decide_path(vault_root, rel_path, **kwargs)
+        return None
+
+    return guarded
+
+
 @canonical_read(projection=True, unavailable=lambda: Decision(DISCLOSURE_MIN), batch=_DECIDE_PATH_BATCH)
+@_withhold_warming_path
 def _decide_path(
     vault_root: Path,
     rel_path: str,
@@ -5248,7 +5321,7 @@ def _is_page_shaped(text: str) -> bool:
     item's OTHER references insufficient, and it never by itself supplies
     the "at least one admitted page reference" half of that invariant
     either. Every real vault path the compiler emits carries a directory
-    (`Knowledge Base/...`), so this only ever excludes a genuinely opaque
+    (`<managed root>/...`), so this only ever excludes a genuinely opaque
     string, never a real page reference.
 
     Correction round 4, T2: this classifier now gates exactly ONE thing --
@@ -5666,7 +5739,7 @@ def _is_admitted_typed_reference(value: str, invalid_refs: frozenset[str]) -> bo
     No `_is_page_shaped` gate here (round 4's fix): `_working_set_paths`
     decided this value WITHOUT one, since it came from a typed field
     (`strict=True`) -- `secret`/`secret.markdown` are exactly as candidate
-    as `Knowledge Base/Notes/real-page.md` there. Re-applying the gate here
+    as `<managed root>/Notes/real-page.md` there. Re-applying the gate here
     would incorrectly call a genuinely decided-and-admitted bare-word
     candidate "not admitted" merely for not looking like a path.
 
@@ -6105,6 +6178,16 @@ _FRONTMATTER_PROVENANCE_FIELDS = (
     "parent_media",
     "ingested_into",
 )
+
+
+def _frontmatter_reference_fields() -> tuple[str, ...]:
+    """The frontmatter fields whose values name other pages: the fixed provenance fields, and every field
+    that the shipped `page-fields` pack says carries page links. The shipped pack alone decides, so a vault
+    overlay that retires such a field never makes a link to a withheld page readable."""
+    from .. import page_fields
+
+    linked = page_fields.fields_carrying(None, page_fields.CARRIES_PAGE_LINK)
+    return _FRONTMATTER_PROVENANCE_FIELDS + tuple(name for name in linked if name not in _FRONTMATTER_PROVENANCE_FIELDS)
 
 
 def _iter_path_strings(value: Any) -> Iterable[str]:
@@ -6625,7 +6708,7 @@ def _annotate_page(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         targets: set[str] = set()
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = frontmatter.get(name)
             referenced.update(_iter_path_strings(value))
             # These fields are reference containers by definition, exactly
@@ -6692,13 +6775,18 @@ def _annotate_page(
             decision.release_strip,
             direct_page=True,
         )
-    return _attach_raw_content(out, snapshot_content) if include_raw and not origin_redacted else out
+    if origin_redacted or any(out.get(part) != page.get(part) for part in ("frontmatter", "body")):
+        # The raw text is the whole file, so it still names what this read withheld from the page's
+        # frontmatter or body: a read that withheld anything there is never an exact raw read.
+        out.pop("content", None)
+        return out
+    return _attach_raw_content(out, snapshot_content) if include_raw else out
 
 
 def _iter_reference_targets(value: Any) -> Iterable[str]:
     """Directory-carrying reference tokens inside a reference container.
 
-    Frontmatter provenance stores WIKILINKS (`[[Knowledge Base/Notes/x]]`,
+    Frontmatter provenance stores WIKILINKS (`[[<managed root>/Notes/x]]`,
     `[[Notes/x]]`), which carry no `.md` suffix, so `_iter_path_strings`
     yielded nothing for them and the item they name was never decided —
     leaving `_strip_page_provenance` with an empty withheld set and the
@@ -6752,7 +6840,7 @@ def _strip_page_provenance(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         clean_fm = dict(frontmatter)
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = clean_fm.get(name)
             if isinstance(value, list):
                 kept = [v for v in value if not names(v, withheld_paths)]
@@ -7129,6 +7217,10 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        if command_name == "record_memory":
+            from ..record_governance import finish_query_fragment
+
+            value = finish_query_fragment(value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
@@ -7449,7 +7541,7 @@ def _caller_supplied_references(
             if canonical is not None:
                 out.add(canonical[0])
                 # Mirror `_withheld_keys`: a supplied `Notes/x.md` and a
-                # volunteered `Knowledge Base/Notes/x.md` are the same item.
+                # volunteered `<managed root>/Notes/x.md` are the same item.
                 stripped = _kb_stripped(canonical[0])
                 if stripped:
                     out.add(stripped)
@@ -8461,6 +8553,10 @@ def unit_seed_parent_filter(
     return keep
 
 
+#: The default of `content_fingerprint`: hash the file as it is now.
+_CURRENT_PATH_FINGERPRINT = object()
+
+
 def release_level_for_path_only(
     vault_root: Path,
     rel_path: str,
@@ -8470,6 +8566,8 @@ def release_level_for_path_only(
     receipt_decision: str | None = None,
     policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
+    content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
+    _registry_projection: bool = False,
 ) -> int:
     """Decide an opaque candidate without parsing its bytes.
 
@@ -8497,6 +8595,7 @@ def release_level_for_path_only(
     return _release_level_for_path_only_snapshot(
         vault_root, rel_path, principal=principal, purpose=purpose,
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
+        content_fingerprint=content_fingerprint, _registry_projection=_registry_projection,
     )
 
 
@@ -8564,8 +8663,6 @@ def _unplaced(
         )
     return DISCLOSURE_MIN
 
-_CURRENT_PATH_FINGERPRINT = object()
-
 
 def _path_only_stands_alone(kwargs: Mapping[str, Any]) -> bool:
     """A receipt records its effect when the read runs, and a captured fingerprint is one page's."""
@@ -8591,6 +8688,7 @@ def _release_level_for_path_only_snapshot(
     resolve_bytes: bool = True,
     place_by_bytes: bool = False,
     keep_unreadable_for_owner: bool = False,
+    _registry_projection: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
 
@@ -8609,7 +8707,7 @@ def _release_level_for_path_only_snapshot(
         policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
     if resolve_bytes:
-        if not content_permits(vault_root, rel_path, who):
+        if not content_permits(vault_root, rel_path, who, _registry_projection=_registry_projection):
             return DISCLOSURE_MIN
     else:
         from .. import document_containers
@@ -9915,6 +10013,8 @@ class ReaderView:
         self._verdicts: dict[str, str] = {}
         # Pinned for the request, like the held set and tombstones its filter reads once.
         self._page_verdicts: dict[str, bool] = {}
+        # Decides the Planning rows that the collection store holds, for `anchor_visible`.
+        self.plan_rows = PlanRowRelease(self._root, principal)
 
     def __call__(self, rel_path: str) -> bool:
         verdict = self._page_verdicts.get(rel_path)
@@ -10288,7 +10388,7 @@ def _decode_pathish(value: str) -> str | None:
 
     Ordered AHEAD of every shape test, which is the fix for a real gap:
     `_path_like` used to require a literal `/` in the RAW string, so
-    `Knowledge Base%2FNotes%2F….md` failed the shape test and never reached
+    `<managed root>%2FNotes%2F….md` failed the shape test and never reached
     the resolver that would have unquoted it. A decoder that runs after the
     test it is supposed to inform is not a decoder.
 

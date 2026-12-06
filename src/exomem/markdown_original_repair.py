@@ -32,6 +32,7 @@ from . import (
     media_bindings,
     media_jobs,
     media_processing,
+    memory_refs,
     originals,
     preserve,
     reserved_paths,
@@ -289,8 +290,10 @@ def _plan_page(
     if len(plan.to_repair_listed) < LISTED_PAGES:
         plan.to_repair_listed.append(rel)
     plan.actions[rel] = QUEUE if job is None else RESET
+    identity = memory_refs.read_identity(fields)
     plan.evidence[rel] = _Evidence(
-        str(fields["exomem_id"]) if fields.get("exomem_id") else None, original, _original_sha256(fields),
+        identity.raw if identity.status in ("valid", "malformed") else None,
+        original, _original_sha256(fields),
         _earlier_value(fields.get("media_type")), _earlier_value(fields.get("extracted_by")),
     )
 

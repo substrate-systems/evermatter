@@ -47,6 +47,10 @@
           "path": "uv.lock"
         },
         {
+          "type": "generic",
+          "path": "infra/cellctl/uv.lock"
+        },
+        {
           "type": "json",
           "path": "server.json",
           "jsonpath": "$.version"
@@ -59,5 +63,5 @@
       ]
     }
   },
-  "last-release-sha": "6895fa3e73f22f796f5b17c67a0e877386aa4428"
+  "last-release-sha": "addeb22700853be82efae0d2b1191d684eab0c67"
 }

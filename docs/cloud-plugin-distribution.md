@@ -30,10 +30,15 @@ Claude has three editions. The directory edition, `generated/claude`, contains
 skills, the remote MCP connection, the icon, README and LICENSE. The Claude
 directory refuses command hooks and non-text files from publishers that are not
 Verified organizations, so the build fails if a hook or another file type enters
-this edition. Its README names the install command for the hooked edition.
+this edition. Its README names the Claude Code install commands for the hooked edition.
 
-The hooked edition, `generated/claude-hooks`, is listed in the repository
-marketplace as `exomem-cloud`. It registers the release-owned retrieval, capture
+The hooked edition, `generated/claude-hooks`, is named `evermatter` like the
+directory edition. Claude Code installs it from the separate marketplace
+`substrate-systems/evermatter-plugins` (`/plugin install evermatter@evermatter`),
+whose one entry points at this folder on the main branch. It stays out of this
+repository's marketplace, where `evermatter` names the local plugin; `listed: false`
+in its identity makes its README give the `evermatter-plugins` install commands. In Claude and Cowork, the release asset
+`evermatter-claude-hooks.zip` uploads as a plugin. It registers the release-owned retrieval, capture
 and continuation hooks through `hooks/hooks.json`. The adapter copies canonical
 scripts byte-for-byte, passes `--client claude` and a writable plugin-local
 state home, and uses `--activation-mode mcp` for retrieval/capture. The hooks
@@ -60,7 +65,7 @@ The template keeps the release placeholder in its skills and manifest, and the
 server fills in its installed release, so a release cut leaves it unchanged.
 `scripts/cloud-plugin.py check` compares the packaged template with a fresh build.
 
-The two marketplace editions name themselves in `plugins/cloud/definition.json`
+The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
 connector edition as "Evermatter (self-hosted)". Each description opens with the
 account it serves, so a person can choose from the listing alone. Claude
@@ -85,9 +90,12 @@ user-invocable workflows; additional command/agent copies are not required.
 The package version comes from the checked-out `pyproject.toml`, not an installed
 Python distribution. Regenerate when the release version, canonical skill,
 definition or `plugins/cloud/evals/cases.json` changes. Release Please regenerates
-the Cloud packages on its release branch. GitHub release assets include
-`exomem-cloud-claude.zip`, `exomem-cloud-openai.zip` and
-`exomem-cloud-release.json`. Verify their digests against the tagged source before
+the Cloud packages on its release branch. GitHub release assets carry
+the names that `release_assets` in `plugins/cloud/definition.json` sets:
+`evermatter-claude.zip`, `evermatter-claude-hooks.zip`, `evermatter-openai.zip` and
+`evermatter-release.json`. `release_asset_aliases` also uploads an archive under a
+former name while a published download link still uses it; remove the alias once
+the link moves. Verify their digests against the tagged source before
 uploading them to a directory.
 
 ## Native acceptance
@@ -125,7 +133,7 @@ Normalize observations without changing arguments, results or user turns:
   "surface": "codex",
   "conversation_id": "native-session-id",
   "observed_at": "2026-09-30T12:00:00Z",
-  "identity": {"version": "source-release", "skill_contract": "digest", "corpus_digest": "digest", "profile": "product-cloud", "resource": "https://exomem.substratesystems.io/mcp"},
+  "identity": {"version": "source-release", "skill_contract": "digest", "corpus_digest": "digest", "profile": "product-cloud", "resource": "https://mcp.evermatter.ai/mcp"},
   "package_sha256": "installed-archive-digest",
   "marker": "unique-synthetic-marker",
   "plugin_enabled": true,
@@ -193,7 +201,8 @@ uv run --frozen python scripts/cloud-plugin.py readiness --evidence <private-evi
 ### Public metadata and branding
 
 `plugins/cloud/definition.json` owns the public copy, starter prompts and provider release notes.
-The producer maps `short_description` to OpenAI's subtitle and `description` to both providers' long descriptions.
+The producer maps `short_description` to OpenAI's subtitle and `description` to OpenAI's long description and to each edition's README.
+A Claude manifest's `description` is the edition's `lead`, where it has one, followed by `claude_summary`, because Claude listings take a shorter description.
 Connector preparation exports `claude_tagline` for the portal where that field is available.
 The Claude plugin manifest has no invented tagline field.
 
@@ -236,7 +245,8 @@ Older Claude validators can report those fields as warnings; record the validato
 
 Keep the current human-review submission unchanged until the operator approves the proposed update.
 Keep the proposal on its feature branch and confirm the directory's tracked branch before integration.
-Do not overwrite an existing release asset or change the plugin name, publisher, MCP resource or OAuth flow.
+Do not overwrite an existing release asset or change the plugin name, publisher, MCP resource or OAuth flow in an update.
+A change of plugin name or MCP resource is a new listing: see "Moving a listing to a new name or address".
 Proposed artefacts must name their source revision, package version and SHA-256 separately from an official release.
 
 After operator approval, use the existing OpenAI plugin:
@@ -248,12 +258,24 @@ After operator approval, use the existing OpenAI plugin:
 
 After operator approval, use the existing Claude listing:
 
-1. Confirm the tracked repository, branch and plugin folder; the existing submission remains identified.
+1. Confirm the tracked repository, branch and plugin folder `plugins/cloud/generated/claude`; the existing submission remains identified.
 2. Release the reviewed change through that tracked branch; the portal observes the intended new version.
 3. Inspect its validation, security findings and icon previews; the package contains no hooks or scripts.
 4. If the listing still shows an older icon, change the listing icon in the portal where it allows that; the package icon cannot change it.
 5. Update the connector tagline where supported; the connector keeps its existing MCP resource and OAuth configuration.
 6. Select the approved review or publication action; the portal records the actual outcome without an automatic withdrawal.
+
+### Moving a listing to a new name or address
+
+Neither portal renames a package, and the Claude connector keeps the MCP resource it was reviewed with.
+A release that changes the plugin name or the MCP resource therefore moves each listing:
+
+1. Release the renamed packages; the release assets carry the new name.
+2. In the OpenAI portal, create a new plugin from the new OpenAI ZIP and submit it; keep the old plugin published.
+3. In the Claude directory, submit the plugin folder `plugins/cloud/generated/claude` again and a connector with the new MCP resource.
+4. After each new listing is approved, unpublish or withdraw the old one; users of the old listing move once and sign in again.
+
+Expected result: each portal lists one approved plugin under the new name.
 
 Prepare five positive and three negative review cases from the shared corpus.
 The OpenAI ZIP already includes those cases. Keep the same publisher and Cloud

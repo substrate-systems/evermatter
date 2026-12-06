@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation, commands, lexstore
+from exomem import activation, commands, layout, lexstore
 from exomem import find as find_module
 
 MEETING_PAGE = "Knowledge Base/Notes/Meetings/2026-10-quillwort-sync.md"
@@ -103,7 +103,10 @@ def test_a_vault_compiled_type_takes_compiled_behaviour_until_restored(
         assert lexstore.catalog_semantic_identity(vault) != catalogue
         # Bootstrap lists no note-type keys, but it still announces a new one.
         announced = commands.op_bootstrap(vault, section="vocabulary")["vocabulary"]
-        assert announced["note-types"] == {"new": ["meeting-note"]}
+        assert announced["note-types"] == {
+            "new": ["meeting-note"],
+            "new_descriptions": {"meeting-note": MEETING_TYPE["description"]},
+        }
 
         assert _type_factor(vault) == pytest.approx(1.15)
         assert "missing_semantic_unit" in _gate_codes(vault)
@@ -267,7 +270,8 @@ def test_the_shipped_pack_reproduces_each_former_type_set() -> None:
     for predicate, members in former_sets.items():
         assert {note_type.key for note_type in note_types.shipped(predicate)} == members, predicate
     assert {
-        note_type.key: note_type.folder for note_type in note_types.shipped(note_types.compiled)
+        note_type.key: layout.area_folder(note_type, "nested")
+        for note_type in note_types.shipped(note_types.compiled)
     } == {
         "research-note": "Notes/Research",
         "insight": "Notes/Insights",

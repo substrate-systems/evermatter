@@ -288,6 +288,68 @@ def _settings(manifests, job_egress_except: tuple[str, ...]):
     )
 
 
+@pytest.mark.parametrize(("problem", "diagnostic"), [
+    (None, None),
+    ("claim replaced", "the volume no longer binds the selected claim"),
+    ("wrong generation", "set RESTIC_REPOSITORY to the selected cell's repository"),
+    ("snapshot missing", "cannot read the full snapshot ID from the selected repository"),
+])
+def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkeypatch, capsys, problem, diagnostic):
+    manifests = _manifests()
+    namespace = manifests.namespace_name(CELL_ID)
+    namespace_uid = "0c74ffda-8a33-40f5-897f-45ad7df4a017"
+    claim_uid = "99d7c14b-abae-46ae-b10f-6efdb748c63e"
+    volume_uid = "c617e3a8-39fd-4aeb-818a-e7d254b4d8df"
+    objects = {
+        ("namespace", namespace, None): {
+            "metadata": {"uid": namespace_uid, "labels": {"exomem.io/cloud-cell": CELL_ID}},
+        },
+        ("pvc", "cell-data", namespace): {
+            "metadata": {"name": "cell-data", "uid": claim_uid},
+            "spec": {"volumeName": "test-pv"},
+            "status": {"phase": "Bound"},
+        },
+        ("pv", "test-pv", None): {
+            "metadata": {"uid": volume_uid},
+            "spec": {
+                "claimRef": {"namespace": namespace, "name": "cell-data",
+                             "uid": "old" if problem == "claim replaced" else claim_uid},
+                "csi": {"driver": "storage.example.test", "volumeHandle": "volume-1"},
+            },
+        },
+    }
+    monkeypatch.setattr(manifests, "_get", lambda _, kind, name, ns=None: objects[kind, name, ns])
+    actual_generation = 2 if problem == "wrong generation" else 3
+    monkeypatch.setenv("RESTIC_REPOSITORY", f"s3:https://backup.example.test/backups/cells/{CELL_ID}/repo-{actual_generation}")
+    monkeypatch.delenv("RESTIC_REPOSITORY_FILE", raising=False)
+
+    def read_snapshot(args, **_):
+        assert problem in (None, "snapshot missing")
+        assert args == ["restic", "--no-lock", "--no-cache", "cat", "snapshot", "a" * 64]
+        return subprocess.CompletedProcess(args, int(problem == "snapshot missing"))
+
+    monkeypatch.setattr(manifests.subprocess, "run", read_snapshot)
+    result = manifests.main([
+        "preview", "--kubeconfig", "test-config", "--cell-id", CELL_ID, "--snapshot", "a" * 64,
+        "--backup-endpoint", "https://backup.example.test", "--backup-bucket", "backups",
+        "--repository-generation", "3",
+    ])
+    output = capsys.readouterr()
+    if diagnostic is not None:
+        assert result == 1
+        assert output.out == ""
+        assert diagnostic in output.err
+    else:
+        assert result == 0
+        assert json.loads(output.out) == {
+            "action": "preview", "cell_id": CELL_ID,
+            "source": {"endpoint": "https://backup.example.test", "bucket": "backups",
+                       "generation": 3, "snapshot_id": "a" * 64},
+            "destination": {"namespace_uid": namespace_uid, "claim_uid": claim_uid, "volume_uid": volume_uid,
+                            "csi_driver": "storage.example.test", "csi_volume_handle": "volume-1"},
+        }
+
+
 def test_a_scratch_restore_never_creates_a_runtime_or_a_cell(tmp_path: Path) -> None:
     manifests = _manifests()
     scratch = f"exo-scratch-{CELL_ID}-0123abcd"
@@ -414,6 +476,112 @@ def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
     # The scratch verify pod follows the unplaced scratch Job, off the live cell's node.
     assert "nodeSelector" not in verify["spec"] and "tolerations" not in verify["spec"]
     assert verify["spec"]["volumes"][0]["persistentVolumeClaim"]["readOnly"] is True
+
+
+def _offer_documents(manifests, *, stored_key_id: str = "", statefulset: dict | None = None):
+    statefulset = statefulset or {"spec": {"replicas": 1, "template": {"spec": {
+        "containers": [{"name": "exomem", "image": IMAGE}]}}}}
+    request = {"snapshot": SNAPSHOT, "path": "Knowledge Base/Evidence/Field/photo.bin", "kind": "file",
+               "sha256": "f" * 64}
+    return request, manifests.original_offer_documents(
+        cell_id=CELL_ID, statefulset=statefulset, settings=_settings(manifests, ()), request=request,
+        stored_key_id=stored_key_id,
+    )
+
+
+def test_the_offer_job_mounts_only_the_host_root_and_carries_the_request_in_a_secret() -> None:
+    # Catches an offer Job that can write the vault, or whose spec or log would name the original's path.
+    manifests = _manifests()
+    from cellctl import manifests as cell_manifests
+
+    request, [secret, job] = _offer_documents(manifests)
+
+    pod = job["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+    assert mounts["data"] == {"name": "data", "mountPath": "/data/host", "subPath": "host"}
+    assert "/data/vault" not in json.dumps(job) and "/data/scratch" not in json.dumps(job)
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    assert volumes["data"]["persistentVolumeClaim"] == {"claimName": "cell-data", "readOnly": False}
+    # A host-only mount has no /data/scratch, so restic's cache and temporary files go to emptyDir volumes.
+    env = {entry["name"]: entry.get("value") for entry in container["env"]}
+    assert env["RESTIC_CACHE_DIR"] == mounts["cache"]["mountPath"] and "emptyDir" in volumes["cache"]
+    assert env["TMPDIR"] == mounts["tmp"]["mountPath"] and "emptyDir" in volumes["tmp"]
+    assert volumes["request"]["secret"]["secretName"] == secret["metadata"]["name"]
+    assert mounts["request"]["mountPath"] == cell_manifests.ORIGINAL_OFFER_REQUEST_DIR and mounts["request"]["readOnly"]
+    assert set(secret["stringData"]) == set(cell_manifests.ORIGINAL_OFFER_REQUEST_FIELDS)
+    assert request["path"] not in json.dumps(job)
+    # Only the host root is writable, and only the offer's own command runs.
+    assert container["command"][-2:] == ["exomem", "cell-original-offer"]
+
+
+def test_the_offer_job_runs_beside_the_serving_pod_on_its_placement_and_gets_job_egress() -> None:
+    # Catches an offer Job that cannot share the claim's node, or that the cell's egress policy leaves without a route
+    # to the backup repository.
+    manifests = _manifests()
+    from cellctl import manifests as cell_manifests
+
+    placement = {
+        "nodeSelector": {"exomem.io/dedicated-cell": CELL_ID},
+        "tolerations": [{"key": "exomem.io/dedicated-cell", "operator": "Equal", "value": CELL_ID,
+                         "effect": "NoSchedule"}],
+    }
+    statefulset = {"spec": {"replicas": 1, "template": {"spec": {
+        **placement, "containers": [{"name": "exomem", "image": IMAGE}]}}}}
+
+    _, [_, job] = _offer_documents(manifests, statefulset=statefulset)
+
+    pod = job["spec"]["template"]["spec"]
+    assert pod["affinity"] == cell_manifests._beside_serving_pod()
+    assert pod["nodeSelector"] == placement["nodeSelector"] and pod["tolerations"] == placement["tolerations"]
+    assert job["metadata"]["labels"][cell_manifests.JOB_KIND_LABEL] == cell_manifests.JOB_KIND_ORIGINAL_OFFER
+    assert job["spec"]["template"]["metadata"]["labels"][cell_manifests.JOB_KIND_LABEL] == "original-offer"
+    assert cell_manifests.JOB_KIND_ORIGINAL_OFFER not in cell_manifests.NO_PUBLIC_EGRESS_JOB_KINDS
+    assert job["spec"]["backoffLimit"] == 0 and job["spec"]["activeDeadlineSeconds"] == 3600
+
+
+@pytest.mark.parametrize(("stored_key_id", "repository"), [
+    ("stored-id", "s3:https://s3.founder.example/founder-backups/cells/"),
+    ("", "s3:https://s3.cell-data.example/cell-data-backups/cells/"),
+])
+def test_the_offer_job_reaches_the_store_its_cell_backs_up_to(stored_key_id, repository) -> None:
+    manifests = _manifests()
+
+    _, [_, job] = _offer_documents(manifests, stored_key_id=stored_key_id)
+
+    env = {entry["name"]: entry.get("value") for entry in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["RESTIC_REPOSITORY"] == repository + CELL_ID
+    assert env["EXOMEM_CLOUD_CELL_ID"] == CELL_ID
+
+
+def test_the_offer_protocol_names_match_the_command_that_reads_them() -> None:
+    # cellctl cannot import the cell, so a renamed Secret key or mount directory would fail only in a cluster run.
+    # Loading the script puts cellctl on the path; the import must come after it.
+    manifests = _manifests()
+    from cellctl import manifests as cell_manifests
+
+    from exomem import cell_original_offer
+
+    assert cell_manifests.ORIGINAL_OFFER_REQUEST_FIELDS == cell_original_offer.REQUEST_FIELDS
+    assert Path(cell_manifests.ORIGINAL_OFFER_REQUEST_DIR) == cell_original_offer.REQUEST_DIR
+    assert manifests.OFFER_KINDS == cell_original_offer.OFFERED_KINDS
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"OFFER_KIND": "text"}, "OFFER_KIND"),
+    ({"OFFER_SNAPSHOT": "latest"}, "OFFER_SNAPSHOT"),
+    ({"OFFER_SHA256": "ABC"}, "OFFER_SHA256"),
+    ({"OFFER_PATH": ""}, "OFFER_PATH"),
+])
+def test_an_offer_request_that_the_cell_could_not_serve_is_refused_before_anything_is_applied(
+        monkeypatch, change, message) -> None:
+    manifests = _manifests()
+    for name, value in {"OFFER_SNAPSHOT": SNAPSHOT, "OFFER_PATH": "a/b", "OFFER_KIND": "file",
+                        "OFFER_SHA256": "f" * 64, **change}.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=message):
+        manifests.offer_request_variables()
 
 
 @pytest.mark.parametrize("writable_pod", [False, True])

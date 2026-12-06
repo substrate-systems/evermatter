@@ -52,6 +52,7 @@ from . import (
     foreground_priority,
     homes,
     lifecycle_statuses,
+    plan_row_release,
     profile_selection,
     project_keys,
     published_admission,
@@ -308,11 +309,13 @@ class CallerView:
         # The purpose the release decision itself takes, so the filter and the binding agree.
         declared = egress._declared_purpose(root, who, purpose)  # noqa: SLF001
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
+        if visible is not None:
+            visible = plan_row_release.PagesWithPlanRows(visible, plan_row_release.PlanRowRelease(root, who))
         binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
-        projects_admitted = visible is None or egress.release_level_for_path_only(
-            root, project_keys.registry_relpath(), principal=principal, purpose=declared
-        ) >= egress.LEVEL_FULL
+        projects_admitted = project_keys.registry_admitted(
+            root, unrestricted=visible is None, principal=principal, purpose=declared,
+        )
         return cls(
             visible, declared, binding, _registry_admitted(root, principal, purpose, source_taxonomy.DOMAIN_SPEC),
             projects_admitted, _registry_admitted(root, principal, purpose, topic_carriers.SPEC),
@@ -1560,7 +1563,8 @@ def _activation_packet(
                 stance_block = stance.compile_block(
                     root, caller, catalogue=catalogue, known_generation=known_stance,
                 ) if stance.enabled() else None
-            except Exception:  # noqa: BLE001 - optional stance must leave the map available
+            except Exception as exc:  # noqa: BLE001 - optional stance must leave the map available
+                log.debug("stance block unavailable: %r", exc)
                 stance_block = stance._empty("unavailable") if stance.enabled() else None  # noqa: SLF001
         available_chars = max_chars
         # Task invalidation keeps its fixed share even when no complete slice line fits.

@@ -4934,7 +4934,8 @@ def test_idle_child_stops_reopening_the_store_until_exit(
     def claim_next(store, *args, **kwargs):
         before = len(taken)
         job = original(store, *args, **kwargs)
-        claim_holds.extend(taken[before:])
+        # One hold of the store's own domain per opening; the store takes no identity gate.
+        claim_holds.extend(label for label in taken[before:] if label.endswith(":media-jobs-store"))
         return job
 
     monkeypatch.setattr(media_jobs.MediaJobStore, "claim_next", claim_next)
@@ -4946,8 +4947,8 @@ def test_idle_child_stops_reopening_the_store_until_exit(
 
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=1.0) == 0
 
-    assert len(claim_holds) == (2 if parent_dies else 4), (
-        "an empty child must take the boundary only for its initial and final claims; "
+    assert len(claim_holds) == (1 if parent_dies else 2), (
+        "an empty child must open the store only for its initial and final claims; "
         f"got {claim_holds}"
     )
     if parent_dies:

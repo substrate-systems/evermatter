@@ -9,8 +9,13 @@ against the sources its sessions reported (``line``).
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Mapping
+import subprocess
+import tempfile
+import threading
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 #: The variable that makes the CLI bill API credits instead of the login.
 KEY_VARIABLE = "ANTHROPIC_API_KEY"
@@ -29,6 +34,54 @@ KEY_SOURCES = {"subscription": "none", "credits": KEY_VARIABLE}
 DEFAULT = "subscription"
 #: What a source outside the set, or none at all, is called in a record.
 UNKNOWN = "unknown"
+
+
+#: The operator's launcher for sessions on API credits (``harness claude-credits run``). It picks the
+#: enrolled account, supplies that account's key, caps the session's spend, and stops a session whose
+#: ``apiKeySource`` is not the key. It owns print mode, the output format, the model, the budget and the
+#: session id; ``--stream-json`` keeps the CLI's stdin protocol, so the caller writes its turns as before.
+CREDIT_LAUNCHER = ("harness", "claude-credits", "run", "--account", "auto")
+
+
+def credit_launcher_argv(
+    *,
+    model: str,
+    budget_usd: float,
+    reason: str,
+    cwd: Path | None = None,
+    account: str = CREDIT_LAUNCHER[4],
+    executable: str | Path = CREDIT_LAUNCHER[0],
+) -> list[str]:
+    """The launcher's part of a credits session's command, up to ``--``; the caller appends its own CLI flags.
+
+    ``account`` defaults to the launcher's own pick by pace; ``executable`` is the ``harness`` command.
+    """
+    return [
+        str(executable),
+        *CREDIT_LAUNCHER[1:4],
+        account,
+        "--model",
+        model,
+        "--budget",
+        f"{budget_usd:g}",
+        "--reason",
+        reason,
+        *(["--cd", str(cwd)] if cwd is not None else []),
+        "--stream-json",
+        "--",
+    ]
+
+
+def declare_credit_launcher() -> None:
+    """Declare for this process that its sessions bill API credits through ``CREDIT_LAUNCHER``.
+
+    A suite whose sessions always run on credits calls this before its first session. An explicit
+    declaration of another source or transport refuses, because the run would bill one way and record another.
+    """
+    for name, value in ((ENV_VAR, "credits"), (CREDIT_AUTH_ENV_VAR, "launcher")):
+        if os.environ.get(name, value) != value:
+            raise SystemExit(f"this suite's sessions run on credits through the launcher; unset {name}")
+        os.environ[name] = value
 
 
 def declared(env: Mapping[str, str] | None = None) -> str:
@@ -98,3 +151,84 @@ def line(declared_name: str | None, observed: list[str]) -> str:
         f"billing: declared {declared_name}; sessions reported {seen}. "
         "The observed sources differ from the declaration: read the figures as a run condition."
     )
+
+
+#: The flags `harness claude-credits run` sets itself and refuses from its caller: closed CLI tokens, each with
+#: whether it takes a value. The launcher keeps the session's model, output format and persistence.
+_LAUNCHER_OWNED = {"--output-format": True, "--verbose": False, "--model": True,
+                   "--no-session-persistence": False}
+
+
+def launches() -> bool:
+    """Whether this run declares credits paid through the managed launcher (``harness claude-credits``)."""
+    return declared() == "credits" and os.environ.get(CREDIT_AUTH_ENV_VAR) == "launcher"
+
+
+def launched_turn(argv: Sequence[str], prompt: str, model: str, cwd, env: Mapping[str, str],
+                  timeout: float) -> subprocess.CompletedProcess:
+    """One single-turn print session, ``argv`` as the turn builder made it, played through the credits launcher.
+
+    The launcher picks the account, holds the key and keeps the spending ledger; it takes the user turn on stdin
+    and relays the CLI's own stream. ``EXOMEM_OUTCOME_CREDIT_BUDGET`` is each session's spending cap in USD.
+    """
+    budget = os.environ.get("EXOMEM_OUTCOME_CREDIT_BUDGET")
+    if not budget:
+        raise SystemExit("a launcher credit run needs EXOMEM_OUTCOME_CREDIT_BUDGET, each session's cap in USD")
+    # The turn builder writes `CLI -p PROMPT FLAGS...`; the launcher is the CLI and takes the prompt on stdin.
+    if list(argv[1:3]) != ["-p", prompt]:
+        raise RuntimeError("the turn builder's argv no longer starts with -p PROMPT")
+    flags, rest = [], list(argv[3:])
+    while rest:
+        token = rest.pop(0)
+        if token in _LAUNCHER_OWNED:
+            if _LAUNCHER_OWNED[token]:
+                rest.pop(0)
+            continue
+        flags.append(token)
+    command = ["harness", "claude-credits", "run", "--account", os.environ.get("EXOMEM_OUTCOME_CREDIT_ACCOUNT", "auto"),
+               "--model", model, "--budget", budget, "--reason", "membench incident session", "--cd", str(cwd),
+               "--stream-json", "--", *flags]
+    lines: list[str] = []
+    # stderr goes to a file: a pipe nobody reads while stdout streams could fill and stall the CLI.
+    with tempfile.TemporaryFile(mode="w+") as errors:
+        process = subprocess.Popen(command, cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=errors, text=True)
+        # The stream loop below blocks on each line, so the session deadline ends the process from a timer.
+        # terminate() lets the launcher close its native CLI; kill() follows only if it does not exit.
+        expired = threading.Event()
+
+        def end_session() -> None:
+            expired.set()
+            process.terminate()
+
+        deadline = threading.Timer(timeout, end_session)
+        deadline.start()
+        message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
+        try:
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+            # The launcher keeps the session open for another turn; the turn ends at the CLI's `result` event.
+            for line in process.stdout:
+                lines.append(line)
+                if line.startswith("{") and json.loads(line).get("type") == "result":
+                    break
+            process.stdin.close()
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            expired.set()
+            process.terminate()
+        except (OSError, ValueError):
+            process.terminate()
+        finally:
+            deadline.cancel()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        errors.seek(0)
+        stderr = errors.read()
+    if expired.is_set():
+        # The same signal the direct path raises, so the runner scores a stalled session as a harness fault.
+        raise subprocess.TimeoutExpired(command, timeout, output="".join(lines), stderr=stderr)
+    return subprocess.CompletedProcess(command, process.returncode, "".join(lines), stderr)

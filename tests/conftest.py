@@ -97,6 +97,25 @@ def initialize_vault_state_offline(vault_root: Path, *, source: str) -> None:
     state_migration.require_vault_state_ready(vault_root)
 
 
+def bind_root_vault(vault_root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make the folder `vault_root` a `root` vault and serve it, as the service does at start.
+
+    A `root` vault carries `_Schema/vault-layout.yaml` with `layout: root` at its root and the
+    shipped schema sentinel. Resolving the served vault is what binds the process's managed root.
+    """
+    record = vault_root / "_Schema" / "vault-layout.yaml"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("layout: root\n", encoding="utf-8")
+    sentinel = vault_root / ".exomem" / "schema" / "SKILL.md"
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    if not sentinel.exists():
+        sentinel.write_text("---\nname: exomem\n---\n", encoding="utf-8")
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault_root))
+    from exomem import vault as vault_module
+
+    return vault_module.resolve_vault()
+
+
 # The benchmark package (benchmarks/membench) deliberately lives outside src/
 # and outside the wheel/sdist; tests reach it via this guarded path insert.
 _BENCHMARKS_DIR = REPO_ROOT / "benchmarks"
@@ -486,6 +505,34 @@ def _query_deadline_off_the_runner_clock():
         yield shipped
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _intake_bounds_off_the_runner_clock():
+    """A functional intake test must not depend on how loaded the runner is.
+
+    The kept write, the save notice's count read, a receipt's snapshot and a declared refusal's check
+    each stop at a wall-clock bound of a few tens to a few hundred milliseconds, and each miss is a
+    designed fail-open answer (`kept: unavailable`, an unknown notice, an unavailable receipt, a save
+    queued instead of refused at once). A loaded test runner
+    misses them while the test asserts the success path. The session widens them; a test of a miss
+    forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
+    values, so a miss is never left to the clock.
+    """
+    from exomem import commands, write_intake, write_intake_kept, write_intake_notice
+
+    shipped = {
+        "kept_write": write_intake_kept.WRITE_BOUND_SECONDS,
+        "notice_read": write_intake_notice._READ_SECONDS,
+        "receipt_snapshot": write_intake._RECEIPT_SNAPSHOT_SECONDS,
+        "declared_refusal": commands._DECLARED_REFUSAL_SECONDS,
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(write_intake_kept, "WRITE_BOUND_SECONDS", 5.0)
+        patch.setattr(write_intake_notice, "_READ_SECONDS", 2.0)
+        patch.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 5.0)
+        patch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 5.0)
+        yield shipped
+
+
 @pytest.fixture(autouse=True)
 def _fresh_settings_conflict_record(monkeypatch):
     """`env_compat` keeps the conflicts it saw at promotion for the whole process; a test's must not outlive it."""
@@ -533,6 +580,33 @@ def _stop_leaked_graph_drain():
     # A quiet window stamped under a faked clock must not outlive its test: a later
     # test compares against real `time.monotonic()`, which can read lower.
     graph_drain._last_debt = 0.0
+
+
+@pytest.fixture(autouse=True)
+def _unbind_managed_root():
+    """No test leaves the managed root that it bound for the next test.
+
+    Resolving a `root` vault binds the process's managed root, which is module state. A test
+    that resolved vault must not turn every later `nested` fixture vault into a `root` vault.
+    """
+    from exomem import kbdir
+
+    kbdir.unbind()
+    yield
+    kbdir.unbind()
+
+
+@pytest.fixture(autouse=True)
+def _fixture_vaults_are_nested(monkeypatch):
+    """`init_vault` makes a `nested` vault in a test unless the test names its layout.
+
+    A new vault is `root` in the product, but the fixture vaults and the paths that most suites
+    spell out are `nested`. A test of the product default runs the CLI in a subprocess, which this
+    pin never reaches; a test of `root` names the layout.
+    """
+    from exomem import init, kbdir
+
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", kbdir.Layout.NESTED)
 
 
 @pytest.fixture(autouse=True)

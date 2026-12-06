@@ -64,6 +64,19 @@ def _mcp_error(vault: Path) -> dict:
     return result["diagnostics"]["error"]
 
 
+def _shared_block(error: dict) -> dict:
+    """The public error block without what a kept save adds beside it.
+
+    Each door keeps a refused save's input under its own caller, so the kept reference and the redeem call
+    differ per door; the block they share is what is left once the kept fields are set aside.
+    """
+    shared = dict(error)
+    assert shared.pop("fate").startswith("Your input is kept as exomem://queued-write/")
+    assert shared.pop("kept")["redeem"]
+    assert shared.pop("kept_diagnostics")["kept_state"] == "kept"
+    return shared
+
+
 def _rest_client(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -119,9 +132,9 @@ def test_mcp_rest_and_cli_json_share_source_closure_envelope(
     assert code == 1
     cli = cli_payload["error"]
 
-    _assert_error(mcp)
-    assert rest == mcp
-    assert cli == mcp
+    _assert_error(_shared_block(mcp))
+    assert _shared_block(rest) == _shared_block(mcp)
+    assert _shared_block(cli) == _shared_block(mcp)
 
 
 def test_openapi_documents_bounded_source_closure_fields(
@@ -165,4 +178,4 @@ def test_human_cli_renders_source_closure_code_message_and_remediation(
     assert code == 1
     assert "UNRESOLVED_SOURCE_CITATION" in rendered
     assert "do not resolve to captured material" in rendered
-    assert "Capture the original material" in rendered
+    assert "cite_as" in rendered

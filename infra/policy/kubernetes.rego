@@ -19,11 +19,41 @@ deny contains message if {
   message := sprintf("%s/%s uses hostPath", [input.kind, input.metadata.name])
 }
 
-approved_hcloud_csi_node if {
-  input.kind == "DaemonSet"
-  input.metadata.name == "exomem-platform-hcloud-csi-node"
+approved_hcloud_csi_chart := sprintf("%s-%s", [chart.name, chart.version]) if {
+  some chart in data.dependencies
+  chart.name == "hcloud-csi"
+}
+
+# The official platform subchart renders exactly these two workloads.
+hcloud_csi_workloads := {"node": "DaemonSet", "controller": "Deployment"}
+
+hcloud_csi_workload(component) if {
+  input.kind == hcloud_csi_workloads[component]
+  input.metadata.name == sprintf("exomem-platform-hcloud-csi-%s", [component])
   input.metadata.namespace == "exomem-platform"
-  input.metadata.labels["helm.sh/chart"] == "hcloud-csi-2.21.1"
+}
+
+approved_hcloud_csi_node if {
+  hcloud_csi_workload("node")
+  input.metadata.labels["helm.sh/chart"] == approved_hcloud_csi_chart
+}
+
+deny contains message if {
+  hcloud_csi_workload("node")
+  object.get(pod_spec, "serviceAccountName", "default") != "default"
+  message := sprintf("DaemonSet/%s must use the default CSI node service account", [input.metadata.name])
+}
+
+deny contains message if {
+  hcloud_csi_workload("node")
+  object.get(input.spec, ["updateStrategy", "type"], "RollingUpdate") != "RollingUpdate"
+  message := sprintf("DaemonSet/%s must use a rolling update", [input.metadata.name])
+}
+
+deny contains message if {
+  hcloud_csi_workload("controller")
+  object.get(input.spec, "replicas", 1) < 1
+  message := sprintf("Deployment/%s must have at least one CSI controller replica", [input.metadata.name])
 }
 
 approved_hcloud_csi_paths := {
@@ -119,10 +149,45 @@ deny contains message if {
 
 # The hcloud CSI node plugin's driver container mounts volumes for kubelet and must be
 # privileged. No other container of that DaemonSet, and no other workload, is exempted.
+approved_hcloud_csi_image(component) := sprintf("%s:%s", [driver.name, driver.tag]) if {
+  driver := data["hcloud-csi"][component].image.hcloudCSIDriver
+  # Changing the chart values cannot extend host privileges to another publisher.
+  driver.name == "docker.io/hetznercloud/hcloud-csi-driver"
+}
+
+uses_approved_hcloud_csi_image(component) if {
+  some container in pod_spec.containers
+  container.name == "hcloud-csi-driver"
+  container.image == approved_hcloud_csi_image(component)
+}
+
+# The CSI rules compare the render with the chart's own Chart.yaml and values.yaml. Without them every
+# CSI check fails with a misleading message, so name the missing input instead.
+hcloud_csi_policy_data if {
+  approved_hcloud_csi_chart
+  data["hcloud-csi"].node.image.hcloudCSIDriver.name
+  data["hcloud-csi"].controller.image.hcloudCSIDriver.name
+}
+
+deny contains message if {
+  some component, kind in hcloud_csi_workloads
+  hcloud_csi_workload(component)
+  not hcloud_csi_policy_data
+  message := sprintf("%s/%s needs the chart data: pass --data infra/helm/platform/Chart.yaml --data infra/helm/platform/values.yaml to conftest", [kind, input.metadata.name])
+}
+
+deny contains message if {
+  some component, kind in hcloud_csi_workloads
+  hcloud_csi_workload(component)
+  hcloud_csi_policy_data
+  not uses_approved_hcloud_csi_image(component)
+  message := sprintf("%s/%s must use the release's CSI driver image; remove any hcloud-csi.%s image override", [kind, input.metadata.name, component])
+}
+
 approved_hcloud_csi_privileged(container) if {
   approved_hcloud_csi_node
   container.name == "hcloud-csi-driver"
-  startswith(container.image, "docker.io/hetznercloud/hcloud-csi-driver:")
+  container.image == approved_hcloud_csi_image("node")
 }
 
 deny contains message if {

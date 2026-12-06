@@ -42,6 +42,7 @@ from . import (
     availability,
     block_names,
     dependency_pass,
+    derivation,
     derive,
     graph_state,
     marker,
@@ -302,7 +303,7 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
         relationship_files.validate_restored_types(vault_root, conn)
         if staged.relation_files:
             paths = conn.execute(
-                relationship_files.RECOVERY_ENDPOINTS
+                relationship_files.recovery_endpoints(conn)
                 + "SELECT e.path, p.sha256 FROM endpoints e JOIN store_pages p ON p.path=e.path ORDER BY e.path"
             )
             while batch := paths.fetchmany(read.KEYS_PER_QUERY):
@@ -976,17 +977,18 @@ def _install_rows(
          for rel, (fact, base) in staged.relation_files.items()],
     )
     conn.execute(
-        relationship_files.RECOVERY_ENDPOINTS +
+        relationship_files.recovery_endpoints(conn) +
         "INSERT INTO store_projection_queue(path,revision,operation,from_path,queued_at)"
         " SELECT e.path,?,'write',NULL,? FROM endpoints e"
         " JOIN store_pages p ON p.path=e.path", (revision, now),
     )
     conn.execute(
-        relationship_files.RECOVERY_ENDPOINTS +
+        relationship_files.recovery_endpoints(conn) +
         "INSERT INTO store_derivation_queue(path,revision,operation,queued_at)"
         " SELECT e.path,?,'derive',? FROM endpoints e"
         " JOIN store_pages p ON p.path=e.path", (revision, now),
     )
+    derivation.fill_claims(conn)
     # The page's mtime is the manifest's: both come from the recheck, which is the last read before the commit.
     conn.execute(
         "UPDATE store_pages SET mtime_ns = "

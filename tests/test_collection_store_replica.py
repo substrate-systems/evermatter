@@ -9,13 +9,15 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing, contextmanager
+from contextvars import Context
 from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, reserved_paths
+from exomem import held_fs, reserved_paths, writer_lease
 from exomem.cli_ops import OpError
 from exomem.collection_store import authority, connection, replica, schema, snapshot, tokens
 from exomem.kbdir import kb_dirname
@@ -105,6 +107,82 @@ def test_first_and_successive_publish_are_reopenable_business_snapshots(store):
         )
 
 
+
+def test_publication_holds_while_two_kept_workspaces_stay_and_resumes_once_they_go(store):
+    """Each hard death keeps a workspace that can hold a store copy. Without the cap, a crash loop
+    allocates one more per restart until the disk fills."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    kept = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    expected = _commit(writer)
+
+    held = _publish(root, writer)
+
+    assert held.status == "held"
+    assert all(workspace.name in held.reason for workspace in kept)
+    assert sorted(path for path in collections.iterdir() if path.name.startswith(replica.WORKSPACE_PREFIX)) == kept
+    assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(writer)
+    for workspace in kept:
+        shutil.rmtree(workspace)
+    resumed = _publish(root, writer)
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    # A hold left on record would keep doctor warning after publication resumed.
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
+def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, monkeypatch):
+    """A held publication retries each minute for as long as the entries stay. Hashing the whole replica
+    each time reads it end to end every minute; skipping the hash after the replica changed would hide
+    a foreign copy."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    for letter in "ab":
+        (collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}").mkdir()
+    _commit(writer)
+    assert _publish(root, writer).status == "held"
+    hashed = []
+    file_sha256 = snapshot._file_sha256
+    monkeypatch.setattr(snapshot, "_file_sha256", lambda *args: hashed.append(args) or file_sha256(*args))
+
+    assert _publish(root, writer).status == "held"
+    assert hashed == []
+
+    replica.replica_path(root).write_bytes(b"a foreign copy")
+    assert _publish(root, writer).status == "diverged"
+
+
+def test_doctor_reports_the_hold_that_publication_recorded(store):
+    """Doctor listed only folders that nothing touched for an hour, so it passed while a fresh folder
+    or a stray file held publication."""
+    from exomem import doctor
+
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    folder = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
+    folder.mkdir()
+    stray = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
+    stray.write_bytes(b"x" * 10)
+    _commit(writer)
+    assert _publish(root, writer).status == "held"
+
+    check = doctor._check_kept_replica_workspaces(root)
+
+    assert check is not None and check.status == "warn", check
+    assert check.message.startswith("Collection replica publication is held")
+    assert check.details["held"]["entries"] == [
+        {"path": folder.relative_to(root).as_posix(), "bytes": 0},
+        {"path": stray.relative_to(root).as_posix(), "bytes": 10},
+    ]
+    stray.unlink()
+    assert doctor._check_kept_replica_workspaces(root).status == "pass"
+
+
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_a_new_lease_epoch_is_published_without_a_business_commit(store, concurrent):
     root, writer = store
@@ -131,6 +209,91 @@ def test_a_new_lease_epoch_is_published_without_a_business_commit(store, concurr
         assert reader.execute(
             "SELECT value FROM store_meta WHERE key=?", (schema.META_LEASE_EPOCH,)
         ).fetchone() == ("4",)
+
+
+def test_concurrent_staging_refuses_a_replaced_workspace_before_allocating(store, monkeypatch):
+    root, writer = store
+    target = replica.replica_path(root)
+    assert _publish(root, writer).status == "published"
+    prior = target.read_bytes()
+    _commit(writer)
+    original = snapshot.staged_collection_snapshot
+    replacement = None
+
+    @contextmanager
+    def replace_workspace(*args, **kwargs):
+        nonlocal replacement
+        replacement = kwargs["directory"]
+        replacement.rename(replacement.with_name("retained-workspace"))
+        replacement.mkdir()
+        (replacement / "foreign.txt").write_bytes(b"foreign input")
+        with original(*args, **kwargs) as artifact:
+            yield artifact
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield writer, lambda: True
+
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", replace_workspace)
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+    assert result.status == "retry_pending" and replacement is not None
+    assert {path.name for path in replacement.iterdir()} == {"foreign.txt"}
+    assert (replacement / "foreign.txt").read_bytes() == b"foreign input"
+    assert target.read_bytes() == prior
+
+
+def test_concurrent_stage_publication_invalidates_an_inventory_built_after_prepare(store, monkeypatch):
+    root, writer = store
+    original = snapshot.staged_collection_snapshot
+
+    @contextmanager
+    def stage_after_inventory(*args, **kwargs):
+        # A standby inventory runs without the publisher's owner authority.
+        standalone = Context()
+        standalone.run(reserved_paths.invalidate_identity_catalogue, root)
+        inventory = standalone.run(reserved_paths._baseline_identity_catalogue, root)
+        assert inventory.generation is not None
+        assert standalone.run(reserved_paths.revalidate_identity_catalogue_generation, root)
+        with original(*args, **kwargs) as artifact:
+            assert inventory.descriptor_for(artifact.file_identity) is None
+            published = reserved_paths._published_identity_catalogue(root)
+            assert published.descriptor_for(artifact.file_identity) == reserved_paths.REPLICA_DESCRIPTOR_ID
+            # A standby runs in another process and sees only the shared token, which moved past its inventory.
+            state_dir = writer_lease.active_manager().config.state_dir
+            assert writer_lease._read_reserved_identity_generation(state_dir, root) != inventory.generation
+            yield artifact
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield writer, lambda: True
+
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", stage_after_inventory)
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+    assert result.status == "published"
+
+
+def test_replica_never_publishes_bytes_changed_during_validation(store, monkeypatch):
+    root, writer = store
+    target = replica.replica_path(root)
+    assert _publish(root, writer).status == "published"
+    prior = target.read_bytes()
+    _commit(writer)
+    validate = snapshot._validate
+    changed = False
+
+    def change_after_validation(conn, check, **kwargs):
+        nonlocal changed
+        metadata = validate(conn, check, **kwargs)
+        path = Path(conn.execute("PRAGMA database_list").fetchone()[2])
+        with path.open("r+b") as file:
+            file.write(b"!")
+        changed = True
+        return metadata
+
+    monkeypatch.setattr(snapshot, "_validate", change_after_validation)
+    result = _publish(root, writer)
+    assert changed and result.status == "retry_pending"
+    assert target.read_bytes() == prior
 
 
 @pytest.mark.parametrize("concurrent", [False, True])
@@ -171,6 +334,53 @@ def test_matching_installed_copy_retires_the_still_owned_redundant_stage(
     ).hexdigest()
     with closing(connection.open_reader(target)) as reader:
         assert reader.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_a_stage_stopped_by_a_busy_gate_is_retired_once_the_gate_frees(store, monkeypatch):
+    from exomem.writer_lease import active_manager
+
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    _commit(writer)
+    original = snapshot.staged_collection_snapshot
+    manager = active_manager()
+    held, release = threading.Event(), threading.Event()
+    stages = []
+
+    def inventory_scan():
+        with manager.reserved_identity_guard(root, domains={reserved_paths.REPLICA_DESCRIPTOR_ID}, exclusive=True):
+            held.set()
+            release.wait(10)
+
+    scanner = threading.Thread(target=inventory_scan)
+
+    @contextmanager
+    def scan_starts_after_the_copy(*args, **kwargs):
+        with original(*args, **kwargs) as artifact:
+            stages.append(artifact.path)
+            scanner.start()
+            assert held.wait(5)
+            yield artifact
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield writer, lambda: True
+
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", scan_starts_after_the_copy)
+    try:
+        result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+        assert result.status == "retry_pending"
+        # The scan excludes name changes, so the full copy waits at its name.
+        assert stages[0].is_file()
+    finally:
+        release.set()
+        scanner.join(10)
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", original)
+
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+    assert result.status == "published", result
+    assert not stages[0].parent.exists()
+    assert not list(replica.replica_path(root).parent.glob(".exomem-collection-replica-work-*"))
 
 
 def _filesystem_type(root):
@@ -867,7 +1077,7 @@ def test_a_filesystem_whose_renames_do_not_flush_gets_each_rename_flushed_before
 def _crash_staging(root, boundary):
     diagnostic_prefix = "staging-boundary "
     script = """
-import os, sys, time
+import os, sqlite3, sys, time
 started = time.monotonic()
 def note(phase):
     print(sys.argv[3] + phase + ' ' + str(time.monotonic() - started), file=sys.stderr, flush=True)
@@ -897,18 +1107,37 @@ original_snapshot = snapshot.staged_collection_snapshot
 def staged(*args, **kwargs):
     note('snapshot-enter')
     # Old publication has no operation directory; still die before backup.
-    if boundary != 'ready':
+    if boundary not in {'ready', 'legacy-journal', 'substitution'}:
         os._exit(73)
     with original_snapshot(*args, **kwargs) as artifact:
         note('snapshot-ready')
-        os._exit(73)
+        if boundary == 'legacy-journal':
+            conn = sqlite3.connect(artifact.path, isolation_level=None)
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute('DELETE FROM store_meta')
+            assert artifact.path.with_name(artifact.path.name + '-journal').is_file()
+            os._exit(73)
+        if boundary == 'ready':
+            os._exit(73)
         yield artifact
 snapshot.staged_collection_snapshot = staged
+if boundary == 'substitution':
+    validate = snapshot._validate
+    def replace_stage(conn, *args, **kwargs):
+        result = validate(conn, *args, **kwargs)
+        path = Path(conn.execute('PRAGMA database_list').fetchone()[2])
+        path.replace(root / 'retained-stage.sqlite')
+        path.write_bytes(b'foreign stage')
+        return result
+    snapshot._validate = replace_stage
 note('writer-enter')
 with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as writer:
     note('writer-returned')
     note('replica-enter')
-    replica.publish_replica(root, writer, authority_check=lambda: True, deadline=time.monotonic()+10)
+    result = replica.publish_replica(root, writer, authority_check=lambda: True, deadline=time.monotonic()+10)
+    if boundary == 'substitution':
+        assert result.status == 'retry_pending' and 'stage identity changed' in result.reason, result
+        os._exit(73)
 """
     try:
         child = subprocess.run(
@@ -926,7 +1155,7 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
 
 
 @pytest.mark.parametrize("boundary", ["intent", "allocation", "identity", "ready"])
-def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary):
+def test_hard_death_before_ready_retires_the_intent_and_its_proven_stage(store, boundary):
     root, writer = store
     writer.close()
     _crash_staging(root, boundary)
@@ -942,14 +1171,55 @@ def test_hard_death_before_ready_reclaims_only_recorded_staging(store, boundary)
         if boundary == "ready":
             assert (workspace / pending["stage_leaf"]).is_file()
         result = _recover(root, reopened)
-        assert result.status == "retry_pending"
+        # Admission completes on this outcome: it carries no reason and leaves no intent.
+        assert result.status == "retry_pending" and result.reason is None
         assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
-        assert not list(replica.replica_path(root).parent.glob(".exomem-collection-*"))
+        # A new process proves the stage by the intent token that its content copied.
+        assert not workspace.exists()
         assert _publish(root, reopened).status == "published"
 
 
-@pytest.mark.parametrize("unexpected", ["unrecorded", "unknown", "identity"])
-def test_unresolved_staging_preserves_workspace_without_allocating_again(store, unexpected):
+@pytest.mark.parametrize("recovery", ["restart", "adopt-local"])
+def test_a_store_copy_at_the_stage_name_that_is_not_the_intents_stage_stays(store, recovery):
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    target = replica.replica_path(root)
+    _commit(writer)
+    writer.close()
+    _crash_staging(root, "ready")
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
+        pending = json.loads(raw)
+        stage = target.parent / pending["workspace_leaf"] / pending["stage_leaf"]
+        # The published replica is the same store and instance, but an earlier intent made it.
+        stage.write_bytes(target.read_bytes())
+        if recovery == "restart":
+            assert _recover(root, reopened).status == "published"
+        else:
+            result = replica.discard_abandoned_publication(
+                root, reopened, raw, predecessor=hashlib.sha256(target.read_bytes()).hexdigest(),
+                authority_check=lambda: True, deadline=time.monotonic() + 10,
+            )
+            assert "workspace was kept" in result
+        assert stage.read_bytes() == target.read_bytes()
+
+
+def test_adopt_local_removes_an_abandoned_stage_that_its_content_proves(store):
+    root, writer = store
+    writer.close()
+    _crash_staging(root, "ready")
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
+        workspace = replica.replica_path(root).parent / json.loads(raw)["workspace_leaf"]
+        assert workspace.is_dir()
+        assert replica.discard_abandoned_publication(
+            root, reopened, raw, predecessor=None, authority_check=lambda: True, deadline=time.monotonic() + 10,
+        ) is None
+        assert not workspace.exists()
+
+
+@pytest.mark.parametrize("unexpected", ["unrecorded", "identity"])
+def test_recovery_leaves_an_unproved_directory_and_its_contents_untouched(store, unexpected):
     root, writer = store
     writer.close()
     _crash_staging(root, "allocation" if unexpected == "unrecorded" else "ready")
@@ -960,39 +1230,93 @@ def test_unresolved_staging_preserves_workspace_without_allocating_again(store, 
         if unexpected == "identity":
             workspace.rename(workspace.with_name("original-workspace"))
             workspace.mkdir()
-        victim = workspace / (pending["stage_leaf"] if unexpected == "identity" else "owner-input")
+        victim = workspace / "owner-input"
         victim.write_bytes(b"unknown content")
-        before = set(workspace.parent.iterdir())
-        assert _publish(root, reopened).status == "retry_pending"
+        assert _publish(root, reopened).status == "published"
         assert victim.read_bytes() == b"unknown content"
-        assert _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION] == raw
-        assert set(workspace.parent.iterdir()) == before
+        assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
 
 
-@pytest.mark.parametrize("cut", ["file", "directory"])
-def test_staging_cleanup_interruption_keeps_intent_until_directory_removal_is_durable(
-    store, monkeypatch, cut
-):
+@pytest.mark.parametrize("boundary", ["ready", "legacy-journal"])
+def test_staging_rollback_keeps_the_published_predecessor_and_only_an_unproved_stage(store, caplog, boundary):
     root, writer = store
+    assert _publish(root, writer).status == "published"
+    target = replica.replica_path(root)
+    predecessor = target.read_bytes()
+    expected = _commit(writer)
     writer.close()
-    _crash_staging(root, "ready")
+    _crash_staging(root, boundary)
+
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        metadata = _metadata(reopened)
+        pending = json.loads(metadata[schema.META_PENDING_REPLICA_PUBLICATION])
+        workspace = target.parent / pending["workspace_leaf"]
+        original_workspace = {path.name: path.read_bytes() for path in workspace.iterdir()}
+        journal = pending["stage_leaf"] + "-journal"
+        assert (journal in original_workspace) == (boundary == "legacy-journal")
+
+        restored = _recover(root, reopened)
+        assert restored.status == "published" and (restored.commit_seq, restored.head_hash) == (0, None)
+        assert target.read_bytes() == predecessor
+        metadata = _metadata(reopened)
+        assert schema.META_PENDING_REPLICA_PUBLICATION not in metadata
+        result = _publish(root, reopened)
+        assert result.status == "published" and (result.commit_seq, result.head_hash) == expected
+        notices = [record.message for record in caplog.records if record.name == replica.__name__]
+        if boundary == "ready":
+            # The stage's content proves it, so recovery removes it with its workspace.
+            assert not workspace.exists() and notices == []
+        else:
+            # An older version's rollback journal leaves the stage unproved.
+            assert {path.name: path.read_bytes() for path in workspace.iterdir()} == original_workspace
+            assert len(notices) == 1 and str(workspace) not in notices[0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows pins the stage against substitution during SQLite validation")
+def test_cold_staging_recovery_and_adopt_local_leave_a_substituted_file_untouched(store):
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    target = replica.replica_path(root)
+    predecessor = target.read_bytes()
+    _commit(writer)
+    writer.close()
+    _crash_staging(root, "substitution")
+
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
         raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
-        filesystem_type = _filesystem_type(root)
-        method = "unlink" if cut == "file" else "unlink_directory"
-        original = getattr(filesystem_type, method)
-
-        def interrupted(filesystem, directory):
-            original(filesystem, directory).require()
-            raise SystemExit("cleanup interrupted before clearing intent")
-
-        with monkeypatch.context() as injection:
-            injection.setattr(filesystem_type, method, interrupted)
-            with pytest.raises(SystemExit):
-                _recover(root, reopened)
-        assert _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION] == raw
-        assert _recover(root, reopened).status == "retry_pending"
+        pending = json.loads(raw)
+        stage = target.parent / pending["workspace_leaf"] / pending["stage_leaf"]
+        assert _recover(root, reopened).status == "published"
         assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
+        assert stage.read_bytes() == b"foreign stage"
+        assert target.read_bytes() == predecessor
+
+        # Adopt-local uses the same workspace rule for an abandoned staging intent.
+        result = replica.discard_abandoned_publication(
+            root, reopened, raw, predecessor=hashlib.sha256(predecessor).hexdigest(),
+            authority_check=lambda: True, deadline=time.monotonic() + 10,
+        )
+        assert "workspace was kept" in result
+        assert stage.read_bytes() == b"foreign stage"
+
+
+def test_staging_recovery_proves_the_predecessor_before_retiring_the_intent(store):
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    target = replica.replica_path(root)
+    foreign = target.read_bytes() + b"\0"
+    _commit(writer)
+    writer.close()
+    _crash_staging(root, "ready")
+    target.write_bytes(foreign)
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as reopened:
+        raw = _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION]
+        pending = json.loads(raw)
+        stage = target.parent / pending["workspace_leaf"] / pending["stage_leaf"]
+        assert _recover(root, reopened).status == "diverged"
+        assert _metadata(reopened)[schema.META_PENDING_REPLICA_PUBLICATION] == raw
+        assert stage.is_file()
+        assert [path.read_bytes() for path in target.parent.glob(".foreign-*")] == [foreign]
 
 
 def _complete_ready_in_another_process(root, *, advance=False):
@@ -1229,3 +1553,34 @@ def test_abandoned_predecessor_aside_releases_owners_before_workspace_removal(st
         deadline=time.monotonic() + 10,
     )
     assert result is None and not workspace.exists()
+
+
+def test_adopt_local_preserves_a_replaced_replica_workspace(store, monkeypatch):
+    root, writer = store
+
+    @contextmanager
+    def interrupt_stage(*_args, **_kwargs):
+        raise SystemExit("workspace recorded before the stage")
+        yield
+
+    with monkeypatch.context() as injection:
+        injection.setattr(snapshot, "staged_collection_snapshot", interrupt_stage)
+        with pytest.raises(SystemExit):
+            _publish(root, writer)
+    raw = _metadata(writer)[schema.META_PENDING_REPLICA_PUBLICATION]
+    pending = json.loads(raw)
+    workspace = replica.replica_path(root).parent / pending["workspace_leaf"]
+    workspace.rename(workspace.with_name("retained-workspace"))
+    workspace.mkdir()
+    replacement = workspace / pending["stage_leaf"]
+    replacement.write_bytes(b"foreign file with the same name")
+    with writer.transaction() as conn:
+        conn.execute("DELETE FROM store_meta WHERE key=?", (schema.META_PENDING_REPLICA_PUBLICATION,))
+
+    result = replica.discard_abandoned_publication(
+        root, writer, raw, predecessor=None, authority_check=lambda: True,
+        deadline=time.monotonic() + 10,
+    )
+
+    assert "different identity" in result
+    assert replacement.read_bytes() == b"foreign file with the same name"

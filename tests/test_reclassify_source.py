@@ -26,7 +26,7 @@ import pytest
 import yaml
 
 from exomem import add as add_module
-from exomem import lexstore
+from exomem import lexstore, memory_refs
 from exomem import reclassify_source as rc
 from exomem import schema as schema_module
 from exomem import source_taxonomy as st
@@ -465,7 +465,9 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
                             damaged = receipt.read_bytes()
                             assert damaged.startswith(b"{}\n"), damaged[:120]
                             receipt.write_bytes(damaged[len(b"{}\n"):])
-            assert untampered is not None and rejected.get("is_error"), rejected
+            assert untampered is not None, rejected
+            code = rejected.get("error", {}).get("code")
+            assert code == "AUTHORIZATION_CHANGED_BEFORE_RESULT", rejected
             assert "result" not in rejected and "entries" not in rejected
             prepare_epoch = graph_sync.prepare_rename_epoch
             prior_graph = graph_sync.read_floor(vault), graph_sync.read_checkpoint(vault)
@@ -1469,7 +1471,7 @@ def test_identity_and_provenance_survive_a_correction(
         reason="a written investigation", today=TODAY,
     )
     after = _front(vault, result.new_path)
-    for preserved in ("exomem_id", "title", "captured", "url", "tags", "ingested_into"):
+    for preserved in (memory_refs.ID_FIELD, "title", "captured", "url", "tags", "ingested_into"):
         assert after[preserved] == before[preserved], preserved
 
 

@@ -1,6 +1,6 @@
 # Importing a folder or archive
 
-Use this when the person wants existing files in the Knowledge Base: a folder, a ZIP or a notes
+Use this when the person wants existing files in the managed root: a folder, a ZIP or a notes
 export. Adoption never changes an original, and the person keeps their own copy in every route. A
 file whose bytes the vault already holds is not stored again, and a re-run writes nothing.
 `read_instructions(topic="imports.file")` lists the fields of each import operation. To copy a few
@@ -20,7 +20,7 @@ instructions for the current platform when either is missing.
 
 An unversioned `uvx` command can reuse a cached CLI, and a connector refresh does not update it.
 After a CLI fix ships, retry the returned command with its prefix pinned to the fixed release. This
-package's release is `uvx evermatter@0.225.0`. Keep the endpoints, the other arguments and
+package's release is `uvx evermatter@0.227.0`. Keep the endpoints, the other arguments and
 the existing checkpoint. [uv's tool-version guidance](https://docs.astral.sh/uv/concepts/tools/#tool-versions)
 explains pinned versions.
 
@@ -143,7 +143,7 @@ recall coverage and pending extraction.
 
 ## What adoption leaves staged
 
-- A file filed as an artifact loses its staged copy once its Knowledge Base copy matches.
+- A file filed as an artifact loses its staged copy once its managed-root copy matches.
   `consume=false` on `imports.start` keeps every staged copy.
 - A text file loses its staged copy at `finish`, once its Source page holds the exact text. It keeps
   the copy while its note is owed, and the residual lists it as pending.

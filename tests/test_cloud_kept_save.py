@@ -1,0 +1,156 @@
+"""Cloud kept saves through the normal cell HTTP and signed-login path."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+
+import pytest
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from test_cloud_upload_bridge import LOGIN_A, LOGIN_B, _mcp_origin, _run, _tool
+from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
+from test_write_intake_redeem import _redeem
+
+from exomem import write_intake, write_intake_settle, writer_lease
+from exomem.cli_ops import OpError
+
+
+def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
+    """The original login can redeem a kept save and a JSON version identifies the later edit."""
+    key, app, vault = cell
+    setup_ledger_collection(vault)
+
+    async def scenario(client):
+        async def call(tool, arguments, login=LOGIN_A):
+            return await _tool(client, tool, arguments, _mcp_origin(key, login))
+
+        add = {"collection": LEDGER_COLLECTION_PATH, "item": ledger_item(word_count="many"),
+               "why": "Log an entry", "hold": False}
+        refused = await call("add_record", add)
+        kept = refused["error"]["kept"]
+        ref = kept["ref"]
+        assert kept["redeem"] == {"tool": "manage_memory", "arguments": {
+            "operation": "review.redeem_save", "arguments": {"ref": ref},
+        }}
+        redeem = _redeem(ref, {"item": ledger_item(word_count="42")})
+        refused_other = await call("manage_memory", redeem, LOGIN_B)
+        assert "error" in refused_other and "redeemed" not in refused_other
+        first = await call("manage_memory", redeem)
+        again = await call("manage_memory", redeem)
+        assert first["redeemed"] == again["redeemed"] == {"ref": ref, "state": "applied"}
+
+        (row,) = (await call("query_records", {"collection": LEDGER_COLLECTION_PATH}))["rows"]
+        assert row["word_count"] == 42
+        edit = {
+            "collection": LEDGER_COLLECTION_PATH,
+            "record": json.dumps({"record_id": row["record_id"], "item_version": row["item_version"]}),
+            "changes": {"word_count": "43"}, "why": "Correct the count",
+        }
+        refused_edit = await call("edit_record", {**edit, "options": {"colour": "green"}})
+        edit_ref = refused_edit["error"]["kept"]["ref"]
+        changed = await call("edit_record", edit)
+        assert changed["outcome"] == "committed"
+        reviewed = await call("review_memory", {"mode": "queued-write", "ref": edit_ref})
+        assert reviewed["queued_write"]["superseded"] is True
+        (row,) = (await call("query_records", {"collection": LEDGER_COLLECTION_PATH}))["rows"]
+        assert row["word_count"] == 43
+
+    _run(app, scenario)
+
+
+def test_cloud_caps_count_the_login_and_cell_and_do_not_expire_kept_inputs(cell, monkeypatch):
+    """A different login can fill the cell, and the cleanup of applied receipts leaves old open rows."""
+    key, app, vault = cell
+    setup_ledger_collection(vault)
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_CELL_MAX_ROWS", "2")
+
+    async def scenario(client):
+        async def invalid(slug, login):
+            return await _tool(client, "add_record", {
+                "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(slug=slug, word_count="many"),
+                "why": "Log an entry", "hold": False,
+            }, _mcp_origin(key, login))
+
+        first = await invalid("first", LOGIN_A)
+        first_ref = first["error"]["kept"]["ref"]
+        scope_full = await invalid("second", LOGIN_A)
+        assert scope_full["error"]["diagnostics"]["not_kept"] == "scope_rows"
+        second = await invalid("second", LOGIN_B)
+        assert second["error"]["kept"]["ref"] != first_ref
+        # Moving the rows back simulates the passage of time without changing the cleanup clock.
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            old = time.time() - 31 * 86400
+            conn.execute("UPDATE intake SET accepted_at = ?, finished_at = ?, told_at = ?", (old, old, old))
+        write_intake._prune_applied(vault)  # noqa: SLF001 - exercise the retention job on a disposable store
+        cell_full = await invalid("third", {
+            **LOGIN_A, "grant_id": "ea4c3b10-e21b-45d2-8eb9-2cb618ca0c22",
+            "family_id": "75c499a7-d4bc-4596-9f4d-6a1a660d6c9d",
+        })
+        assert cell_full["error"]["diagnostics"]["not_kept"] == "cell_rows"
+        for reply in (scope_full, cell_full):
+            assert "input was not kept" in reply["error"]["message"].lower()
+            assert "evermatter intake" not in str(reply) and "Cloud Home" not in str(reply)
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            assert conn.execute("SELECT state, arguments IS NOT NULL FROM intake").fetchall() == [
+                ("kept", 1), ("kept", 1),
+            ]
+
+    _run(app, scenario)
+
+
+def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(cell, monkeypatch):
+    """The cell cannot promise a retry, settlement or removal after an uncertain writer outcome."""
+    key, app, vault = cell
+    setup_ledger_collection(vault)
+
+    def unknown(*_args, **_kwargs):
+        raise writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001 - inject an uncertain claim result
+
+    async def scenario(client):
+        async def call(tool, arguments):
+            return await _tool(client, tool, arguments, _mcp_origin(key, LOGIN_A))
+
+        with monkeypatch.context() as fault:
+            fault.setattr(writer_lease.IdempotencyStore, "run", unknown)
+            refused = await call("add_record", {"collection": LEDGER_COLLECTION_PATH, "item": ledger_item(),
+                                                "why": "Log an entry"})
+        error = refused["error"]
+        ref = error["kept"]["ref"]
+        assert error["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert "Check once" in error["message"] and "Nothing more is needed" in error["message"]
+        assert "retry" not in error and "redeem" not in error["kept"]
+
+        reviewed = await call("review_memory", {"mode": "queued-write", "ref": ref})
+        assert reviewed["queued_write"]["committed"] is None
+        assert "Check once" in reviewed["user_summary"] and "Nothing more is needed" in reviewed["user_summary"]
+        recall = await call("activate_context", {"turn": "Did the earlier record save land?"})
+        assert "save_notice" not in recall
+        (pending,) = recall["unsettled_writes"]["saves"]
+        assert pending["ref"] == ref and pending["committed"] is None
+        assert "Check once" in pending["next_step"] and "stays listed as not confirmed" in pending["next_step"]
+        assert "redeem" not in pending and "resend" not in pending
+        redeem = await call("manage_memory", _redeem(ref, {}))
+        assert redeem["error"]["code"] == "KEPT_SAVE_NEEDS_OWNER"
+        assert "Check once" in redeem["error"]["message"]
+
+        for decision in ({"action": "settle", "outcome": "not_landed"}, {"action": "dismiss"}):
+            prepared = await call("triage_memory", {"item_id": ref, "why": "Check the save", **decision})
+            assert prepared["error"]["code"] == "KEPT_DECISION_UNAVAILABLE"
+            assert "prepared" not in prepared
+            assert "Cloud Home" not in str(prepared) and "evermatter intake" not in str(prepared)
+        assert "Cloud Home" not in str(recall) and "evermatter intake" not in str(recall)
+
+        with pytest.raises(OpError, match="cannot settle or dismiss"):
+            write_intake_settle.confirm(vault, "unused-link")
+        with pytest.raises(OpError, match="cannot settle or dismiss"):
+            write_intake_settle.settle(vault, ref, "not_landed")
+        with pytest.raises(OpError, match="cannot settle or dismiss"):
+            write_intake.dismiss(vault, ref, effect_checked=True)
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            assert conn.execute("SELECT state, arguments IS NOT NULL, prepared_decision FROM intake").fetchall() == [
+                ("failed", 1, None),
+            ]
+
+    _run(app, scenario)
