@@ -903,6 +903,13 @@ class SemanticContractResult:
         ):
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
+    @property
+    def blocks_on_relation_decision(self) -> bool:
+        """Whether the page still needs a link or a reviewed-none decision before it can be written."""
+        return any(
+            finding.resolved_rule == RELATION_DISPOSITION_RULE for finding in self.blocking_findings
+        )
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
@@ -8114,6 +8121,13 @@ def spells_unlinked_reason() -> bool:
     return tool is not None and "unlinked_reason" in tool.model.model_fields
 
 
+def relation_decision_arguments() -> str:
+    """The arguments that record a reviewed-none decision, worded for the tool serving this call."""
+    if spells_unlinked_reason():
+        return "unlinked_reason explaining your bounded review decision"
+    return 'relation_disposition="reviewed_none" and relation_review_reason'
+
+
 def _disposition_finding(
     page: SemanticPageState,
     disposition: RelationDisposition,
@@ -8122,11 +8136,7 @@ def _disposition_finding(
 ) -> ContractFinding | None:
     if disposition.satisfied or not page.eligible_compiled:
         return None
-    decision_arguments = (
-        "unlinked_reason explaining your bounded review decision"
-        if spells_unlinked_reason()
-        else 'relation_disposition="reviewed_none" and relation_review_reason'
-    )
+    decision_arguments = relation_decision_arguments()
     return ContractFinding(
         code=(
             "RELATION_DISPOSITION_STALE"

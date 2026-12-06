@@ -233,8 +233,8 @@ LINE = {"category": "rule", "text": "Prefer short sessions."}
 @pytest.fixture
 def unlinked_profile(pages: Path, mcp) -> str:
     """A profile page created after the vault's first governed call: it is not grandfathered and links nowhere."""
-    # The first governed call installs the activation manifest, which grandfathers the pages that exist then.
-    _public(mcp, "add_observation", note=NOTE, preview=True, **LINE)
+    # The first governed commit installs the activation manifest, which grandfathers the pages that exist then.
+    assert "error" not in _public(mcp, "add_observation", note=NOTE, **LINE)
     path = f"{KB}/Notes/Profiles/new-games.md"
     (pages / path).write_text(
         "---\ntitle: New games\ntype: profile\nstatus: active\ntopics: [games]\n"
@@ -256,3 +256,55 @@ def test_a_connected_agent_saves_a_line_on_a_profile_page_that_links_nowhere(
 
     assert "error" not in saved
     assert b"Prefer short sessions." in _bytes(pages, unlinked_profile)
+
+
+def _follow(mcp, tool: str, call: dict, refusal: dict) -> dict:
+    """Send the retry a refusal carries: it changes the refused call, or it is another tool's whole call."""
+    retry = refusal["retry"]
+    arguments = {**call, **retry["arguments"]} if retry["tool"] == tool else retry["arguments"]
+    # A placeholder in angle brackets stands for text the agent writes.
+    written = {key: UNLINKED if str(value).startswith("<") else value for key, value in arguments.items()}
+    return _public(mcp, retry["tool"], **written)
+
+
+def test_a_review_sent_without_the_reason_is_refused_with_a_retry_that_saves(
+    pages: Path, mcp, unlinked_profile: str
+) -> None:
+    # The refusal must name a call the agent can send; one that names a field the tool lacks leaves it stuck.
+    line = {"note": unlinked_profile, **LINE}
+    review = _public(mcp, "add_observation", **line, preview=True)["semantic"]["review_token"]
+    call = {**line, "review": review}
+    refusal = _public(mcp, "add_observation", **call)["error"]
+    assert refusal["code"] == "RELATION_DISPOSITION_MISSING"
+
+    saved = _follow(mcp, "add_observation", call, refusal)
+
+    assert "error" not in saved
+    assert b"Prefer short sessions." in _bytes(pages, unlinked_profile)
+
+
+def test_a_preview_of_a_line_on_a_page_that_links_nowhere_tells_the_agent_to_send_the_reason_with_review(
+    mcp, unlinked_profile: str
+) -> None:
+    # The agent sends the review the preview names; with no reason beside it the save is refused.
+    preview = _public(mcp, "add_observation", note=unlinked_profile, **LINE, preview=True)
+
+    assert "unlinked_reason" in preview["semantic"]["next_action"]
+
+
+def test_a_preview_of_a_line_on_a_page_that_needs_no_reason_does_not_ask_for_one(pages: Path, mcp) -> None:
+    # A page that stands without a decision ignores a reason and warns, so asking for one only misleads.
+    preview = _public(mcp, "add_observation", note=PROFILE, **LINE, preview=True)
+
+    assert "unlinked_reason" not in preview["semantic"]["next_action"]
+
+
+def test_a_connected_agent_saves_an_edit_on_a_profile_page_that_links_nowhere(pages: Path, mcp, unlinked_profile: str) -> None:
+    # edit_note shares the review path of add_observation: the reason must not need a hash the tool cannot take.
+    edit = {"note": unlinked_profile, "why": "change a rule", "action": "replace_text", "old_text": "Tactical", "new_text": "Slow"}
+    review = _public(mcp, "edit_note", **edit, preview=True)["semantic"]["review_token"]
+
+    saved = _public(mcp, "edit_note", **edit, review=review, unlinked_reason=UNLINKED)
+
+    assert "error" not in saved
+    assert b"Slow cooperative play only." in _bytes(pages, unlinked_profile)
