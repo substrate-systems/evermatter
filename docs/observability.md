@@ -2,7 +2,7 @@
 
 # Observability
 
-Structured logs, metrics, and correlation across exomem's MCP, REST, hosted,
+Structured logs, metrics, and correlation across Evermatter's MCP, REST, hosted,
 and CLI surfaces. Everything here is stdlib-only, default-on, and soft-fails
 independently — a bug in logging or metrics can never break a tool call, an
 HTTP request, or a mutation.

@@ -327,7 +327,7 @@ def create_file(
             f"{date_iso}\0{rel_path}\0{full_text}".encode()
         ).hexdigest()
     )
-    log_body_parts = [f"Created via exomem Tier 2. {len(full_text):,} chars."]
+    log_body_parts = [f"Created via evermatter Tier 2. {len(full_text):,} chars."]
     if frontmatter is not None:
         log_body_parts.append(f"Frontmatter keys: {list(frontmatter.keys())}.")
     if curated and allow_curated:

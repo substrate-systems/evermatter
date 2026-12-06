@@ -2,7 +2,7 @@
 
 # Release checklist
 
-exomem is source-first today: users can install from a checkout with `uv`.
+Evermatter is source-first today: users can install from a checkout with `uv`.
 Release Please manages version bumps, `CHANGELOG.md`, tags, and GitHub Releases.
 When `PYPI_PUBLISH_ENABLED=true` is configured for the repository, release-created
 workflows also publish the wheel/sdist to PyPI using trusted publishing.

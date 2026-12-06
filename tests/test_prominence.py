@@ -509,7 +509,7 @@ def saved():
 #: the agent reads out to its user: a test that asserts `X == X` would pass
 #: through any rewording, including one that stopped being true.
 EXPECTED_HOOK_CADENCE = {
-    "reads": "operator environment, then this client machine's exomem configuration file",
+    "reads": "operator environment, then this client machine's Evermatter config file",
     "saved_preference_reaches_hooks": False,
     "change_with": (
         "evermatter prominence <level> on the client machine "
