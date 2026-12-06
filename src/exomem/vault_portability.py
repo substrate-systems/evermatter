@@ -781,22 +781,50 @@ def check_member_limits(count: int, size: int, total_bytes: int, limits: Portabi
         _fail("RESOURCE_LIMIT_EXCEEDED", "the vault exceeds the export byte limit", limit="max_total_bytes")
 
 
-def check_path_collisions(paths: Iterable[str]) -> None:
-    """Refuse archive paths, or their directories, that collide on a case-insensitive filesystem."""
-    folded: set[str] = set()
-    directory_spellings: dict[str, str] = {}
+@dataclass(frozen=True, slots=True)
+class CaseTwin:
+    """Two or more spellings that one case key holds: files (whole paths) or folders (one folder's path)."""
+
+    is_folder: bool
+    spellings: tuple[str, ...]
+
+
+def case_twins(paths: Iterable[str]) -> list[CaseTwin]:
+    """The case twins among ``paths``: files whose keys are equal and folders whose keys are equal.
+
+    The key is ``vault_name_key`` of the whole path (NFC, then casefold), the rule that export, the store's
+    keys, path-variants and the held filesystem share. A folder split such as ``Garden/a.md`` beside
+    ``garden/b.md`` is a twin of the folder spellings. Spellings sort inside a twin and the twins sort by
+    key, so a caller that shows or refuses names the same pair on every run. A path listed twice is one spelling.
+    """
+    files: dict[str, set[str]] = {}
+    folders: dict[str, set[str]] = {}
+    seen_folders: set[str] = set()
     for path in paths:
-        collision_key = vault_name_key(path)
-        if collision_key in folded:
-            _fail("CASE_COLLISION", "vault paths collide on a case-insensitive filesystem")
-        folded.add(collision_key)
+        files.setdefault(vault_name_key(path), set()).add(path)
         parts = PurePosixPath(path).parts
         for index in range(1, len(parts)):
             spelling = "/".join(parts[:index])
-            directory_key = vault_name_key(spelling)
-            prior = directory_spellings.setdefault(directory_key, spelling)
-            if prior != spelling:
-                _fail("CASE_COLLISION", "vault directories collide by case")
+            if spelling not in seen_folders:
+                seen_folders.add(spelling)
+                folders.setdefault(vault_name_key(spelling), set()).add(spelling)
+    return [
+        CaseTwin(is_folder, tuple(sorted(group)))
+        for is_folder, groups in ((False, files), (True, folders))
+        for _key, group in sorted(groups.items())
+        if len(group) > 1
+    ]
+
+
+def check_path_collisions(paths: Iterable[str]) -> None:
+    """Refuse archive paths, or their directories, that collide on a case-insensitive filesystem."""
+    listed = list(paths)
+    twins = case_twins(listed)
+    # An export lists each path once, so a repeated path is a defect of the listing and collides too.
+    if len(set(listed)) != len(listed) or any(not twin.is_folder for twin in twins):
+        _fail("CASE_COLLISION", "vault paths collide on a case-insensitive filesystem")
+    if twins:
+        _fail("CASE_COLLISION", "vault directories collide by case")
 
 
 def _enumerate_source(vault_root: Path, limits: PortabilityLimits) -> list[_SourceSnapshot]:

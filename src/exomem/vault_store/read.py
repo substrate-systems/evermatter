@@ -28,9 +28,10 @@ from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..held_fs import vault_name_key
 from ..kbdir import managed_state
-from . import governed_views, kept, mode, ownership
+from . import governed_views, kept, mode, ownership, path_keys
 
 if TYPE_CHECKING:
+    from ..cli_ops import OpError
     from ..governance.admitted_view import AdmittedView
     from ..governance.principal import RequestPrincipal
 
@@ -393,6 +394,88 @@ class StoreSnapshot:
                 lower = prefix + name + ("0" if slash else "\x00")
             if len(rows) < KEYS_PER_QUERY:
                 return
+
+    def _keyed(self) -> bool:
+        """Whether the store has the case-key table: a store that no release with it has opened has none."""
+        if "path_keyed" not in self.memo:
+            self.memo["path_keyed"] = self.connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_path_keys'"
+            ).fetchone() is not None
+        return self.memo["path_keyed"]
+
+    def child_names(self, dir_rel: str) -> frozenset[str]:
+        """The names of the direct children of every spelling of a folder: pages, binaries and the folders
+        that hold either.
+
+        A folder spelled ``garden`` lists what ``Garden`` holds, because a volume that folds case holds one
+        folder for both. ``dir_rel`` is the folder's path, or "" for the vault root. A name stands for its
+        case key, so two children with one key give one name, and the caller keys the names with its own
+        function, which is at least as coarse as the store's. The read seeks the key index and skips each
+        child folder whole before the next query.
+        """
+        if not self._keyed():
+            return frozenset(child.name for child in self.children(dir_rel))
+        prefix = f"{path_keys.key(dir_rel)}/" if dir_rel else ""
+        depth = len(dir_rel.split("/")) if dir_rel else 0
+        lower = prefix
+        found: set[str] = set()
+        while True:
+            request_budget.checkpoint()
+            rows = self.connection.execute(
+                "SELECT path_key, path FROM store_path_keys WHERE path_key >= ? AND path_key < ? "
+                "ORDER BY path_key LIMIT ?",
+                (lower, prefix + AFTER, KEYS_PER_QUERY),
+            ).fetchall()
+            for path_key, path in rows:
+                if path_key < lower:
+                    continue
+                name, slash, _ = path_key[len(prefix):].partition("/")
+                found.add(path.split("/")[depth])
+                # "0" is the code point after "/", so every key below "name/" sorts before it.
+                lower = prefix + name + ("0" if slash else "\x00")
+            if len(rows) < KEYS_PER_QUERY:
+                break
+        return frozenset(found)
+
+    def case_twin(self, rel: str, vacated: str | None = None) -> str | None:
+        """The stored spelling that a new path ``rel`` would split by case, as the commit's check finds it.
+
+        A file twin is the stored path; a folder twin is the stored folder with a trailing "/". None when
+        the store holds ``rel`` itself, holds no twin of it, or has no keys yet. ``vacated`` is the path
+        that the caller's own move leaves.
+        """
+        from . import case_check
+
+        return case_check.twin_of(self.connection, rel, vacated) if self._keyed() else None
+
+    def holds_case_key(self, rel: str) -> bool:
+        """Whether the store holds ``rel`` in any spelling, as a page, a binary or a folder that holds one.
+
+        False before the store has keys. Two key seeks: one for a file, one for a folder's key range.
+        """
+        if not self._keyed():
+            return False
+        key = path_keys.key(rel)
+        return self.connection.execute(
+            "SELECT 1 FROM store_path_keys WHERE path_key = ? OR (path_key >= ? AND path_key < ?) LIMIT 1",
+            (key, f"{key}/", f"{key}/{AFTER}"),
+        ).fetchone() is not None
+
+    def file_twins(self, rels: Iterable[str]) -> dict[str, str]:
+        """The stored spelling of each path of ``rels`` that the store holds another spelling of, by key.
+
+        A path that the store holds itself, and one with no twin, are absent. One key seek for each path.
+        """
+        from . import case_check
+
+        if not self._keyed():
+            return {}
+        found = {}
+        for rel in dict.fromkeys(rels):
+            twin = case_check.file_twin(self.connection, rel)
+            if twin is not None:
+                found[rel] = twin
+        return found
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
@@ -1447,6 +1530,51 @@ def serves(vault_root: Path, rel: str) -> bool:
     is the reader's: it holds until the manifest changes.
     """
     return owned_as_page(vault_root, rel) and mode.store_mode_for_reads(vault_root)
+
+
+def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> str | None:
+    """The stored spelling that a new path ``rel`` would split by case, or None.
+
+    A validation asks it before any bytes land, as the commit asks it after: a file twin is the stored
+    path, a folder twin is the stored folder with a trailing "/". It is None in file mode and for a path
+    that the store owns neither as a page nor as a binary. ``vacated`` is the path that a move leaves.
+    """
+    owned = ownership.classify(rel)
+    if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(vault_root):
+        return None
+    with snapshot(vault_root) as view:
+        return view.case_twin(rel, vacated)
+
+
+def holds_case_key(vault_root: Path, rel: str) -> bool:
+    """Whether the store holds ``rel`` in any spelling: a name that differs only by case counts as taken.
+
+    A name allocator such as the trash's asks it, because the commit refuses a case twin of a stored path or
+    folder, and the allocator's next numbered name passes. False in file mode.
+    """
+    root = _as_path(vault_root)
+    if not mode.store_mode_for_reads(root):
+        return False
+    with snapshot(root) as view:
+        return view.holds_case_key(rel)
+
+
+def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpError | None:
+    """The ``CASE_COLLISION`` error that a governed commit of the new path ``rel`` would raise, or None.
+
+    A door that takes a path from its caller reads this before any bytes land, so that it refuses a twin with
+    the commit's message. A concurrent write can still take the key before the commit, which then refuses.
+    The error is the commit's own: a file twin names the path, a folder twin names the folder spelling that
+    ``rel`` would split.
+    """
+    from . import case_check
+
+    twin = stored_case_twin(vault_root, rel, vacated)
+    if twin is None:
+        return None
+    if twin.endswith("/"):
+        rel = "/".join(rel.split("/")[: len(twin.rstrip("/").split("/"))]) + "/"
+    return case_check.refusal(rel, twin)
 
 
 def serves_many(vault_root: Path, rels: Iterable[str]) -> dict[str, bool]:

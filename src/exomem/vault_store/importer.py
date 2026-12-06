@@ -258,6 +258,9 @@ class _Rename:
     disk: OnDisk
     page: bool
     revision: int
+    #: The two names open one file, because the filesystem folds case: the old name is not gone, and
+    #: the rename holds while both still open the file that was read.
+    in_place: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -655,6 +658,7 @@ class Importer:
         renames = _pair_renames(
             {rel: look for rel, look in looks.items() if ownership.relation_source(rel) is None}, moves,
         )
+        renames.extend(self._case_only_renames(filesystem, looks, renames))
         renamed = {path for rename in renames for path in (rename.src, rename.dst)}
         singles = self._without_media_store_changes(
             [rel for rel in looks if rel not in renamed], report
@@ -674,6 +678,57 @@ class Importer:
                 if rel not in report.unjudged:
                     units.append((rel, disk))
             self._apply(filesystem, units, report)
+
+    def _case_only_renames(
+        self, filesystem: held_fs.HeldFilesystem, looks: Mapping[str, _Look], paired: list[_Rename]
+    ) -> list[_Rename]:
+        """The renames that a filesystem which folds case hides from a pairing by gone paths.
+
+        A person's rename of a stored path to another spelling of it leaves no path gone: the old
+        name still opens the one file. A new path whose stored twin opens that same file, with the
+        bytes that the store holds, is therefore that rename. Where the twin is another file, the new
+        path is a page of its own, and the import takes it at the person's path.
+        """
+        if not vault.vault_casefolds(self._root):
+            # Two names of one file there are two hard links, which a rename does not describe.
+            return []
+        taken = {path for rename in paired for path in (rename.src, rename.dst)}
+        created = {
+            rel: look
+            for rel, look in looks.items()
+            if look.verdict is Verdict.ADOPT
+            and rel not in taken
+            and look.facts.stored_sha256 is None
+            and look.facts.manifest is None
+            and not look.facts.held
+            and look.disk is not None
+            and look.disk.version is not None
+            and ownership.relation_source(rel) is None
+        }
+        if not created:
+            return []
+        with read.snapshot(self._root) as view:
+            twins = view.file_twins(created)
+        renames = []
+        for dst, src in twins.items():
+            disk = created[dst].disk
+            assert disk is not None and disk.version is not None
+            if src in taken or ownership.classify(src) is not ownership.classify(dst):
+                continue
+            try:
+                opened = projector.witness(filesystem, src)
+            except (held_fs.HeldFsError, OSError):
+                continue
+            if opened is None or opened.identity != disk.version.identity:
+                continue
+            stored = projector.read_facts(self._root, src)
+            page = ownership.classify(dst) is ownership.Ownership.PAGE
+            recorded = stored.manifest if page else stored.binary
+            if recorded is None or stored.stored_sha256 != disk.sha256 or stored.held:
+                continue
+            taken.update((src, dst))
+            renames.append(_Rename(src, dst, disk, page, recorded.revision, in_place=True))
+        return renames
 
     def _without_media_store_changes(self, rels: list[str], report: ImportReport) -> list[str]:
         """The paths that remain once the media store's own eviction and restore are set aside.
@@ -838,12 +893,14 @@ class Importer:
 
     @staticmethod
     def _same_files(filesystem: held_fs.HeldFilesystem, rename: _Rename) -> bool:
-        """Whether the old file is still gone and the new file still the one that was read."""
+        """Whether the old file is still gone and the new file still the one that was read.
+
+        A rename in place keeps its old name open, so the old name must open the file that was read.
+        """
         try:
-            return (
-                projector.witness(filesystem, rename.src) is None
-                and projector.witness(filesystem, rename.dst) == rename.disk.version
-            )
+            old = projector.witness(filesystem, rename.src)
+            gone = old is None or (rename.in_place and old.identity == rename.disk.version.identity)
+            return gone and projector.witness(filesystem, rename.dst) == rename.disk.version
         except (held_fs.HeldFsError, OSError):
             return False
 
