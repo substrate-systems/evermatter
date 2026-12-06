@@ -305,6 +305,21 @@ def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vaul
 
 
 @needs_decoder
+def test_a_removed_link_that_cannot_queue_its_transcription_is_not_reconciled_again(vault, speech, monkeypatch):
+    """With speech switched off the undo cannot queue. A sweep that kept returning to the page would hash the whole
+    recording and take the vault's write lock on every pass, for as long as speech stays off."""
+    recording, subtitles, _copy = supplied_recording(vault, speech)
+    sidecar = vault / recording.sidecar_path
+    content = sidecar.read_text(encoding="utf-8")
+    sidecar.write_text(content.replace(f'transcripts: ["{link(subtitles)}"]', "transcripts: []", 1), encoding="utf-8")
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents,ocr,frames")
+
+    assert [media_processing.reconcile_all_media(vault) for _ in range(2)] == [0, 0]
+    assert media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path) is None
+    assert page(vault, recording)[0]["text_from"] == link(subtitles)  # the supplied text stays until speech is on
+
+
+@needs_decoder
 def test_a_transcript_read_again_after_a_person_removed_its_link_does_not_link_again(vault, speech):
     recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
     unlink(vault, recording, [link(subtitles)])

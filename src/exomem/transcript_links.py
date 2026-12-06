@@ -278,6 +278,29 @@ def recording_original(vault_root: Path, sidecar_rel: str, frontmatter: Mapping[
     return original if originals.sidecar_path(original) == vault_root / sidecar_rel else None
 
 
+def undo_ready(
+    vault_root: Path, sidecar_rel: str, frontmatter: Mapping[str, Any], *, store: Any = None
+) -> Path | None:
+    """The recording's original when removing the supplying link can queue its own transcription now (D4).
+
+    The link is gone, the page names its original, speech is enabled, the media runtime can run, and the
+    recording has no extraction job in any state. A tool edit and the media sweep both ask this, so a sweep
+    stops returning to a page whose undo cannot queue, and the two routes agree on which jobs hold it back.
+    """
+    from . import media_jobs, media_processing
+
+    if not undo_due(vault_root, frontmatter):
+        return None
+    original = recording_original(vault_root, sidecar_rel, frontmatter)
+    media_type = frontmatter.get("media_type")
+    if original is None or not isinstance(media_type, str) or not media_engines.stage_enabled(media_type):
+        return None
+    if media_processing._runtime_unavailable(vault_root) is not None:  # noqa: SLF001 - the queue's own refusal
+        return None
+    held = (store or media_jobs.MediaJobStore(vault_root)).get_by_binary(original)
+    return None if held is not None and held.do_ocr else original
+
+
 def queue_undo(vault_root: Path, sidecar_rel: str, content: str) -> bool:
     """Queue the transcription that a person asked for by removing the link that supplied the text (D4).
 
@@ -285,16 +308,11 @@ def queue_undo(vault_root: Path, sidecar_rel: str, content: str) -> bool:
     text is published. Nothing is queued while the recording has an extraction job in any state, so a
     recording that fails is tried once.
     """
-    from . import media_jobs, media_processing
+    from . import media_processing
 
     frontmatter = parse_frontmatter(content)[0]
-    if not undo_due(vault_root, frontmatter):
-        return False
-    original = recording_original(vault_root, sidecar_rel, frontmatter)
+    original = undo_ready(vault_root, sidecar_rel, frontmatter)
     if original is None:
-        return False
-    held = media_jobs.MediaJobStore(vault_root).get_by_binary(original)
-    if held is not None and held.do_ocr:
         return False
     try:
         media_processing.reprocess_media(vault_root, original)

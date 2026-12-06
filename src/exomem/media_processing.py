@@ -1050,13 +1050,14 @@ def _needs_reconciliation(
         if store is not None and store.has_pending_ocr(binary):
             return True
         # A link removed in the file itself, from the transcript that supplied the text, asks for the recording's
-        # own transcription (D4); only such a page, with no job for its recording, reaches that check.
+        # own transcription (D4). Only a page whose undo can queue now reaches that check, so a sweep does not
+        # return to one that speech, the runtime or a held job keeps from queueing.
         from . import transcript_links
 
         return (
             transcript_links.TEXT_FROM in frontmatter
-            and transcript_links.undo_due(vault, frontmatter)
-            and (store is None or not store.has_binary(binary))
+            and transcript_links.undo_ready(vault, sidecar.relative_to(vault).as_posix(), frontmatter, store=store)
+            is not None
         )
     if _is_pending_sidecar_shape(vault, binary, frontmatter, media_type):
         if not media_engines.stage_enabled(media_type):
