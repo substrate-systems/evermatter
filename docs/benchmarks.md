@@ -224,7 +224,7 @@ uv run --extra embeddings python scripts/latency_curve.py --embeddings --rerank 
 ## Vector backend at scale (10k–50k notes, sqlite-vec vs in-memory scan)
 
 The `add-sqlite-vec-backend` change moved the vector lane's default onto vec0
-virtual tables inside the embedding sidecar (`EXOMEM_VEC_BACKEND=auto`), with the
+virtual tables inside the embedding sidecar (`EVERMATTER_VEC_BACKEND=auto`), with the
 in-memory numpy scan as kill switch and fallback. That swap was gated on measured
 evidence, per the find-recall-efficiency spec. This section is that evidence and
 the decision record.
@@ -261,7 +261,7 @@ Reading it honestly:
   changes no ranking.
 - **Binary quantization diverges at scale.** overlap@10 fell from 0.86 (10k) to
   0.68 (50k) on this corpus. It stays strictly opt-in
-  (`EXOMEM_VEC_QUANT=binary`, default off); the golden retrieval floors are its
+  (`EVERMATTER_VEC_QUANT=binary`, default off); the golden retrieval floors are its
   promotion gate (it clears them on the fixture corpus — both parametrized
   passes of `tests/test_retrieval_golden.py`).
 - **The loudest finding is about a different lane entirely:** at 50k notes the
@@ -274,7 +274,7 @@ Reading it honestly:
 "Default-backend flip" note at the end of this section.) `auto` defaults to
 vec0-f32: the lane-latency delta is invisible end-to-end today, while the
 residency and reload wins are large and grow with corpus size.
-`EXOMEM_VEC_BACKEND=numpy` restores the previous behavior wholesale. If a future build makes the vector lane the visible bottleneck (e.g.
+`EVERMATTER_VEC_BACKEND=numpy` restores the previous behavior wholesale. If a future build makes the vector lane the visible bottleneck (e.g.
 after the lexical lanes are fixed), the recorded next step is a real ANN index —
 hnswlib, or sqlite-vec's ANN once it leaves alpha — behind the same `vecstore`
 seam, recall-gated by the same golden floors.
@@ -341,7 +341,7 @@ explicitly (`--vec-backend numpy,sqlite-vec,binary`).
 
 The `add-fts5-lexical-backend` change moved the bm25 and keyword lanes onto an
 FTS5 inverted index + trigram table in a per-vault `.lexical.sqlite` sidecar
-(`EXOMEM_LEXICAL_BACKEND=auto`, kill switch `=python`), built from the same
+(`EVERMATTER_LEXICAL_BACKEND=auto`, kill switch `=python`), built from the same
 pre-stemmed tokens the in-process scorer uses. This section is the measured
 before/after — and a correction to how the earlier curve's numbers should be
 read.
@@ -405,7 +405,7 @@ Reading it:
   vector section's ANN decision record for what was measured instead and why).
 
 Decision record: `auto` defaults to FTS5 for both lexical lanes.
-`EXOMEM_LEXICAL_BACKEND=python` restores the in-process paths wholesale; every
+`EVERMATTER_LEXICAL_BACKEND=python` restores the in-process paths wholesale; every
 FTS5 unavailability (SQLite without FTS5/trigram, unreadable sidecar, runtime
 error) soft-fails to them silently. The sidecar rebuilds from markdown on
 count/mtime drift (deleting it is always safe), writer/watcher/reconcile keep
@@ -511,7 +511,7 @@ via `tests/test_retrieval_golden.py`.
 Against your own vault and golden queries:
 
 ```
-EXOMEM_VAULT_PATH=/path/to/your/Obsidian \
+EVERMATTER_VAULT_PATH=/path/to/your/Obsidian \
   python scripts/eval_retrieval.py --report markdown --golden tests/golden/queries.yaml
 ```
 
@@ -521,15 +521,15 @@ without an embedding sidecar, build one first, in a throwaway copy so the repo
 tree stays clean (this is exactly what `tests/test_retrieval_golden.py` does):
 
 ```
-cp -r tests/fixtures /tmp/exomem-fixture
-EXOMEM_VAULT_PATH=/tmp/exomem-fixture python -c \
-  "from pathlib import Path; from exomem import embeddings; \
-   print('chunks:', embeddings.get_embedding_index(Path('/tmp/exomem-fixture')).rebuild_all())"
-EXOMEM_VAULT_PATH=/tmp/exomem-fixture python scripts/eval_retrieval.py --report markdown
+cp -r tests/fixtures /tmp/evermatter-fixture
+EVERMATTER_VAULT_PATH=/tmp/evermatter-fixture python -c \
+  "from pathlib import Path; from evermatter import embeddings; \
+   print('chunks:', embeddings.get_embedding_index(Path('/tmp/evermatter-fixture')).rebuild_all())"
+EVERMATTER_VAULT_PATH=/tmp/evermatter-fixture python scripts/eval_retrieval.py --report markdown
 ```
 
 Skip the build step and every mode reports the same `keyword` numbers — the
-vector lane has nothing to read. Set `EXOMEM_BENCH_HARDWARE` to record the host
+vector lane has nothing to read. Set `EVERMATTER_BENCH_HARDWARE` to record the host
 in the report's methodology line.
 
 ## Limitations

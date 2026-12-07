@@ -14,7 +14,7 @@ All under the resolved log directory (`logging_config.resolve_log_dir()`):
 `<checkout>/logs` when running from a genuine source checkout, else a
 per-platform location for a packaged (wheel) install with no override:
 `%ProgramData%\exomem\logs` on Windows (machine-wide, since the service
-commonly runs as `LocalSystem` while the `exomem` CLI runs as the logged-in
+commonly runs as `LocalSystem` while the `evermatter` CLI runs as the logged-in
 user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/exomem/logs`
 (falling back to `~/.local/state/exomem/logs`) on Linux. `evermatter doctor`
 reports the resolved path under the `observability` check's `log_dir` detail
@@ -156,7 +156,7 @@ identify which branch a historical attempt took.
 
 ## Event schema
 
-A structured log record (`src/exomem/log_events.py`) carries:
+A structured log record (`src/evermatter/log_events.py`) carries:
 
 - `event` — a machine-readable name from a fixed catalog (`tool_start`,
   `tool_success`, `tool_failure`, `rest_failure`, `hosted_call`,
@@ -517,7 +517,7 @@ write's. Two knobs, neither changed by default:
 - `EVERMATTER_LOG_MAX_MB` (default `5`) and `EVERMATTER_LOG_BACKUPS` (default `5`) size
   the rotation. Raising `EVERMATTER_LOG_MAX_MB` to `50` before reproducing a latency
   incident keeps the whole window in one file.
-- Setting the `exomem.mutation_lock` logger to `WARNING` drops the routine
+- Setting the `evermatter.mutation_lock` logger to `WARNING` drops the routine
   acquisitions while keeping the long-holder warnings, which is the right trade
   when the boundary is not what you are investigating.
 
@@ -593,7 +593,7 @@ the call path and never changes a call's result.
 
 ## Metrics
 
-`src/exomem/metrics.py` is one process-wide registry (counters + fixed-bucket
+`src/evermatter/metrics.py` is one process-wide registry (counters + fixed-bucket
 histograms) exposed at `GET /metrics.json` (beside `/health/ready`,
 unauthenticated, `Cache-Control: no-store`). It persists to the writer-lease
 state directory every `EVERMATTER_METRICS_SNAPSHOT_SECONDS` (default 60; `0`

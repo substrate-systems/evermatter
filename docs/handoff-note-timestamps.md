@@ -70,28 +70,28 @@ Push back if you disagree, but argue it against the table above.
 
 The write path is one line. The value lives in the read and comparison paths.
 
-- **`src/exomem/audit.py:952`** — `dt.date.fromisoformat(value.strip()[:10])`
-- **`src/exomem/find_policy.py:236`** — `date.fromisoformat(str(value).strip()[:10])`
+- **`src/evermatter/audit.py:952`** — `dt.date.fromisoformat(value.strip()[:10])`
+- **`src/evermatter/find_policy.py:236`** — `date.fromisoformat(str(value).strip()[:10])`
 
 Both already *tolerate* a timestamp (no crash) but truncate to 10 characters,
 collapsing every comparison back to day granularity. **If these are left as-is
 the change is cosmetic** — timestamps get written and then ignored. Sweep for
 other `[:10]` / `fromisoformat` sites on frontmatter values.
 
-- **`src/exomem/adoption_run.py:736`** — `str(plan.get("created") or "")[:10]`,
+- **`src/evermatter/adoption_run.py:736`** — `str(plan.get("created") or "")[:10]`,
   same truncation shape (adoption plans, not notes — check whether it matters).
-- **`src/exomem/audit_fix.py:177` `_as_iso_date`** — verified **safe**: strings
+- **`src/evermatter/audit_fix.py:177` `_as_iso_date`** — verified **safe**: strings
   pass through unchanged, and `datetime` subclasses `date` so `.isoformat()`
   preserves the time component. No change needed, but pin it with a test.
-- **`src/exomem/note.py:12`** — production-log filenames derive `YYYY-MM-<slug>`
+- **`src/evermatter/note.py:12`** — production-log filenames derive `YYYY-MM-<slug>`
   from `created`. Must keep working when `created` carries a time.
 
 ## Files to change
 
-- **Write:** `src/exomem/note.py:1070` (`created:`), `src/exomem/edit.py:213-224`
-  (`updated:`), `src/exomem/replace.py:99-100`. All currently
+- **Write:** `src/evermatter/note.py:1070` (`created:`), `src/evermatter/edit.py:213-224`
+  (`updated:`), `src/evermatter/replace.py:99-100`. All currently
   `dt.date.today().isoformat()`.
-- **Schema/validation:** `src/exomem/audit.py:1115-1121` lists `created`/`updated`
+- **Schema/validation:** `src/evermatter/audit.py:1115-1121` lists `created`/`updated`
   as required for seven note types (`research-note`, `insight`, `failure`,
   `pattern`, `experiment`, `production-log`, `entity`). Validation must accept
   both forms.
@@ -124,7 +124,7 @@ means reissuing the release.
   and no AI session URLs** in commits, PR titles/bodies, or release notes.
 - Do not push or open PRs without explicit approval.
 - Lean test command:
-  `EXOMEM_DISABLE_EMBEDDINGS=1 uv run pytest tests/ -q --timeout=60`
+  `EVERMATTER_DISABLE_EMBEDDINGS=1 uv run pytest tests/ -q --timeout=60`
 - Follow repo contribution instructions and OpenSpec conventions; validate any
   OpenSpec work with the strict gate: `source infra/tool-versions.env` then `node scripts/openspec_strict_gate.mjs -- npm exec --yes @fission-ai/openspec@$OPENSPEC_VERSION --`.
 

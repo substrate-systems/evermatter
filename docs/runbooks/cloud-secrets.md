@@ -287,7 +287,7 @@ is [Rotate the agent token](cloud-dedicated-host.md#rotate-the-agent-token). Run
 the wrapper with the selected versions:
 
 ```bash
-export EXOMEM_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
+export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is required}"
 export SOPS_AGE_KEY_FILE=/secure/operator/exomem-hosted.agekey
 
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"
@@ -329,7 +329,7 @@ active sender. Rotate without a cadence gap:
    three hosted routes; both must fail on global-cron routes.
 3. Apply the new K3s artifact. Prove a scheduled success for all three jobs and
    no 180-second missed-run or two-failure alert.
-4. Remove `EXOMEM_HOSTED_SCHEDULER_SECRET_PREVIOUS` from Vercel, redeploy, and
+4. Remove `EVERMATTER_HOSTED_SCHEDULER_SECRET_PREVIOUS` from Vercel, redeploy, and
    prove the old value now returns 401 while the new sender succeeds. Do not
    change `CRON_SECRET` during this drill.
 
@@ -402,8 +402,8 @@ public_key="$registry_dir/active-secret-registry-$pair_id.public.pem"
 test ! -e "$registry" && test ! -e "$public_key"
 
 BWS_PROJECT_ID=69843186-5161-40a2-951f-b487011122ce \
-  bwsx-run EXOMEM_CLOUD_ACTIVE_SECRET_REGISTRY_SIGNING_KEY -- sh -c \
-  'printf "%s\\n" "$EXOMEM_CLOUD_ACTIVE_SECRET_REGISTRY_SIGNING_KEY"' \
+  bwsx-run EVERMATTER_CLOUD_ACTIVE_SECRET_REGISTRY_SIGNING_KEY -- sh -c \
+  'printf "%s\\n" "$EVERMATTER_CLOUD_ACTIVE_SECRET_REGISTRY_SIGNING_KEY"' \
   | infra/scripts/sign_active_secret_registry.py \
       --matrix infra/contracts/secret-destinations-v1.json \
       --selection infra/contracts/active-secret-selection-v1.json \

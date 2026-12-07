@@ -227,14 +227,14 @@ Apply them only through the selected operational packet, with the current releas
 | Component | Setting or route | Required evidence before activation |
 |---|---|---|
 | Node collection | Ansible `access_record_enabled` and optional `access_record_pam_enabled` | Qualified node metadata, bounded buffering and operator alerts |
-| Control plane | `EXOMEM_CLOUD_ACCESS_LOG_ENABLED` | Receipt, tenant isolation and recovery workflow checks |
+| Control plane | `EVERMATTER_CLOUD_ACCESS_LOG_ENABLED` | Receipt, tenant isolation and recovery workflow checks |
 | Controller | `CELLCTL_ACCESS_RECORD_ENABLED`; chart `cellctl.accessRecord.enabled` and `readerSecretName` | Exact object-version derivation and placement history |
 | Notification receiver | `POST /api/exomem/access-record/receipts` | Configured bucket and prefix, raw-body signature and durable receipt |
 | Tenant log | `GET /api/exomem/cloud/access-log`; `/exomem/access-log` | Healthy, delayed, unknown and denied browser states |
-| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EXOMEM_DEPLOY_TOKEN`; `/api/exomem/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
+| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EVERMATTER_DEPLOY_TOKEN`; `/api/exomem/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
 
-The notification receiver uses `EXOMEM_ACCESS_RECORD_BUCKET_ID`, `EXOMEM_ACCESS_RECORD_PREFIX` and `EXOMEM_ACCESS_RECORD_NOTIFICATION_SECRET`.
-Configure `EXOMEM_ACCESS_LOG_RETENTION_DAYS` and `EXOMEM_ACCESS_RECORD_HEARTBEAT_MAX_AGE_SECONDS` when the profile is enabled.
+The notification receiver uses `EVERMATTER_ACCESS_RECORD_BUCKET_ID`, `EVERMATTER_ACCESS_RECORD_PREFIX` and `EVERMATTER_ACCESS_RECORD_NOTIFICATION_SECRET`.
+Configure `EVERMATTER_ACCESS_LOG_RETENTION_DAYS` and `EVERMATTER_ACCESS_RECORD_HEARTBEAT_MAX_AGE_SECONDS` when the profile is enabled.
 The controller's reader Secret is separate from each node's write-only credential.
 Its `reader.json` supplies `bucket_id`, `bucket_name`, `endpoint`, `region`, `access_key_id` and `secret_access_key`.
 It also supplies `expected_nodes`, `heartbeat_max_age_seconds` and `buffer_warn_fraction` for the existing operator alert receiver.
@@ -737,7 +737,7 @@ kept.
 
 ## Cloud compute policy and capacity
 
-The `cloud` image selects `EXOMEM_CLOUD_RESOURCE_POLICY=service-v1`; local and
+The `cloud` image selects `EVERMATTER_CLOUD_RESOURCE_POLICY=service-v1`; local and
 Hosted images retain their existing policy. This profile governs CPU residency,
 thread and recovery budgets. A vault's stored mode and engagement preference
 remain user settings and must match their pre-roll values after deployment.
@@ -751,18 +751,18 @@ recovery owner is running and whether a small or bulk parent is active. Unknown
 counts or ages remain unknown. A resource refusal retains canonical bytes and
 exact queued custody; unchanged refused input is not repeatedly prepared.
 
-Service overrides accept `EXOMEM_EMBED_BATCH` from 1 to 8, `EXOMEM_CPU_THREADS`
-from 1 to 2 and `EXOMEM_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
+Service overrides accept `EVERMATTER_EMBED_BATCH` from 1 to 8, `EVERMATTER_CPU_THREADS`
+from 1 to 2 and `EVERMATTER_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
 The core recall encoder stays resident; optional models and large caches retain
 idle reclamation. Whole-model preload and unsafe native-thread overrides are
 rejected. A Cloud cell cannot set these overrides: `cellctl.modelEnvironment`
 accepts only the closed set in `cellctl.manifests.MODEL_ENV_KEYS` and their alias
 names. The chart refuses any other name when it renders, from its copy of the set
 in `files/cell-model-environment-v1.json`, and `cellctl` refuses it at startup. So
-that map cannot select `EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
-using the Cloud image retain `EXOMEM_CLOUD_CELL=1`, as the existing init job does.
+that map cannot select `EVERMATTER_CLOUD_*` policy or change state placement. Offline jobs
+using the Cloud image retain `EVERMATTER_CLOUD_CELL=1`, as the existing init job does.
 
-The `cloud` image sets `EXOMEM_DISABLE_CLIP=1` because it carries no CLIP stack.
+The `cloud` image sets `EVERMATTER_DISABLE_CLIP=1` because it carries no CLIP stack.
 Recall then reports no image-search degradation, and the media worker does not
 attempt CLIP, also for jobs queued before the switch. During an initial
 embedding build, recall answers from the pages built so far and adds

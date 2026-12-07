@@ -12,30 +12,30 @@ cross-product head-to-head: the recurring, direction-flipping defect class was
 "the benchmark's author configures the competitor," and no engineering fix
 self-certifies fairness. `rescope-benchmark-instrument-and-public-suite`
 responded by retiring self-authored competitor comparison permanently and
-moving the public number to an exomem-only external-suite lane beside
+moving the public number to an Evermatter-only external-suite lane beside
 competitor-published figures.
 
-The product question that retirement cannot answer: where Exomem is genuinely
+The product question that retirement cannot answer: where Evermatter is genuinely
 below parity, at parity, or differentiated — across standard long-term memory,
 native lifecycle quality, epistemic-state integrity, and operational quality —
 under a protocol an adversarial reviewer accepts. The audit preceding this ADR
 (`docs/benchmarks/competitive-eval-audit-2026-08.md`) additionally found that
 both principal competitors ship their own benchmark harnesses, one of which
 already contains a competitor-authored provider for the other, and that an
-Exomem guest provider already exists inside Basic Memory's harness fork.
+Evermatter guest provider already exists inside Basic Memory's harness fork.
 
 ## Historical decision record
 
 Four coordinated splits, one fairness inversion:
 
-1. **Official runner (unchanged).** The exomem-only LongMemEval-S lane
+1. **Official runner (unchanged).** The Evermatter-only LongMemEval-S lane
    (`public-suite-eval`) remains the flagship published number: official
    dataset, official judge, bounds, no aggregate, beside owners' published
    figures.
-2. **Guest lanes (primary comparative vehicle).** Exomem runs as a guest
+2. **Guest lanes (primary comparative vehicle).** Evermatter runs as a guest
    provider inside competitor-authored harnesses — Basic Memory's
    `bm-bench` and Supermemory's MemoryBench. The competitor configured the
-   competitor and chose the metric; this repository authors only Exomem's own
+   competitor and chose the metric; this repository authors only Evermatter's own
    integration, the same posture every vendor takes on a public suite.
    MemoryBench supplies checkpointed INGEST and SEARCH stages only; answering
    and judging are re-derived in the direct lane from exported artifacts, so
@@ -49,7 +49,7 @@ Four coordinated splits, one fairness inversion:
    carries a provenance row (competitor file:line or docs URL); a knob
    without provenance refuses to run; a competitor's controlled number is
    publishable only beside its competitor-harness row. A committed 25-case
-   equivalence gate (blocking for Exomem's own two paths, report-mode across
+   equivalence gate (blocking for Evermatter's own two paths, report-mode across
    competitor-authored harnesses) plus per-case diff artifacts tie the lanes
    together.
 4. **Custom deterministic suites only where public suites cannot reach.**
@@ -69,7 +69,7 @@ competitor ahead is a valid output of the programme.
 ## Consequences
 
 - `rescope-…`'s requirement "External Suite Evaluation Is Exomem-Only" is
-  MODIFIED (not deleted) by the new change: exomem-only remains the shape of
+  MODIFIED (not deleted) by the new change: Evermatter-only remains the shape of
   the *official published* row; competitor rows become possible strictly
   under the provenance/paired-row/review regime. The retirement's rationale
   is preserved — self-certified fairness stays dead.

@@ -47,7 +47,7 @@ later change deletes the unscoped key in a second apply. Until step 4, the key w
 as unpinned. Those alerts are expected for that window.
 
 1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
-   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+   Map the BWS entries `EVERMATTER_CELL_DATA_B2_MASTER_KEY_ID` and `EVERMATTER_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
 2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
    Expect `2 to add, 0 to change, 0 to destroy`: `cellctl_staging_cells` and `executor_staging`. If the plan holds any other change, stop.
 3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file>`
@@ -58,7 +58,7 @@ as unpinned. Those alerts are expected for that window.
 7. In `infra/contracts/active-secret-selection-v1.json`, set `k3s.cloud.exomem-cloud-cell-data-staging.active` to `v2`.
 8. Have the secret-release custodian sign a new registry pair, as "Signed active-secret registry" in [Secret handoff and rotation](cloud-secrets.md#signed-active-secret-registry) says.
 9. Merge the new ciphertext, the selection and the new pair under `infra/contracts/active-secret-registries/` through a pull request.
-10. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
+10. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
 11. Restart `cellctl` so that it reads the new Secret, and wait for the rollout:
     `kubectl --namespace exomem-cloud rollout restart deployment/cellctl && kubectl --namespace exomem-cloud rollout status deployment/cellctl --timeout=10m`
 12. Start an export of a running cell through the product. Expect it to reach `ready`. An import and a deletion's staging sweep use the same key under `cells/`.
@@ -126,7 +126,7 @@ Do this before the purge is turned on, after "Pin the media watch". Agree the ch
 `contain-cloud-controller-compromise` first, because that change owns the pinned set.
 
 1. Run steps 2 to 6 with the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
-   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+   Map the BWS entries `EVERMATTER_CELL_DATA_B2_MASTER_KEY_ID` and `EVERMATTER_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
    For step 3, also map the durability root's bootstrap key to `TF_VAR_b2_application_key_id` and `TF_VAR_b2_application_key`.
 2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
    Expect one add, `key_watcher_backup_list`, and no other change.
@@ -136,13 +136,13 @@ Do this before the purge is turned on, after "Pin the media watch". Agree the ch
    as "Pin the media keys" step 1 does, needs no plan here.
 4. With the operator's approval, apply each saved plan: `infra/scripts/apply_saved_plan.sh <root> <plan file>`
 5. Store the watcher's backup list key ID in BWS prod:
-   `terraform -chdir=infra/terraform/cell-data output -raw key_watcher_backup_list_application_key_id | bwsx-secret set --project prod EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID --format opaque-line`
-6. Store the key the same way: output `key_watcher_backup_list_application_key`, BWS name `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY`.
+   `terraform -chdir=infra/terraform/cell-data output -raw key_watcher_backup_list_application_key_id | bwsx-secret set --project prod EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID --format opaque-line`
+6. Store the key the same way: output `key_watcher_backup_list_application_key`, BWS name `EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY`.
 7. Pipe each value from BWS into its GitHub secret:
-   `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
-   Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
+   `bwsx-run EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
+   Do the same for `EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
 8. Set the address of Substrate's deletion set. It has the same capability as `KEY_WATCHER_ALERT_URL`:
-   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed 's#/api/exomem/alerts/#/api/exomem/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
+   `bwsx-run EVERMATTER_KEY_WATCHER_ALERT_URL -- sh -c 'printf "%s" "$EVERMATTER_KEY_WATCHER_ALERT_URL"' | sed 's#/api/exomem/alerts/#/api/exomem/cell-deletions/#' | gh secret set KEY_WATCHER_DELETIONS_URL --env key-watcher`
 9. Open your copy of the current pinned set.
 10. In the `cell-data` account, add the ID from `key_watcher_backup_list_application_key_id` to `pinned_key_ids`.
 11. If you planned step 3, add the ID from `cloud_media_edge_list_application_key_id` to `pinned_key_ids` in the `founder` account.
@@ -194,9 +194,9 @@ adds its Secret contract needs an upgrade barrier.
 3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file>`
    Expect `1 added, 0 changed, 0 destroyed`.
 4. Store the key ID in BWS prod:
-   `terraform -chdir=infra/terraform/cell-data output -raw lock_extender_application_key_id | bwsx-secret set --project prod EXOMEM_LOCK_EXTENDER_B2_KEY_ID --format opaque-line`
+   `terraform -chdir=infra/terraform/cell-data output -raw lock_extender_application_key_id | bwsx-secret set --project prod EVERMATTER_LOCK_EXTENDER_B2_KEY_ID --format opaque-line`
    Expect no output and exit status 0.
-5. Store the key the same way: output `lock_extender_application_key`, BWS name `EXOMEM_LOCK_EXTENDER_B2_KEY`.
+5. Store the key the same way: output `lock_extender_application_key`, BWS name `EVERMATTER_LOCK_EXTENDER_B2_KEY`.
    Expect no output and exit status 0.
 
 ### Pin the key in the watcher
@@ -245,7 +245,7 @@ Keep the source `stdin`, the value shape `json-object` and the key set `keyId`, 
    `kubectl annotate namespace exomem-lock-extension meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace=exomem-platform`
    Expect `namespace/exomem-lock-extension annotated`.
 4. Check that BWS holds both values that steps 4 and 5 of "Create the key" stored. The check prints no value.
-   `bwsx-run EXOMEM_LOCK_EXTENDER_B2_KEY_ID,EXOMEM_LOCK_EXTENDER_B2_KEY -- sh -c 'test -n "$EXOMEM_LOCK_EXTENDER_B2_KEY_ID" && test -n "$EXOMEM_LOCK_EXTENDER_B2_KEY"'`
+   `bwsx-run EVERMATTER_LOCK_EXTENDER_B2_KEY_ID,EVERMATTER_LOCK_EXTENDER_B2_KEY -- sh -c 'test -n "$EVERMATTER_LOCK_EXTENDER_B2_KEY_ID" && test -n "$EVERMATTER_LOCK_EXTENDER_B2_KEY"'`
    Expect no output and exit status 0.
 5. In a new worktree from `origin/main`, copy the matrix entry `cloud_key_custodian_b2` in `infra/contracts/secret-destinations-v1.json`.
    Expect two entries that differ only by name.
@@ -259,7 +259,7 @@ Keep the source `stdin`, the value shape `json-object` and the key set `keyId`, 
 9. Set `SOPS_AGE_RECIPIENTS` to the off-node recipients and `SOPS_AGE_KEY_FILE` to the offline identity.
    Expect both variables set in the shell.
 10. Write the SOPS file from BWS. `jq` reads both values from its environment, so no value is on a command line.
-    `bwsx-run EXOMEM_LOCK_EXTENDER_B2_KEY_ID,EXOMEM_LOCK_EXTENDER_B2_KEY -- sh -c 'jq -n "{keyId: env.EXOMEM_LOCK_EXTENDER_B2_KEY_ID, applicationKey: env.EXOMEM_LOCK_EXTENDER_B2_KEY}"' | infra/scripts/secret_handoff.py --matrix "$matrix" --repository-root "$repo_root" --secret cloud_lock_extender_b2 --version v1 --destination k3s.lock-extension.exomem-lock-extender-b2.active --source stdin`
+    `bwsx-run EVERMATTER_LOCK_EXTENDER_B2_KEY_ID,EVERMATTER_LOCK_EXTENDER_B2_KEY -- sh -c 'jq -n "{keyId: env.EVERMATTER_LOCK_EXTENDER_B2_KEY_ID, applicationKey: env.EVERMATTER_LOCK_EXTENDER_B2_KEY}"' | infra/scripts/secret_handoff.py --matrix "$matrix" --repository-root "$repo_root" --secret cloud_lock_extender_b2 --version v1 --destination k3s.lock-extension.exomem-lock-extender-b2.active --source stdin`
     Expect `secret handoff completed` and the new file `infra/secrets/cloud/exomem-lock-extender-b2.v1.sops.json`.
 11. In `infra/contracts/active-secret-selection-v1.json`, add `"k3s.lock-extension.exomem-lock-extender-b2.active": "v1"` to `destinations`.
     Expect the new destination in the selection.
@@ -274,7 +274,7 @@ Keep the source `stdin`, the value shape `json-object` and the key set `keyId`, 
     Expect the barrier to link to "Deliver the Secret".
 16. Merge the pull request as the repository's delivery rules say.
     Expect the merge on `main`.
-17. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
+17. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
     Expect both variables name existing files.
 18. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
     Expect `Applied active destination k3s.lock-extension.exomem-lock-extender-b2.active at v1`.
@@ -358,7 +358,7 @@ First complete "Deliver the Secret", "Pin the key in the watcher", "Rehearse on 
    Set `lockExtender.enabled` to `true`. Keep `retentionDays` equal to the bucket's default retention and `marginDays` equal to the watcher's margin.
    Expect the file to hold `lockExtender.enabled: true` and a digest for the image.
 2. Render the chart.
-   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c 'keycustodian.lock_extender'`
+   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EVERMATTER_PLATFORM_VALUES" | grep -c 'keycustodian.lock_extender'`
    Expect `1`. The chart refuses a threshold at or above R, an image without a digest, and a namespace that `cellctl` can write.
 3. Do "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release).
    Expect the extender's objects and a custodian Deployment image change if the digest changes. Review other release changes separately.
@@ -445,16 +445,16 @@ missing and the new key as unpinned. Those alerts are expected for that window. 
 and key in sensitive outputs, so steps 4 and 5 read them from Terraform.
 
 1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
-   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+   Map the BWS entries `EVERMATTER_CELL_DATA_B2_MASTER_KEY_ID` and `EVERMATTER_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
 2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
    Expect `1 to add, 0 to change, 1 to destroy`, the replacement of `key_watcher_backup_list`. If the plan holds any other change, stop.
 3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file> --allow-destructive 'b2_application_key.key_watcher_backup_list'`
 4. Store the new key ID in BWS prod, in place of the old value:
-   `terraform -chdir=infra/terraform/cell-data output -raw key_watcher_backup_list_application_key_id | bwsx-secret set --project prod EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID --format opaque-line`
-5. Store the new key the same way: output `key_watcher_backup_list_application_key`, BWS name `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY`.
+   `terraform -chdir=infra/terraform/cell-data output -raw key_watcher_backup_list_application_key_id | bwsx-secret set --project prod EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID --format opaque-line`
+5. Store the new key the same way: output `key_watcher_backup_list_application_key`, BWS name `EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY`.
 6. Pipe each value from BWS into its GitHub secret, in place of the old value:
-   `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
-   Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
+   `bwsx-run EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
+   Do the same for `EVERMATTER_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
 7. Open your copy of the current pinned set. Never write it from a template: it is live state.
 8. In the `cell-data` account, replace the old key ID in `pinned_key_ids` with the ID from step 4.
 9. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
@@ -674,7 +674,7 @@ each new cell. Run release B right after release A.
 
 ### Prepare release A
 
-1. Set `EXOMEM_PLATFORM_VALUES` and `EXOMEM_UPGRADE_DIR`, as "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release) says.
+1. Set `EVERMATTER_PLATFORM_VALUES` and `EVERMATTER_UPGRADE_DIR`, as "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release) says.
 2. Run this read-only query for exports on the control database. Expect no rows.
    `SELECT export_id, cell_id, observed_state FROM exomem_cloud_exports WHERE observed_state IS NULL OR observed_state IN ('packing','ready') OR upload_id IS NOT NULL OR archive_version_id IS NOT NULL;`
 3. Run this read-only query for imports. Expect no rows.
@@ -688,7 +688,7 @@ each new cell. Run release B right after release A.
    `kubectl label namespace exomem-key-custody app.kubernetes.io/managed-by=Helm`
 8. Annotate the namespace with the release name and the release namespace.
    `kubectl annotate namespace exomem-key-custody meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace=exomem-platform`
-9. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the
+9. Set `EVERMATTER_ACTIVE_SECRET_REGISTRY` and `EVERMATTER_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the
    `cloud-production-v2` pair under `infra/contracts/active-secret-registries/`.
    The pair adds the three cell-data credentials and drops `exomem-cloud-b2-key-management`.
    Dropping a destination does not delete its Secret. The old controller Secret stays until "Destroy the old controller key".
@@ -698,7 +698,7 @@ each new cell. Run release B right after release A.
 12. List the Secret of the key custodian. Release B needs it.
     `kubectl --namespace exomem-key-custody get secret exomem-key-custodian-b2`
 13. Save the live values of the release as a reference. They are private: keep them out of tickets and chat.
-    `helm get values exomem-platform --namespace exomem-platform > "$EXOMEM_UPGRADE_DIR/live-values.yaml"`
+    `helm get values exomem-platform --namespace exomem-platform > "$EVERMATTER_UPGRADE_DIR/live-values.yaml"`
 14. Remove `cellctl.b2AccountId` and `cellctl.b2KeyManagementSecretName` from the private values file. The chart schema refuses both keys.
 15. Set `cellData.backupBucketName`, `cellData.backupBucketId` and `cellData.stagingBucketName` from the `infra/terraform/cell-data` outputs.
     The staging bucket must differ from the backup bucket.
@@ -711,7 +711,7 @@ each new cell. Run release B right after release A.
 21. If the release has a key custodian image of its own, set `keyCustodian.image` to `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, the digest from "Choose the releases". The schema refuses the key custodian without it.
 
 Expected result: the private values file holds the keys above. Its render has no `key-custod` object.
-`helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c key-custod`
+`helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EVERMATTER_PLATFORM_VALUES" | grep -c key-custod`
 prints `0`.
 
 ### Run release A
@@ -731,7 +731,7 @@ prints `0`.
 11. Do "Verify" in the same runbook.
 12. Read the `cellctl` pod again. If `RESTARTS` is above 0, find the cause before release B.
 13. Compare the converted cells with all cells, for each desired state.
-   `psql "$EXOMEM_CELLCTL_DSN" --command "SELECT desired_state, count(*) AS cells, count(cell_root_key_wrapped) AS converted FROM exomem_cloud_cells GROUP BY desired_state ORDER BY desired_state"`
+   `psql "$EVERMATTER_CELLCTL_DSN" --command "SELECT desired_state, count(*) AS cells, count(cell_root_key_wrapped) AS converted FROM exomem_cloud_cells GROUP BY desired_state ORDER BY desired_state"`
 
 Expected result: the `cellctl` pod is Ready and has 0 restarts. Every cell pod is Ready and was replaced once.
 In the query of step 13, `converted` equals `cells` for each `running` and `read_only` row, and it is 0 for `deleted`.

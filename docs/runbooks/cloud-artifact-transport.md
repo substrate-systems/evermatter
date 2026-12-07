@@ -15,7 +15,7 @@ The rollout owner records the reviewed runtime/broker image digest, compatible
 cellctl image digest, Substrate gateway image digest and platform chart version,
 with the release signatures and completed isolation checks. Use the repository's
 normal signed release process. `artifactBroker.image` must be digest-pinned and
-contain `python -m exomem.artifact_broker`; do not use a tag or an older runtime
+contain `python -m evermatter.artifact_broker`; do not use a tag or an older runtime
 image that lacks the broker entry point.
 
 The dedicated Ed25519 pair is held by the exact BWS entries in
@@ -32,10 +32,10 @@ Refreshing this matrix also requires refreshing its signed active-secret
 registry before any subsequent registry-based apply. The gateway alone receives the private PEM from
 `cloudGateway.artifactSigningKeySecretName` / `artifactSigningKeySecretKey`
 (defaults: `exomem-cloud-artifact-signing-key` / `signing-key`), exposed as
-`EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
+`EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
 `artifactBroker.publicKeySecretName` / `publicKeySecretKey`
 (defaults: `exomem-artifact-broker-public-key` / `public-key`), exposed as
-`EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
+`EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
 Neither cellctl nor a cell receives the private PEM. The upload handoff
 (`cloud-upload-handoff.md`) describes what the cells do with the same public PEM. Do not reuse the Cloud
 cell-token root or a database credential. Keep key bytes and temporary file
@@ -89,14 +89,14 @@ Keep the current key until its last signed request or grant expires. The broker 
    are 16 lowercase base32 characters. Cellctl receives the list as JSON in
    `CELLCTL_ARTIFACT_BROKER_CELL_IDS` and the endpoint in
    `CELLCTL_ARTIFACT_BROKER_URL`. Only selected cells receive
-   `EXOMEM_CLOUD_ARTIFACT_BROKER_URL` and an updated render digest. Admission
+   `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` and an updated render digest. Admission
    allows their exact broker namespace/pod peer on TCP 8767. The broker admits
    only those namespaces' runtime pods, excluding backup/restore Job labels.
 4. Wait for the reviewer runtime to converge on the compatible image and
    endpoint. Verify the actual admission policy and both NetworkPolicies before
    enabling issuance. Turn on `cloudGateway.artifactTransportEnabled`; the
-   gateway receives `EXOMEM_CLOUD_ARTIFACT_TRANSPORT_ENABLED=true`, the same
-   `EXOMEM_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
+   gateway receives `EVERMATTER_CLOUD_ARTIFACT_TRANSPORT_ENABLED=true`, the same
+   `EVERMATTER_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
    reference. Enabling issuance without an enabled broker is rejected. The
    gateway's network policy remains unchanged; it does not download files.
    The same switch gives cellctl the public signing key, which it renders into
@@ -118,7 +118,7 @@ cells that are not listed restart, once. The chart renders as before while
 `allCells` is `false`.
 
 The gateway signs grants only for the cells it selects. The gateway image must
-read `EXOMEM_CLOUD_ARTIFACT_ALL_CELLS`, which the chart sets from `allCells`. An
+read `EVERMATTER_CLOUD_ARTIFACT_ALL_CELLS`, which the chart sets from `allCells`. An
 older gateway image ignores it and signs for the listed cells only. With an older
 gateway, the unlisted cells still restart, receive the broker URL and egress,
 and then fail every file call with `SAFE_FETCH_FAILED`, because no grant
@@ -137,7 +137,7 @@ of tenants grows.
 6. Deploy the platform chart and the compatible cellctl and gateway images by the normal release path.
 7. Run the command from step 4 again and compare it with the before snapshot.
 8. Check that only cells outside `cellIds` have a new start time, and that each listed cell kept its start time.
-9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EXOMEM_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint.
+9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint.
 10. Read that cell's `runtime-ingress` NetworkPolicy and check that its one egress rule reaches the broker pod on TCP 8767.
 11. Operator step: attach a synthetic file in a real client to a tenant on a newly covered cell.
 12. Ask the client to preserve the file, then read it back and compare its size and SHA-256 with the original.

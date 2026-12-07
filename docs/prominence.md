@@ -174,7 +174,7 @@ Replace the connector name if you named yours something other than Evermatter. O
 paste the block as it stands rather than writing your own shorter version of it.
 These blocks set how much Evermatter speaks up; what it may DO on its own is the
 delegation envelope, with its own block in
-[What Evermatter does on its own](#what-exomem-does-on-its-own) below.
+[What Evermatter does on its own](#what-evermatter-does-on-its-own) below.
 
 **Each item in the capture list is a separate switch, not an example of a general
 idea.** An assistant treats that list as the definition of what is worth saving, so
