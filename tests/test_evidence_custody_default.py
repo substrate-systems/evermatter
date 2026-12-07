@@ -228,7 +228,7 @@ def test_a_card_number_in_a_transcription_or_a_ticket_caption_is_removed(upload_
 
 def test_a_failed_save_on_arrival_keeps_the_hold_for_save_evidence(upload_env, monkeypatch):
     # Failure caught: a refused save on arrival losing the bytes the person already sent.
-    from exomem import client_artifacts
+    from exomem import client_artifacts, preserve
     from exomem.cli_ops import OpError
 
     vault, who, app = upload_env
@@ -243,17 +243,27 @@ def test_a_failed_save_on_arrival_keeps_the_hold_for_save_evidence(upload_env, m
 
     # The arrival save runs through `invoke_command`, so the refusal comes from the call the real
     # command path makes: the leaf no longer goes through `commands.op_preserve_artifacts` by name.
-    # A busy refusal would queue the save as a deferred write instead, so this refuses outright.
+    # A refused covered write keeps its input as a kept save and moves the hold into the kept row,
+    # so the reply carries no held handle — the redeem call it names is what stores the file.
     monkeypatch.setattr(client_artifacts, "preserve_artifacts", refuse)
     reply = _send(app, ticket["token"])
     assert reply.status_code == 201, reply.text
-    body = reply.json()
-    assert body["state"] == "held" and body["save"]["code"] == "PRESERVE_REFUSED"
+    save = reply.json()["save"]
+    assert save["state"] == "kept" and save["code"] == "PRESERVE_REFUSED", save
+    assert save["redeem"] == {
+        "tool": "manage_memory",
+        "arguments": {"operation": "review.redeem_save", "arguments": {"ref": save["kept_as"]}},
+    }
 
     monkeypatch.setattr(client_artifacts, "preserve_artifacts", real)
     with principal.request_scope(who):
-        kept = commands.op_preserve_artifacts(vault, scope="northwind-hp7", category="warranty", files=[body["file"]])
-    assert kept["files"][0]["state"] == "stored"
+        redeemed = commands.op_triage_memory(vault, ref=save["kept_as"], action="redeem-save")
+    assert redeemed["redeemed"] == {"ref": save["kept_as"], "state": "applied"}
+    found = preserve.stored_artifact(
+        vault, scope="northwind-hp7", category="warranty", filename="label.png",
+        sha256=hashlib.sha256(LABEL).hexdigest(),
+    )
+    assert found is not None
 
 
 def test_a_labelled_key_in_a_caption_is_removed(upload_env):
