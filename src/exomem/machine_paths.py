@@ -132,7 +132,13 @@ def links_through(path: Path, waypoint: Path) -> bool:
         if current in seen:
             return False  # a cycle has no resolution to compare
         seen.add(current)
-        current = Path(os.path.normpath(current.parent / os.readlink(current)))
+        target = os.readlink(current)
+        # On Windows a junction's substitute name comes back with a \\?\ (or \\?\UNC\) prefix.
+        if target.startswith("\\\\?\\UNC\\"):
+            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
+        elif target.startswith("\\\\?\\"):
+            target = target[len("\\\\?\\"):]
+        current = Path(os.path.normpath(current.parent / target))
         if current == waypoint:
             return True
     return False

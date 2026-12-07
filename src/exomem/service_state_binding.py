@@ -110,6 +110,11 @@ def read(unit: Path, platform: str) -> Binding:
         raise BindingError("managed systemd unit has no EnvironmentFile")
     encoded = match.group(1).strip().lstrip("-")
     env_path = Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), encoded))
+    return read_env_file(env_path, platform)
+
+
+def read_env_file(env_path: Path, platform: str) -> Binding:
+    """Read the binding one dotenv-style file holds; a missing file reads as an empty binding."""
     env_text = env_path.read_text(encoding="utf-8") if env_path.exists() else None
     lines = env_text.splitlines() if env_text is not None else []
     return Binding(
