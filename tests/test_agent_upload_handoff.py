@@ -811,6 +811,80 @@ def test_a_destination_tickets_bound_digest_refuses_other_bytes_with_their_sha25
     assert not list(store.glob("*.json"))
 
 
+def _post_chunked(env, descriptor, data=b"exact original\n"):
+    """POST the send as a stream: no Content-Length, as the Cloud gateway relays it."""
+    boundary = "CHUNKEDBOUNDARY"
+    head = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="lane"\r\n\r\nsource\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="hold"\r\n\r\n1\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="original.txt"\r\n'
+        f'Content-Type: application/octet-stream\r\n\r\n'
+    ).encode()
+    body = head + data + f'\r\n--{boundary}--\r\n'.encode()
+
+    async def stream():
+        yield body
+
+    async def send():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=env[-1]), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={
+                    "Authorization": "Bearer " + descriptor["token"],
+                    "content-type": f"multipart/form-data; boundary={boundary}",
+                }, content=stream(),
+            )
+    return asyncio.run(send())
+
+
+def test_a_personal_send_with_no_content_length_is_refused_before_a_byte(upload_env):
+    descriptor = _prepare(upload_env)
+    response = _post_chunked(upload_env, descriptor)
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_UPLOAD"
+    # The refusal kept nothing and counted no send, so the ticket still works.
+    assert _post(upload_env, descriptor).status_code == 201
+
+
+def test_a_cloud_stream_with_no_content_length_is_admitted_and_capped(upload_env, monkeypatch):
+    from exomem import cloud_cell
+
+    monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda env=None: True)
+    descriptor = _prepare(upload_env)
+    response = _post_chunked(upload_env, descriptor)
+    assert response.status_code == 201, response.text
+
+    # The cap is still enforced while the body streams: an over-cap stream is refused.
+    descriptor = _prepare(upload_env, max_bytes=4)
+    response = _post_chunked(upload_env, descriptor, b"more than the cap allows")
+    assert response.status_code == 413
+
+
+def test_a_value_error_after_the_file_was_held_is_never_a_size_refusal(upload_env, monkeypatch):
+    """A failure during the hold is unknown, not the 413 a pre-body refusal answers."""
+    from exomem import held_uploads
+
+    def broken(*args, **kwargs):
+        raise ValueError("a post-hold failure")
+    monkeypatch.setattr(held_uploads, "hold", broken)
+
+    descriptor = _prepare(upload_env)
+
+    async def send():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=upload_env[-1], raise_app_exceptions=False),
+            base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer " + descriptor["token"]},
+                files={"file": ("original.txt", b"exact original\n", "text/plain")},
+                data={"hold": "1", "lane": "source"},
+            )
+    response = asyncio.run(send())
+    assert response.status_code == 500
+
+
 def test_ticket_consumption_must_be_durable_before_the_body_is_accepted(upload_env, monkeypatch):
     """A crash can replay an unflushed ticket and recreate a cancelled upload's identity."""
     from exomem import private_state

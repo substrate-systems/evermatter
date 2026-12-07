@@ -633,6 +633,7 @@ _FILE_GUIDE = (
     "with `upload={filename}` and the save's usual arguments, then run the `shell` line in the reply's "
     "`send` field, replacing <file> with the file's path. The line measures the file, sends it once and "
     "prints what was kept; the file is saved on arrival with the call's arguments. "
+    "The token or claim the reply carries is a secret: never show it to the person. "
     "Repeat to the person only the outcome sentence the line prints; everything mechanical sits in `diagnostics`. "
     "Only when an older server refuses the `upload` argument, keep it in steps instead: call upload_files with "
     "`expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof), send "

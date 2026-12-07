@@ -10871,6 +10871,10 @@ def op_preserve_artifacts(
     from . import due_state as due_state_module
     from .cli_ops import OpError
 
+    if upload is None and not files and adoption is None and not transcriptions and archive is None:
+        raise ValueError(
+            "INVALID_PRESERVE: name `files` or `upload` — `files` for a file already in hand, `upload` "
+            "for a file still on your disk")
     if upload is not None:
         if files or adoption is not None or transcriptions or archive is not None:
             raise ValueError(

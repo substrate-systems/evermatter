@@ -65,6 +65,11 @@ def _send_once(upload_env, reply: dict, path, **fields):  # noqa: F811
     return asyncio.run(send())
 
 
+def test_preserve_with_neither_files_nor_upload_is_refused(upload_env):  # noqa: F811
+    with pytest.raises(ValueError, match="INVALID_PRESERVE: name `files` or `upload`"):
+        commands.op_preserve_artifacts(upload_env[0], scope="Test", category="Audio")
+
+
 def test_save_source_upload_replies_that_the_file_is_not_kept_yet(upload_env, source_schema):  # noqa: F811
     reply = _save_source(upload_env, source_schema, upload={"filename": "recording.m4a"})
 
@@ -278,7 +283,11 @@ def test_the_exchange_runs_the_evidence_allowance(upload_env, monkeypatch):  # n
 
 
 def test_a_non_owners_over_cap_exchange_is_refused_before_any_byte(upload_env, source_schema):  # noqa: F811
-    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
+    vault, who, *_ = upload_env
+    with principal.request_scope(replace(who, remote_owner=False)):
+        reply = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Held recording", source_kind="session",
+            upload={"filename": "x.bin"})
     claim = reply["diagnostics"]["claim"]
 
     async def exchange():
@@ -289,9 +298,10 @@ def test_a_non_owners_over_cap_exchange_is_refused_before_any_byte(upload_env, s
                 upload_handoff.CLAIM_PATH,
                 data={"claim": claim, "size_bytes": str(upload_sessions.ticket_request_max_bytes() + 1)})
 
-    # The session's principal is the owner; the admission the exchange runs refuses only the over-cap send.
     exchanged = asyncio.run(exchange())
-    assert exchanged.status_code == 201 or exchanged.json().get("code") is not None
+    assert exchanged.status_code != 201
+    assert upload_handoff.EXCHANGE_TOKEN_HEADER not in exchanged.headers
+    assert exchanged.json()["outcome"].startswith("Not sent:")
 
 
 def test_uploads_status_reads_the_bound_uploads_states(upload_env, source_schema):  # noqa: F811
@@ -389,11 +399,34 @@ def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, so
         assert reply["outcome"] == "The file is not kept yet."
         output = _run_line(reply["send"]["shell"], listener, file=str(file))
 
-    assert "not kept" not in output.lower() or "kept" in output
+    # The reply's body leads with the one plain sentence the agent repeats to the person.
+    first = output.splitlines()[0]
+    assert first.startswith('{') and '"outcome":"Saved ' in first, output
     # The stored original's digest is the file's own.
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()
     stored = [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
+    assert stored, output
+
+
+@needs_shell
+@pytest.mark.parametrize("name", ["it's recording.bin", "a;b recording.bin"])
+def test_the_served_line_takes_a_path_needing_shell_quotes(
+        upload_env, tmp_path, monkeypatch, source_schema, name):  # noqa: F811
+    payload = b"quoted path bytes\n"
+    file = tmp_path / name
+    file.write_bytes(payload)
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": len(payload)})
+        # The run instruction's quoting: inside the line's single quotes, a quote in the path goes as '\''.
+        output = _run_line(reply["send"]["shell"], listener, file=str(file).replace("'", "'\\''"))
+
+    digest = hashlib.sha256(payload).hexdigest()
+    stored = [p for p in upload_env[0].rglob("*")
+              if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
     assert stored, output
 
 

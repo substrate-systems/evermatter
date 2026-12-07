@@ -339,7 +339,7 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
     return {
         "step": "send",
         "text": (f"Send {what} once, as multipart form fields. Replace <token> with this reply's `token` "
-                 f"and {placeholder} with its path. A refused send also uses up this upload."),
+                 f"and {placeholder} with its path."),
         "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
                   f"-F 'file=@{placeholder}'{literal} {shlex.quote(endpoint)}"),
     }
@@ -413,7 +413,9 @@ def _bound_line(
         f'[ -n "$s" ] || {{ echo \'{_SENT_FILE}\'; exit 1; }}; '
         'h=$(sha256sum "$f" 2>/dev/null | cut -d\' \' -f1); '
         '[ -n "$h" ] || h=$(shasum -a 256 "$f" 2>/dev/null | cut -d\' \' -f1); '
-        f'[ "$s" -le {cap} ] || {{ echo "{over}"; exit 1; }}',
+        f'[ "$s" -le {cap} ] || {{ echo "{over}"; exit 1; }}; '
+        # curl's -F parses `;` as a parameter separator, so a semicolon in the path goes escaped.
+        'e=$(printf %s "$f" | sed \'s/;/\\\\;/g\')',
         # The private state folder: the exchanged ticket and a cut session's resume point.
         f'D="${{TMPDIR:-/tmp}}/exomem-upload-{status}"; mkdir -m 0700 -p "$D" || '
         f'{{ echo \'{_SENT_FILE}\'; exit 1; }}',
@@ -422,7 +424,7 @@ def _bound_line(
         f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' -H "Authorization: Bearer $T" '
         f'-F lane={shlex.quote(lane)} -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
-        '${h:+-F sha256=$h} -F "file=@$f" "$u") || ' + _curl_failed(status, file_bytes=True)
+        '${h:+-F sha256=$h} -F "file=@$e" "$u") || ' + _curl_failed(status, file_bytes=True)
         + '; case "$c" in 2*) cat "$D/r"; rm -rf "$D";; '
         f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; esac'
     )
@@ -523,8 +525,10 @@ def _bound_reply(
     """A bound upload's reply: the plain outcome first, the run instruction and line in `send`, the rest in diagnostics."""
     line = _bound_line(lane, endpoint, filename, status, kind, cap,
                        credential=credential, exchange=exchange, cloud=cloud)
-    run = ("Run this one line in a shell, replacing <file> with the file's path. It sends the file once and "
-           "prints what was kept.")
+    run = ("Run this one line in a POSIX shell (sh, bash or zsh), replacing <file> with the file's path in "
+           "single quotes — write a single quote in the path as '\\'' so a path like it's.bin goes in as "
+           "f='it'\\''s.bin'. If the line is cut, rerun the same line; it resumes where it stopped. Allow it "
+           "a long timeout.")
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": {"run": run, "shell": line},
@@ -969,7 +973,7 @@ def prepare_upload(
             cap = upload_sessions.max_bytes_from_env() if claim else limit
             reply = _bound_reply(lane, endpoint, filename, name, kind, cap, ttl,
                                  credential=token, exchange=claim, cloud=cloud)
-            reply["expected_sha256"] = expected
+            reply["diagnostics"]["expected_sha256"] = expected
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
