@@ -1,5 +1,6 @@
 """Contract tests for native one-command service installation."""
 
+# Release boundary: every module string here stays `exomem`; its stubs and assertions name the modules that the operator scripts keep as `exomem`; the D5 removal review flips it.
 from __future__ import annotations
 
 import ast
@@ -255,12 +256,12 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
     env_file.write_text(
         "\n".join(
             [
-                f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}",
-                "EXOMEM_BASE_URL=https://memory.example.test",
-                "EXOMEM_GITHUB_USERNAME=test-user",
+                f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}",
+                "EVERMATTER_BASE_URL=https://memory.example.test",
+                "EVERMATTER_GITHUB_USERNAME=test-user",
                 "GITHUB_CLIENT_ID=test-client",
                 "GITHUB_CLIENT_SECRET=secret&value",
-                "EXOMEM_JWT_SECRET=test-jwt-secret",
+                "EVERMATTER_JWT_SECRET=test-jwt-secret",
             ]
         )
         + "\n",
@@ -421,7 +422,7 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
     )
 
     env = os.environ.copy()
-    env.pop("EXOMEM_STATE_ROOT", None)
+    env.pop("EVERMATTER_STATE_ROOT", None)
     env.pop("XDG_STATE_HOME", None)
     env.update(
         {
@@ -569,7 +570,7 @@ def test_linux_fresh_install_persists_the_state_root_before_target_install(
 def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path) -> None:
     env, service_root, env_file = _fixture(tmp_path)
     initial_state_root = tmp_path / "first-state-root"
-    env["EXOMEM_STATE_ROOT"] = str(initial_state_root)
+    env["EVERMATTER_STATE_ROOT"] = str(initial_state_root)
     env["FAKE_EXPECT_STATE_ROOT"] = str(initial_state_root)
     failure_marker = tmp_path / "uv-failed-once"
     env["FAKE_UV_FAIL_ONCE_MARKER"] = str(failure_marker)
@@ -602,7 +603,7 @@ def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path
     assert service_env_entries == [f'EVERMATTER_STATE_ROOT="{initial_state_root}"'], (
         diagnostics(failed)
     )
-    env["EXOMEM_STATE_ROOT"] = str(tmp_path / "different-state-root")
+    env["EVERMATTER_STATE_ROOT"] = str(tmp_path / "different-state-root")
     resumed = _invoke(env, service_root, env_file, "--profile", "lean")
 
     assert resumed.returncode == 0, diagnostics(resumed)
@@ -1257,9 +1258,9 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     first = _invoke(env, service_root, env_file, "--profile", "lean")
     assert first.returncode == 0, first.stderr
     service_env = Path(env["FAKE_SERVICE_ENV_FILE"])
-    original = service_env.read_bytes() + b'FASTMCP_HOME="/isolated/issuer"\nEXOMEM_AUTO_QUIET="1"\n'
+    original = service_env.read_bytes() + b'FASTMCP_HOME="/isolated/issuer"\nEVERMATTER_AUTO_QUIET="1"\n'
     service_env.write_bytes(original)
-    env_file.write_text("EXOMEM_VAULT_PATH=/stale/checkout/vault\n", encoding="utf-8")
+    env_file.write_text("EVERMATTER_VAULT_PATH=/stale/checkout/vault\n", encoding="utf-8")
 
     enabled = subprocess.run(
         ["bash", str(INSTALL_SH), "--release", "--seamless", "--profile", "lean", "--service-root", str(service_root)],
@@ -1817,7 +1818,7 @@ def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) ->
 
 @pytest.mark.parametrize("isolation_flag", ["", "-I "])
 def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path, isolation_flag: str) -> None:
-    from exomem import managed_runtime
+    from evermatter import managed_runtime
 
     unit = tmp_path / "exomem.service"
     unit.write_text(
@@ -2055,8 +2056,8 @@ def test_existing_service_refuses_a_differing_vault_render(tmp_path: Path) -> No
     other_vault.mkdir()
     env_file.write_text(
         env_file.read_text(encoding="utf-8").replace(
-            f"EXOMEM_VAULT_PATH={original_vault}",
-            f"EXOMEM_VAULT_PATH={other_vault}",
+            f"EVERMATTER_VAULT_PATH={original_vault}",
+            f"EVERMATTER_VAULT_PATH={other_vault}",
         ),
         encoding="utf-8",
     )
@@ -2080,8 +2081,8 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
     other_vault.mkdir()
     env_file.write_text(
         env_file.read_text(encoding="utf-8").replace(
-            f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}",
-            f"EXOMEM_VAULT_PATH={other_vault}",
+            f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}",
+            f"EVERMATTER_VAULT_PATH={other_vault}",
         ),
         encoding="utf-8",
     )
@@ -2090,7 +2091,7 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
 
     assert moved.returncode == 0, moved.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
-    assert f'EXOMEM_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
+    assert f'EVERMATTER_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
 
 
 def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(
@@ -2101,7 +2102,7 @@ def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(
 
     assert result.returncode == 0, result.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
-    assert f'EXOMEM_VAULT_PATH="{tmp_path / "vault"}"' in service_env.read_text(
+    assert f'EVERMATTER_VAULT_PATH="{tmp_path / "vault"}"' in service_env.read_text(
         encoding="utf-8"
     )
     assert not sorted(service_env.parent.glob("service.env.previous*"))

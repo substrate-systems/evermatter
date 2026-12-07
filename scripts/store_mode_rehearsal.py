@@ -24,19 +24,19 @@ The run reaches the service through the owner's local stdio door, so it has no s
 remote door has no owner identity without an OAuth login.
 
 Answer cases are two files. Recall canary cases use the format that ``python -m
-exomem.recall_canary --cases`` reads. Query cases hold one query per line; each runs with the
+evermatter.recall_canary --cases`` reads. Query cases hold one query per line; each runs with the
 graph lane on and off, and the run compares the top ten results in order and each hit's graph
 flag. Every difference is reported, none is averaged away.
 
 Isolation. A live service and a live lease coordinator run on a machine that rehearses, and an
-unset ``EXOMEM_STATE_ROOT`` falls back to the live state root. So the run refuses unless:
+unset ``EVERMATTER_STATE_ROOT`` falls back to the live state root. So the run refuses unless:
 
 * the vault, the scratch root, the report directory and every path the run writes neither equal,
   sit inside nor contain a ``--never`` path (after symlinks resolve), and the scratch root is
   new or empty;
 * it gives every child process its own state root, log directory, config path, lease state
   directory, temporary directory, home and working directory, all inside the scratch root, and
-  strips every inherited ``EXOMEM_*`` variable;
+  strips every inherited ``EVERMATTER_*`` variable;
 * an interpreter started as the children are started reports, from inside, the same settings
   (a ``.pth`` file or ``sitecustomize`` that sets one is caught there);
 * its coordinator listens on a free port that is not 8765 or 8770, and no served process
@@ -72,7 +72,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -264,29 +264,29 @@ def child_env(layout: Layout, settings: Settings, *, file_watcher: bool = True) 
             # FastMCP's banner asks PyPI for a newer release; the run makes no outbound request.
             "FASTMCP_CHECK_FOR_UPDATES": "off",
             # The writer lease, on this run's coordinator. `single-host` takes a loopback origin.
-            "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_WRITER_LEASE_URL": settings.coordinator_url,
-            "EXOMEM_WRITER_LEASE_VAULT_ID": LEASE_VAULT_ID,
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": LEASE_REPLICA_ID,
-            "EXOMEM_WRITER_LEASE_TOKEN": settings.writer_token,
-            "EXOMEM_WRITER_LEASE_TTL": str(LEASE_TTL),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(layout.lease),
-            "EXOMEM_VAULT_PATH": str(layout.vault),
-            "EXOMEM_STATE_ROOT": str(layout.state),
-            "EXOMEM_LOG_DIR": str(layout.logs),
-            "EXOMEM_CONFIG_PATH": str(layout.config),
+            "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_URL": settings.coordinator_url,
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": LEASE_VAULT_ID,
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": LEASE_REPLICA_ID,
+            "EVERMATTER_WRITER_LEASE_TOKEN": settings.writer_token,
+            "EVERMATTER_WRITER_LEASE_TTL": str(LEASE_TTL),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(layout.lease),
+            "EVERMATTER_VAULT_PATH": str(layout.vault),
+            "EVERMATTER_STATE_ROOT": str(layout.state),
+            "EVERMATTER_LOG_DIR": str(layout.logs),
+            "EVERMATTER_CONFIG_PATH": str(layout.config),
             # Lexical answers only, as the design's offline runs; no model or media extraction.
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-            "EXOMEM_DISABLE_MODE_WATCH": "1",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_DISABLE_MODE_WATCH": "1",
         }
     )
     if not file_watcher:
-        env["EXOMEM_DISABLE_FILE_WATCHER"] = "1"
+        env["EVERMATTER_DISABLE_FILE_WATCHER"] = "1"
     return env
 
 
@@ -303,7 +303,7 @@ def _guarded(environment: Mapping[str, str]) -> dict[str, str]:
 _INTERPRETER_PROBE = """
 import json, os, sys, tempfile
 from pathlib import Path
-from exomem import logging_config, mode, state_paths, writer_lease
+from evermatter import logging_config, mode, state_paths, writer_lease
 lease = writer_lease.LeaseConfig.from_env()
 print(json.dumps({
     "environment": {k: v for k, v in os.environ.items()},
@@ -487,16 +487,16 @@ class Rig:
     # The coordinator runs for the whole rehearsal and is never restarted.
     def start_coordinator(self, timeout: float = 60.0) -> None:
         env = dict(self.env)
-        env["EXOMEM_LEASE_COORDINATOR_DB"] = str(self.layout.coordinator_db)
-        env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = self.settings.writer_token
-        env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
+        env["EVERMATTER_LEASE_COORDINATOR_DB"] = str(self.layout.coordinator_db)
+        env["EVERMATTER_LEASE_COORDINATOR_TOKEN"] = self.settings.writer_token
+        env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
         log_path = self.layout.logs / "coordinator.log"
         with log_path.open("w", encoding="utf-8") as log:
             self.coordinator = subprocess.Popen(
                 [
                     self.python,
                     "-m",
-                    "exomem.lease_coordinator",
+                    "evermatter.lease_coordinator",
                     "--host",
                     "127.0.0.1",
                     "--port",
@@ -530,13 +530,13 @@ class Rig:
         """An offline owner command; ``operator`` adds the run's operator credential to it alone."""
         env = dict(self.env)
         if operator:
-            env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
+            env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = self.settings.operator_token
         return loop._owner_cli(
             Path(self.python),
             env,
             self.layout.work,
             "-m",
-            "exomem",
+            "evermatter",
             *arguments,
             timeout=timeout,
             wait_for_lease=wait_for_lease,
@@ -619,7 +619,7 @@ class Served:
 
         transport = StdioTransport(
             command=self.rig.python,
-            args=["-m", "exomem", "--transport", "stdio"],
+            args=["-m", "evermatter", "--transport", "stdio"],
             env=self.rig.env,
             cwd=str(self.rig.layout.work),
             keep_alive=False,
@@ -699,7 +699,7 @@ async def call(client: Any, name: str, arguments: dict[str, Any], *, key: str | 
     """One tool call. ``key`` is the call's replay identity, as a client that retries sends it."""
     meta = None
     if key is not None:
-        from exomem.command_surface import MCP_IDEMPOTENCY_META_KEY
+        from evermatter.command_surface import MCP_IDEMPOTENCY_META_KEY
 
         meta = {MCP_IDEMPOTENCY_META_KEY: key}
     result = await asyncio.wait_for(
@@ -774,7 +774,7 @@ def is_committed(data: Any) -> bool:
 async def await_warm(client: Any, bound: float = 240.0) -> float:
     """Wait until recall answers; a service that has just started refuses it for a while."""
     # Imported here so the product's settings load only after the rehearsal has set its environment.
-    from exomem.find import RetrievalIndexWarming, SearchDeadlineReached
+    from evermatter.find import RetrievalIndexWarming, SearchDeadlineReached
 
     # The product's own retry codes for a search with no answer yet: the index is still warming, or the
     # search ran out of time reading it.
@@ -797,7 +797,7 @@ async def await_warm(client: Any, bound: float = 240.0) -> float:
 #: all in a probe, so it would have compared two empty answers.
 _QUERY_CHILD = """
 import contextlib, io, json, sys
-from exomem.__main__ import main
+from evermatter.__main__ import main
 payload = json.loads(sys.stdin.read())
 rows = []
 for query in payload["queries"]:
@@ -826,8 +826,8 @@ print(json.dumps(rows))
 _VERIFY_CHILD = """
 import json, os, sqlite3, sys, tempfile
 from pathlib import Path
-from exomem.collection_store import connection
-from exomem.vault_store import verify
+from evermatter.collection_store import connection
+from evermatter.vault_store import verify
 verify.KEYS_REPORTED = 1_000_000  # every differing key, not the first five
 vault = Path(sys.argv[1])
 store = connection.store_path(vault)
@@ -869,7 +869,7 @@ print(json.dumps({
 _PAGES_CHILD = """
 import json, sqlite3, sys
 from pathlib import Path
-from exomem.collection_store import connection
+from evermatter.collection_store import connection
 store = connection.store_path(Path(sys.argv[1]))
 conn = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
 try:
@@ -903,7 +903,7 @@ def digest(value: Any) -> str:
 
 async def run_canary(client: Any, cases: Sequence[Any]) -> list[dict[str, Any]]:
     """Each canary case through the served door: the canary's verdict and a digest of the answer."""
-    from exomem import recall_canary
+    from evermatter import recall_canary
 
     rows = []
     for case in cases:
@@ -1024,7 +1024,7 @@ def first_paragraph(text: str) -> str:
     """The text of the first top-level paragraph of a page, read by the product's own parsers."""
     from markdown_it import MarkdownIt
 
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _, body, _ = parse_frontmatter(text)
     tokens = MarkdownIt("commonmark").parse(body)
@@ -1255,7 +1255,7 @@ def reap_served() -> int:
 
 class Rehearsal:
     def __init__(self, args: argparse.Namespace, rig: Rig, isolation: dict[str, Any]) -> None:
-        from exomem import recall_canary
+        from evermatter import recall_canary
 
         self.args = args
         self.rig = rig
@@ -2003,8 +2003,8 @@ def synthesise(args: argparse.Namespace) -> int:
     adopt_isolation(rig)
     from markdown_it import MarkdownIt
 
-    from exomem import memory_refs
-    from exomem.vault import parse_frontmatter
+    from evermatter import memory_refs
+    from evermatter.vault import parse_frontmatter
 
     made = rig.cli("init", "--vault", str(layout.vault))
     if made.returncode != 0:

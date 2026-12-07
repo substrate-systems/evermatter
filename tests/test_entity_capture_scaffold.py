@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-SCHEMA = Path(__file__).parents[1] / "src" / "exomem" / "_scaffold" / "_Schema"
+SCHEMA = Path(__file__).parents[1] / "src" / "evermatter" / "_scaffold" / "_Schema"
 
 
 def test_capture_workflow_resolves_an_entity_before_it_creates_one() -> None:

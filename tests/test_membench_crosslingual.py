@@ -12,7 +12,7 @@ from random import Random
 
 import pytest
 
-from exomem.public_artifact_privacy import scan_artifact
+from evermatter.public_artifact_privacy import scan_artifact
 
 from membench import wordbank
 from membench.generate import generate_corpus

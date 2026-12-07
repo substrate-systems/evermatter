@@ -16,7 +16,7 @@ import pytest
 import test_adoption_consume as consume
 from test_adoption_consume import PDF
 
-from exomem import (
+from evermatter import (
     adopt,
     adoption_plan,
     adoption_run,
@@ -76,7 +76,7 @@ def vault(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _private_journal_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr("exomem.machine_paths.journal_home", lambda name: tmp_path / "user-state")
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 @pytest.fixture
@@ -85,7 +85,7 @@ def media_store_configured(vault: Path, tmp_path: Path, monkeypatch) -> None:
     config.write_text(json.dumps({"vaults": {str(vault.resolve()): {
         "store": "test-store", "adapter": "filesystem-test", "root": str(tmp_path / "objects"), "key_version": "1",
         "enabled": True, "allowance_bytes": 10_000_000_000, "max_temporary_bytes": 10_000_000_000}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
 
 
 @contextlib.contextmanager
@@ -197,7 +197,7 @@ def test_a_mismatched_member_above_the_ceiling_goes_to_the_residual_with_no_byte
     staged = _staged(vault, import_id)
     _touch(staged)
     run_id, plan_id = consume._plan(vault, f"_Imports/{import_id}")
-    monkeypatch.setenv("EXOMEM_ADOPTION_MAX_FILE_BYTES", str(MiB))
+    monkeypatch.setenv("EVERMATTER_ADOPTION_MAX_FILE_BYTES", str(MiB))
 
     with _counting_bytes_read() as read:
         reply = consume._apply(vault, run_id, plan_id)
@@ -818,7 +818,7 @@ def test_a_copy_fallback_member_above_the_ceiling_fails_instead_of_copying_witho
     """Catches the rename's ceiling exemption outliving the rename: a cross-device copy of any size would then pass."""
     import_id = _job_stage(vault, {"scan.bin": BIG, "other.bin": OTHER})
     staged = _staged(vault, import_id)
-    monkeypatch.setenv("EXOMEM_ADOPTION_MAX_FILE_BYTES", str(MiB))
+    monkeypatch.setenv("EVERMATTER_ADOPTION_MAX_FILE_BYTES", str(MiB))
     run_id, plan_id = consume._plan(vault, f"_Imports/{import_id}")
     monkeypatch.setattr(consume._held_fs_posix, "_rename_noreplace",
                         consume._rename_across_devices(consume._held_fs_posix._rename_noreplace, "scan.bin"))
@@ -842,7 +842,7 @@ def test_a_member_larger_than_the_free_space_files_by_rename(vault: Path, monkey
     inode = staged.stat().st_ino
     run_id, plan_id = consume._plan(vault, f"_Imports/{import_id}")
     reserve = 100_000
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(reserve))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     usage = collections.namedtuple("usage", "total used free")
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage(10 * len(BIG), 0, reserve + len(BIG) // 4))
 
@@ -858,7 +858,7 @@ def test_the_import_reserve_still_applies_to_a_member_filed_by_rename(vault: Pat
     import_id = _job_stage(vault, {"scan.bin": PDF})
     run_id, plan_id = consume._plan(vault, f"_Imports/{import_id}")
     reserve = 100_000
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(reserve))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     usage = collections.namedtuple("usage", "total used free")
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage(10 * reserve, 0, reserve // 2))
 
@@ -877,7 +877,7 @@ def test_a_matched_member_above_the_ceiling_plans_eligible_with_no_byte_read_and
     """Catches a plan that hashes, or refuses, a member the manifest vouches for: a 5 GiB Cloud import would never file."""
     import_id = _job_stage(vault, {"scan.bin": BIG})
     inode = _staged(vault, import_id).stat().st_ino
-    monkeypatch.setenv("EXOMEM_ADOPTION_MAX_FILE_BYTES", str(MiB))
+    monkeypatch.setenv("EVERMATTER_ADOPTION_MAX_FILE_BYTES", str(MiB))
 
     with _counting_bytes_read() as read:
         run_id, plan_id = consume._plan(vault, f"_Imports/{import_id}")
@@ -894,7 +894,7 @@ def test_a_matched_text_member_above_the_inline_limit_is_an_artifact_and_files_b
     notes = b"# Notes\n" + b"x" * adoption_plan.INLINE_TEXT_MAX_BYTES
     import_id = _job_stage(vault, {"notes.md": notes})
     inode = _staged(vault, import_id, "notes.md").stat().st_ino
-    monkeypatch.setenv("EXOMEM_ADOPTION_MAX_FILE_BYTES", str(MiB))
+    monkeypatch.setenv("EVERMATTER_ADOPTION_MAX_FILE_BYTES", str(MiB))
 
     run_id, plan_id = consume._plan(vault, f"_Imports/{import_id}")
     reply = consume._apply(vault, run_id, plan_id)
@@ -907,7 +907,7 @@ def test_a_member_whose_identity_changed_keeps_the_ceiling_when_the_scan_lists_i
     """Catches a scan that exempts every manifest member from the ceiling, including one that may hold other bytes."""
     import_id = _job_stage(vault, {"scan.bin": BIG})
     _touch(_staged(vault, import_id))
-    monkeypatch.setenv("EXOMEM_ADOPTION_MAX_FILE_BYTES", str(MiB))
+    monkeypatch.setenv("EVERMATTER_ADOPTION_MAX_FILE_BYTES", str(MiB))
 
     run_id = adoption_run.start(vault, path=f"_Imports/{import_id}", today=consume.TODAY)["run_id"]
 

@@ -14,7 +14,7 @@ import test_adoption_consume as consume
 from test_adoption_consume import PDF
 from test_adoption_rename import _job_stage, _stop_after_the_rename_of
 
-from exomem import (
+from evermatter import (
     adoption_run,
     cloud_import_job,
     commands,
@@ -22,7 +22,7 @@ from exomem import (
     import_windows,
     state_paths,
 )
-from exomem.cloud_import import ArchiveRefused
+from evermatter.cloud_import import ArchiveRefused
 
 GIB = 1 << 30
 MIB = 1 << 20
@@ -35,7 +35,7 @@ def vault(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _private_journal_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr("exomem.machine_paths.journal_home", lambda name: tmp_path / "user-state")
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def store_policy(vault: Path, tmp_path: Path, monkeypatch):
                   "key_version": "1", "enabled": True, **settings}
         config = tmp_path / "media.json"
         config.write_text(json.dumps({"vaults": {str(vault.resolve()): policy}}))
-        monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+        monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
 
     return write
 
@@ -106,7 +106,7 @@ def _windows(reply: dict) -> list[dict]:
 def test_the_status_reports_the_window_budget_from_its_inputs(vault: Path, store_policy, monkeypatch) -> None:
     """Catches a budget that leaves out the reserve, the hydration capacity, the placed copies or the unfiled text."""
     store_policy(growth_threshold=0.8, max_temporary_bytes=int(5.25 * GIB), max_hydrations=1)
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(GIB // 4))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(GIB // 4))
     _window(vault, {f"notes/{number:03}.md": 4 * MIB for number in range(128)})
     _volume(monkeypatch, total=20 * GIB, used=3 * GIB)
 

@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from exomem.cloud_service_tls import reload_when_rewritten, server_context
+from evermatter.cloud_service_tls import reload_when_rewritten, server_context
 
 HOST = "service.example.test"
 

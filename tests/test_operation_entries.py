@@ -14,10 +14,10 @@ import sys
 
 import pytest
 
-from exomem import capabilities, commands, operation_entries
-from exomem.cli_ops import OpError
-from exomem.command_surface import UnresolvedInvocation, resolve_invocation
-from exomem.public_surface import public_surface
+from evermatter import capabilities, commands, operation_entries
+from evermatter.cli_ops import OpError
+from evermatter.command_surface import UnresolvedInvocation, resolve_invocation
+from evermatter.public_surface import public_surface
 
 CONVERTED = tuple(command for command in commands.PRODUCT_COMMANDS
                   if command.name in {"record_memory", "plan_memory"})
@@ -287,7 +287,7 @@ def test_startup_fails_when_the_lease_would_treat_a_read_variant_as_a_write() ->
 def test_more_reads_as_continuation_on_a_surface_built_before_the_commands_register() -> None:
     """The first caller builds the cached surface; one that imports no command builds it from the rows alone."""
     code = (
-        "from exomem.public_surface import public_surface\n"
+        "from evermatter.public_surface import public_surface\n"
         "call = {'operation': 'schema.inspect', 'arguments': {'subject': 'planning-values', 'more': 'x'}}\n"
         "print(public_surface().unspell('inspect_memory', call)[1].get('continuation'))\n"
     )

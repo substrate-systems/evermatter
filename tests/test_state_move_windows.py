@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import __main__ as cli
-from exomem import machine_paths, state_move
+from evermatter import __main__ as cli
+from evermatter import machine_paths, state_move
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="real NTFS junctions need a Windows host")
 
@@ -25,7 +25,14 @@ def windows_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     local.mkdir()
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
-    for name in ("EXOMEM_CONFIG_PATH", "EXOMEM_STATE_ROOT", "EVERMATTER_STATE_ROOT", "EXOMEM_VAULT_PATH"):
+    for name in (
+        "EVERMATTER_CONFIG_PATH",
+        "EXOMEM_CONFIG_PATH",
+        "EVERMATTER_STATE_ROOT",
+        "EXOMEM_STATE_ROOT",
+        "EVERMATTER_VAULT_PATH",
+        "EXOMEM_VAULT_PATH",
+    ):
         monkeypatch.delenv(name, raising=False)
     # No installed service: the service-control seam stays out of the test entirely.
     monkeypatch.setattr(state_move, "_windows_service_names", lambda: [])

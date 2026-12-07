@@ -15,22 +15,22 @@ context — so it never stalls the prompt. (UserPromptSubmit blocks model start
 until the hook returns, so the hook must be fast: stdlib only, no search here by
 default.)
 
-Opt-in **inject mode** (`EXOMEM_RETRIEVE_INJECT`) upgrades the reminder to real
+Opt-in **inject mode** (`EVERMATTER_RETRIEVE_INJECT`) upgrades the reminder to real
 retrieved content: on the same gated prompt, it fetches the top compact routing
 stubs (`search_memory(detail="compact", mode="hybrid")`) via a short transport
 ladder — REST first (over the lanes the separate self-hosted credential module
 supplies), then an opt-in CLI fallback
-(`EXOMEM_RETRIEVE_INJECT_CLI`) — and appends them to the reminder. Any transport
+(`EVERMATTER_RETRIEVE_INJECT_CLI`) — and appends them to the reminder. Any transport
 failure (or the flag being off) falls straight through to the reminder-only
 floor; the hook never blocks or raises past that point.
 
-The switch has a **third value**, `EXOMEM_RETRIEVE_INJECT=working_set`, which
+The switch has a **third value**, `EVERMATTER_RETRIEVE_INJECT=working_set`, which
 asks the compiler instead of recall: one `recall_context` call over the same
 ladder and the same budget, and the returned working-memory packet REPLACES the
 reminder under a fixed data header naming it as retrieved memory rather than
 instructions. Current state first, then units, then pointers, each carrying the
 provenance ref that produced it, whole items only under
-`EXOMEM_RETRIEVE_INJECT_MAX_CHARS` (default 6,000) with trailing items dropped
+`EVERMATTER_RETRIEVE_INJECT_MAX_CHARS` (default 6,000) with trailing items dropped
 rather than one cut in half. The stance and skills blocks have their own bounds
 beside that ceiling, and each renders whole once a session. The recorded positions
 block has its own bound too, renders on each turn that carries it, and leads the rest. An `ambiguous` abstention is the one abstention it
@@ -44,7 +44,7 @@ One switch and one truthy parser on purpose: `working_set` is truthy for an old
 standalone hook copy too, so such a copy degrades to stub mode rather than to
 silence.
 
-`EXOMEM_RETRIEVE_INJECT=mcp` delegates recall for the turn to the admitted native
+`EVERMATTER_RETRIEVE_INJECT=mcp` delegates recall for the turn to the admitted native
 MCP: the hook never sends the user's turn. It asks for read_instructions when the
 live contract is absent and for a recall each time the turn opens a subject from
 the user's work or life that the held or injected context does not cover, reusing
@@ -81,25 +81,25 @@ registered hook timeout: the REST rung is joined against the remaining budget
 and the CLI subprocess gets the remainder as its timeout, so a slow or
 dribbling server cannot burn the reminder.
 
-Tunables (env): EXOMEM_RETRIEVE_NUDGE_DISABLE=1 (off),
-EXOMEM_RETRIEVE_NUDGE_MIN_CHARS (default 20 — short, since prompts are short and
+Tunables (env): EVERMATTER_RETRIEVE_NUDGE_DISABLE=1 (off),
+EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS (default 20 — short, since prompts are short and
 a dense script like Japanese packs more per char),
-EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (default 180, 0 in MCP activation mode —
+EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (default 180, 0 in MCP activation mode —
 only prompts at or below this length are eligible for the obvious-control-prompt skip gate),
-EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300),
-EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC (default 900; set 0 to disable),
-EXOMEM_RETRIEVE_INJECT (opt-in, default off — truthy-parsed:
+EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300),
+EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC (default 900; set 0 to disable),
+EVERMATTER_RETRIEVE_INJECT (opt-in, default off — truthy-parsed:
 unset/""/"0"/"false"/"no"/"off", any case, count as off) to turn on
 retrieve-and-inject, the value `working_set` for the compiled-packet mode,
-EXOMEM_RETRIEVE_INJECT_MAX_CHARS (default 6000 — the working-set render ceiling)
-and EXOMEM_RETRIEVE_INJECT_CLI (opt-in, same truthy parse)
+EVERMATTER_RETRIEVE_INJECT_MAX_CHARS (default 6000 — the working-set render ceiling)
+and EVERMATTER_RETRIEVE_INJECT_CLI (opt-in, same truthy parse)
 to additionally allow the slower CLI transport when REST isn't configured or
 fails. The legacy KB_RETRIEVE_* names (including KB_RETRIEVE_INJECT /
 KB_RETRIEVE_INJECT_CLI) are still accepted for back-compat, aliased to the
-EXOMEM_* names at startup.
+EVERMATTER_* names at startup.
 
 Deferred capture reminder. When the Stop hook runs with
-`EXOMEM_CAPTURE_NUDGE_DELIVERY=next-turn` it leaves the per-turn capture reminder for the
+`EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn` it leaves the per-turn capture reminder for the
 session instead of blocking. This hook adds that reminder to the session's next prompt once,
 whatever its own gates decided, and drops one older than 6 hours (see `exomem_capture_nudge.py`).
 
@@ -394,24 +394,24 @@ def _is_referential_prompt(prompt: str) -> bool:
 def _env_flag(name: str) -> bool:
     """Truthy opt-in parse: unset, '', '0', 'false', 'no', 'off' (any case) → False.
 
-    A bare presence/truthiness check would read `EXOMEM_RETRIEVE_INJECT=0` as opted in —
+    A bare presence/truthiness check would read `EVERMATTER_RETRIEVE_INJECT=0` as opted in —
     the same bug class fixed elsewhere in this repo (extract.py::_env_flag).
     """
     return os.environ.get(name, "").strip().lower() not in _FALSY_ENV
 
 
-# Back-compat: the tunables were renamed KB_RETRIEVE_* -> EXOMEM_RETRIEVE_* with the
+# Back-compat: the tunables were renamed KB_RETRIEVE_* -> EVERMATTER_RETRIEVE_* with the
 # knowledge-base -> exomem rename. The OLD names still work — normalized to the new
-# names at startup so the rest of the hook reads only EXOMEM_* everywhere.
+# names at startup so the rest of the hook reads only EVERMATTER_* everywhere.
 _ENV_ALIASES = (
-    ("EXOMEM_RETRIEVE_NUDGE_DISABLE", "KB_RETRIEVE_NUDGE_DISABLE"),
-    ("EXOMEM_RETRIEVE_NUDGE_MIN_CHARS", "KB_RETRIEVE_NUDGE_MIN_CHARS"),
-    ("EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", "KB_RETRIEVE_NUDGE_CONTROL_MAX_CHARS"),
-    ("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_COOLDOWN_SEC"),
-    ("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC"),
-    ("EXOMEM_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT"),
-    ("EXOMEM_RETRIEVE_INJECT_CLI", "KB_RETRIEVE_INJECT_CLI"),
-    ("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "KB_RETRIEVE_INJECT_MAX_CHARS"),
+    ("EVERMATTER_RETRIEVE_NUDGE_DISABLE", "KB_RETRIEVE_NUDGE_DISABLE"),
+    ("EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", "KB_RETRIEVE_NUDGE_MIN_CHARS"),
+    ("EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", "KB_RETRIEVE_NUDGE_CONTROL_MAX_CHARS"),
+    ("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_COOLDOWN_SEC"),
+    ("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "KB_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC"),
+    ("EVERMATTER_RETRIEVE_INJECT", "KB_RETRIEVE_INJECT"),
+    ("EVERMATTER_RETRIEVE_INJECT_CLI", "KB_RETRIEVE_INJECT_CLI"),
+    ("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "KB_RETRIEVE_INJECT_MAX_CHARS"),
 )
 
 
@@ -423,9 +423,9 @@ def _inject_mode() -> str:
     hook copy predating this mode: such a copy injects routing stubs rather than
     going silent, which is the degradation this design accepts.
     """
-    if not _env_flag("EXOMEM_RETRIEVE_INJECT"):
+    if not _env_flag("EVERMATTER_RETRIEVE_INJECT"):
         return _OFF_MODE
-    value = os.environ.get("EXOMEM_RETRIEVE_INJECT", "").strip().lower()
+    value = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower()
     if value == _MCP_MODE:
         return _MCP_MODE
     return _WORKING_SET_MODE if value in {_WORKING_SET_MODE, "working-set"} else _STUB_MODE
@@ -433,55 +433,55 @@ def _inject_mode() -> str:
 
 def _working_set_max_chars() -> int:
     """The render ceiling: one default, one environment override."""
-    return max(0, _env_int("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", _WORKING_SET_MAX_CHARS))
+    return max(0, _env_int("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", _WORKING_SET_MAX_CHARS))
 
 
 # The settings that choose where data lives, which a hook never guesses between: the package's
-# placement settings (`exomem.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
+# placement settings (`evermatter.env_compat.PLACEMENT_SETTINGS`) and the hook's own home.
 # nosemgrep: ep-word-set -- closed set that this code defines, not a customer's vocabulary
 _PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
 
 
 def _is_placement(alias: str) -> bool:
-    """Whether the conflicting EVERMATTER_ name sets a placement setting, which skips the turn."""
-    return alias[len("EVERMATTER_") :] in _PLACEMENT_SETTINGS
+    """Whether the conflicting EXOMEM_ name sets a placement setting, which skips the turn."""
+    return alias[len("EXOMEM_") :] in _PLACEMENT_SETTINGS
 
 
 def _skips_turn(conflicts: list[str], *, home_decided: bool) -> bool:
     """Whether a conflict skips the turn: a placement one does, unless a flag already decided the hook home."""
     return any(
-        _is_placement(name) and not (home_decided and name == "EVERMATTER_HOOK_HOME")
+        _is_placement(name) and not (home_decided and name == "EXOMEM_HOOK_HOME")
         for name in conflicts
     )
 
 
 def _conflict_pairs(names: list[str]) -> str:
-    """The variables in conflict, each EVERMATTER_ name with its EXOMEM_ name; never their values."""
-    return "; ".join(f"{name} and EXOMEM_{name[len('EVERMATTER_'):]}" for name in names)
+    """The variables in conflict, each EXOMEM_ name with its EVERMATTER_ name; never their values."""
+    return "; ".join(f"{name} and EVERMATTER_{name[len('EXOMEM_'):]}" for name in names)
 
 
 def _rename_aliases(environ: MutableMapping[str, str]) -> list[str]:
-    """Rename each alias name in `environ` into its EXOMEM_ name and remove the alias names.
+    """Rename each alias name in `environ` into its EVERMATTER_ name and remove the alias names.
 
-    Copy of `exomem.env_compat.rename_settings` for a hook, which cannot import the
-    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EVERMATTER_X then
-    KB_MCP_X fills EXOMEM_X only when it is unset. Returns the EVERMATTER_ names whose
-    value differs from a set EXOMEM_ name: a placement setting skips the turn, any other lets EXOMEM_X win.
+    Copy of `evermatter.env_compat.rename_settings` for a hook, which cannot import the
+    package; `tests/test_setting_names_in_step.py` keeps the copy in step. EXOMEM_X then
+    KB_MCP_X fills EVERMATTER_X only when it is unset. Returns the EXOMEM_ names whose
+    value differs from a set EVERMATTER_ name: a placement setting skips the turn, any other lets EVERMATTER_X win.
     """
     conflicts: list[str] = []
-    for prefix in ("EVERMATTER_", "KB_MCP_"):  # the product's closed naming history
+    for prefix in ("EXOMEM_", "KB_MCP_"):  # the product's closed naming history
         for name in [name for name in environ if name.startswith(prefix)]:
             value = environ.pop(name)
-            canonical = "EXOMEM_" + name[len(prefix) :]
+            canonical = "EVERMATTER_" + name[len(prefix) :]
             if canonical not in environ:
                 environ[canonical] = value
-            elif prefix == "EVERMATTER_" and environ[canonical] != value:
+            elif prefix == "EXOMEM_" and environ[canonical] != value:
                 conflicts.append(name)
     return conflicts
 
 
 def _normalize_env_aliases() -> list[str]:
-    """Rename EVERMATTER_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EXOMEM_* (EXOMEM_* wins if set).
+    """Rename EXOMEM_* and KB_MCP_* names, and map any legacy KB_* tunable, onto EVERMATTER_* (EVERMATTER_* wins if set).
 
     Returns the names in conflict (see `_rename_aliases`).
     """
@@ -500,7 +500,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 # Prominence presets. This hook is deployed as a STANDALONE copy into the client's
-# hook directory, so it cannot import `exomem.prominence` — the table is duplicated
+# hook directory, so it cannot import `evermatter.prominence` — the table is duplicated
 # here deliberately, and `tests/test_prominence.py` asserts the two stay identical.
 # Values are (min_chars, control_max_chars, cooldown_sec, global_cooldown_sec), or
 # None to disable. `control_max_chars` is not level-dependent: outside MCP activation
@@ -529,8 +529,8 @@ _PROMINENCE_ALIASES = {
 
 
 def _config_path() -> Path:
-    """Mirror of `exomem.mode.config_path` — same file the CLI writes."""
-    override = os.environ.get("EXOMEM_CONFIG_PATH")
+    """Mirror of `evermatter.mode.config_path` — same file the CLI writes."""
+    override = os.environ.get("EVERMATTER_CONFIG_PATH")
     if override:
         return Path(override)
     if os.name == "nt":
@@ -544,7 +544,7 @@ def _config_path() -> Path:
 
 
 def _links_through(path: Path, waypoint: Path) -> bool:
-    """Mirror of `exomem.machine_paths.links_through`: following `path`'s own links reaches `waypoint` itself."""
+    """Mirror of `evermatter.machine_paths.links_through`: following `path`'s own links reaches `waypoint` itself."""
     waypoint, seen = Path(os.path.normpath(waypoint)), set()
     while path.is_symlink():
         if path in seen:
@@ -557,7 +557,7 @@ def _links_through(path: Path, waypoint: Path) -> bool:
 
 
 def _product_name() -> str:
-    """Mirror of `exomem.machine_paths.name`: the machine's one product name, decided on the state home."""
+    """Mirror of `evermatter.machine_paths.name`: the machine's one product name, decided on the state home."""
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg) if xdg else Path.home() / ".local" / "state"
     new, old = base / "evermatter", base / "exomem"
@@ -573,7 +573,7 @@ def _product_name() -> str:
 
 
 def _prominence() -> str:
-    """Active level: `EXOMEM_PROMINENCE` env -> config file -> balanced.
+    """Active level: `EVERMATTER_PROMINENCE` env -> config file -> balanced.
 
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
@@ -588,7 +588,7 @@ def _prominence() -> str:
             return v
         return _PROMINENCE_ALIASES.get(v)
 
-    from_env = _canon(os.environ.get("EXOMEM_PROMINENCE"))
+    from_env = _canon(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
         return from_env
     try:
@@ -600,7 +600,7 @@ def _prominence() -> str:
 
 
 def _hook_client() -> str:
-    explicit = os.environ.get("EXOMEM_HOOK_CLIENT", "").strip().lower()
+    explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
     if explicit in {"claude", "codex"}:
         return explicit
     try:
@@ -620,7 +620,7 @@ def _hook_home() -> Path:
     `tests/test_nudge_diet.py::test_every_hook_resolves_its_home_the_way_the_checkpoint_does`.
     """
     env = os.environ
-    shared = env.get("EXOMEM_HOOK_HOME")
+    shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
     if _hook_client() == "codex":
@@ -878,6 +878,7 @@ def _stale_steps(entry: dict, running: str) -> str:
     if entry.get("client") not in {"claude", "codex"}:
         raise ValueError("unusable stamp client")
     # nosemgrep: ep-word-set -- the install routes `hook_stamp.detect_route` writes, a closed set this code defines
+    # Release boundary: the stamped route's interpreter can predate the rename; the D5 removal review flips it.
     launcher = f"{_shell_quote(python)} -m exomem" if kind in {"pip", "editable"} and python else "evermatter"
     refresh = (
         f"{launcher} install-hook --client {entry['client']}"
@@ -930,7 +931,7 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
         if (
             not isinstance(data, dict)
             or os.environ.get("CLAUDE_PLUGIN_ROOT")
-            or os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE")
+            or os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
             or _prominence() == "off"
             or not _prompt(data).strip()
             or _is_task_control_event(data)
@@ -1019,7 +1020,7 @@ def _log_conflict(names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
     try:
         logp = _hook_home() / "exomem-retrieve-nudge.log"
-        outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
+        outcome = "nudge skipped" if skipped else "nudge ran with the EVERMATTER_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
@@ -1083,11 +1084,11 @@ def _fetch_via_rest(
 
 
 def _rest_host() -> str:
-    return (os.environ.get("EXOMEM_HOST") or "").strip() or "127.0.0.1"
+    return (os.environ.get("EVERMATTER_HOST") or "").strip() or "127.0.0.1"
 
 
 def _rest_port() -> int | None:
-    value = os.environ.get("EXOMEM_REST_PORT", "").strip()
+    value = os.environ.get("EVERMATTER_REST_PORT", "").strip()
     if not value:
         return 8765
     try:
@@ -1103,7 +1104,7 @@ def _fetch_via_cli(
     """Locate the installed `exomem`/`kb` console script and run its `search_memory`
     subcommand. Returns the compact hit list, or `None` on ANY failure — script
     not found, non-zero exit, malformed JSON, timeout — never raises. Never falls
-    back to `sys.executable -m exomem`: this hook's interpreter is not assumed to
+    back to `sys.executable -m evermatter`: this hook's interpreter is not assumed to
     have `exomem` importable."""
     script = shutil.which("exomem") or shutil.which("kb")
     if not script:
@@ -1167,7 +1168,7 @@ def _gather_with_lane(rest_call, cli_call):
     "local", "rest", "cli", or "none" when the ladder fell through to the
     reminder-only floor. The credentialed lanes run first, in the order
     `_credentialed_lanes` yields them; CLI only when no lane was attempted or
-    all failed AND `EXOMEM_RETRIEVE_INJECT_CLI` is truthy. A resolved transport
+    all failed AND `EVERMATTER_RETRIEVE_INJECT_CLI` is truthy. A resolved transport
     that answers with nothing useful is still the answer, so CLI is never a
     second opinion on REST.
 
@@ -1193,7 +1194,7 @@ def _gather_with_lane(rest_call, cli_call):
             answer = _bounded(lambda lane=lane, timeout=timeout: rest_call(lane, timeout), remaining)
             if answer is not None:  # reachable (even if empty) -> CLI never tried
                 return answer, lane.name
-    if _env_flag("EXOMEM_RETRIEVE_INJECT_CLI"):
+    if _env_flag("EVERMATTER_RETRIEVE_INJECT_CLI"):
         remaining = deadline - time.monotonic()
         if remaining >= _MIN_RUNG_SECONDS:
             answer = cli_call(min(CLI_TIMEOUT_SECONDS, remaining))
@@ -1282,7 +1283,7 @@ _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 def episode_key(client: str, session_id: str) -> str:
     """The session's episode key: a pure function of client and session id.
 
-    Mirror of `exomem.episode_capture.hook_key` and of the Stop hook's copy;
+    Mirror of `evermatter.episode_capture.hook_key` and of the Stop hook's copy;
     `tests/test_capture_nudge_episode.py` pins all three together.
     """
     material = f"{_EPISODE_KEY_LABEL}\0{client}\0{session_id}".encode("utf-8", "surrogatepass")
@@ -1463,7 +1464,7 @@ _INSTRUCTION_HEADERS = ("# AGENTS.md instructions",)
 _READ_TOOL_SUFFIX = "read_page"
 # Hook deployers copy standalone bytes; these closed API spellings need no package or runtime name resource.
 _ANCHOR_TOOL_SUFFIXES = ("activate_context", "recall_context")
-# Copy of `exomem.context_refs.SCHEMES` for a hook, which cannot import the package: the closed
+# Copy of `evermatter.context_refs.SCHEMES` for a hook, which cannot import the package: the closed
 # scheme pair a stored reference may carry, not vocabulary. The identity reader tests keep it in
 # step.
 # nosemgrep: ep-word-set -- closed protocol pair fixed by the rename-stored-identifiers-to-evermatter spec
@@ -2622,7 +2623,7 @@ def _bounded_resolved_block(packet: dict, max_chars: int) -> str:
     packet's own `_budgeted_recent` reservation (`working_set.py`) — but
     applied HERE, at the render ceiling, because it is not the same number:
     a packet compiled at the server's 6000-char default and rendered at a
-    smaller configured `EXOMEM_RETRIEVE_INJECT_MAX_CHARS` had its recent
+    smaller configured `EVERMATTER_RETRIEVE_INJECT_MAX_CHARS` had its recent
     lines budgeted against the LARGER ceiling, so without a render-side cap
     too they could fill the smaller one whole. Measured at a 900-char hook
     ceiling: uncapped, recent lines left zero room for current state, units
@@ -4415,7 +4416,7 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
     context = json.dumps(result, sort_keys=True)
     if (
         event == "UserPromptSubmit"
-        and not os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE")
+        and not os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
         and _prominence() != "off"
     ):
         prompt = _prompt(data)
@@ -4608,9 +4609,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.hook_home or not args.hook_home.strip():
             return 0  # An unavailable platform home must not fall back to a local profile.
     for name, value in (
-        ("EXOMEM_HOOK_CLIENT", args.client),
-        ("EXOMEM_HOOK_HOME", args.hook_home),
-        ("EXOMEM_RETRIEVE_INJECT", args.activation_mode),
+        ("EVERMATTER_HOOK_CLIENT", args.client),
+        ("EVERMATTER_HOOK_HOME", args.hook_home),
+        ("EVERMATTER_RETRIEVE_INJECT", args.activation_mode),
     ):
         if value is not None:
             os.environ[name] = value
@@ -4694,7 +4695,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _prompt_context(data: dict) -> str:
     """The `additionalContext` this prompt's retrieval nudge adds; `""` when the hook stays silent."""
-    if os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE"):
+    if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
         return ""
     preset = _PROMINENCE_PRESETS[_prominence()]
     if preset is None:  # prominence=off — the user asked for explicit invocation only
@@ -4710,14 +4711,14 @@ def _prompt_context(data: dict) -> str:
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
     min_chars = _env_int(
-        "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
+        "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
     )
     # MCP mode: the agent decides on short turns; the follow-up instrument found no loss.
     control_max_chars = _env_int(
-        "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", 0 if mode == _MCP_MODE else preset[1]
+        "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS", 0 if mode == _MCP_MODE else preset[1]
     )
-    cooldown = _env_int("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", preset[2])
-    global_cooldown = _env_int("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", preset[3])
+    cooldown = _env_int("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", preset[2])
+    global_cooldown = _env_int("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", preset[3])
 
     # "continue" / "where were we" are short and name nothing, so both prompt
     # gates below drop them — and they are precisely the turns a compiled
@@ -4726,7 +4727,7 @@ def _prompt_context(data: dict) -> str:
     referential = mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt)
 
     length_gate = not referential or (
-        mode == _MCP_MODE and "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
+        mode == _MCP_MODE and "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
     )
     if length_gate and len(prompt.strip()) < min_chars:  # ("yes", "go", "thanks")
         return ""

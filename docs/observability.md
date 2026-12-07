@@ -159,7 +159,7 @@ identify which branch a historical attempt took.
 
 ## Event schema
 
-A structured log record (`src/exomem/log_events.py`) carries:
+A structured log record (`src/evermatter/log_events.py`) carries:
 
 - `event` — a machine-readable name from a fixed catalog (`tool_start`,
   `tool_success`, `tool_failure`, `rest_failure`, `hosted_call`,
@@ -596,7 +596,7 @@ the call path and never changes a call's result.
 
 ## Metrics
 
-`src/exomem/metrics.py` is one process-wide registry (counters + fixed-bucket
+`src/evermatter/metrics.py` is one process-wide registry (counters + fixed-bucket
 histograms) exposed at `GET /metrics.json` (beside `/health/ready`,
 unauthenticated, `Cache-Control: no-store`). It persists to the writer-lease
 state directory every `EVERMATTER_METRICS_SNAPSHOT_SECONDS` (default 60; `0`

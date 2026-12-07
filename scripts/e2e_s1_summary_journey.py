@@ -58,7 +58,10 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cell_memory_profile as memory_profile  # noqa: E402
-import e2e_product_loop as loop  # noqa: E402
+
+# Release boundary: observe mode runs under the rollback's earlier release, which has no evermatter package, so it skips the helper that imports it; the D5 removal review flips it.
+if not (__name__ == "__main__" and sys.argv[1:2] == ["--observe-query-timeouts"]):
+    import e2e_product_loop as loop  # noqa: E402
 
 # --- the invented export and its independent reference -------------------------
 
@@ -566,7 +569,7 @@ async def compare_samples(journey: Journey, service: Session) -> None:
 
 async def discover_and_plan(journey: Journey, service: Session) -> None:
     """An installed client can discover and use each first-slice query lifecycle route."""
-    from exomem import public_surface, public_tools, tool_surface
+    from evermatter import public_surface, public_tools, tool_surface
 
     listed = {*public_tools.TOOLS, *public_surface.DOORS.values(), *public_surface.PASSTHROUGH_COMMANDS.values()}
     await samples_ready(journey, service)
@@ -716,7 +719,7 @@ def public_call(tool: str, arguments: dict[str, Any]) -> tuple[str, dict[str, An
     The installed server lists the public tools only. The journey states each step as the command it proves,
     and the product's own translation spells it as the public call.
     """
-    from exomem import operation_entries, public_surface, public_tools
+    from evermatter import operation_entries, public_surface, public_tools
 
     listed = {*public_tools.TOOLS, *public_surface.DOORS.values(), *public_surface.PASSTHROUGH_COMMANDS.values()}
     if tool in listed:
@@ -897,15 +900,15 @@ class Journey:
         env = loop._clean_env(self.home, self.vault)
         env.update(
             {
-                "EXOMEM_WRITER_LEASE_URL": self.coordinator_url,
-                "EXOMEM_WRITER_LEASE_VAULT_ID": self.lease_vault_id,
-                "EXOMEM_WRITER_LEASE_REPLICA_ID": self.replica_id,
-                "EXOMEM_WRITER_LEASE_TOKEN": LEASE_TOKEN,
-                "EXOMEM_WRITER_LEASE_TTL": str(LEASE_TTL),
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(self.lease_state),
-                "EXOMEM_STATE_ROOT": str(self.state_root),
+                "EVERMATTER_WRITER_LEASE_URL": self.coordinator_url,
+                "EVERMATTER_WRITER_LEASE_VAULT_ID": self.lease_vault_id,
+                "EVERMATTER_WRITER_LEASE_REPLICA_ID": self.replica_id,
+                "EVERMATTER_WRITER_LEASE_TOKEN": LEASE_TOKEN,
+                "EVERMATTER_WRITER_LEASE_TTL": str(LEASE_TTL),
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(self.lease_state),
+                "EVERMATTER_STATE_ROOT": str(self.state_root),
                 # The service takes the lease at start and takes it back after a handoff.
-                "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+                "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
             }
         )
         return env
@@ -977,14 +980,14 @@ class Journey:
         env.update({
             "GITHUB_CLIENT_ID": "s1-test-client",
             "GITHUB_CLIENT_SECRET": "s1-test-secret",
-            "EXOMEM_GITHUB_USERNAME": "s1-recipient",
-            "EXOMEM_GITHUB_USER_ID": str(RECIPIENT_ID),
-            "EXOMEM_JWT_SIGNING_KEY": secrets.token_hex(32),
-            "EXOMEM_REST_API_KEY": self.rest_key,
-            "EXOMEM_UPLOAD_TOKEN": self.rest_key,
-            "EXOMEM_OAUTH_STORAGE_URL": self.coordinator_url,
-            "EXOMEM_OAUTH_STORAGE_NAMESPACE": self.lease_vault_id,
-            "EXOMEM_OAUTH_STORAGE_TOKEN": LEASE_TOKEN,
+            "EVERMATTER_GITHUB_USERNAME": "s1-recipient",
+            "EVERMATTER_GITHUB_USER_ID": str(RECIPIENT_ID),
+            "EVERMATTER_JWT_SIGNING_KEY": secrets.token_hex(32),
+            "EVERMATTER_REST_API_KEY": self.rest_key,
+            "EVERMATTER_UPLOAD_TOKEN": self.rest_key,
+            "EVERMATTER_OAUTH_STORAGE_URL": self.coordinator_url,
+            "EVERMATTER_OAUTH_STORAGE_NAMESPACE": self.lease_vault_id,
+            "EVERMATTER_OAUTH_STORAGE_TOKEN": LEASE_TOKEN,
         })
         token_file = self.work / "recipient-token"
         log = self.work / "service-recipient.log"
@@ -992,7 +995,7 @@ class Journey:
 
             def launch(port: int) -> subprocess.Popen:
                 # The session names the service's base URL, so each port gets its own session.
-                attempt_env = {**env, "EXOMEM_BASE_URL": f"http://127.0.0.1:{port}"}
+                attempt_env = {**env, "EVERMATTER_BASE_URL": f"http://127.0.0.1:{port}"}
                 token_file.unlink(missing_ok=True)
                 loop._run([
                     str(self.python), str(Path(__file__).resolve()),
@@ -1035,7 +1038,7 @@ class Journey:
         """The owner's offline `exomem collections ...`, with the operator credential in its shell."""
         env = self.lease_env()
         if operator:
-            env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN
+            env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN
         return subprocess.run(
             [str(self.executable), "collections", *arguments, "--vault", str(self.vault)],
             env=env,
@@ -1281,7 +1284,7 @@ def installed_capability_file(journey: Journey) -> Path:
             str(journey.python),
             "-c",
             "import importlib.util as u;"
-            "print(u.find_spec('exomem.collection_store.capability').origin)",
+            "print(u.find_spec('evermatter.collection_store.capability').origin)",
         ],
         env=loop._clean_env(journey.home, journey.vault),
         cwd=journey.work,
@@ -1792,7 +1795,7 @@ async def copy_and_adopt(journey: Journey) -> Journey:
 
 async def unsupported_launcher(journey: Journey) -> None:
     """The store fence must refuse an actual older reader without a RAW fence masking it."""
-    from exomem.governance import raw_protection
+    from evermatter.governance import raw_protection
 
     with journey.step("6. refuse an actual unsupported interpreter through the launcher"):
         expect(journey.older_python, "the launcher proof needs --older-python")
@@ -2199,20 +2202,20 @@ async def view_edit_adopted(journey: Journey, service: Session, imported: dict[s
 
 def inspect_unsupported_launcher(args: argparse.Namespace) -> int:
     """Probe the real older installation through production candidate admission."""
-    from exomem.collection_store import authority, schema
-    from exomem.governance import raw_protection
-    from exomem.install_info import distribution_probe
-    from exomem.service_manager import WorkerRuntime
-    from exomem.state_migration import COLLECTION_MARKER_COMPATIBILITY_ID
+    from evermatter.collection_store import authority, schema
+    from evermatter.governance import raw_protection
+    from evermatter.install_info import distribution_probe
+    from evermatter.service_manager import WorkerRuntime
+    from evermatter.state_migration import COLLECTION_MARKER_COMPATIBILITY_ID
 
     root = args.unsupported_launcher.resolve()
     expect(not raw_protection.required_compatibility(root), "RAW would mask the store fence in this fixture")
     expect(authority.required_state_compatibility_ids(root) == frozenset({
         "collections-store-v1", COLLECTION_MARKER_COMPATIBILITY_ID, *schema.compatibility_ids(),
     }), "the compatibility fixture does not require the current store, marker and schema formats")
-    os.environ["EXOMEM_VAULT_PATH"] = str(root)
+    os.environ["EVERMATTER_VAULT_PATH"] = str(root)
     fresh_state = Path(args.work) / "unsupported-state"
-    os.environ["EXOMEM_STATE_ROOT"] = str(fresh_state)
+    os.environ["EVERMATTER_STATE_ROOT"] = str(fresh_state)
     old = loop._run([args.older_python, "-I", "-c", distribution_probe("release") + "print(release)"],
                     env=os.environ.copy(), cwd=Path(args.work), timeout=20).stdout.strip()
     runtime = WorkerRuntime(Path(args.work) / "unsupported.sock", host="127.0.0.1", port=0)
@@ -2234,8 +2237,8 @@ def inspect_snapshot_state(path: Path) -> int:
     """Compare business state and job checkpoints in private, integrity-checked backup files."""
     from contextlib import closing
 
-    from exomem.collection_store import legacy_originals, schema
-    from exomem.collection_store.connection import open_reader
+    from evermatter.collection_store import legacy_originals, schema
+    from evermatter.collection_store.connection import open_reader
 
     with closing(open_reader(path)) as reader:
         expect(reader.execute("PRAGMA integrity_check").fetchone() == ("ok",), "the backup fails integrity")
@@ -2268,8 +2271,8 @@ def inspect_compatible_launcher(args: argparse.Namespace) -> int:
     from urllib.parse import urlsplit
     from urllib.request import url2pathname
 
-    from exomem import service_upgrade, writer_lease
-    from exomem.service_manager import WorkerRuntime
+    from evermatter import service_upgrade, writer_lease
+    from evermatter.service_manager import WorkerRuntime
 
     python = Path(args.compatible_python).expanduser().absolute()
     identity = service_upgrade._staged_identity(python, wheel=True)
@@ -2299,11 +2302,11 @@ def inspect_compatible_launcher(args: argparse.Namespace) -> int:
 
 def issue_recipient_session(path: Path) -> int:
     """Seed synthetic login identity through the installed durable session authority."""
-    from exomem.auth_sessions import SessionIdentity
-    from exomem.server_auth import build_session_authority
+    from evermatter.auth_sessions import SessionIdentity
+    from evermatter.server_auth import build_session_authority
 
     async def issue() -> str:
-        authority = build_session_authority(base_url=os.environ["EXOMEM_BASE_URL"])
+        authority = build_session_authority(base_url=os.environ["EVERMATTER_BASE_URL"])
         bearer, _record = await authority.issue(
             client_id="s1-recipient", scopes=["exomem:read", "exomem:write"],
             identity=SessionIdentity(github_user_id=RECIPIENT_ID, github_login="s1-recipient"),
@@ -2320,15 +2323,15 @@ def issue_recipient_session(path: Path) -> int:
 def start_coordinator(journey: Journey) -> tuple[subprocess.Popen, Any]:
     """The writer-lease coordinator, a real local HTTP process of the installed wheel."""
     env = loop._clean_env(journey.home, journey.vault)
-    env["EXOMEM_LEASE_COORDINATOR_TOKEN"] = LEASE_TOKEN
-    env["EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN
+    env["EVERMATTER_LEASE_COORDINATOR_TOKEN"] = LEASE_TOKEN
+    env["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"] = OPERATOR_TOKEN
     log_path = journey.work / "coordinator.log"
     handle = log_path.open("w", encoding="utf-8")
 
     def launch(port: int) -> subprocess.Popen:
         return subprocess.Popen(
             [
-                str(journey.python), "-m", "exomem.lease_coordinator",
+                str(journey.python), "-m", "evermatter.lease_coordinator",
                 "--host", "127.0.0.1", "--port", str(port),
                 "--database", str(journey.work / "writer-leases.sqlite"),
             ],  # fmt: skip
@@ -2433,6 +2436,7 @@ def main() -> int:
                 path, launch = observed.observe_process
                 # runpy preserves this address space; PID/starttime cannot detect a future exec replacement.
                 record_process_observation(Path(path), launch)
+            # Release boundary: the observed service runs under the installed interpreter, which the compatible rollback makes an earlier release; the D5 removal review flips it.
             runpy.run_module("exomem", run_name="__main__", alter_sys=True)
         return 0
     parser = argparse.ArgumentParser(description=__doc__)

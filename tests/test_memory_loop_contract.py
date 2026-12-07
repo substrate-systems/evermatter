@@ -27,7 +27,7 @@ from epistemic.memory_loop.contract import (
     VaultState,
 )
 
-SEMANTICS_FINGERPRINT = "bfc576bb38c138e9b6fd6d1cd08d317c10ead0dc735ddcfb3c4cada944a4f787"
+SEMANTICS_FINGERPRINT = "b617a7f8f7af838afd26ed45e90a851943f125d9ac597fb54373aee8bde8191f"
 
 #: Every declared default of every contract type. A changed default changes
 #: meaning without moving any fixture digest on its own, so it is pinned here

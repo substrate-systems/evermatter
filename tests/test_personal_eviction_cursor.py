@@ -8,11 +8,11 @@ import pytest
 from test_media_store import _configure, _stored, _volume, selected_store as selected_store
 from test_personal_original_eviction import local_store as local_store
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle, held_fs, import_windows, media_bindings, media_jobs, media_replicas, media_store,
     original_pool, originals, personal_eviction, preserve, reserved_paths,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 def test_personal_eviction_reaches_a_later_original_after_a_bounded_pass(

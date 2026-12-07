@@ -24,12 +24,12 @@ from test_context_catalogue import INSIGHTS, KB, _built, _page, _seed, _write
 from test_governance_egress import _external, _reset_caches, write_rule
 from test_working_set_withheld_twins import _withhold
 
-from exomem import commands
-from exomem import context_catalogue as cc
-from exomem import context_views as cv
-from exomem.activation_result import INDEX_WARMING
-from exomem.governance import egress, principal
-from exomem.writer_lease import invoke_command
+from evermatter import commands
+from evermatter import context_catalogue as cc
+from evermatter import context_views as cv
+from evermatter.activation_result import INDEX_WARMING
+from evermatter.governance import egress, principal
+from evermatter.writer_lease import invoke_command
 
 THREADS = f"{KB}/Sources/Episodes"
 THREAD_R1 = f"{THREADS}/berth-planning-ep0123456789ab-20260910t090000000000-aaaaaaaa.md"

@@ -14,7 +14,7 @@ def _text(path: str) -> str:
 
 
 def _active_capture_carriers(vault: Path) -> dict[str, str]:
-    from exomem import commands, prominence
+    from evermatter import commands, prominence
 
     return {
         "bootstrap": json.dumps(commands.op_bootstrap(vault), ensure_ascii=False).lower(),
@@ -22,7 +22,7 @@ def _active_capture_carriers(vault: Path) -> dict[str, str]:
         "prominence-maximal": prominence.CONTRACTS["maximal"].capture.lower(),
         # The router delegates the engagement rules to this reference, so it is
         # the carrier that must teach adoption in each distribution.
-        "scaffold": _text("src/exomem/_scaffold/_Schema/references/engagement.md"),
+        "scaffold": _text("src/evermatter/_scaffold/_Schema/references/engagement.md"),
         "plugin-skill": _text("plugins/claude-code/skills/evermatter/references/engagement.md"),
     }
 
@@ -41,8 +41,8 @@ def test_every_active_non_hosted_capture_carrier_teaches_handover_to_adoption(va
 
 
 def test_every_active_non_hosted_capture_carrier_maps_adoption_authority(vault: Path) -> None:
-    from exomem import commands
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         envelope = commands.op_bootstrap(vault)["engagement"]["envelope"]
@@ -58,7 +58,7 @@ def test_every_active_non_hosted_capture_carrier_maps_adoption_authority(vault: 
 
 
 def test_off_and_light_remain_explicit_request_only() -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     for level in ("off", "light"):
         capture = prominence.CONTRACTS[level].capture.lower()
@@ -68,17 +68,17 @@ def test_off_and_light_remain_explicit_request_only() -> None:
 
 
 def test_scaffold_and_deployed_claude_code_copies_match() -> None:
-    assert (ROOT / "src/exomem/_scaffold/_Schema/SKILL.md").read_bytes() == (
+    assert (ROOT / "src/evermatter/_scaffold/_Schema/SKILL.md").read_bytes() == (
         ROOT / "plugins/claude-code/skills/evermatter/SKILL.md"
     ).read_bytes()
     # `tools.md` carries the release placeholder that packaging fills, so the plugin sync check compares it rendered.
     for reference in ("write-scope.md",):
         assert (
-            ROOT / "src/exomem/_scaffold/_Schema/references" / reference
+            ROOT / "src/evermatter/_scaffold/_Schema/references" / reference
         ).read_bytes() == (
             ROOT / "plugins/claude-code/skills/evermatter/references" / reference
         ).read_bytes()
-    assert (ROOT / "src/exomem/_hooks/exomem_capture_nudge.py").read_bytes() == (
+    assert (ROOT / "src/evermatter/_hooks/exomem_capture_nudge.py").read_bytes() == (
         ROOT / "plugins/claude-code/hooks/exomem_capture_nudge.py"
     ).read_bytes()
 

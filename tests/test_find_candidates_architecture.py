@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem import find, find_candidates
+from evermatter import find, find_candidates
 
 
 def test_find_uses_candidate_collapse_helper() -> None:

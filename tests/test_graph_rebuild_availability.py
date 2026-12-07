@@ -16,20 +16,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     freshness,
     graph_sync,
     runtime_readiness,
 )
-from exomem import mutation_lock as mutation_lock_module
-from exomem import reconcile as reconcile_module
-from exomem import vault as vault_module
+from evermatter import mutation_lock as mutation_lock_module
+from evermatter import reconcile as reconcile_module
+from evermatter import vault as vault_module
 
 
 def _crash_after_canonical_terminal(database: str, marker: str) -> None:
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     def operation() -> dict[str, object]:
         Path(marker).write_text("committed", encoding="utf-8", newline="\n")
@@ -46,7 +46,7 @@ def _crash_after_canonical_terminal(database: str, marker: str) -> None:
 def _hold_cross_process_rebuild_lock(
     vault_root: str, temporary: str, ready, release  # noqa: ANN001
 ) -> None:
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     assert graph_sync_module.claim_rebuild_owner(Path(vault_root), Path(temporary))
     ready.set()
@@ -55,7 +55,7 @@ def _hold_cross_process_rebuild_lock(
 
 
 def _attempt_cross_process_rebuild_lock(vault_root: str, temporary: str, result) -> None:  # noqa: ANN001
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     claimed = graph_sync_module.claim_rebuild_owner(Path(vault_root), Path(temporary))
     try:
@@ -66,7 +66,7 @@ def _attempt_cross_process_rebuild_lock(vault_root: str, temporary: str, result)
 
 
 def _forked_graph_lock_state(vault_root: str, temporary: str, result) -> None:  # noqa: ANN001
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     inherited_registry = bool(graph_sync_module._REBUILD_LOCK_HANDLES)
     claimed = graph_sync_module.claim_rebuild_owner(Path(vault_root), Path(temporary))
@@ -328,7 +328,7 @@ def test_valid_floor_with_malformed_checkpoint_recovers_at_a_higher_full_epoch(
 def test_full_rebuild_rejects_malformed_checkpoint_before_live_sidecar_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/publication-floor.md"
     vault_module.batch_atomic_write(
@@ -393,7 +393,7 @@ def test_publication_epoch_retries_a_floor_checkpoint_commit_window(
 def test_rebuild_retries_an_epoch_window_that_outlives_inner_resampling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/epoch-window.md"
     note.parent.mkdir(parents=True)
@@ -629,7 +629,7 @@ def test_explicit_rebuild_adopts_an_isolated_reset_before_epoch_classification(
     )
     monkeypatch.setattr(graph_sync, "status", lambda _root: {"state": "current", "generation": 3})
     monkeypatch.setattr(graph_sync, "reconcile_checkpoint", lambda _root: checkpoint)
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     monkeypatch.setattr(
         epistemic_graph, "_registered_or_failure",
@@ -678,7 +678,7 @@ def test_post_publication_cleanup_requires_a_current_covered_checkpoint(
 
 
 def test_unavailable_reset_rolls_back_a_partial_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     graph_sync._write_checkpoint(tmp_path, _checkpoint(1))
     graph_sync._write_floor(tmp_path, graph_sync.GraphSyncGenerationFloor.create(2))
@@ -753,7 +753,7 @@ def test_deletion_epoch_restores_the_prior_floor_when_checkpoint_commit_fails(
 def test_file_delete_checkpoint_failure_restores_the_source_and_epoch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import delete_file
+    from evermatter import delete_file
 
     rel = "Knowledge Base/Notes/Insights/rollback-file.md"
     source = tmp_path / rel
@@ -777,7 +777,7 @@ def test_file_delete_checkpoint_failure_restores_the_source_and_epoch(
 def test_recursive_delete_checkpoint_failure_restores_the_tree_and_epoch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import delete_directory
+    from evermatter import delete_directory
 
     rel = "Knowledge Base/Notes/Insights/rollback-directory"
     source = tmp_path / rel / "nested.md"
@@ -821,7 +821,7 @@ def test_second_writer_commits_while_first_waits_outside_the_graph_hold(tmp_path
 
 
 def test_registered_rebuild_enters_only_after_post_guard_wait(tmp_path: Path) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     entered = threading.Event()
     checkpoint = graph_sync.GraphSyncCheckpoint.create(
@@ -848,7 +848,7 @@ def test_registered_rebuild_enters_only_after_post_guard_wait(tmp_path: Path) ->
 def test_standalone_upsert_joins_registered_rebuild_before_returning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex, upsert_after_write
+    from evermatter.epistemic_graph import EpistemicGraphIndex, upsert_after_write
 
     note = tmp_path / "Knowledge Base/Notes/Insights/standalone-join.md"
     vault_module.batch_atomic_write(
@@ -889,8 +889,8 @@ def test_direct_mutation_guard_starts_registered_graph_work_after_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_string: bool
 ) -> None:
     """A direct leaf cannot wait for graph work while it owns the boundary."""
-    from exomem import mutation_lock
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import mutation_lock
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     note = tmp_path / "Knowledge Base/Notes/Insights/direct-guard.md"
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
@@ -920,9 +920,9 @@ def test_direct_mutation_guard_keeps_a_durable_graph_failure_nonfatal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Direct leaves retain a graph failure handle instead of raising after commit."""
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     note = tmp_path / "Knowledge Base/Notes/Insights/direct-deferred.md"
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
 
@@ -938,9 +938,9 @@ def test_direct_mutation_guard_keeps_a_durable_graph_failure_nonfatal(
 def test_immediate_checkpoint_successor_refreshes_without_full_rebuild(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import file_watcher, freshness
-    from exomem import find as find_module
-    from exomem.epistemic_graph import EpistemicGraphIndex, upsert_after_write
+    from evermatter import file_watcher, freshness
+    from evermatter import find as find_module
+    from evermatter.epistemic_graph import EpistemicGraphIndex, upsert_after_write
 
     note = tmp_path / "Knowledge Base/Notes/Insights/incremental.md"
     companion = tmp_path / "Knowledge Base/Notes/Insights/companion.md"
@@ -1008,7 +1008,7 @@ def test_failed_incremental_proof_queues_the_affected_paths_without_rebuilding(
     registration used to be the receipt; the durable dirty-path queue is now,
     and it names the affected paths instead of standing in for all of them.
     """
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/deferred.md"
     note.parent.mkdir(parents=True)
@@ -1051,7 +1051,7 @@ def test_an_enqueue_that_failed_still_earns_a_whole_vault_rebuild(
     otherwise would drop the work entirely -- strictly worse than the expensive
     path this change replaces. The rebuild is the correct answer here.
     """
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/unqueued.md"
     note.parent.mkdir(parents=True)
@@ -1093,8 +1093,8 @@ def test_a_queued_repair_is_not_rescheduled_as_a_whole_vault_rebuild(
     rebuild and reports `deferred` too. Only the enqueue that actually succeeded
     may claim the queue owns the work.
     """
-    from exomem import writer_lease
-    from exomem.epistemic_graph import EpistemicGraphIndex, upsert_after_write
+    from evermatter import writer_lease
+    from evermatter.epistemic_graph import EpistemicGraphIndex, upsert_after_write
 
     note = tmp_path / "Knowledge Base/Notes/Insights/queued.md"
     note.parent.mkdir(parents=True)
@@ -1146,7 +1146,7 @@ def test_a_standalone_caller_still_gets_a_converged_graph(
     and deletion-lineage tests failed on exactly that, because the operation
     after a delete read a graph that used to be current by the time it ran.
     """
-    from exomem.epistemic_graph import EpistemicGraphIndex, upsert_after_write
+    from evermatter.epistemic_graph import EpistemicGraphIndex, upsert_after_write
 
     note = tmp_path / "Knowledge Base/Notes/Insights/standalone.md"
     note.parent.mkdir(parents=True)
@@ -1186,7 +1186,7 @@ def test_a_standalone_caller_still_gets_a_converged_graph(
 
 
 def test_no_checkpoint_or_paths_skips_graph_fanout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex, upsert_after_write
+    from evermatter.epistemic_graph import EpistemicGraphIndex, upsert_after_write
 
     calls = 0
 
@@ -1205,7 +1205,7 @@ def test_no_checkpoint_or_paths_skips_graph_fanout(tmp_path: Path, monkeypatch: 
 def test_rollback_compatibility_disables_new_scheduling_but_keeps_epoch_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex, upsert_after_write
+    from evermatter.epistemic_graph import EpistemicGraphIndex, upsert_after_write
 
     note = tmp_path / "Knowledge Base/Notes/Insights/compatibility.md"
     note.parent.mkdir(parents=True)
@@ -1213,7 +1213,7 @@ def test_rollback_compatibility_disables_new_scheduling_but_keeps_epoch_recovery
     checkpoint = _checkpoint(1)
     graph_sync._write_floor(tmp_path, graph_sync.GraphSyncGenerationFloor.create(1))
     graph_sync._write_checkpoint(tmp_path, checkpoint)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     calls = 0
 
     def scheduled(*_args, **_kwargs) -> None:
@@ -1241,9 +1241,9 @@ def test_rollback_compatibility_disables_new_scheduling_but_keeps_epoch_recovery
 def test_incremental_graph_ack_rollback_keeps_prior_rows_and_ack(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import file_watcher, freshness
-    from exomem import find as find_module
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import file_watcher, freshness
+    from evermatter import find as find_module
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/atomic.md"
     vault_module.batch_atomic_write(
@@ -1314,9 +1314,9 @@ def test_incremental_graph_ack_rollback_keeps_prior_rows_and_ack(
 
 
 def test_incremental_predecessor_requires_a_valid_checkpoint_lineage(tmp_path: Path) -> None:
-    from exomem import file_watcher, freshness
-    from exomem import find as find_module
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import file_watcher, freshness
+    from evermatter import find as find_module
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/lineage.md"
     vault_module.batch_atomic_write(
@@ -1392,7 +1392,7 @@ def test_dispatch_names_the_gate_that_sent_a_write_to_a_whole_vault_rebuild(
     whole-vault rebuild. The line naming it is the point: an unexplained rebuild
     is what made the last incident take a code read rather than a log read.
     """
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     note = tmp_path / "Knowledge Base/Notes/Insights/gate.md"
     note.parent.mkdir(parents=True)
@@ -1427,7 +1427,7 @@ def test_dispatch_names_the_gate_that_sent_a_write_to_a_whole_vault_rebuild(
     freshness.mark_external_pending(tmp_path)
     assert index.available() is False
 
-    caplog.set_level("INFO", logger="exomem.epistemic_graph")
+    caplog.set_level("INFO", logger="evermatter.epistemic_graph")
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(note, "---\ntype: insight\nstatus: active\n---\n# After\n")],
         vault_root=tmp_path,
@@ -1766,7 +1766,7 @@ def test_same_generation_split_flight_fails_original_waiter_promptly(tmp_path: P
 def test_original_index_publication_seam_rechecks_freshness_before_replace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/publication-race.md"
     note.parent.mkdir(parents=True)
@@ -1800,7 +1800,7 @@ def test_original_index_publication_seam_rechecks_freshness_before_replace(
 def test_publication_hook_exception_discards_ticket_and_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/hook-retry.md"
     note.parent.mkdir(parents=True)
@@ -1826,7 +1826,7 @@ def test_publication_hook_exception_discards_ticket_and_retries(
 def test_persistent_publication_hook_failure_is_exact_stabilization_exhaustion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     note = tmp_path / "Knowledge Base/Notes/hook-failure.md"
     note.parent.mkdir(parents=True)
@@ -1869,7 +1869,7 @@ def test_canonical_publication_epoch_uses_only_floor_and_checkpoint(
 def test_rebuild_publication_hold_runs_no_disk_or_sqlite_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/availability.md"
@@ -1915,7 +1915,7 @@ def test_rebuild_publication_hold_runs_no_disk_or_sqlite_work(
 def test_rebuild_stops_after_bounded_cold_recall_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     index = epistemic_graph.EpistemicGraphIndex(tmp_path)
     preparations = 0
@@ -1946,7 +1946,7 @@ def test_rebuild_stops_after_bounded_cold_recall_preparation(
 def test_publication_rejects_a_hook_swapped_temp_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/symlink-race.md"
@@ -1975,7 +1975,7 @@ def test_publication_rejects_a_hook_swapped_temp_symlink(
 def test_publication_rejects_a_hook_swapped_temp_reparse_point(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/reparse-race.md"
@@ -2019,7 +2019,7 @@ def test_publication_rejects_a_hook_swapped_temp_reparse_point(
 def test_temporary_identity_rejects_a_windows_reparse_attribute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, mutation_lock
+    from evermatter import epistemic_graph, mutation_lock
 
     temporary = tmp_path / "temporary.sqlite"
     temporary.write_bytes(b"sqlite")
@@ -2048,7 +2048,7 @@ def test_private_ticket_handles_special_character_vault_paths(tmp_path: Path) ->
     # platforms allow would drop the case this test exists for.
     if os.name == "nt":
         pytest.skip("the fixture vault name uses a character Windows reserves")
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault = tmp_path / "vault?#"
     note = vault / "Knowledge Base/Notes/escaped.md"
@@ -2073,7 +2073,7 @@ def test_private_ticket_handles_special_character_vault_paths(tmp_path: Path) ->
 def test_publication_retries_when_access_policy_changes_at_hook(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/controlled.md"
@@ -2100,7 +2100,7 @@ def test_publication_retries_when_access_policy_changes_at_hook(
 
 
 def test_rebuild_refuses_a_malformed_live_acknowledgement(tmp_path: Path) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     note = tmp_path / "Knowledge Base/Notes/ack.md"
     note.parent.mkdir(parents=True)
@@ -2128,7 +2128,7 @@ def test_rebuild_refuses_a_malformed_live_acknowledgement(tmp_path: Path) -> Non
 def test_higher_full_recovery_replaces_an_older_malformed_acknowledgement(
     tmp_path: Path,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     note = tmp_path / "Knowledge Base/Notes/ack-recovery.md"
     vault_module.batch_atomic_write(
@@ -2161,7 +2161,7 @@ def test_higher_full_recovery_replaces_an_older_malformed_acknowledgement(
 
 
 def test_rebuild_replaces_an_exact_current_acknowledgement(tmp_path: Path) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     note = tmp_path / "Knowledge Base/Notes/current-ack.md"
     vault_module.batch_atomic_write(
@@ -2270,8 +2270,8 @@ def test_standalone_write_joins_rebuild_and_exits_without_live_temporary(tmp_pat
         import sys
         from pathlib import Path
 
-        from exomem import graph_sync, vault
-        from exomem.epistemic_graph import EpistemicGraphIndex
+        from evermatter import graph_sync, vault
+        from evermatter.epistemic_graph import EpistemicGraphIndex
 
         root = Path(sys.argv[1])
         started = Path(sys.argv[2])
@@ -2363,7 +2363,7 @@ def test_rebuild_lock_release_is_idempotent(tmp_path: Path) -> None:
 def test_windows_rebuild_lock_claims_persists_and_refuses_parent_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "runtime-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "runtime-state"))
     live = epistemic_graph.sidecar_path(tmp_path)
     live.parent.mkdir(parents=True)
     temporary = graph_sync.temporary_sidecar_path(live, _checkpoint(1))
@@ -2396,7 +2396,7 @@ def test_windows_rebuild_lock_rejects_a_reparse_lock_directory(
     )
     if created.returncode:
         pytest.skip("junction creation is unavailable on this Windows host")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
 
     with pytest.raises(graph_sync.GraphRebuildLockUnavailable):
         graph_sync.claim_rebuild_owner(tmp_path, tmp_path / "temporary.sqlite")
@@ -2449,9 +2449,9 @@ def test_manager_reconcile_releases_canonical_boundary_before_graph_rebuild(
     """A reconcile graph rebuild must not retain the command mutation boundary."""
     from types import SimpleNamespace
 
-    from exomem.commands import commands_for
-    from exomem.epistemic_graph import EpistemicGraphIndex
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.commands import commands_for
+    from evermatter.epistemic_graph import EpistemicGraphIndex
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     note = tmp_path / "Knowledge Base/Notes/Insights/reconcile-boundary.md"
     vault_module.batch_atomic_write(
@@ -2536,9 +2536,9 @@ def test_manager_reconcile_closes_drift_that_supersedes_its_joined_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reconcile must prove the graph current even when its first join is stale."""
-    from exomem import audit as audit_module
-    from exomem.epistemic_graph import EpistemicGraphIndex
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import audit as audit_module
+    from evermatter.epistemic_graph import EpistemicGraphIndex
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     state_dir = tmp_path / "state"
     checkpoint = _checkpoint(1)
@@ -2588,8 +2588,8 @@ def test_manager_rebuild_graph_finalizes_unavailable_reset_after_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The manager sees the private handoff, clears once, and never returns it."""
-    from exomem.commands import commands_for
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.commands import commands_for
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     note = tmp_path / "Knowledge Base/Notes/Insights/rebuild-finalizer.md"
     vault_module.batch_atomic_write(
@@ -2635,8 +2635,8 @@ def test_manager_rebuild_graph_resumes_canonical_handoff_after_restart_without_w
     """A canonical reset handoff survives the crash window and clears on replay."""
     import pickle
 
-    from exomem.commands import commands_for
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.commands import commands_for
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     note = tmp_path / "Knowledge Base/Notes/Insights/rebuild-resume.md"
     vault_module.batch_atomic_write(
@@ -2697,8 +2697,8 @@ def test_legacy_refresh_releases_canonical_boundary_before_missing_sidecar_rebui
     """A legacy refresh rebuilds privately after, not inside, graph authority."""
     from types import SimpleNamespace
 
-    from exomem.epistemic_graph import EpistemicGraphIndex
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.epistemic_graph import EpistemicGraphIndex
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     note = tmp_path / "Knowledge Base/Notes/Insights/legacy-refresh.md"
     note.parent.mkdir(parents=True)
@@ -2755,8 +2755,8 @@ def test_legacy_refresh_releases_canonical_boundary_before_missing_sidecar_rebui
 def test_manager_maintain_memory_reconcile_projects_graph_repair_across_terminal_details(
     tmp_path: Path,
 ) -> None:
-    from exomem.commands import product_commands_for
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.commands import product_commands_for
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     command = next(
         command
@@ -2807,7 +2807,7 @@ def test_malformed_checkpoint_refuses_an_acknowledged_graph_and_reconcile_keeps_
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(note, body)], vault_root=tmp_path, post_commit_fanout=False
     )
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     EpistemicGraphIndex(tmp_path).rebuild_all()
     graph_sync.checkpoint_path(tmp_path).write_text("{not-json", encoding="utf-8", newline="\n")
@@ -2825,7 +2825,7 @@ def test_legacy_graph_without_a_checkpoint_remains_available(tmp_path: Path) -> 
     note = tmp_path / "Knowledge Base/Notes/Insights/legacy.md"
     note.parent.mkdir(parents=True)
     note.write_text("---\ntype: insight\nstatus: active\n---\n# Legacy\n", encoding="utf-8", newline="\n")
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     index = EpistemicGraphIndex(tmp_path)
     index.rebuild_all()
@@ -2840,7 +2840,7 @@ def test_missing_checkpoint_after_acknowledgement_stays_recovery_required(tmp_pa
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(note, body)], vault_root=tmp_path, post_commit_fanout=False
     )
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     index = EpistemicGraphIndex(tmp_path)
     index.rebuild_all()
@@ -2861,7 +2861,7 @@ def test_reconcile_does_not_claim_current_when_the_generation_floor_is_malformed
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(note, body)], vault_root=tmp_path, post_commit_fanout=False
     )
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     EpistemicGraphIndex(tmp_path).rebuild_all()
     graph_sync.floor_path(tmp_path).write_text("{not-json", encoding="utf-8", newline="\n")
@@ -2901,7 +2901,7 @@ def test_unacknowledged_checkpoint_requires_recovery_and_preserves_committed_ter
 
 
 def test_committed_derived_failure_is_idempotently_replayed(tmp_path: Path) -> None:
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     required = _checkpoint(2)
@@ -2929,7 +2929,7 @@ def test_committed_derived_failure_is_idempotently_replayed(tmp_path: Path) -> N
 def test_canonical_handoff_is_non_owned_until_off_boundary_graph_work_completes(
     tmp_path: Path,
 ) -> None:
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite", wait_seconds=1)
     released_guard = threading.Event()
@@ -2992,9 +2992,9 @@ def test_dead_graph_pending_owner_resumes_only_derived_graph_work(
 ) -> None:
     import pickle
 
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     vault = tmp_path / "vault"
     checkpoint = _checkpoint(1)
@@ -3032,7 +3032,7 @@ def test_dead_graph_pending_owner_resumes_only_derived_graph_work(
 
 
 def test_dead_pending_without_an_exact_receipt_is_outcome_unknown(tmp_path: Path) -> None:
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     with store._connect() as conn:
@@ -3052,7 +3052,7 @@ def test_dead_pending_without_an_exact_receipt_is_outcome_unknown(tmp_path: Path
 
 
 def test_crash_after_canonical_terminal_persistence_never_replays_the_write(tmp_path: Path) -> None:
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     database = tmp_path / "idempotency.sqlite"
     marker = tmp_path / "canonical-write"
@@ -3256,7 +3256,7 @@ def test_existing_live_publication_refusal_keeps_the_previous_complete_sidecar(
 ) -> None:
     import sqlite3
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     live = epistemic_graph.sidecar_path(tmp_path)
     live.parent.mkdir(parents=True)
@@ -3288,7 +3288,7 @@ def test_replacement_refusal_names_what_it_observed(
 ) -> None:
     import sqlite3
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     """A bounded live-database refusal reports what SQLite actually observed.
 
@@ -3331,7 +3331,7 @@ def test_replacement_refusal_names_what_it_observed(
 def test_replacement_refusal_says_when_there_was_nothing_to_publish_into(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     """An absent live sidecar is a different failure and must read as one."""
     live = epistemic_graph.sidecar_path(tmp_path)
@@ -3355,7 +3355,7 @@ def test_full_rebuild_replacement_refusal_retains_complete_temp_for_later_recove
 ) -> None:
     import sqlite3
 
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/replacement-refusal.md"
     vault_module.batch_atomic_write(
@@ -3403,7 +3403,7 @@ def test_full_rebuild_replacement_refusal_retains_complete_temp_for_later_recove
 def test_temp_sweep_preserves_a_sharing_refused_abandoned_temporary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     live = epistemic_graph.sidecar_path(tmp_path)
     live.parent.mkdir(parents=True)
@@ -3468,7 +3468,7 @@ def _forbid_move_onto_existing_live(monkeypatch: pytest.MonkeyPatch, live: Path)
     Moving only the main file would split it from its predecessor WAL. The move
     remains valid only for the exact absent-live first-publication case.
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     real_move = epistemic_graph._move_graph_rebuild_into_store
 
@@ -3494,7 +3494,7 @@ def test_existing_wal_publication_does_not_move_the_live_entry(
     """
     import sqlite3
 
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/in-place-publish.md"
     vault_module.batch_atomic_write(
@@ -3540,8 +3540,8 @@ def test_existing_live_publication_refusal_still_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When the live transaction cannot land, the old sidecar survives intact."""
-    from exomem import epistemic_graph
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import epistemic_graph
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/both-paths-refused.md"
     vault_module.batch_atomic_write(
@@ -3577,8 +3577,8 @@ def test_live_sidecar_readers_are_registered_and_drained_for_a_publication_hold(
     tmp_path: Path,
 ) -> None:
     """The publisher owns an in-process registry of live-sidecar readers."""
-    from exomem import epistemic_graph
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import epistemic_graph
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     note = tmp_path / "Knowledge Base/Notes/Insights/reader-registry.md"
     vault_module.batch_atomic_write(

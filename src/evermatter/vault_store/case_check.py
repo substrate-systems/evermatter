@@ -1,0 +1,223 @@
+"""The governed commit's check that a path keeps one spelling of its case key (design D15 step 1).
+
+Two stored paths are case twins when their keys (``path_keys.key``) are equal and their spellings differ, a
+folder spelling counting as much as a file's: ``Garden/a.md`` beside ``garden/b.md`` is a twin of the folders.
+A volume that folds case holds both as one entry on any platform, so the check guards every such volume.
+
+The check reads only what the commit newly occupies, so a twin that the store already holds stays editable,
+and a commit that moves both spellings of a pair, as a folder's trash or recovery does, carries it unchanged.
+``plan`` runs before the commit's statements, to find the folder spellings that a new path introduces: after
+them the commit's own rows would hide that a spelling is new. ``verify`` runs after them, with the commit's own
+rows and its vacated paths gone, so a case-only rename of a page or a folder passes. Each query seeks the key
+index, so the work depends on the commit's size and on the depth of its paths, never on the store's size.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from sqlite3 import Connection
+from typing import TYPE_CHECKING
+
+from ..cli_ops import OpError
+from . import path_keys
+from .read import AFTER
+
+if TYPE_CHECKING:
+    from .write import StoreChange
+
+COLLISION = "CASE_COLLISION"
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """What a commit newly occupies: its new paths, the folder spellings that they introduce, and the
+    source of each path that a move occupies."""
+
+    paths: tuple[str, ...]
+    folders: tuple[str, ...]
+    moved: Mapping[str, str] = field(default_factory=dict)
+
+
+def plan(tx: Connection, change: StoreChange) -> Plan:
+    """The paths that ``change`` newly occupies, and the folders below which the store holds no row yet.
+
+    A put or a binary record of a path the store holds is an edit and is never checked. A move's destination
+    and a created page or binary record are new. A folder is a new spelling when no stored path lies below
+    that exact spelling; every folder above the deepest one that holds a row is then known.
+    """
+    created = [*(put.rel for put in change.puts), *(record.rel for record in change.binaries)]
+    held = path_keys.held(tx, created)
+    moved = {move.dst: move.src for move in (*change.moves, *change.binary_moves)}
+    paths = tuple(dict.fromkeys((*(rel for rel in created if rel not in held), *moved)))
+    return Plan(paths, new_folders(tx, paths), moved)
+
+
+def new_folders(conn: Connection, paths: Iterable[str]) -> tuple[str, ...]:
+    """The folder spellings on the way to ``paths`` that no stored path lies below.
+
+    Each path's folders are walked deepest first, and the walk stops at the first folder that holds a
+    row: it and every folder above it are spellings the store already has.
+    """
+    occupied: dict[str, bool] = {}
+    folders: dict[str, None] = {}
+    for rel in paths:
+        parts = rel.split("/")
+        for depth in range(len(parts) - 1, 0, -1):
+            folder = "/".join(parts[:depth])
+            if folder not in occupied:
+                occupied[folder] = _holds_below(conn, folder)
+            if occupied[folder]:
+                break
+            folders[folder] = None
+    return tuple(folders)
+
+
+def _holds_below(conn: Connection, folder: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM store_path_keys WHERE path >= ? AND path < ? LIMIT 1", (f"{folder}/", f"{folder}/{AFTER}"),
+    ).fetchone() is not None
+
+
+def _spellings(conn: Connection, rel: str) -> Iterator[str]:
+    """Every stored path, a page or a binary, that has ``rel``'s key and another spelling."""
+    for (path,) in conn.execute(
+        "SELECT path FROM store_path_keys WHERE path_key = ? AND path <> ? ORDER BY path", (path_keys.key(rel), rel),
+    ):
+        yield path
+
+
+def _beside(conn: Connection, folder: str) -> Iterator[str]:
+    """Every stored path in ``folder``'s key range that lies outside that exact spelling of it.
+
+    ``folder`` is a spelling below which the store held no row, so each such path lies below another spelling.
+    """
+    low = f"{path_keys.key(folder)}/"
+    own = f"{folder}/"
+    for (path,) in conn.execute(
+        "SELECT path FROM store_path_keys WHERE path_key >= ? AND path_key < ? ORDER BY path_key, path",
+        (low, f"{low}{AFTER}"),
+    ):
+        if not path.startswith(own):
+            yield path
+
+
+def _spelling_at(path: str, folder: str) -> str:
+    """The spelling that ``path`` gives the folder at ``folder``'s depth."""
+    return "/".join(path.split("/")[: folder.count("/") + 1])
+
+
+def file_twin(conn: Connection, rel: str, vacated: str | None = None) -> str | None:
+    """The stored spelling that ``rel`` differs from only by case, a page or a binary, or None.
+
+    ``vacated`` is the path that the caller's own move leaves, which is no twin of its destination.
+    """
+    return next((path for path in _spellings(conn, rel) if path != vacated), None)
+
+
+def folder_twin(conn: Connection, folder: str, vacated: str | None = None) -> str | None:
+    """The stored spelling of ``folder`` that a new spelling of it differs from only by case, or None.
+
+    A row outside ``folder/`` in its key range names the existing spelling. The row of ``vacated``, the
+    path that the caller's own move leaves, names none.
+    """
+    path = next((path for path in _beside(conn, folder) if path != vacated), None)
+    return None if path is None else _spelling_at(path, folder)
+
+
+def twin_of(conn: Connection, rel: str, vacated: str | None = None) -> str | None:
+    """What a commit would refuse ``rel`` for, before it is written: the existing spelling it would split.
+
+    The answer is ``rel``'s own stored case twin (a file), or the folder spelling with a trailing ``/``
+    that one of its folders would split. A path that the store holds is an edit and has none. A validation
+    reads this so that it refuses what the commit then refuses. ``vacated`` is the path that the caller's
+    own move leaves, which the commit has gone by the time it checks.
+    """
+    if path_keys.held(conn, (rel,)):
+        return None
+    twin = file_twin(conn, rel, vacated)
+    if twin is not None:
+        return twin
+    for folder in new_folders(conn, (rel,)):
+        existing = folder_twin(conn, folder, vacated)
+        if existing is not None:
+            return f"{existing}/"
+    return None
+
+
+def verify(tx: Connection, plan: Plan) -> None:
+    """Refuse the commit with ``CASE_COLLISION`` when a new path or a new folder spelling has a twin.
+
+    It runs after the commit's statements. A twin is a remaining row with the new path's key and another
+    spelling, or for a new folder spelling, a row in its key range outside that spelling. Rows below the new
+    spelling are the commit's own, because the store held none before it, so the scan stays as small as the commit.
+    A twin that the commit's own moves carry from a pair the store held, as a folder's trash or recovery
+    carries one, is no new twin (``_carried``).
+    """
+    for rel in plan.paths:
+        depth = rel.count("/") + 1
+        for twin in _spellings(tx, rel):
+            if not _carried(tx, _source(plan.moved, rel, depth), _source(plan.moved, twin, depth), folder=False):
+                raise refusal(rel, twin)
+    for folder in plan.folders:
+        depth = folder.count("/") + 1
+        mine: set[str] | None = None
+        carried: set[str] = set()
+        for path in _beside(tx, folder):
+            theirs = _source(plan.moved, path, depth)
+            if theirs in carried:
+                continue
+            if mine is None:
+                own = f"{folder}/"
+                mine = {source for dst in plan.moved if dst.startswith(own) and (source := _source(plan.moved, dst, depth))}
+            if not any(_carried(tx, source, theirs, folder=True) for source in mine):
+                raise refusal(f"{folder}/", f"{_spelling_at(path, folder)}/")
+            carried.add(theirs)
+
+
+def _source(moved: Mapping[str, str], path: str, depth: int) -> str | None:
+    """The source of the move to ``path``, cut to its first ``depth`` names, or None.
+
+    A move keeps the part of its path below that depth when it carries a folder, so its source ends with the
+    same part. None means that no move of this commit occupies ``path``, or that the move changed that part.
+    """
+    source = moved.get(path)
+    below = path.split("/")[depth:]
+    if source is None or not below:
+        return source
+    tail = "/" + "/".join(below)
+    return source[: -len(tail)] if source.endswith(tail) else None
+
+
+def _carried(tx: Connection, mine: str | None, theirs: str | None, *, folder: bool) -> bool:
+    """Whether two source spellings were a pair that the store held, which this commit's moves have left.
+
+    Both sources were stored, so equal keys and different spellings make them a pair before the commit.
+    A file pair is left by the two moves themselves. A folder pair is left when at most one of its spellings
+    still holds a row: a move of one page of each spelling would keep the old pair and add a new one.
+    """
+    if mine is None or theirs is None or mine == theirs or path_keys.key(mine) != path_keys.key(theirs):
+        return False
+    return not folder or not (_holds_below(tx, mine) and _holds_below(tx, theirs))
+
+
+def refusal(new: str, existing: str) -> OpError:
+    """The ``CASE_COLLISION`` error for a new path ``new`` that differs only by case from ``existing``.
+
+    A folder has a closing ``/``. A folder split is mended by writing to the folder spelling that exists. A file
+    twin is another file that the person may have meant, so its advice is a different name and never the
+    existing spelling, which would write over it. The commit and every validation that reads the same keys
+    raise this one error, so the message agrees; an upload carries the message under its taken-name code.
+    """
+    if existing.endswith("/"):
+        return OpError(
+            COLLISION,
+            f"`{new}` differs only by case from `{existing}`, so one vault cannot hold both. Use `{existing}`.",
+            "Write to the existing folder spelling, or rename one of the two by hand.",
+        )
+    return OpError(
+        COLLISION,
+        f"`{new}` differs only by case from `{existing}`, a different file, so one vault cannot hold both. "
+        "Choose another name.",
+        "Name the new file differently, or edit the existing one.",
+    )

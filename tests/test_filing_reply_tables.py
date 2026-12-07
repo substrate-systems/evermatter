@@ -12,9 +12,9 @@ from test_adoption_file import _file_to_the_end
 from test_adoption_file import small_pages as small_pages  # noqa: F401 - the fixture, by name
 from test_adoption_paging import PDF, _stage
 
-from exomem import source_inspection, table_calls
-from exomem import vault as vault_module
-from exomem.collection_store import importer
+from evermatter import source_inspection, table_calls
+from evermatter import vault as vault_module
+from evermatter.collection_store import importer
 
 
 def export(number: int) -> bytes:

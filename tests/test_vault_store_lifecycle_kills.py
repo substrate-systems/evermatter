@@ -32,7 +32,7 @@ from hard_kill import KILLED, kill_self
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import RELEASED, vault  # noqa: F401
 
-from exomem import (
+from evermatter import (
     delete_directory,
     delete_file,
     embeddings,
@@ -41,12 +41,12 @@ from exomem import (
     recover_from_trash,
     reserved_paths,
 )
-from exomem.collection_store import capability, connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import membership, policy
-from exomem.governance.principal import library_scope
-from exomem.vault_store import binaries, governed, importer, ownership, projector, write
-from exomem.vault_store import media as store_media
+from evermatter.collection_store import capability, connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import membership, policy
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import binaries, governed, importer, ownership, projector, write
+from evermatter.vault_store import media as store_media
 
 stored = read_write.stored
 
@@ -186,8 +186,8 @@ def _run_on(writer: CollectionWriter, work: Callable[[CollectionWriter], None]) 
 def command(root: Path, name: str, *, surface: str = "mcp", **arguments) -> str:
     """One command as the owner, through the dispatcher that routes a write to the store thread:
     ``ok`` or the refusal's code."""
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import owner_principal, request_scope
 
     found = next(c for c in commands.product_commands_for(surface) if c.name == name)
     try:
@@ -303,7 +303,7 @@ def _as_the_vault_fixture_runs(environment: dict[str, str]) -> None:
     interpreter does not inherit."""
     os.environ.clear()
     os.environ.update(environment)
-    from exomem import records
+    from evermatter import records
 
     capability.RELEASED = RELEASED
     records._capture_sweep_carrier = lambda *a, **kw: None
@@ -390,8 +390,8 @@ def _start_fresh(
     projector, importer, reconcile and next writes reach the store as a served process's do. With
     ``order`` "importer first", the importer sweeps before the projector's first pass."""
     _as_the_vault_fixture_runs(environment)
-    from exomem import writer_lease
-    from exomem.collection_store import runtime
+    from evermatter import writer_lease
+    from evermatter.collection_store import runtime
 
     found: dict[str, dict] = {}
     manager = writer_lease.start_server_lifecycle()
@@ -725,7 +725,7 @@ def test_the_clip_rows_that_a_kill_leaves_at_an_images_old_path_go_at_the_next_r
     clip = embeddings.get_clip_index(stored)
     for rel in sorted(old):
         clip.upsert(rel, np.ones(512, dtype=np.float32), 0)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP")
 
     kill_each(stored, cases)
     assert old <= clip_keys(stored), "each kill landed before the writer dropped the rows"

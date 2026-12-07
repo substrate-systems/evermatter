@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture
 
-from exomem import (
+from evermatter import (
     commands,
     freshness,
     memory_refs,
@@ -26,9 +26,9 @@ from exomem import (
     semantic_contract,
     writer_lease,
 )
-from exomem import schema as schema_module
-from exomem import structured_collections as collections
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import schema as schema_module
+from evermatter import structured_collections as collections
+from evermatter.governance.principal import owner_principal, request_scope
 
 EPISODE = "ep-" + "b2" * 16
 
@@ -138,7 +138,7 @@ def test_cold_episode_references_leave_the_boundary_free_for_another_writer(
     thread.start()
     try:
         assert started.wait(15)
-        from exomem import vault as vault_module
+        from evermatter import vault as vault_module
 
         def write_next(root):
             vault_module.batch_atomic_write([
@@ -212,7 +212,7 @@ def _oracle_notes_by_subfolder(notes_dir: Path) -> dict[str, dict[str, int]]:
 
 
 def test_index_counts_match_the_rglob_rules_they_replaced(tmp_path: Path) -> None:
-    from exomem import indexes
+    from evermatter import indexes
 
     notes = tmp_path / "Notes"
     for rel in (
@@ -245,7 +245,7 @@ def test_index_counts_match_the_rglob_rules_they_replaced(tmp_path: Path) -> Non
 def test_a_directory_named_like_a_page_is_counted_and_descended_as_rglob_did(
     tmp_path: Path,
 ) -> None:
-    from exomem import indexes
+    from evermatter import indexes
 
     notes = tmp_path / "Notes"
     (notes / "Research" / "Alpha" / "dir.md").mkdir(parents=True)
@@ -266,7 +266,7 @@ def test_write_temporaries_in_sources_are_not_counted_even_when_they_vanish(
     """A write in flight leaves a batch workspace and a publish temp under Sources and
     removes both when it finishes. An edit that counted Sources in that window failed
     with FileNotFoundError and returned 500 (observed live 2026-11-08)."""
-    from exomem import indexes
+    from evermatter import indexes
 
     sources = tmp_path / "Sources"
     (sources / "Articles").mkdir(parents=True)
@@ -294,7 +294,7 @@ def test_write_temporaries_in_sources_are_not_counted_even_when_they_vanish(
 
 def test_a_batch_workspace_in_notes_is_not_a_note_type(tmp_path: Path) -> None:
     """Publishing `Notes/index.md` stages a batch workspace directly under Notes."""
-    from exomem import indexes
+    from evermatter import indexes
 
     notes = tmp_path / "Notes"
     (notes / "Insights").mkdir(parents=True)

@@ -32,7 +32,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 REPO = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"

@@ -21,9 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import __main__ as cli
-from exomem import local_import, logging_config, machine_paths, mode, service_state_binding, state_move, state_paths
-from exomem.governance import authorization_custody
+from evermatter import __main__ as cli
+from evermatter import local_import, logging_config, machine_paths, mode, service_state_binding, state_move, state_paths
+from evermatter.governance import authorization_custody
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the POSIX layout; Windows needs its own host")
 
@@ -71,8 +71,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setenv("XDG_STATE_HOME", str(base))
     # An empty config home: the command finds no service unit, so it never reaches a service manager.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
-    monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
     monkeypatch.setattr(machine_paths, "system", lambda: "linux")
     return Machine(home, base)
 
@@ -272,7 +272,7 @@ def test_the_windows_layout_moves_the_state_home_and_then_its_nested_journals(
     programdata = tmp_path / "ProgramData"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.setenv("PROGRAMDATA", str(programdata))
-    monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
     monkeypatch.setattr(machine_paths, "system", lambda: "windows")
 
     forward = {move.key: (move.found, move.src, move.dst) for move in state_move.plan()}
@@ -296,7 +296,7 @@ def test_the_windows_layout_moves_the_state_home_and_then_its_nested_journals(
 
 
 def _load_hook(name: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "src" / "exomem" / "_hooks" / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, ROOT / "src" / "evermatter" / "_hooks" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -988,7 +988,7 @@ def test_it_refuses_when_the_mode_config_is_a_home_rooted_vaults_infrastructure_
 ) -> None:
     """A vault rooted at `~` keeps its `.exomem` infrastructure tree at `~/.exomem`: the mode config cannot move."""
     _install_old_layout(machine)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(machine.home))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(machine.home))
 
     assert cli.main(["move-state"]) == 2
     refusal = capsys.readouterr().err

@@ -25,11 +25,11 @@ from test_local_ingress_worker import (
     managed,  # noqa: F401 - shared ingress fixture
 )
 
-from exomem import access, auth_sessions, local_ingress, server, server_auth
-from exomem.collection_store import governance, runtime
-from exomem.governance import connector_boundary, lifecycle, receipts
-from exomem.governance.authorization_request import RecordsRelease
-from exomem.query_engine.runtime import current_deadline
+from evermatter import access, auth_sessions, local_ingress, server, server_auth
+from evermatter.collection_store import governance, runtime
+from evermatter.governance import connector_boundary, lifecycle, receipts
+from evermatter.governance.authorization_request import RecordsRelease
+from evermatter.query_engine.runtime import current_deadline
 
 
 @pytest.mark.anyio
@@ -52,14 +52,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     schema_refs = "Knowledge Base/_Schema/references"
     shutil.copytree(FIXTURE_VAULT / schema_refs, root / schema_refs)
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     # This fixture uses a fake multi-host writer coordinator and local OAuth storage.
     monkeypatch.setattr(server_auth, "_shared_storage_settings", lambda: None)
     monkeypatch.setenv("GITHUB_CLIENT_ID", "fixture-client")
     monkeypatch.setenv("GITHUB_CLIENT_SECRET", "fixture-secret")
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "example-owner")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ID}")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", REST_KEY)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "example-owner")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{OWNER_ID}")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", REST_KEY)
     app = _real_app(tmp_path)
     identity = auth_sessions.SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
     local_authority = server_auth.build_local_session_authority()
@@ -311,8 +311,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     if cut == "queued-oversized-access":
         from pathlib import Path
 
-        from exomem.collection_store.governance import OperationAuthorization
-        from exomem.query_engine.runtime import current_queued_checkpoint
+        from evermatter.collection_store.governance import OperationAuthorization
+        from evermatter.query_engine.runtime import current_queued_checkpoint
 
         policy_path = access.access_config_path(root)
         initialize = OperationAuthorization.__init__

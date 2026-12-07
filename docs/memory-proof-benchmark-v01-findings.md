@@ -262,7 +262,7 @@ Validation ledger (group 9): 9.1 `openspec validate --strict` — both new
 changes valid, all 31 main specs pass; 9.4 two fresh CLI generations
 byte-identical to each other and to the committed release manifest; 9.5
 `tests/fixtures/mcp_tool_schemas.json` no-drift, guarded paths
-(`tests/golden/`, gate tests, `.github/`, `src/exomem/`) untouched vs
+(`tests/golden/`, gate tests, `.github/`, `src/evermatter/`) untouched vs
 origin/main; 9.2 the full lean suite is sandbox-blocked — in-sandbox it
 reports 6097 passed / 738 failed, and every sampled failure reproduces
 identically on the untouched primary checkout at v0.36.0 (writer-lease
@@ -797,7 +797,7 @@ Controls, each checked rather than assumed:
 
 - **Product source is byte-identical.** The Aug-1 run recorded
   `repos.exomem.head = bc6cfac`, which *is* an ancestor of today's HEAD, and
-  `git diff bc6cfac HEAD -- src/exomem` is empty. Not a product regression.
+  `git diff bc6cfac HEAD -- src/evermatter` is empty. Not a product regression.
 - **Profile settings are byte-identical** — all twelve `neutral-lexical` knobs,
   same `exomem_version`, `mode`, `search_style`.
 - **The vault is intact.** Pointing *today's* code at the *Aug-1 vault* that
@@ -914,7 +914,7 @@ against the Aug-1 run's own untouched vault, today:
 | "How many points did the yield score for Project Quarrypoint measure…?" | 4 | **0** |
 | "What is the current delivery deadline for Project Cinderrun?" | 8 | **0** |
 
-Same vault on disk, same query text, byte-identical `src/exomem`. The one
+Same vault on disk, same query text, byte-identical `src/evermatter`. The one
 difference the run artifacts record:
 
 ```
@@ -1033,7 +1033,7 @@ the Aug-1 run's own queries against the Aug-1 run's own vault:
 |---|---|---|
 | interpreter | 3.12.3, exact match to the record | 0 hits |
 | dependency set | `uv sync --frozen`, lock unchanged since Jul 31 | 0 hits |
-| product source | `git diff bc6cfac HEAD -- src/exomem` empty | 0 hits |
+| product source | `git diff bc6cfac HEAD -- src/evermatter` empty | 0 hits |
 | **adapter** | the literal `bc6cfac` version, run from a scratch copy | **0 hits** |
 | search kwargs | `_search_kwargs` / `_NEUTRAL_SEARCH_KWARGS` byte-identical at both commits | 0 hits |
 | query text | `query.prompt_text`, exactly what the runner passes | 0 hits |

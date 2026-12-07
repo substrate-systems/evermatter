@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import bm25
-from exomem import find as find_module
-from exomem import freshness
+from evermatter import bm25
+from evermatter import find as find_module
+from evermatter import freshness
 
 
 @pytest.fixture(autouse=True)
 def _isolated_python_bm25(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     find_module.clear_cache()
     bm25.clear_cache()
     yield

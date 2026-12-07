@@ -26,6 +26,7 @@ everywhere pwsh does rather than needing a real Windows service:
    documented as "a hard failure by default" could not fire at all.
 """
 
+# Release boundary: every module string here stays `exomem`; its stubs and assertions name the modules that the operator scripts keep as `exomem`; the D5 removal review flips it.
 from __future__ import annotations
 
 import json
@@ -175,7 +176,7 @@ _RECEIPT_RESUME_DRIVER = """
         [int]$TargetPort = 8765
     )
     $ErrorActionPreference = "Stop"
-    $env:EXOMEM_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
+    $env:EVERMATTER_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
     . $Common
     function Get-Service {
         [CmdletBinding()]
@@ -238,7 +239,7 @@ _FAILED_START_RECEIPT_DRIVER = """
         [string]$Mode = "publish"
     )
     $ErrorActionPreference = "Stop"
-    $env:EXOMEM_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
+    $env:EVERMATTER_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
     . $Common
     if ($Mode -eq "publish") {
         function Get-ExomemListenerPidsForPort {
@@ -403,7 +404,7 @@ _INSTALL_MCP_FAILURE_CLEANUP_DRIVER = r"""
         [string]$ClosedSignal
     )
     $ErrorActionPreference = "Stop"
-    $env:EXOMEM_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
+    $env:EVERMATTER_TRANSITION_RECEIPT_ROOT = $ReceiptRoot
     . $Common
 
     $tokens = $null
@@ -518,7 +519,7 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         [string]$TestRoot
     )
     $ErrorActionPreference = "Stop"
-    $env:EXOMEM_TRANSITION_RECEIPT_ROOT = Join-Path $TestRoot "receipts"
+    $env:EVERMATTER_TRANSITION_RECEIPT_ROOT = Join-Path $TestRoot "receipts"
     $env:ProgramData = Join-Path $TestRoot "program-data"
     . $Common
 
@@ -562,8 +563,8 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
     $stateRoot = Join-Path $TestRoot "state"
     New-Item -ItemType Directory -Path $repoRoot, $logDir, $vault -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $repoRoot ".env") -Value @(
-        "EXOMEM_VAULT_PATH=$vault",
-        "EXOMEM_STATE_ROOT=$stateRoot"
+        "EVERMATTER_VAULT_PATH=$vault",
+        "EVERMATTER_STATE_ROOT=$stateRoot"
     )
 
     $NssmPath = "Invoke-FakeNssm"
@@ -693,7 +694,7 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
     $first = Invoke-InstallerMain -Resume $false -FailRemoteDoctor $true
     $firstRegistered = $script:Registered
     $firstAutoStart = $script:AutoStart
-    $receiptPath = Join-Path $env:EXOMEM_TRANSITION_RECEIPT_ROOT "exomem.json"
+    $receiptPath = Join-Path $env:EVERMATTER_TRANSITION_RECEIPT_ROOT "exomem.json"
     Write-Host "FIRST_ERROR=$first"
     Write-Host "FIRST_REGISTERED=$firstRegistered"
     Write-Host "FIRST_AUTOSTART=$firstAutoStart"
@@ -979,7 +980,7 @@ class TestStoppedGate:
     ) -> None:
         app = tmp_path / "app"
         app.mkdir()
-        (app / ".env").write_text("EXOMEM_VAULT_PATH=vault\n", encoding="utf-8")
+        (app / ".env").write_text("EVERMATTER_VAULT_PATH=vault\n", encoding="utf-8")
         operator_local = tmp_path / "operator-local"
         system_local = tmp_path / "systemprofile-local"
         result = _run(
@@ -1027,7 +1028,7 @@ class TestStoppedGate:
         receipt_root = tmp_path / "receipts"
         binding = tmp_path / "service" / ".env"
         binding.parent.mkdir()
-        binding.write_text("EXOMEM_STATE_ROOT=unused\n", encoding="utf-8")
+        binding.write_text("EVERMATTER_STATE_ROOT=unused\n", encoding="utf-8")
         state_root = tmp_path / "state"
         vault = tmp_path / "vault"
         python = Path(os.environ.get("PYTHON", os.sys.executable))
@@ -1153,7 +1154,7 @@ class TestStoppedGate:
         receipt_root = tmp_path / "receipts"
         binding = tmp_path / "service" / ".env"
         binding.parent.mkdir()
-        binding.write_text("EXOMEM_STATE_ROOT=unused\n", encoding="utf-8")
+        binding.write_text("EVERMATTER_STATE_ROOT=unused\n", encoding="utf-8")
         common = (
             "-Common",
             str(COMMON),
@@ -1244,7 +1245,7 @@ class TestStoppedGate:
         receipt_root = tmp_path / "receipts"
         binding = tmp_path / "service" / ".env"
         binding.parent.mkdir()
-        binding.write_text("EXOMEM_STATE_ROOT=unused\n", encoding="utf-8")
+        binding.write_text("EVERMATTER_STATE_ROOT=unused\n", encoding="utf-8")
         state_root = tmp_path / "state"
         vault = tmp_path / "vault"
         receipt = _create_starting_receipt(
@@ -1351,7 +1352,7 @@ class TestStoppedGate:
             target_port = int(target_socket.getsockname()[1])
         binding = case / "service" / ".env"
         binding.parent.mkdir()
-        binding.write_text("EXOMEM_STATE_ROOT=unused\n", encoding="utf-8")
+        binding.write_text("EVERMATTER_STATE_ROOT=unused\n", encoding="utf-8")
         receipt = _create_starting_receipt(
             receipt_root=case / "receipts",
             binding=binding,
@@ -1553,7 +1554,7 @@ class TestInstallerLiveAcceptance:
         receipt_root = tmp_path / "receipts"
         binding = tmp_path / "service" / ".env"
         binding.parent.mkdir()
-        binding.write_text("EXOMEM_STATE_ROOT=unused\n", encoding="utf-8")
+        binding.write_text("EVERMATTER_STATE_ROOT=unused\n", encoding="utf-8")
         state_root = tmp_path / "state"
         vault = tmp_path / "vault"
         accepted_worker_pid = 2147483000

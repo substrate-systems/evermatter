@@ -39,16 +39,16 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     epistemic_graph,
     freshness,
     graph_sync,
     index_sync,
     semantic_contract,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 
 _PAGE_REL = "Knowledge Base/Notes/Insights/one.md"
 _OTHER_REL = "Knowledge Base/Notes/Insights/two.md"
@@ -129,7 +129,7 @@ class TestCorpusHalf:
     def _corpus_cache_on(self, monkeypatch: pytest.MonkeyPatch):
         # The suite-wide conftest defaults the corpus cache OFF; this contract is
         # entirely about that cache's lifecycle, so opt back in and start cold.
-        monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+        monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
         semantic_contract.reset_corpus_context_cache()
         freshness.clear()
         yield
@@ -563,7 +563,7 @@ def publication_cycle(root: Path, paths: list[Path], *, governed: tuple[str, str
 
 @pytest.fixture
 def contract_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     root = tmp_path / "vault"
     (root / "Knowledge Base/Notes/Insights").mkdir(parents=True)
     (root / INSIGHT_A).write_text(
@@ -798,7 +798,7 @@ def test_watcher_recovery_allocates_no_new_epoch_for_a_refused_publication(
     contract_vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """D4: the 300 s recovery loop must not re-contaminate the registry (R1/R2)."""
-    from exomem.file_watcher import FileWatcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     _governed_write(root, INSIGHT_B, _page("Contract B", "B revised once."))
@@ -826,7 +826,7 @@ def test_watcher_recovery_allocates_no_new_epoch_for_a_refused_publication(
 def test_watcher_external_owner_contention_adds_no_failure_recovery_state(
     contract_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.file_watcher import FileWatcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     watcher = FileWatcher(root)
@@ -885,7 +885,7 @@ def test_suspended_graph_recovery_does_not_resuspend_an_external_owner_publicati
 def test_watcher_seed_validation_does_not_resuspend_an_external_owner_publication(
     contract_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.file_watcher import FileWatcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     graph = epistemic_graph.EpistemicGraphIndex(root)
@@ -930,18 +930,18 @@ def test_watcher_drain_allocates_no_epoch_when_the_fan_out_publication_is_refuse
     `external_pending` is set only by Class A and Class C.
 
     The `disabled` case is the same site reached the other way: with
-    `EXOMEM_DISABLE_GRAPH_SCHEDULING=1` — the mitigation deployed today — no
+    `EVERMATTER_DISABLE_GRAPH_SCHEDULING=1` — the mitigation deployed today — no
     publication is even attempted, so the graph is *configured* not to be
     current. That is not a failure to classify either, and it must not cool the
     registry for as long as the mitigation is on.
     """
-    from exomem.file_watcher import FileWatcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     _governed_write(root, INSIGHT_B, _page("Contract B", "B revised once."))
     refuse_graph_publication(monkeypatch)
     if not graph_scheduling:
-        monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     watcher = FileWatcher(root)
 
     epoch_probe = tmp_path / "epoch-probe-root"
@@ -992,7 +992,7 @@ def test_watcher_drain_still_marks_unclassified_graph_incompleteness(
     Without this test a future widening of either carve-out could swallow a
     genuine Class A signal with the whole suite still green.
     """
-    from exomem.file_watcher import FileWatcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     _governed_write(root, INSIGHT_B, _page("Contract B", "B revised once."))
@@ -1044,8 +1044,8 @@ def test_a_standing_whole_vault_marker_owns_the_watcher_rearm(
     became another whole-vault rebuild. The marker stays as the record of the
     debt.
     """
-    from exomem import deferred_index, file_watcher
-    from exomem.file_watcher import FileWatcher
+    from evermatter import deferred_index, file_watcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     target = root / INSIGHT_A
@@ -1120,8 +1120,8 @@ def test_a_busy_boundary_does_not_latch_the_external_pending_epoch(
     """
     import threading
 
-    from exomem import file_watcher as file_watcher_module
-    from exomem.file_watcher import FileWatcher
+    from evermatter import file_watcher as file_watcher_module
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     # No timeout shortening here: `VaultMutationCoordinator.timeout_seconds`
@@ -1233,8 +1233,8 @@ def test_a_permanently_busy_boundary_gives_up_within_a_bounded_wall_time(
     """
     import threading
 
-    from exomem import file_watcher as file_watcher_module
-    from exomem.file_watcher import FileWatcher
+    from evermatter import file_watcher as file_watcher_module
+    from evermatter.file_watcher import FileWatcher
 
     # Independent of the budget on purpose, and bounded twice over. Today's
     # real wall-clock bound is the budget plus one coordinator timeout; with
@@ -1247,7 +1247,7 @@ def test_a_permanently_busy_boundary_gives_up_within_a_bounded_wall_time(
     # but reports the wrong reason and gives the next reader nothing to read.
     absolute_ceiling_seconds = 35.0
 
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     root = contract_vault
     # A short-timeout coordinator so each refused attempt costs a fraction of a
@@ -1285,7 +1285,7 @@ def test_a_permanently_busy_boundary_gives_up_within_a_bounded_wall_time(
         else:
             outcome.append(None)
 
-    caplog.set_level("WARNING", logger="exomem.file_watcher")
+    caplog.set_level("WARNING", logger="evermatter.file_watcher")
     worker = threading.Thread(target=withdraw, daemon=True)
     started = time.monotonic()
     worker.start()
@@ -1326,7 +1326,7 @@ def test_a_non_retryable_withdrawal_failure_is_not_retried_and_keeps_the_epoch(
     Without this, widening the retry to "any exception" would swallow a genuine
     withdrawal failure by waiting on it, and the suite would stay green.
     """
-    from exomem.file_watcher import FileWatcher
+    from evermatter.file_watcher import FileWatcher
 
     root = contract_vault
     attempts: list[int] = []

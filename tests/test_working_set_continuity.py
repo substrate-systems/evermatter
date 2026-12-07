@@ -36,11 +36,11 @@ from test_governance_egress import (
 )
 from test_working_set_egress import _packet, _release
 
-from exomem import commands, working_set, working_set_index
-from exomem import working_set_resolve as resolve_module
-from exomem import working_set_runtime as runtime_module
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from evermatter import commands, working_set, working_set_index
+from evermatter import working_set_resolve as resolve_module
+from evermatter import working_set_runtime as runtime_module
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
 
 TURN = "I'm planning to tow the Cargo Sled north — how much depot stock is left?"
 NONSENSE_TURN = "zqxwvu plonktastic frobnitz quibblewhomp"
@@ -58,7 +58,7 @@ CONVENTIONS_HASH = "conv0"
 
 def _graph_drain_context(vault: Path) -> list[dict] | str:
     """Name the failed drain's owner and counters without printing fixture content."""
-    from exomem import epistemic_graph, graph_sync
+    from evermatter import epistemic_graph, graph_sync
 
     frames = {}
     top = frame = None
@@ -154,7 +154,7 @@ def activation_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _seed_planning(vault)
     runtime_module.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     _reset_caches()
     return vault
 
@@ -331,12 +331,12 @@ def test_a_forged_token_reaches_the_rest_door_as_a_served_packet(
     works. The delta says an undecodable token is ignored and reported."""
     from starlette.testclient import TestClient
 
-    from exomem import graph_sync, server
+    from evermatter import graph_sync, server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     drained = graph_sync.drain_active_rebuilds(timeout=5)
     if not drained:
         import faulthandler
@@ -800,7 +800,7 @@ def test_every_packet_reports_a_continuity_state(
 def test_the_kill_switch_still_reports_a_continuity_state(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
 
     packet = commands.op_activate_context(activation_vault, turn=TURN, continuity=_token())
 
@@ -1122,12 +1122,12 @@ def test_the_refusal_reaches_a_door_as_a_structured_client_error(
     anchor", and an agent would retry the same ref forever."""
     from starlette.testclient import TestClient
 
-    from exomem import graph_sync, server
+    from evermatter import graph_sync, server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     # Fixture publication must finish before the server binds its lifetime.
     assert graph_sync.drain_active_rebuilds(timeout=5)
     client = TestClient(server.build_server(require_auth=False).http_app())
@@ -1167,7 +1167,7 @@ def test_the_short_cli_alias_passes_both_arguments_through(
 ) -> None:
     """`exomem activate` is a hand-written alias rather than a derived
     subcommand, so a new leaf argument does not reach it for free."""
-    from exomem.__main__ import main as cli_main
+    from evermatter.__main__ import main as cli_main
 
     with pytest.raises(SystemExit):
         cli_main(["activate", "--help"])
@@ -1195,14 +1195,14 @@ def _fresh() -> dict[str, str]:
 
 
 def _fresh_attribution():
-    from exomem import working_set_heat
+    from evermatter import working_set_heat
 
     return working_set_heat.Attribution(session="fresh-conversation-derived")
 
 
 def _live_cell(vault: Path) -> None:
     """Seed the freshness registry the way the running service does."""
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
 
@@ -1225,7 +1225,7 @@ def test_a_referential_turn_with_a_token_resolves_the_previous_anchor(
     """"continue" names nothing; the token says what this conversation was
     last answered with, and that is its referent — served through the lanes
     like any resolved anchor, and saying why."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     lexstore.ensure_fresh(activation_vault)
     served = commands.op_activate_context(activation_vault, turn=TURN)
@@ -1252,7 +1252,7 @@ def test_a_referential_turn_without_a_token_resolves_the_freshest_edit(
 ) -> None:
     """A fresh session has no token. The freshest edit is then the account of
     what was being worked on."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _age_everything(
         activation_vault,
@@ -1279,7 +1279,7 @@ from test_working_set_resolve import (  # noqa: E402
 
 @pytest.fixture
 def hot_sled_vault(activation_vault: Path) -> Path:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     _age_everything(
         activation_vault,
@@ -1335,7 +1335,7 @@ def test_a_referential_turn_keeps_its_referent_past_recall_partials(
     seven pages whose text says "pending work" by recall, each a partial that
     sorted ahead of the hot anchor, and the referent was cut before
     resolution. Bare "continue" resolved; this did not."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     for name in ("Anvil Crate", "Bolt Tray", "Brace Kit", "Buoy Rack", "Awl Case", "Axle Bin", "Bale Hook"):
         (activation_vault / "Knowledge Base" / "Products" / f"{name}.md").write_text(
@@ -1377,7 +1377,7 @@ def _one_batch(vault: Path, *, count: int) -> list[Path]:
     import os
     import time
 
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     people = vault / "Knowledge Base" / "Entities" / "People"
     pages = []
@@ -1469,7 +1469,7 @@ def _heat_after(vault: Path, *, minted_offset_s: float | None) -> frozenset[str]
     for index, page in enumerate(sorted((vault / "Knowledge Base").rglob("*.md"))):
         os.utime(page, (now - 10_000 - index, now - 10_000 - index))
     os.utime(vault / "Knowledge Base" / "Products" / "Cargo Sled.md", (now, now))
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
     marit = next(row for row in rows if row.path.endswith("Marit Solheim.md"))
@@ -1516,7 +1516,7 @@ def test_continue_after_another_edit_keeps_a_keyless_thread_on_its_own_work(
     import os
     import time
 
-    from exomem import file_watcher, lexstore
+    from evermatter import file_watcher, lexstore
 
     now = time.time()
     for index, page in enumerate(sorted((activation_vault / "Knowledge Base").rglob("*.md"))):
@@ -1557,7 +1557,7 @@ def test_continue_after_another_edit_keeps_a_keyless_thread_on_its_own_work(
 def test_capitals_in_ordinary_prose_never_serve_an_unrelated_anchor(
     activation_vault: Path, turn: str
 ) -> None:
-    from exomem import file_watcher, lexstore
+    from evermatter import file_watcher, lexstore
 
     pages = {
         "Building C": "The chemistry building, where every exam hall is.",
@@ -1592,7 +1592,7 @@ def test_a_token_from_before_a_backfill_still_leads_by_path(activation_vault: Pa
     matched nothing; "continue" resolved an old collection instead."""
     import time
 
-    from exomem import file_watcher, lexstore
+    from evermatter import file_watcher, lexstore
 
     file_watcher.FileWatcher(activation_vault)._reconcile_once(seed=True)
     lexstore.ensure_fresh(activation_vault)
