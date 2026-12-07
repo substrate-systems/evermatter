@@ -1181,6 +1181,12 @@ REGISTRY_YIELD_SECONDS = 5.0
 #: A views tick with no view work due only checks history pages' release inputs; under continuous
 #: demand that check runs this often, which keeps its cost off most reads and still bounds its delay.
 VIEWS_POLL_DEFER_SECONDS = 10.0
+#: How long a views window runs before a queued request may end it between rows. Without it a request
+#: that lands between the gate and the window's first row stops the window with no row done, and under a
+#: steady request stream a tick then publishes only once per starvation bound (`MAINTENANCE_DEFER_SECONDS`
+#: or `VIEWS_POLL_DEFER_SECONDS`). This much always runs, so each tick that starts moves, and a request
+#: waits at most this long for a window.
+VIEWS_WINDOW_MIN_SECONDS = 0.25
 # Bound watcher metadata independently of collection size; overflow requests a later census.
 _VIEW_CHANGE_CAPACITY = 1024
 #: How often it retries a vault whose store it could not open.
@@ -4458,6 +4464,22 @@ class StoreServer:
             # holds use: no interactive waiter and no governed write feeds on them.
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
+    def _window_stop(self):
+        """The stop test of one views window: `_aside`, but only once the window has run its minimum.
+
+        The clock starts at the first question, which a window asks at its entry, so a window that
+        starts always does its first rows however busy the store is (`VIEWS_WINDOW_MIN_SECONDS`).
+        """
+        opened = []
+
+        def stop():
+            now = time.monotonic()
+            if not opened:
+                opened.append(now)
+            return now - opened[0] >= VIEWS_WINDOW_MIN_SECONDS and self._aside()
+
+        return stop
+
     def _views_tick(self):
         """Apply settled view edits, then publish pending views; returns the seconds until the next tick,
         negative for a tick that yielded and stays overdue.
@@ -4620,7 +4642,7 @@ class StoreServer:
                                          after=self._views_after, pending_only=True,
                                          # A window ends between its rows when the store is wanted, as the
                                          # handoff drain's windows do; a starved tick still finishes a path.
-                                         stop=None if starved else self._aside,
+                                         stop=None if starved else self._window_stop(),
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
                     if self._views_after is None or self._aside() or self._stopping():
