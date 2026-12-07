@@ -279,11 +279,13 @@ class ProtectedExports:
         try:
             deadline = asyncio.get_running_loop().time() + step_seconds(step)
             async with asyncio.timeout_at(deadline):
-                # A forged token must not hold a lane slot for its TokenReview's span, so the review comes first.
-                pod = await self._reviews.review(values[0][7:], deadline)
-                # Run this route on a direct private listener with forwarded headers disabled.
-                with reserve_for_key(lane.by_peer, request.client.host, lane.per_peer), reserve_capacity(lane.capacity):
-                    return Outcome.OK, await self._run(step, request, pod, deadline)
+                # A forged token may hold only its own address's per-client slots — never a shared lane slot — so
+                # the per-client slot covers the TokenReview and the shared slot only real work.
+                with reserve_for_key(lane.by_peer, request.client.host, lane.per_peer):
+                    pod = await self._reviews.review(values[0][7:], deadline)
+                    # Run this route on a direct private listener with forwarded headers disabled.
+                    with reserve_capacity(lane.capacity):
+                        return Outcome.OK, await self._run(step, request, pod, deadline)
         except anyio.WouldBlock:
             return Outcome.BUSY, None
         except _Stop as stop:

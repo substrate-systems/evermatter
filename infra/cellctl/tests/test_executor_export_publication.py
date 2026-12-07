@@ -15,7 +15,7 @@ import json
 import time
 import uuid
 from base64 import b32encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -204,14 +204,19 @@ class World:
     attempts: ExportAttempts
     app: Starlette
 
-    async def call(self, step: str, pod: UUID, fields: dict | None = None, *, token: str | None = None) -> httpx.Response:
-        """What a phase Pod sends: its token and the step's fields; a forged token still reaches the TokenReview."""
+    def worker_token(self, step: str, pod: UUID) -> str:
+        """The token a phase Pod's authority volume projects, for a call or to be reused across calls."""
         phase = next(phase for phase, steps in PHASE_STEPS.items() if step in steps)
-        token = token or jwt.encode(
+        return jwt.encode(
             {"exp": int(time.time()) + 600, "pod": str(pod), "name": self.kube.pod_name(phase, pod), "jti": str(uuid4())},
             "fixture-only-token-accepted-by-fake-api", algorithm="HS256",
         )
-        transport = httpx.ASGITransport(app=self.app, client=("192.0.2.1", 12345))
+
+    async def call(self, step: str, pod: UUID, fields: dict | None = None, *, token: str | None = None,
+                   address: str = "192.0.2.1") -> httpx.Response:
+        """What a phase Pod sends: its token and the step's fields; a forged token still reaches the TokenReview."""
+        token = token or self.worker_token(step, pod)
+        transport = httpx.ASGITransport(app=self.app, client=(address, 12345))
         async with httpx.AsyncClient(transport=transport, base_url=EXECUTOR) as http:
             return await http.post(f"{EXPORT_PATH}/{step}", json={"export_id": str(self.export_id), **(fields or {})},
                                    headers={"Authorization": f"Bearer {token}"})
@@ -543,18 +548,49 @@ async def test_a_forged_token_holds_no_lane_slot(cell_db) -> None:
     async with _world(cell_db) as world:
         pack = await world.sealed()
         world.kube.review_gate = asyncio.Event()
-        # The range lane admits two calls from one peer; three forged tokens must not make the third one "busy".
+        # A real attacker is another Pod: each forged call is its own address, so all three reach their reviews.
         forged = [
-            asyncio.create_task(world.call(RANGE, uuid4(), {"offset": 0, "length": 1}, token="forged"))
-            for _ in range(3)
+            asyncio.create_task(world.call(RANGE, uuid4(), {"offset": 0, "length": 1},
+                                           token="forged", address=f"198.51.100.{7 + index}"))
+            for index in range(3)
         ]
-        deadline = asyncio.get_running_loop().time() + 5
-        while (world.kube.reviews_in_flight < len(forged) and not all(call.done() for call in forged)
-               and asyncio.get_running_loop().time() < deadline):
-            await asyncio.sleep(0.01)
+        await _until(lambda: world.kube.reviews_in_flight == len(forged) or all(call.done() for call in forged))
         world.kube.review_gate.set()
         replies = await asyncio.gather(*forged)
 
         assert world.kube.reviews_in_flight == 0
         assert [reply.status_code for reply in replies] == [401] * len(forged)
         assert (await world.call(RANGE, pack, {"offset": 0, "length": 1})).status_code == 200
+
+
+async def _until(condition: Callable[[], bool], seconds: float = 5) -> None:
+    """Poll a condition until it holds or a bounded wait runs out."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not condition() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
+
+
+async def test_one_addresss_forged_calls_past_its_per_client_cap_answer_busy(cell_db) -> None:
+    """Defect: nothing bounded one client address's reviews in flight, so a burst of forged tokens from one Pod
+    could hold every listener slot; the cap must be the address's own, and other Pods must still be served."""
+    async with _world(cell_db) as world:
+        pack = await world.sealed()
+        # One reviewed pack token: its later call needs no second review, so a held gate cannot stall it.
+        pack_token = world.worker_token(RANGE, pack)
+        assert (await world.call(RANGE, pack, {"offset": 0, "length": 1}, token=pack_token)).status_code == 200
+        world.kube.review_gate = asyncio.Event()
+        # The range lane admits two calls from one peer: two forged calls hold that address's slots and their
+        # reviews, and a third from the same address hears 'busy' while the reviews still wait.
+        attacker = "198.51.100.23"
+        held = [asyncio.create_task(world.call(RANGE, uuid4(), {"offset": 0, "length": 1},
+                                             token="forged", address=attacker))
+                for _ in range(2)]
+        await _until(lambda: world.kube.reviews_in_flight == len(held))
+
+        refused = await world.call(RANGE, uuid4(), {"offset": 0, "length": 1}, token="forged", address=attacker)
+        assert refused.status_code == 429
+        assert (await world.call(RANGE, pack, {"offset": 0, "length": 1}, token=pack_token)).status_code == 200
+
+        world.kube.review_gate.set()
+        replies = await asyncio.gather(*held)
+        assert [reply.status_code for reply in replies] == [401] * len(held)
