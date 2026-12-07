@@ -346,46 +346,6 @@ def _recovered_evidence_receipt(
         return None
 
 
-def _recovered_source_receipt(
-    vault_root: Path, *, sha256: str, size: int | None, protected: bool, inspection: Any = None,
-) -> dict | None:
-    """The receipt of a committed Source capture, recovered by digest, or None.
-
-    A Source names no destination folder a lookup could take, so the duplicate index's digest
-    lookup finds the page the capture left; the caller's read admission still applies, so a page
-    it may not read counts as absent. The requested protection class is checked first, then the
-    other, because the recorded flag and the capture's resolved class can differ.
-    """
-    from . import duplicates
-
-    try:
-        hits = (
-            duplicates.find_duplicate(
-                vault_root, sha256=sha256, lane=duplicates.SOURCES,
-                protected=mark, keeps_original=True,
-            ).hit
-            for mark in (protected, not protected)
-        )
-        hit = next((found for found in hits if found is not None), None)
-        if hit is None:
-            return None
-        return _source_upload_receipt(
-            vault_root,
-            {
-                "path": hit.path,
-                "ref": hit.ref,
-                "artifact_path": hit.payload.artifact_path,
-                "hash": sha256,
-                "hash_algorithm": "sha256",
-                "size": size,
-            },
-            inspection,
-        )
-    except Exception:  # noqa: BLE001 - a recovery that cannot answer reports the save unknown, never failed
-        log.warning("a committed Source capture's outcome could not be recovered", exc_info=True)
-        return None
-
-
 def _commit_on_writer(vault_root: Path, operation: str, commit: Any) -> Any:
     """Run one upload's commit under the absorbing vault guard, on the thread where the vault commits.
 
@@ -476,7 +436,6 @@ def _capture_source_under_guard(
 
     source_type = add_module.capture_kind(vault_root, source_type, unattended=True)
     inspected: list[Any] = [None]
-    staged_seen: list[tuple[str, int]] = []
 
     def attempt() -> Any:
         with upload_stage.stage(
@@ -484,7 +443,6 @@ def _capture_source_under_guard(
             too_large=lambda: ValueError("TOO_LARGE: upload exceeds the configured limit"),
             pooled=_source_pools_original(add_module, vault_root, filename),
         ) as staged:
-            staged_seen.append((staged.sha256, staged.size))
             # Before the commit, which installs the stage where the file lives, and outside its boundary.
             inspected[0] = table_calls.file_inspection(staged.path, filename)
             return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
@@ -507,16 +465,9 @@ def _capture_source_under_guard(
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    receipt = _committed_reply_receipt(
-        result,
-        recover=lambda: _recovered_source_receipt(
-            vault_root,
-            sha256=staged_seen[-1][0] if staged_seen else "",
-            size=staged_seen[-1][1] if staged_seen else None,
-            protected=raw_protection,
-            inspection=inspected[0],
-        ),
-    )
+    # A digest lookup cannot recover a Source capture's page: every upload writes its own page
+    # even for bytes already stored, so a digest hit names another capture. Answer the honest unknown.
+    receipt = _committed_reply_receipt(result, recover=lambda: None)
     if receipt is None:
         receipt = _source_upload_receipt(vault_root, result, inspected[0])
     return {**receipt, "derived_sync": fanout.derived_sync}
@@ -688,15 +639,6 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
         # Signed receipt recovery can prove a commit without recovering its complete leaf result.
         if (recovered := recovered_receipt()) is not None:
             return recovered
-        receipt = _committed_reply_receipt(
-            result,
-            recover=lambda: _recovered_source_receipt(
-                vault_root, sha256=record["sha256"], size=int(record["length"]),
-                protected=bool(record["target"].get("raw_protection")), inspection=inspection,
-            ),
-        )
-        if receipt is not None:
-            return {**receipt, "derived_sync": fanout.derived_sync}
         raise _source_outcome_unknown()
     # Also project older cached results before they leave the transfer principal's scope.
     return {**_source_upload_receipt(vault_root, result, inspection), "derived_sync": fanout.derived_sync}

@@ -4629,10 +4629,11 @@ def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stor
     assert (stored / receipt["stored_path"]).read_bytes() == LABEL
 
 
-def test_a_source_upload_whose_reply_is_withheld_after_its_commit_never_reports_failure(stored, upload_env, monkeypatch):  # noqa: F811
-    """The Source door reads the same save reply: a committed capture whose reply is withheld
-    answers the outcome the digest lookup recovers, or an honest unknown — never a failure while
-    the Source is filed."""
+def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
+    """A committed Source capture whose reply is withheld answers the honest unknown receipt:
+    `unknown` with `REPLY_WITHHELD` and the worker's reason in diagnostics, no redeem step. A
+    digest lookup cannot stand in for it: every Source upload writes its own page even for
+    bytes already stored, so a digest hit names another capture's page, not this outcome."""
     import httpx
     from fastmcp import FastMCP
 
@@ -4649,31 +4650,34 @@ def test_a_source_upload_whose_reply_is_withheld_after_its_commit_never_reports_
     def no_turn_left(_work):
         raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
 
-    async def post_source():
+    async def post_source(title):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
         ) as client:
             return await client.post(
                 "/upload", headers={"Authorization": "Bearer " + handoff["token"]},
                 files={"file": ("material.bin", data, "application/octet-stream")},
-                data={"source_kind": "session", "title": "Captured material"},
+                data={"source_kind": "session", "title": title},
             )
 
     with store_thread(stored):
+        first = asyncio.run(post_source("First capture"))
         server = runtime._SERVERS[stored.resolve()]
         with monkeypatch.context() as cut:
             cut.setattr(server, "read_write_terminal", no_turn_left)
-            posted = asyncio.run(post_source())
+            second = asyncio.run(post_source("Second capture"))
 
-    assert posted.status_code == 201, posted.text
-    receipt = posted.json()
-    assert receipt.get("state") != "failed", receipt
-    if receipt.get("state") == "unknown":
-        assert receipt["code"] == "REPLY_WITHHELD", receipt
-        assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
-    else:
-        assert receipt["path"].startswith("Knowledge Base/Sources/")
-        assert (root / receipt["artifact_path"]).read_bytes() == data
+    assert first.status_code == 201, first.text
+    assert "first-capture" in first.json()["path"], first.json()
+    assert second.status_code == 201, second.text
+    receipt = second.json()
+    assert receipt["state"] == "unknown", receipt
+    assert receipt["code"] == "REPLY_WITHHELD", receipt
+    assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
+    assert "first-capture" not in second.text
+    assert "path" not in receipt and "next" not in receipt
+    # The withheld reply's capture committed its own page beside the first capture's.
+    assert store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%second-capture%"), second.text
 
 
 def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(stored, upload_env, monkeypatch):  # noqa: F811
