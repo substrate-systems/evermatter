@@ -504,3 +504,25 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
             step.get("uses", "").startswith("actions/upload-artifact") and step["with"]["name"].endswith(queue.JUNIT_SUFFIX)
             for step in steps
         )
+
+
+def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_path, monkeypatch):
+    """Catches a fix for main that is never recognised because its changed files were not read."""
+    from dataclasses import replace
+
+    repository = tmp_path / "repository"
+    (repository / "tests").mkdir(parents=True)
+    _git(repository, "init", "-q", "-b", "main")
+    (repository / "tests/test_x.py").write_text("def test_y(): assert False\n")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-qm", "base")
+    main = _git(repository, "rev-parse", "HEAD")
+    fix = _branch(repository, "fix", main, {"tests/test_x.py": "def test_y(): assert True\n"})
+    # The pull request refs come from GitHub; here the commits are already local.
+    monkeypatch.setattr(queue, "git", lambda *args, env=None: "" if args[0] == "fetch" else _git(repository, *args, env=env))
+    pulls = [replace(_pull(1), head=fix), _pull(2, auto=False)]
+
+    filled = queue.with_changed_files(pulls, main)
+
+    assert [pull.files for pull in filled] == [("tests/test_x.py",), ()]
+    assert queue.fixes_main(filled[0], frozenset({("tests.test_x", "test_y")}))

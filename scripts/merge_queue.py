@@ -49,7 +49,7 @@ import sys
 import time
 import xml.etree.ElementTree as ElementTree
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from ci_change_scope import docs_only
@@ -179,7 +179,7 @@ class PullRequest:
     auto_merge: datetime | None
     checks_passed: bool
     queue: Status | None
-    files: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()  # filled from git, and only while main is red (with_changed_files)
     labels: tuple[str, ...] = ()
 
 
@@ -195,7 +195,6 @@ query($owner: String!, $name: String!, $cursor: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title isDraft isCrossRepository headRefOid headRefName
-        files(first: 100) { nodes { path } }
         labels(first: 20) { nodes { name } }
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
@@ -246,7 +245,6 @@ def open_pulls() -> tuple[str, list[PullRequest]]:
                     auto_merge=_time(auto["enabledAt"]) if auto else None,
                     checks_passed={PR_GATE, TITLE_CHECK} <= passed,
                     queue=queue,
-                    files=tuple(f["path"] for f in node["files"]["nodes"]),
                     labels=tuple(label["name"] for label in node["labels"]["nodes"]),
                 )
             )
@@ -593,6 +591,27 @@ def main_state(pulls: list[PullRequest], main: str) -> tuple[bool, frozenset[tup
     return False, red
 
 
+def with_changed_files(pulls: list[PullRequest], main: str) -> list[PullRequest]:
+    """The pull requests with the files each changes, read from git, for those that could be queued.
+
+    Only red mode needs them. The open-pulls GraphQL query can return them, but
+    with them it ran past GitHub's timeout on most tries.
+    """
+    wanted = [pull for pull in pulls if pull.auto_merge and not pull.draft and not pull.fork and pull.checks_passed]
+    if not wanted:
+        return pulls
+    refs = [f"+refs/pull/{pull.number}/head:refs/queue/{pull.number}" for pull in wanted]
+    git("fetch", "--no-tags", "origin", main, *refs)
+    filled = {}
+    for pull in wanted:
+        try:
+            filled[pull.number] = replace(pull, files=tuple(changed_paths(main, pull.head)))
+        except subprocess.CalledProcessError as error:
+            # A head that moved since the query has no files here; only the label can mark it a fix.
+            print(f"#{pull.number}: could not read its changed files: {error.stderr}", file=sys.stderr)
+    return [filled.get(pull.number, pull) for pull in pulls]
+
+
 def advance() -> int:
     now = datetime.now(timezone.utc)
     main, pulls = open_pulls()
@@ -625,6 +644,12 @@ def advance() -> int:
     if resolved:
         wake()
         return 0
+    if red is not None:
+        try:
+            pulls = with_changed_files(pulls, main)
+        except subprocess.CalledProcessError as error:
+            print(f"Could not fetch the queued pull requests: {error.stderr}", file=sys.stderr)
+            return 0
 
     decision = plan(pulls, now, red)
     for pull in decision.held_back:
