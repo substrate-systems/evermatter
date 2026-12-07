@@ -34,7 +34,7 @@ def _run_out_of_time_in_admission(monkeypatch: pytest.MonkeyPatch, budget: reque
 
 
 def _warm_owner_map(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _built(vault).close()
     warm = _activate(vault, max_chars=8000)
@@ -67,7 +67,7 @@ def test_a_map_the_budget_cannot_rebuild_is_served_from_the_earlier_build(vault:
 
 
 def test_a_first_map_the_budget_cannot_build_is_withheld_whole(vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _built(vault).close()
     budget = request_budget.RequestBudget(seconds=50)
@@ -127,7 +127,7 @@ def _depot_stock_item(packet: dict) -> dict:
 def test_a_state_read_the_deadline_cut_is_not_cached_as_no_state(vault: Path, monkeypatch) -> None:
     """A manifest read the budget cut reports unknown, not "no state": the owner map must not keep a
     `state: None` it never proved, or the next unbudgeted activation serves the false answer."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _seed_structure(vault)
     _write(
@@ -183,7 +183,7 @@ def test_a_manifest_read_the_deadline_cut_abstains_the_compile_for_the_budget(
     import inspect
     import logging
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
@@ -194,6 +194,8 @@ def test_a_manifest_read_the_deadline_cut_abstains_the_compile_for_the_budget(
     def expires_at_the_compile_routing_read(*args, **kwargs):
         # The compile reaches the manifests through `working_set._routing_targets` alone; expiring the
         # deadline there lets `collection_manifests` raise the real cut, as the store read pays it.
+        # The read runs under whichever budget is bound — a `leaving`/`capped` child's nearer
+        # deadline, not necessarily this test's own — so the in-flight one is the clock to cut.
         caller = inspect.currentframe().f_back
         routed_by = caller.f_back if caller is not None else None
         if (
@@ -201,7 +203,8 @@ def test_a_manifest_read_the_deadline_cut_abstains_the_compile_for_the_budget(
             and routed_by is not None and routed_by.f_code.co_name == "_routing_targets"
         ):
             working_set_index.reset_collection_manifests_for_tests()
-            budget.deadline = time.monotonic()
+            in_flight = request_budget.current() or budget
+            in_flight.deadline = time.monotonic()
         return records_manifests(*args, **kwargs)
 
     monkeypatch.setattr(working_set_index, "records_manifests", expires_at_the_compile_routing_read)

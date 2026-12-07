@@ -1418,7 +1418,7 @@ def test_a_manifest_read_the_deadline_cut_stops_discovery_as_a_budget_stop(
 
     from evermatter import working_set_index
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _declare_capture_method(vault, "[[Stocktake recording method]]")
     _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
     _built(vault).close()
