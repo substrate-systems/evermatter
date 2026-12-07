@@ -353,6 +353,10 @@ _SENT_UNKNOWN = "Whether it was saved is not known yet."
 _SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
 _SENT_EXCHANGE = "Not sent: the claim could not be exchanged. Nothing was kept."
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
+#: A rerun whose ticket was spent: the send's own claim is gone, so the line says the upload may have
+#: been saved and points at its status read instead of claiming a refusal.
+_SENT_SPENT = ("This upload was already used; it may have been saved. "
+               "Read its status before saving again.")
 
 
 def outcome_sentence(text: object) -> str:
@@ -421,13 +425,24 @@ def _bound_line(
         f'D="${{TMPDIR:-/tmp}}/exomem-upload-{status}"; mkdir -m 0700 -p "$D" || '
         f'{{ echo \'{_SENT_FILE}\'; exit 1; }}',
     ]
+    # Once bytes moved, the send's only certain answers are 2xx and a 4xx whose body leads with the
+    # server's own `outcome`; every other answer — a 5xx, a gateway's own body, an empty one — is
+    # unknown, with the status read. A 4xx answered before any byte moved keeps the refused fallback,
+    # and a spent ticket's 401 reports the upload's status name rather than claiming nothing was kept.
     send = (
-        f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' -H "Authorization: Bearer $T" '
-        f'-F lane={shlex.quote(lane)} -F hold=1 '
+        f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}} %{{size_upload}}\' '
+        f'-H "Authorization: Bearer $T" -F lane={shlex.quote(lane)} -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
         '${h:+-F sha256=$h} -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
-        + '; case "$c" in 2*) cat "$D/r"; rm -rf "$D";; '
-        f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; esac'
+        + '; case "${c%% *}" in 2*) cat "$D/r"; rm -rf "$D";; '
+        f'401) {{ echo {shlex.quote(_SENT_SPENT)}; echo \'diagnostics: status={status}\'; exit 1; }};; '
+        '4*) { m=$(sed -n \'s/^{"outcome":"//p\' "$D/r" | cut -d\'"\' -f1 | head -n1); '
+        'if [ -n "$m" ]; then printf \'%s\\n\' "$m"; '
+        f'elif [ "${{c##* }}" != 0 ]; then echo \'{_SENT_UNKNOWN}\'; '
+        f'echo \'diagnostics: status={status}\'; else echo {shlex.quote(_SENT_REFUSED)}; fi; '
+        'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; };; '
+        f'*) {{ {_unknown_send(status)}; '
+        'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; };; esac'
     )
     base = endpoint.removesuffix("/upload")
     if exchange:
@@ -517,6 +532,11 @@ def _parts_send(base: str, filename: str, status: str) -> str:
 def _unknown(status: str) -> str:
     """The served line's 'was it saved is not known' exit, with the status read the agent can check."""
     return f"{{ echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'; exit 1; }}"
+
+
+def _unknown_send(status: str) -> str:
+    """The after-bytes unknown sentence and its status read, unbraced for the send's own exits."""
+    return f"echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'"
 
 
 def _bound_reply(

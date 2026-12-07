@@ -703,7 +703,7 @@ def test_a_refused_send_prints_the_outcome_sentence_and_exits_non_zero(
 @needs_shell
 def test_an_empty_refusal_body_prints_the_fixed_sentence(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
-    """A refusal with no body at all leads with the fixed sentence, never silence or markup."""
+    """A 4xx with no body after bytes moved cannot say nothing was kept: the outcome is not known."""
     from starlette.applications import Starlette
     from starlette.responses import Response
     from starlette.routing import Route
@@ -723,7 +723,110 @@ def test_an_empty_refusal_body_prints_the_fixed_sentence(
                               capture_output=True, text=True, timeout=60)
     output = done.stdout + done.stderr
     assert done.returncode != 0, output
-    assert output.splitlines()[0] == "Not sent: Evermatter refused the file. Nothing was kept.", output
+    assert output.splitlines()[0] == "Whether it was saved is not known yet.", output
+
+
+@needs_shell
+def test_a_save_error_on_arrival_says_the_outcome_is_not_known(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """A save that raises after the hold answers a 500: the line never claims nothing was kept."""
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        name = reply["diagnostics"]["status"]
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("the save's worker went away")
+
+        monkeypatch.setattr(server_transfer, "_save_bound_on_arrival", broken)
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == "Whether it was saved is not known yet.", output
+    assert "Nothing was kept" not in output
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        state = commands.op_transfer_artifact(vault, operation="status", status=name)
+    assert "unknown" in json.dumps(state)
+
+
+@needs_shell
+def test_a_gateway_answer_after_bytes_moved_says_the_outcome_is_not_known(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """A gateway's own 5xx body is no Evermatter refusal: the outcome stays unknown."""
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    async def gateway(request):
+        await request.body()
+        return JSONResponse({"error": "timeout"}, status_code=504)
+
+    app = Starlette(routes=[Route("/upload", gateway, methods=["POST"])])
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(app) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == "Whether it was saved is not known yet.", output
+    assert "Nothing was kept" not in output
+
+
+@needs_shell
+def test_a_spent_ticket_on_rerun_reports_the_uploads_status(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """A curl that runs the send then exits 28: the rerun reads the status, and one save landed."""
+    real_curl = shutil.which("curl")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    marker = tmp_path / "cut-done"
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+        target = "http://{}:{}/upload".format(*listener)
+        wrapper = tools / "curl"
+        # The first send's curl completes its request, then dies before the line can read the answer.
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'for arg in "$@"; do\n'
+            f'    if [ "$arg" = "{target}" ] && [ ! -f "{marker}" ]; then '
+            f': > "{marker}"; "{real_curl}" "$@"; exit 28; fi\n'
+            'done\n'
+            f'exec "{real_curl}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        env = {**os.environ, "TMPDIR": str(tmp_path / "scratch"),
+               "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
+        line = reply["send"]["shell"].replace("<file>", str(file))
+        cut = subprocess.run(["sh", "-c", line], env=env,
+                             capture_output=True, text=True, timeout=120)
+        assert cut.returncode != 0 and marker.exists(), cut.stdout + cut.stderr
+        done = subprocess.run(["sh", "-c", line], env=env,
+                              capture_output=True, text=True, timeout=120)
+        output = done.stdout + done.stderr
+
+    assert done.returncode != 0, output
+    assert "can no longer be used" not in output
+    assert "Not sent" not in output.splitlines()[0]
+    assert reply["diagnostics"]["status"] in output
+    # The send the cut line ran is the one save: the rerun's refused send adds none.
+    vault = upload_env[0]
+    sources = [p for p in vault.rglob("*held-recording*.md")]
+    assert len(sources) == 1, output
 
 
 @needs_shell
