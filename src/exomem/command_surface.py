@@ -1622,7 +1622,7 @@ def gateway_app_id() -> str | None:
     """The canonical id of the connected app that made this request, or None.
 
     Cloud mode only: the id is the gateway's authenticated grant UUID, which no caller can send
-    (the gateway refuses every caller header that starts with `x-exomem-`).
+    (the gateway forwards only allowlisted caller headers, `mcp-param-*`).
     """
     from . import cloud_cell
 

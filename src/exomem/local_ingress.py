@@ -38,6 +38,7 @@ from .service_ingress import (
     INGRESS_KEY_ENV,
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
+    INTERNAL_HEADER_PREFIXES,
     local_refusal,
 )
 
@@ -288,7 +289,7 @@ class LocalIngressMiddleware:
         scope["headers"] = [
             (name, value)
             for name, value in headers
-            if not name.lower().startswith(wire_headers.INTERNAL_HEADER_PREFIXES)
+            if not name.lower().startswith(INTERNAL_HEADER_PREFIXES)
         ]
         if not self._proven(stamps, proofs):
             _refused("unproven_stamp")

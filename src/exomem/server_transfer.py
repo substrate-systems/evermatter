@@ -47,6 +47,7 @@ from . import (
     upload_sessions,
     upload_stage,
     upload_tokens,
+    wire_headers,
 )
 from .cloud_import_reply import ImportReplyRegistration
 from .governance import egress, lifecycle
@@ -1277,7 +1278,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     The route requires the gateway's proof for the exact ticket before it
     claims the ticket or reads a body byte.
     """
-    from . import cloud_cell, cloud_origin, wire_headers
+    from . import cloud_cell, cloud_origin
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
@@ -2006,7 +2007,9 @@ def register_transfer_routes(
                 upload_sessions.open_session,
                 vault_root,
                 request.path_params["session_id"],
-                request.headers.get(upload_sessions.SECRET_HEADER),
+                # Accepted under the `evermatter-` spelling too; writers flip in
+                # a later release.
+                wire_headers.read(request.headers.get, upload_sessions.SECRET_HEADER),
             )
         except upload_sessions.SessionError as exc:
             return _tus_refusal(exc.code, exc.reason, exc.status)

@@ -107,7 +107,14 @@ class AccessLogMiddleware:
         )
         if request_id is None:
             request_id = str(uuid.uuid4())
-            headers = [*headers, (_REQUEST_ID_HEADER, request_id.encode("latin-1"))]
+            spellings = {
+                spelling.encode("latin-1")
+                for spelling in wire_headers.spellings(_REQUEST_ID_HEADER.decode("latin-1"))
+            }
+            headers = [
+                *[pair for pair in headers if pair[0].lower() not in spellings],
+                (_REQUEST_ID_HEADER, request_id.encode("latin-1")),
+            ]
             scope = {**scope, "headers": headers}
         scope[ACCESS_REQUEST_ID_SCOPE_KEY] = request_id
 

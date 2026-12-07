@@ -194,6 +194,10 @@ class EdgeStore:
             raise _unavailable("the media edge answered without a version status")
         size = wire_headers.read(response.headers.get, SIZE_HEADER) or ""
         sha256 = wire_headers.read(response.headers.get, SHA256_HEADER) or ""
+        # A missing, malformed or conflicting digest is an outage, like a missing
+        # header always was — never a damage finding on stored data.
+        if not originals.is_sha256(sha256):
+            raise _unavailable("the media edge answered without a size and digest")
         try:
             return ObjectHead(int(size), sha256,
                               condemned=status == STATUS_CONDEMNED)

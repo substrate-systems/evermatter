@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import json
 import os
 import sys
@@ -65,31 +67,23 @@ def _fetch(target: str, timeout_seconds: int) -> _Response:
     return opener.open(request, timeout=timeout_seconds)  # noqa: S310
 
 
-def _renamed_spelling(name: str) -> str | None:
-    """The `x-evermatter-` spelling of an `x-exomem-` header name, else None.
-
-    This script runs from a bare checkout and must stay dependency-free, so the
-    rule in `src/exomem/wire_headers.py` is restated rather than imported.
-    """
-    lowered = name.lower()
-    if not lowered.startswith("x-exomem-"):
-        return None
-    return "x-evermatter-" + lowered[len("x-exomem-"):]
+@functools.cache
+def _wire_headers() -> Any:
+    """`src/exomem/wire_headers.py`, loaded by path: the script runs from a bare
+    checkout, and the module imports only the standard library."""
+    path = Path(__file__).resolve().parent.parent.parent / "src" / "exomem" / "wire_headers.py"
+    spec = importlib.util.spec_from_file_location("exomem_wire_headers", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _freshness_value(headers: Any, name: str) -> str | None:
     """The freshness header under either spelling; a conflicting pair reads empty."""
-    value = headers.get(name)
-    alternate_name = _renamed_spelling(name)
-    if alternate_name is None:
-        return value
     # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
-    alternate = headers.get(alternate_name)
-    if alternate is None:
-        return value
-    if value is None:
-        return alternate
-    return value if value == alternate else ""
+    return _wire_headers().read(headers.get, name)
 
 
 def _exact_https_target(target: str) -> bool:
@@ -128,15 +122,19 @@ def observe(
             reason = "ok" if ok else "unexpected-status"
         if ok and maximum_age_header is not None:
             raw_age = _freshness_value(response.headers, maximum_age_header)
-            try:
-                age = int(raw_age)
-            except (TypeError, ValueError):
+            if raw_age is None:
                 ok = False
                 reason = "freshness-signal-invalid"
             else:
-                if maximum_age_seconds is None or age < 0 or age > maximum_age_seconds:
+                try:
+                    age = int(raw_age)
+                except ValueError:
                     ok = False
-                    reason = "freshness-threshold-exceeded"
+                    reason = "freshness-signal-invalid"
+                else:
+                    if maximum_age_seconds is None or age < 0 or age > maximum_age_seconds:
+                        ok = False
+                        reason = "freshness-threshold-exceeded"
     except (OSError, TimeoutError, urllib.error.URLError, ValueError):
         pass
     duration_ms = max(0, round((time.monotonic() - started) * 1000))

@@ -19,14 +19,19 @@ from collections.abc import Callable, Iterable, Mapping
 #: The spelling writers still emit, and the spelling readers also accept.
 LEGACY_PREFIX = "x-exomem-"
 RENAMED_PREFIX = "x-evermatter-"
+#: The one legacy header that drops the `x-` marker entirely.
+LEGACY_BARE_PREFIX = "exomem-"
+RENAMED_BARE_PREFIX = "evermatter-"
 
 
 def alias(name: str) -> str | None:
     """The renamed spelling of an internal header name, else None."""
     lowered = name.lower()
-    if not lowered.startswith(LEGACY_PREFIX):
-        return None
-    return RENAMED_PREFIX + lowered[len(LEGACY_PREFIX):]
+    if lowered.startswith(LEGACY_PREFIX):
+        return RENAMED_PREFIX + lowered[len(LEGACY_PREFIX):]
+    if lowered.startswith(LEGACY_BARE_PREFIX):
+        return RENAMED_BARE_PREFIX + lowered[len(LEGACY_BARE_PREFIX):]
+    return None
 
 
 def spellings(name: str) -> tuple[str, ...]:
@@ -72,8 +77,8 @@ def _all(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> list[bytes]:
 def raw_value(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> str | None:
     """`read` over a raw header list: the first value, latin-1 decoded.
 
-    A conflicting pair of spellings reads as absent, so the caller refuses it
-    on its usual malformed-value path.
+    A conflicting pair of spellings reads as an empty value, so the caller
+    treats it as malformed rather than absent.
     """
     first, *rest = spellings(name.decode("latin-1"))
     found = _first(headers, first.encode("latin-1"))
@@ -81,7 +86,7 @@ def raw_value(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> str | None
         alternate = _first(headers, other.encode("latin-1"))
         if alternate is not None:
             if found is not None and found != alternate:
-                return None
+                return ""
             found = alternate
     return found.decode("latin-1") if found is not None else None
 
@@ -99,10 +104,3 @@ def raw_values(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> list[byte
         if alternate and alternate != merged:
             merged = [*merged, *alternate] if merged else alternate
     return merged
-
-
-#: The internal-only header prefix under both spellings: a caller may never
-#: supply either, so a listener strips both before they reach an author.
-INTERNAL_HEADER_PREFIXES: tuple[bytes, ...] = tuple(
-    spelling.encode("latin-1") for spelling in spellings(f"{LEGACY_PREFIX}internal-")
-)
