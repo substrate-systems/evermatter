@@ -99,6 +99,9 @@ _RESOLUTION_MEMO: ContextVar[dict[tuple[Any, ...], Any] | None] = ContextVar(
 def resolution_scope(memo: dict[tuple[Any, ...], Any] | None = None) -> Iterator[None]:
     """Memoise this request's pure placement resolutions for its duration.
 
+    One scope is one request — or one background pass that owns it for its
+    duration, as the freshness reconcile pass does.
+
     `memo` is a dict that the caller owns and keeps from one scope to the next, for `pinned_lookups`.
 
     What may be memoised inside a scope: the resolution of a configured path to
@@ -122,7 +125,7 @@ def resolution_scope(memo: dict[tuple[Any, ...], Any] | None = None) -> Iterator
     the memo to apply to it. A thread gets the default — no memo, full work,
     which is safe. A task created inside a scope inherits the memo by reference
     and would keep answering from it after the scope had exited, which is not:
-    the contract is that a memoised answer lives for one request and no longer.
+    the contract is that a memoised answer lives for one scope and no longer.
     Nothing does this today (the only opener is synchronous), and a component
     that needs the memo in work of its own opens its own scope there.
     """
