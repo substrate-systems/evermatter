@@ -303,8 +303,8 @@ terraform -chdir=infra/terraform/foundation output -json > /run/user/$UID/founda
 chmod 0600 /run/user/$UID/foundation.json
 infra/scripts/generate_ansible_inventory.py /run/user/$UID/foundation.json \
   infra/ansible/inventory.yml --user exomem-admin \
-  --admin-addresses "${EXOMEM_ADMIN_ADDRESSES:?private NetBird address map required}" \
-  --dedicated-hosts "${EXOMEM_DEDICATED_HOSTS:?private dedicated host list required}"
+  --admin-addresses "${EVERMATTER_ADMIN_ADDRESSES:?private NetBird address map required}" \
+  --dedicated-hosts "${EVERMATTER_DEDICATED_HOSTS:?private dedicated host list required}"
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"
 mapfile -t fleet_vars <<< "${fleet_vars_text}"
 infra/scripts/ansible_with_sops.sh --inventory infra/ansible/inventory.yml "${fleet_vars[@]}"
@@ -577,7 +577,7 @@ The cell stays ready, so `cell-unavailable` does not fire. The email names no ce
 cellctl reads the count from the same readiness answer as
 [Cell recall lagging](#cell-recall-lagging): `originals.state` and
 `originals.unresolved`. The answer names no file. A cell reads `unknown` before
-its first fixity pass, and `off` while `EXOMEM_DISABLE_ORIGINAL_FIXITY=1` is set.
+its first fixity pass, and `off` while `EVERMATTER_DISABLE_ORIGINAL_FIXITY=1` is set.
 It also reads `unknown`, with `originals.last_pass_at`, when its last pass is
 older than three pass intervals. Each of these keeps that cell's last reading,
 so the alert cannot resolve until every serving cell has a `measured` reading.
@@ -671,7 +671,7 @@ Steps, with `CELL_ID` set to the cell's ID:
    ```bash
    NS="exo-cell-$CELL_ID"
    VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
-   kubectl -n "$NS" exec cell-0 -c exomem -- exomem governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
+   kubectl -n "$NS" exec cell-0 -c exomem -- evermatter governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
    ```
 
    `$VOLUME` must be the row's `volume_id`. A mark naming any other volume moves nothing.

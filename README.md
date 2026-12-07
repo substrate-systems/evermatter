@@ -79,7 +79,7 @@ Claude Code session:
 
 ```
 /plugin marketplace add substrate-systems/evermatter
-/plugin install evermatter@exomem
+/plugin install evermatter@evermatter
 ```
 
 Then choose the route. If you already run Evermatter as a service for phone or
@@ -93,9 +93,10 @@ For local-only use, run `evermatter setup --vault "/path/to/vault" --stdio`.
 Stdio is intentionally explicit because each client session owns its process
 and can load its own embedding runtime.
 
-The plugin was called `exomem` before the rename, and the marketplace keeps that name.
-Claude Code moves the plugin settings from `exomem` to `evermatter`.
-If Claude Code reports that `evermatter` is not cached, run `/plugin install evermatter@exomem`.
+The plugin was called `exomem` before the rename, and so was the marketplace. If
+you added the marketplace earlier you need do nothing: your install keeps
+updating. Claude Code moves the plugin settings from `exomem` to `evermatter`.
+If Claude Code reports that `evermatter` is not cached, run `/plugin install evermatter@evermatter`.
 Then run `/reload-plugins` or restart Claude Code before you rerun setup.
 
 The plugin's server key changed from `exomem` to `evermatter` too. Claude Code stores a
@@ -613,11 +614,11 @@ substitute. What "absent" means, per tier:
 | Vector KNN (`sqlite-vec`) | with `embeddings` | Exact in-memory scan over the same vectors; identical results, more work. |
 | Frozen stance verifier | `--extra nli` | Review-queue entries carry **no** model polarity label — never a differently-produced label under the verifier's name. Write responses, rankings, and every other surface are byte-identical to a build with no verifier tier at all; only `evermatter doctor` names the absence. The verifier runs only under an exact pinned revision and artifact-manifest digest, a versioned label map, and a green bounded multilingual fixture set, and it labels review-queue entries only. Hosted cells do not install or enable it. |
 
-Every setting takes the `EVERMATTER_` prefix. The earlier `EXOMEM_` and `KB_MCP_`
+Every setting takes the `EVERMATTER_` prefix. The earlier `EVERMATTER_` and `KB_MCP_`
 prefixes still work as aliases, so an existing `.env` or service file needs no
-change. When one setting holds different values under two names, `EXOMEM_` wins
+change. When one setting holds different values under two names, `EVERMATTER_` wins
 over `EVERMATTER_`, and `EVERMATTER_` wins over `KB_MCP_`. The service logs a
-warning only when an `EVERMATTER_` and an `EXOMEM_` name differ; a `KB_MCP_` name
+warning only when an `EVERMATTER_` and an `EVERMATTER_` name differ; a `KB_MCP_` name
 that loses is ignored silently. For `VAULT_PATH`, `STATE_ROOT` and
 `HOSTED_STATE_ROOT`, that difference stops the service instead. To settle it, set
 the value once, under its `EVERMATTER_` name, and remove the other name.
@@ -648,10 +649,10 @@ years after it is published. Earlier versions stay AGPL-3.0-or-later;
 | Path | Licence |
 |---|---|
 | `plugins/` (the Claude Code and Evermatter Cloud client plugins) | Apache-2.0, see [`plugins/claude-code/LICENSE`](plugins/claude-code/LICENSE) |
-| `src/exomem/_scaffold/` (the starter skill and vault scaffold) | Apache-2.0, see [`src/exomem/_licenses/Apache-2.0.txt`](src/exomem/_licenses/Apache-2.0.txt) |
+| `src/evermatter/_scaffold/` (the starter skill and vault scaffold) | Apache-2.0, see [`src/evermatter/_licenses/Apache-2.0.txt`](src/evermatter/_licenses/Apache-2.0.txt) |
 | `infra/topolvm/` | Apache-2.0, upstream's own licence |
 
-The plugin hooks under `plugins/claude-code/hooks/` are copies of `src/exomem/_hooks/`. The
+The plugin hooks under `plugins/claude-code/hooks/` are copies of `src/evermatter/_hooks/`. The
 source stays FSL-1.1-ALv2; the copies the plugin ships are Apache-2.0.
 
 Evermatter Cloud offers its source from the app and from the MCP handshake, which names the

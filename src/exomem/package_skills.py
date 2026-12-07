@@ -368,7 +368,7 @@ def _plugin_manifest() -> dict:
         # and license; without these the plugin lists as anonymous and unlicensed.
         # The Hosted manifest has carried them since it was first generated, and
         # these are deliberately the same values so the two listings agree.
-        "author": {"name": "Substrate Systems OÜ", "url": "https://substratesystems.io"},
+        "author": {"name": "Substrate Systems OÜ", "url": "https://evermatter.ai"},
         "homepage": "https://evermatter.ai",
         "repository": "https://github.com/substrate-systems/evermatter",
         "license": "Apache-2.0",

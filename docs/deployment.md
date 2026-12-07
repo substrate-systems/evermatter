@@ -103,7 +103,7 @@ runtime infrastructure.
 ## 1. Install dependencies
 
 ```powershell
-cd /path/to/exomem
+cd /path/to/evermatter
 
 # Install Python deps (creates .venv automatically).
 #   --extra embeddings pulls torch + sentence-transformers for HYBRID search.
@@ -213,8 +213,8 @@ To make **existing** Evidence/media files searchable (one-shot back-fill; new
 uploads are handled automatically), run:
 
 ```powershell
-uv run python -m exomem backfill-media --dry-run   # preview (writes nothing)
-uv run python -m exomem backfill-media             # do it (CPU or GPU)
+uv run python -m evermatter backfill-media --dry-run   # preview (writes nothing)
+uv run python -m evermatter backfill-media             # do it (CPU or GPU)
 ```
 
 It writes a sidecar if missing, extracts text (OCR/ASR/PDF), and CLIP-embeds
@@ -313,14 +313,14 @@ vault solely from this line in `.env` at startup.
 
 ```powershell
 # Configuration profile check
-uv run python -m exomem doctor --profile remote
+uv run python -m evermatter doctor --profile remote
 
 # stdio (no auth needed)
-uv run python -m exomem --transport stdio
+uv run python -m evermatter --transport stdio
 # Ctrl-C to stop
 
 # HTTP (OAuth required)
-uv run python -m exomem --transport streamable-http --host 127.0.0.1 --port 8765
+uv run python -m evermatter --transport streamable-http --host 127.0.0.1 --port 8765
 # In another terminal:
 #   curl.exe -i http://127.0.0.1:8765/mcp                      → expect 401
 #   curl.exe -i http://127.0.0.1:8765/.well-known/oauth-authorization-server
@@ -602,7 +602,7 @@ an orphan. Run the migration only from the target interpreter:
 ```powershell
 pwsh -File scripts/upgrade.ps1 -Vault "C:\path\to\vault"
 # Or, inside a manually proven stop window:
-& $ServicePython -m exomem maintain --vault "C:\path\to\vault" `
+& $ServicePython -m evermatter maintain --vault "C:\path\to\vault" `
   --migrate-state --offline
 ```
 
@@ -771,7 +771,7 @@ transactional SQLite database on one always-on node:
 
 ```powershell
 $env:EVERMATTER_LEASE_COORDINATOR_TOKEN = '<long-random-secret>'
-uv run python -m exomem.lease_coordinator --host 0.0.0.0 --port 8770 `
+uv run python -m evermatter.lease_coordinator --host 0.0.0.0 --port 8770 `
   --database C:\path\to\writer-leases.sqlite
 ```
 
@@ -804,7 +804,7 @@ EVERMATTER_WRITER_LEASE_TTL=30
 EVERMATTER_WRITER_LEASE_PREFERRED=1
 
 # Required when both replicas serve one stable OAuth/MCP hostname.
-EVERMATTER_OAUTH_STORAGE_URL=https://exomem.example.com
+EVERMATTER_OAUTH_STORAGE_URL=https://evermatter.example.com
 EVERMATTER_OAUTH_STORAGE_NAMESPACE=personal-main
 EVERMATTER_OAUTH_STORAGE_TOKEN=<same-edge-secret>
 ```
@@ -823,7 +823,7 @@ with `WRITER_COORDINATOR_UNAVAILABLE` if authority cannot be confirmed, but read
 continue locally. Check any replica with:
 
 ```powershell
-uv run python -m exomem coordination_status --json
+uv run python -m evermatter coordination_status --json
 ```
 
 That command probes the configured vault's local process-safe OS boundary, not
@@ -1404,16 +1404,16 @@ pwsh -File scripts/upgrade.ps1
 Then confirm the pair from either box:
 
 ```powershell
-curl.exe -fsS https://exomem-desktop.example.com/health/ready
-curl.exe -fsS https://exomem-laptop.example.com/health/ready
+curl.exe -fsS https://evermatter-desktop.example.com/health/ready
+curl.exe -fsS https://evermatter-laptop.example.com/health/ready
 ```
 
 Then run the combined read-only diagnostic:
 
 ```powershell
-uv run python -m exomem doctor --profile ha --probe `
-  --replica-url https://exomem-desktop.example.com `
-  --replica-url https://exomem-laptop.example.com
+uv run python -m evermatter doctor --profile ha --probe `
+  --replica-url https://evermatter-desktop.example.com `
+  --replica-url https://evermatter-laptop.example.com
 ```
 
 Different package releases are allowed when they advertise a supported common
@@ -1749,7 +1749,7 @@ Apple Silicon gets GPU acceleration for the torch models with **no extra wheels*
 (see "Apple Silicon" below).
 
 **Apple Silicon (MPS / Metal).** Device selection is centralized in
-`exomem.accel.select_device` (priority CUDA → MPS → CPU). The torch models — bge
+`evermatter.accel.select_device` (priority CUDA → MPS → CPU). The torch models — bge
 text embedder, bge reranker, and CLIP — auto-select the Metal GPU when no CUDA is
 present, so interactive `find`, note-write embedding, and CLIP image search run on
 the GPU on an M-series Mac. `PYTORCH_ENABLE_MPS_FALLBACK=1` is set automatically so
@@ -1828,7 +1828,7 @@ re-runs ASR; combine with `--rediarize` to gain both markers in one pass).
 **Install:** `uv sync --extra media --extra diarization`, then build the isolated
 sidecar with `pwsh -File scripts/setup-diarizer.ps1 -Prewarm` on Windows or
 `sh scripts/setup-diarizer.sh --prewarm` on Linux/macOS. On a managed service, run
-`<active release python> -m exomem.diarizer_sidecar --prewarm` once, with the
+`<active release python> -m evermatter.diarizer_sidecar --prewarm` once, with the
 service's `EVERMATTER_STATE_ROOT` when its unit sets one. The sidecar
 venv lives under the machine-local state root, keyed by the sidecar's lock, so a
 release switch keeps it. `scripts/upgrade.sh` builds a new one after a switch to a
@@ -1912,7 +1912,7 @@ the service unit (the supervisor itself, not just an upgrade handoff):
 EVERMATTER_LOCAL_PORT=8764
 ```
 
-`python -m exomem.service_upgrade --runtime-dir <runtime dir> --status` then
+`python -m evermatter.service_upgrade --runtime-dir <runtime dir> --status` then
 reports `local_port`. A malformed value, the public
 port, or a port already in use leaves the local listener closed with a logged
 reason; the public listener is never affected. Both listeners share one ingress,
@@ -2323,7 +2323,7 @@ To make a compatibility export:
 ```python
 from datetime import datetime, timezone
 
-from exomem import vault_portability
+from evermatter import vault_portability
 
 context = vault_portability.PortabilityContext(
     cell_id="local", vault_id="archive-1", operation_id="compatible-export-1",
@@ -2378,7 +2378,7 @@ To restore an export:
 ```python
 from datetime import datetime, timezone
 
-from exomem import vault_portability
+from evermatter import vault_portability
 
 context = vault_portability.PortabilityContext(
     cell_id="local", vault_id="archive-1", operation_id="restore-1",
@@ -2456,7 +2456,7 @@ curl -s http://127.0.0.1:8765/health
 ```
 
 ```json
-{"status": "ok", "service": "exomem", "version": "0.25.5",
+{"status": "ok", "service": "evermatter", "version": "0.25.5",
  "install_source": "wheel", "revision": null,
  "torch": "2.13.0", "accelerated": false, "extras": ["embeddings", "media"]}
 ```
@@ -2571,7 +2571,7 @@ sc.exe start exomem
 | claude.ai "Couldn't reach the MCP server" during connector add | OAuth discovery failed | `curl.exe -i https://<your-host>/.well-known/oauth-authorization-server` should return JSON (or run `evermatter doctor --profile remote --probe`, which checks this plus the bare well-known path). If 404, the OAuthProxy isn't mounted — most likely `EVERMATTER_BASE_URL` has a trailing slash or includes `/mcp`. |
 | GitHub redirects to "The redirect_uri MUST match…" error | OAuth App callback URL mismatch | At github.com/settings/developers → your OAuth App (`Evermatter` by default; `exomem` if created earlier), set the callback to exactly `https://<your-host>/auth/callback` (no trailing slash). |
 | GitHub: "The redirect_uri is not associated with this application" on a *second* machine | Reused another host's OAuth App client ID/secret (the app's one callback points at the other host) | Create a per-host OAuth App with callback `https://<this-host>.example.com/auth/callback`, put its client ID/secret in this `.env`, restart the service. See § Deploying on a second machine. |
-| claude.ai connector connects but every tool call returns 401 | Wrong GitHub user | `EVERMATTER_GITHUB_USERNAME` must equal the login of the GitHub account you authorized with. Check the exomem log for `rejecting token for github login=...`. |
+| claude.ai connector connects but every tool call returns 401 | Wrong GitHub user | `EVERMATTER_GITHUB_USERNAME` must equal the login of the GitHub account you authorized with. Check the Evermatter log for `rejecting token for github login=...`. |
 | Existing client receives one `401 invalid_token` after the durable-session cutover | Legacy FastMCP reference JWT is intentionally not dual-read | Complete one final login without deleting or changing the connector URL. If a durable session later gets 401, inspect it with `evermatter auth sessions`. |
 | Authenticated tools return `503` without `WWW-Authenticate` | Authoritative session storage is unavailable or corrupt | Repair the coordinator/network/storage path. Do not reauthorize: a fresh login uses the same unavailable authority. |
 | claude.ai shows "connector failed" | service down (host asleep, service stopped, crash loop) | Check the service status; tail `logs/service.err.log` and `exomem.log` (see § Logs for its resolved path — not always under `logs/`). Multiple startup banners within seconds = orphan python processes — kill them and force-restart. |

@@ -57,7 +57,7 @@ lane's git-excluded `.task/RESULT.md`.
   adversarial review (lineage-scoped retention, primary-field capability
   gating, unobservable-subject guards), neutral snapshots with
   evidence-cited FieldDeclarations, catastrophic suppression,
-  N/A-poisons-family, exomem vault projector.
+  N/A-poisons-family, Evermatter vault projector.
 - Integration suite on the merged branch: **365 passed** (epistemic +
   protocol + lme + equivalence + report + privacy) + full membench suite
   462 passed; schema drift green.
@@ -139,7 +139,7 @@ providers strictly sequentially; benchmarks only on a quiesced machine;
    with pilot evidence.
 4. **Public upstream filings** — founder decides before anything outward:
    the MemoryBench issue list (end of `harness-audit.md`), the bm-bench PR
-   wedge (PR-1 fairness hardening with zero exomem content FIRST, then
+   wedge (PR-1 fairness hardening with zero Evermatter content FIRST, then
    PR-2 cleaned-variant pin, then PR-3 the provider), the bm-bench
    supermemory-provider issue (documents-vs-memories row).
 5. Housekeeping (approved-only deletions): stray `test/` scaffold at the
@@ -179,7 +179,7 @@ providers strictly sequentially; benchmarks only on a quiesced machine;
   SDK/provider report-mode spot-check.
 - **§5 W6b — epistemic completion**: runner glue binding scenarios to
   AssertionContext (`served_items`, `foreign_case_hits`,
-  `external_edit_at`, snapshot pairs → `prior`) — ledger 5.1b; exomem
+  `external_edit_at`, snapshot pairs → `prior`) — ledger 5.1b; Evermatter
   decision-entity projection (5.1c); scenario fixtures for f01–f14 per
   PREREGISTRATION §1 with fairness packets; grep-markdown + no-memory
   controls wired into every table (5.1d); 4b.18 structural-blinding fix +
@@ -216,7 +216,7 @@ providers strictly sequentially; benchmarks only on a quiesced machine;
 
 ## Known open notes
 
-- Two exomem product bugs found in passing (KB-filed, unfixed): `remember`
+- Two Evermatter product bugs found in passing (KB-filed, unfixed): `remember`
   false COMPILED_DESTINATION_MISMATCH on long titles/slugs; `severity`
   enum undocumented in the tool schema.
 - The membench `test_wire_mode_smoke_search` timeout occurs only in

@@ -58,7 +58,7 @@ this niche (see the adjacent-landscape appendix).
    (all measured numbers, root causes, review debt, reproduction
    commands). `docs/handoff-note-timestamps.md` for the product-side
    timestamp seam.
-4. KB notes (project `exomem`): "Benchmark direction locked…",
+4. KB notes (project `evermatter`): "Benchmark direction locked…",
    "Retrieval fix measured…", "Memory-proof benchmark v0.1 ran…",
    "…foundation locked… milestone 4c07db8", plus the adjacent-benchmark
    landscape note filed 2026-08-07.
@@ -82,7 +82,7 @@ this niche (see the adjacent-landscape appendix).
   head as `chain_id`). 4b.23 — judge discrimination re-test on
   real multi-document response text (current 19/19 is an upper bound from
   clean one-sentence candidates). Governance wiring (v0.2 group 2) — the
-  adapter must drive exomem's real `_Governance/` surfaces; if a public
+  adapter must drive Evermatter's real `_Governance/` surfaces; if a public
   seam is missing, STOP for a minimal additive product proposal.
 - **Well-specified execution (Sol/Terra-safe with the ledger as brief):**
   4b.26 (capture effective profile settings where applied, not from
@@ -95,7 +95,7 @@ this niche (see the adjacent-landscape appendix).
   **retired 2026-08-09**: the 2026-08-08 audit voided the head-to-head in
   both directions and `rescope-benchmark-instrument-and-public-suite`
   retires cross-contender runs permanently; the public number now comes
-  from the exomem-only LongMemEval-S lane (`public-suite-eval`). GPU
+  from the Evermatter-only LongMemEval-S lane (`public-suite-eval`). GPU
   embeddings after a host torch/driver alignment (CUDA context-init
   segfault in WSL2 — workaround `CUDA_VISIBLE_DEVICES=` + CPU) — still no
   latency claims from this machine.
@@ -118,7 +118,7 @@ this niche (see the adjacent-landscape appendix).
 - Measurement traps (all root-caused; do not rediscover): `benchmarks/
   run.py` inserts repo src at `sys.path[0]` — A/B fixed-source runs must
   bypass it (`python -c "from membench.cli import main; …"` with
-  PYTHONPATH); exomem disable flags are string-truthy (`"0"` DISABLES;
+  PYTHONPATH); Evermatter disable flags are string-truthy (`"0"` DISABLES;
   empty string enables); stale venv console-script/dist-metadata can lie
   about versions until `uv sync`; lean tests <60 s each, offline, no
   credentials.

@@ -12,7 +12,7 @@
 > structure and name-keyed "unsupported" zeros against Basic Memory;
 > filtered-vs-unfiltered query comparisons behind the direction/distractor
 > "wins"; permissive parity scoring flattering Basic Memory; dominance axes
-> selected from exomem's own schema). Separately, the recorded revision
+> selected from Evermatter's own schema). Separately, the recorded revision
 > `7e89a3f` cannot produce the recorded 22-probe run — manifest v2 first
 > exists in the following day's commit — so the run is not reproducible from
 > its own provenance. **No verdict, parity row, count, or efficiency figure
@@ -166,9 +166,9 @@ uv run python scripts/graph_value_benchmark.py \
   --profile full \
   --basic-memory-root ../basic-memory \
   --request-timeout 600 \
-  --work-dir /tmp/exomem-full-local-core \
-  --output-json /tmp/exomem-full-local-core/report.json \
-  --output-markdown /tmp/exomem-full-local-core/report.md
+  --work-dir /tmp/evermatter-full-local-core \
+  --output-json /tmp/evermatter-full-local-core/report.json \
+  --output-markdown /tmp/evermatter-full-local-core/report.md
 ```
 
 ### Full-profile status

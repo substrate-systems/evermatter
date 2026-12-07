@@ -2,7 +2,7 @@
 
 # Distribution: getting Evermatter into each client
 
-The scaffold at `src/exomem/_scaffold/_Schema/` is the source of truth for skill
+The scaffold at `src/evermatter/_scaffold/_Schema/` is the source of truth for skill
 artifacts. Generated skill copies are checked by CI; the Evermatter Cloud plugin
 definition, hooks and fixtures are maintained by their own channel contracts.
 
@@ -27,10 +27,11 @@ metadata to the default branch publishes that Git-repo channel:
 
 ```text
 /plugin marketplace add substrate-systems/evermatter
-/plugin install evermatter@exomem
+/plugin install evermatter@evermatter
 ```
 
-The marketplace id stays `exomem`. Its `renames` map moves an installed `exomem` plugin to
+The marketplace id moved from `exomem` to `evermatter`; an earlier add keeps updating, so
+existing users need do nothing. Its `renames` map moves an installed `exomem` plugin to
 `evermatter`. Claude Code stores a URL server's sign-in under the plugin and server names, so
 the rename signs each user of the plugin's URL out once. The plugin's session-start notice
 tells them to run `/mcp` and choose `evermatter`.
