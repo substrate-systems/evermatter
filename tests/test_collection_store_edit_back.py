@@ -1375,7 +1375,8 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
     monkeypatch.setattr(runtime.StoreServer, "_views_tick", tick)  # the pass owes; free ticks finish it
     until(lambda: store_rows(root, "SELECT state FROM projection_state WHERE path=?", (relative,))
           == [("current",)])
-    assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] == 0
+    # The rest of the stopped pass finishes on later ticks, which may still run when this page is current.
+    until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] == 0)
 
 
 def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monkeypatch):
