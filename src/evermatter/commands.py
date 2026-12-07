@@ -11068,6 +11068,7 @@ def op_transfer_artifact(
                          + shlex.quote(found["path"]),
         }
         app_origin = command_surface.gateway_app_origin()
+        # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
         if app_origin is not None and cloud_origin.upload_enabled():
             reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
                              f"?path={quote(found['path'], safe='')}")
