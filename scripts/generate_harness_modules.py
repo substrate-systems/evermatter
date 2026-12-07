@@ -42,7 +42,7 @@ OUTPUT_PATH = TESTS_DIR / "harness_modules.txt"
 #: under its other name; the bare `benchmarks` prefix is therefore in the set.
 #: `benchmark_capabilities` is the tests-local capability helper written for
 #: the harness suites.
-#: (`exomem.governance` is product code, not the harness, and tests-local
+#: (`evermatter.governance` is product code, not the harness, and tests-local
 #: helpers such as `governance_projection_support` do not import benchmarks —
 #: matching is by exact top-level import name, so neither is swept in.)
 BENCHMARK_PACKAGES = frozenset(

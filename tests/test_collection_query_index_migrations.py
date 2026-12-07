@@ -18,7 +18,7 @@ def ready(store):
     assert store.connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='query_projection_mappings'"
     ).fetchone(), "declared indexes have no durable readiness mapping"
-    manager = importlib.import_module("exomem.collection_store.index_migrations")
+    manager = importlib.import_module("evermatter.collection_store.index_migrations")
     return manager, manager.ready_plan(store.connection, CID)
 
 
@@ -48,8 +48,8 @@ def test_bounded_rebuild_resumes_and_writes_catch_up_before_cutover(store):
     store.create_collection(manifest_path(), original, why="create", scaffold=False)
     first = store.append_record(CID, item={"title": "One", "count": 1}, item_key=KEY, why="observe")
     manager, old = ready(store)
-    from exomem.collection_store.query_indexes import build_projection_plan
-    from exomem.query_engine.indexes import IndexKey, IndexSpec
+    from evermatter.collection_store.query_indexes import build_projection_plan
+    from evermatter.query_engine.indexes import IndexKey, IndexSpec
 
     replacement = build_projection_plan(CID, {"count": {"type": "integer"}, "title": {"type": "string"}},
         (IndexSpec("z_count", (IndexKey("count", "desc"),)), IndexSpec("a_title", (IndexKey("title"),))),
@@ -59,8 +59,8 @@ def test_bounded_rebuild_resumes_and_writes_catch_up_before_cutover(store):
     assert manager.ready_plan(store.connection, CID) == old
     store.append_record(CID, item={"title": "Two", "count": 2}, item_key=OTHER, why="observe")
     assert not store.backfill_query_indexes(CID, limit=1)
-    from exomem.collection_store import connection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
 
     path, root = store.handle.path, store.root
     checkpoint = store.connection.execute("SELECT last_row_id FROM query_projection_mappings WHERE state='building'").fetchone()
@@ -97,8 +97,8 @@ def test_failed_candidate_preserves_old_ready_values_and_audit(store):
 
 
 def test_removing_a_view_index_requires_revising_its_dependency_together(store):
-    from exomem import structured_collections as collections
-    from exomem.collection_store import tokens
+    from evermatter import structured_collections as collections
+    from evermatter.collection_store import tokens
 
     text = indexed_text().replace("\n---", "\nviews:\n  by_count:\n    query: {sort_by: count}\n---")
     created = store.create_collection(manifest_path(), text, why="create", scaffold=False)
@@ -113,7 +113,7 @@ def test_removing_a_view_index_requires_revising_its_dependency_together(store):
 
 
 def revise(store, before, after, container):
-    from exomem.collection_store import tokens
+    from evermatter.collection_store import tokens
 
     return store.revise_collection(CID, manifest_text=after,
                                   expected_manifest_hash=tokens.manifest_hash(before),
@@ -161,8 +161,8 @@ def test_indexed_write_keeps_known_authorization_cache_state(store):
 def test_rebuild_requires_current_full_collection_authority(store):
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import structured_collections as collections
-    from exomem.governance.principal import request_scope
+    from evermatter import structured_collections as collections
+    from evermatter.governance.principal import request_scope
 
     original = indexed_text()
     store.create_collection(manifest_path(), original, why="create", scaffold=False)
@@ -181,7 +181,7 @@ def _import_files(tmp_path, store, values, text=None):
     """Import one file collection into the store as P1b does: its rows, and no query projection."""
     from test_collection_store_legacy_import import CONTEXT, _capture, _items
 
-    from exomem.collection_store import legacy_import
+    from evermatter.collection_store import legacy_import
 
     root, path = _items(tmp_path, text=text, values=values)
     with _capture(tmp_path, root, path) as (audit, captured):
@@ -191,9 +191,9 @@ def _import_files(tmp_path, store, values, text=None):
 
 
 def _rows(store, fields):
-    from exomem.query_engine import runtime
-    from exomem.query_engine.typed_rows import execute_rows
-    from exomem.query_engine.validation import normalize_query
+    from evermatter.query_engine import runtime
+    from evermatter.query_engine.typed_rows import execute_rows
+    from evermatter.query_engine.validation import normalize_query
 
     logical = normalize_query({"version": 1, "select": list(fields)}, collection=CID, declarations={CID: {
         "domain": "collections", "type": "records", "vault": "fixture",
@@ -205,7 +205,7 @@ def _rows(store, fields):
 def test_a_populated_collection_without_a_projection_gets_one_by_backfill_never_by_a_query(tmp_path, store):
     """Defect: a collection imported from files, or enrolled before every collection carried a
     projection, refuses typed queries forever without naming why, or a query builds its projection."""
-    from exomem.query_engine import runtime
+    from evermatter.query_engine import runtime
 
     _import_files(tmp_path, store, {"title": "Imported", "count": 3})
     with pytest.raises(runtime.QueryError, match="QUERY_PROJECTION_BUILDING"):
@@ -231,8 +231,8 @@ def test_a_projection_without_indexes_accepts_a_row_too_large_to_index(tmp_path,
 def test_a_first_build_whose_declaration_never_normalized_fails_once_and_says_so(tmp_path, store):
     """Defect: an imported declaration that never normalized retries its first build every tick
     forever, or its queries refuse without naming the failed projection and its repair."""
-    from exomem.collection_store import index_migrations
-    from exomem.query_engine import runtime
+    from evermatter.collection_store import index_migrations
+    from evermatter.query_engine import runtime
 
     text = manifest_text().replace("count: {type: integer}", "count: {type: integer, sortable: yes-please}")
     _import_files(tmp_path, store, {"title": "Imported", "count": 3}, text=text)

@@ -8,9 +8,9 @@ from test_collection_store_service import service as service
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_text
 
-from exomem.cli_ops import OpError
-from exomem.collection_store import runtime
-from exomem.query_engine import runtime as query_runtime
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import runtime
+from evermatter.query_engine import runtime as query_runtime
 
 
 @pytest.mark.parametrize(("row_visits", "whole_read", "fits"), [

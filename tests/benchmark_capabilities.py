@@ -331,7 +331,7 @@ def has_posix_directory_fd_traversal() -> bool:
     component relative to the previous descriptor, so no symlink can redirect
     the walk between the check and the read. That is `openat`, and Windows has
     no equivalent -- `os.supports_dir_fd` is empty there, not merely missing a
-    flag. The product's own no-follow traversal lives in `exomem.mutation_lock`
+    flag. The product's own no-follow traversal lives in `evermatter.mutation_lock`
     and does have a native Windows implementation; this is the benchmark
     harness, which deliberately depends on nothing but the standard library.
     """
@@ -483,7 +483,7 @@ def has_held_filesystem_backend() -> bool:
     platform has an implementation at all. Linux and Windows do; darwin has
     none, so every governed write there refuses at the reserved-path root.
     """
-    from exomem import held_fs
+    from evermatter import held_fs
 
     return held_fs.platform_support().supported
 

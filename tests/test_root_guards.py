@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation_conventions as ac
-from exomem import commands, kbdir, layout, reserved_paths, vault
-from exomem.governance.principal import library_scope
+from evermatter import activation_conventions as ac
+from evermatter import commands, kbdir, layout, reserved_paths, vault
+from evermatter.governance.principal import library_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
@@ -145,14 +145,20 @@ def test_a_nested_scan_of_the_managed_files_reads_everything_below_the_wrapper(t
     assert "Elsewhere/outside.md" not in scanned
 
 
+# The service builds its catalogue with a checkpoint, which lists each folder in batches of names; startup and
+# recovery build it without one. Each path lists folders its own way, so the skip must hold on both.
+_CATALOGUE_CHECKPOINTS = {"without a checkpoint": None, "with a checkpoint": lambda: None}
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="a root user reads a folder that has no permissions")
-def test_an_unreadable_editor_folder_does_not_fail_the_identity_catalogue(root_vault: Path) -> None:
+@pytest.mark.parametrize("checkpoint", _CATALOGUE_CHECKPOINTS.values(), ids=_CATALOGUE_CHECKPOINTS.keys())
+def test_an_unreadable_editor_folder_does_not_fail_the_identity_catalogue(root_vault: Path, checkpoint) -> None:
     """The catalogue walked the whole vault root, so one folder the service could not list failed every catalogue."""
     locked = root_vault / ".obsidian" / "plugins"
     locked.mkdir()
     locked.chmod(0)
     try:
-        catalogue = reserved_paths.IdentityCatalogue.from_vault(root_vault)
+        catalogue = reserved_paths.IdentityCatalogue.from_vault(root_vault, checkpoint=checkpoint)
     finally:
         locked.chmod(0o700)
 

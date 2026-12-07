@@ -31,7 +31,7 @@ from test_vault_store_write_path import (  # noqa: F401
     store_rows,
 )
 
-from exomem import (
+from evermatter import (
     commands,
     delete_directory,
     delete_file,
@@ -42,10 +42,10 @@ from exomem import (
     mutation_lock,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, runtime, schema
-from exomem.vault_store import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, runtime, schema
+from evermatter.vault_store import (
     derivation,
     derive,
     mode,
@@ -598,9 +598,9 @@ def test_an_entity_whose_name_candidate_always_fails_lands_its_own_rows_on_its_r
 def test_an_owner_connections_read_that_the_budget_stops_reads_as_truncated_in_store_mode(served, writer, monkeypatch):  # noqa: F811
     """A bound store filters the owner's reads too, so a mark withheld from every filtered read left the
     owner's task leads without `links_truncated` when the read budget stopped the seek of their mentions."""
-    from exomem import request_budget, working_set
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import request_budget, working_set
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     notes = [f"Knowledge Base/Notes/Registry use {number}.md" for number in range(3)]
@@ -741,7 +741,7 @@ def test_a_drain_stopped_inside_its_transaction_leaves_its_intents_for_the_next_
 def test_a_write_can_cite_the_source_that_the_write_before_it_created(served, source_schema):  # noqa: F811
     """Two saves back to back, the second citing the first's Source by its reference: the citation
     resolves through identity rows, which the first save derived before it returned."""
-    from exomem import add, commands
+    from evermatter import add, commands
 
     with writer_lease.get_manager().mutation_guard(served):
         source = add.add(
@@ -1307,15 +1307,15 @@ def test_a_reader_with_no_drainer_answers_at_once_and_says_what_lags(served, wri
 def test_personal_recall_waits_for_cross_page_replacement_rows(served, writer, monkeypatch):  # noqa: F811
     from test_context_catalogue import _built
 
-    from exomem import commands
-    from exomem.collection_store.preview import unbound
-    from exomem.governance.principal import library_scope
+    from evermatter import commands
+    from evermatter.collection_store.preview import unbound
+    from evermatter.governance.principal import library_scope
 
     save(served, "Knowledge Base/Notes/Observations/Beacon.md", (
         "---\ntype: insight\nstatus: active\nstance: true\n---\n\n"
         "## Claim\n- category: rule\n- id: earlier\n\nThe beacon flashes every eight seconds.\n"
     ))
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     with unbound(), library_scope():
         lexstore.ensure_fresh(served)

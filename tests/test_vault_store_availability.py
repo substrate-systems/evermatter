@@ -6,16 +6,18 @@ import hashlib
 import json
 import logging
 import sqlite3
+import time
 import uuid
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 import pytest
+import test_governance_active_tuple as active
 
-from exomem import __main__ as cli
-from exomem import commands, doctor, server_runtime, state_migration, state_paths
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import __main__ as cli
+from evermatter import commands, doctor, server_runtime, state_migration, state_paths
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     capability,
     connection,
@@ -25,13 +27,13 @@ from exomem.collection_store import (
     schema,
     takeover,
 )
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
-from exomem.vault_store import availability, cli_fence, migrate, ownership, write
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import availability, cli_fence, migrate, ownership, write
 
 AT = "2026-11-08T00:00:00Z"
-LEASE_ENV = ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY", "EXOMEM_CLOUD_CELL")
+LEASE_ENV = ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_CLOUD_CELL")
 
 
 @pytest.fixture
@@ -65,11 +67,11 @@ def _enter_store_mode(vault):
 
 
 def _coordinator(monkeypatch, url, topology=None):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", url)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "test-vault")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "test-replica")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", url)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "test-vault")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "test-replica")
     if topology is not None:
-        monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOPOLOGY", topology)
+        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", topology)
 
 
 def _record_divergence(vault, key, value):
@@ -105,7 +107,7 @@ def test_a_store_mode_vault_under_the_default_multi_host_topology_refuses_to_sta
     with pytest.raises(CollectionStoreError) as refused:
         availability.require_servable(store_mode_vault)
     assert refused.value.code == availability.MULTI_HOST
-    assert "EXOMEM_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
 
 
 def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mode_vault, monkeypatch):
@@ -118,6 +120,30 @@ def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mo
     assert "evermatter store-mode rollback" in refused.value.reason
 
 
+def test_a_store_mode_vault_with_an_enrolled_governance_catalog_is_not_served(
+        store_mode_vault, monkeypatch, tmp_path):
+    """Defect: a store-mode service starts on a vault whose governance store holds an enrolled catalog,
+    and a catalog publication that fails after a commit leaves that catalog behind the store for good."""
+    now = int(time.time())
+    active._write_workspace(store_mode_vault, active._documents(ceiling=2))
+    enrolled = active._migrate_with_projection_items(store_mode_vault, items=(), now=now)
+    active._configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=enrolled.activation_state_digest,
+        now=now,
+    )
+    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+
+    with pytest.raises(CollectionStoreError) as refused:
+        server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+
+    assert refused.value.code == availability.GOVERNANCE_CATALOG
+    assert "governance-schema downmigrate" in refused.value.reason
+    assert "evermatter store-mode rollback" in refused.value.reason
+
+
 @pytest.mark.parametrize("entry", ["cli", "terminal_ui"])
 def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
         store_mode_vault, monkeypatch, capsys, entry):
@@ -125,13 +151,13 @@ def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
     or a terminal UI session starts on the same vault and serves it."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {capability.VAULT_STORE_V1})
     _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(store_mode_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_mode_vault))
     if entry == "cli":
         assert cli.main(["bootstrap", "--json"]) == 1
         refusal = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
         assert refusal["error"]["code"] == availability.NOT_SERVED
         return
-    from exomem.tui.backend import ExomemBackend
+    from evermatter.tui.backend import ExomemBackend
 
     monkeypatch.setattr(ExomemBackend, "_apply_lean_fallback", staticmethod(lambda: None))
     backend = ExomemBackend(str(store_mode_vault))
@@ -358,6 +384,35 @@ def test_every_dispatched_subcommand_declares_what_it_touches_in_the_vault():
     assert all(isinstance(entry.access, cli_fence.VaultAccess) for entry in cli_fence.ACCESS.values())
     refusing = (cli_fence.VaultAccess.PAGES, cli_fence.VaultAccess.RETIRED)
     assert all(entry.remedy for entry in cli_fence.ACCESS.values() if entry.access in refusing)
+    # A handler that calls `require` refuses an unreadable layout in its own format, which a refusal at dispatch would replace.
+    unfenced = (cli_fence.VaultAccess.NONE, cli_fence.VaultAccess.SELF_FENCED)
+    assert all(entry.access in unfenced for entry in cli_fence.ACCESS.values() if entry.reads_pages)
+    # A family that declares each subcommand declares every one that its parser registers.
+    for family in {name.split(" ")[0] for name in cli_fence.ACCESS if " " in name}:
+        declared_there = {name.split(" ")[1] for name in cli_fence.ACCESS if name.split(" ")[0] == family}
+        assert _registered_subcommands(family) == declared_there, family
+
+
+def _registered_subcommands(command):
+    """The subcommand names that the parser of `command` registers, read from the parser that its handler builds."""
+    import argparse
+
+    built = []
+
+    def captured(parser, *_args, **_kwargs):
+        built.append(parser)
+        raise SystemExit(0)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(argparse.ArgumentParser, "parse_args", captured)
+        with pytest.raises(SystemExit):
+            cli._COMMANDS[command]([])
+    return {
+        name
+        for action in built[0]._actions
+        if isinstance(action, argparse._SubParsersAction)
+        for name in action.choices
+    }
 
 
 def _entry_arguments(name, vault, scratch):
@@ -420,8 +475,8 @@ def test_a_subcommand_that_touches_pages_refuses_a_store_mode_vault_even_where_t
     _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
     availability.require_servable(store_mode_vault)
     if name == "warm":
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)  # `warm` skips the vault it has no model for
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "cell-check")  # a cell job's pod always sets it
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)  # `warm` skips the vault it has no model for
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "cell-check")  # a cell job's pod always sets it
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     argv = _entry_arguments(name, store_mode_vault, scratch)

@@ -33,8 +33,8 @@ from relayout_fixture import (
     build_nested_vault,
 )
 
-from exomem import __main__ as cli
-from exomem import obsidian_links
+from evermatter import __main__ as cli
+from evermatter import obsidian_links
 
 LINK_LAB = f"{KB}/Notes/Procedures/link-lab.md"
 SCAN_A = f"{KB}/Evidence/Pricing/a/Scan.md"
@@ -103,7 +103,7 @@ def tree_state(root: Path) -> dict[str, tuple[str | None, int | None]]:
 
 def test_a_fence_behind_repeated_byte_order_marks_is_not_valid_metadata_in_the_facts():
     """The disclosure diff must agree with serving: it withholds such a page, so it is not evaluated as valid."""
-    from exomem.relayout import facts
+    from evermatter.relayout import facts
 
     marked = b"\xef\xbb\xbf\xef\xbb\xbf---\ntags: [secret]\n---\nBody.\n"
     assert facts.read_fact("Knowledge Base/Notes/a.md", marked).subject.frontmatter_valid is False
@@ -469,10 +469,9 @@ def test_a_link_that_only_its_trailing_path_resolves_is_resolved_today_and_not_n
 ):
     """The resolver reads a trailing path in both layouts (O7), so the plan moves such a link with its page."""
     report = full_report(capsys, vault)
-    revived = items(report["alternatives"]["o7"]["resolved_by_trailing_path"])
     trailing = [edit for edit in items(report["link_edits"]) if edit["old"] == "Pricing/a/Scan"]
 
-    assert revived == []
+    assert "Pricing/a/Scan" not in json.dumps(report["alternatives"])
     assert [(edit["page"], edit["new"]) for edit in trailing] == [(LINK_LAB, "a/Scan")]
 
 

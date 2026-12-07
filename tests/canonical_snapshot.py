@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 
 def is_canonical(path: Path, root: Path) -> bool:

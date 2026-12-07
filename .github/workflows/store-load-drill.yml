@@ -1,6 +1,6 @@
 # The store-mode load drill: a generated vault at the load target (20,000 pages, a hub that
 # 10,000 pages link to) read by an owner and by restricted callers, judged against the
-# `store-load-*` bars in src/exomem/request_latency_contract.json.
+# `store-load-*` bars in src/evermatter/request_latency_contract.json.
 #
 # Dispatch it by hand, at most once a week. It has no schedule and no pull_request trigger: one
 # run holds a hosted runner for hours, and hosted runners are a shared, finite pool. It gates no pull request

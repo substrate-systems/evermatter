@@ -11,16 +11,16 @@ from test_vault_store_migration import vault as vault
 from test_vault_store_read_write import stored as stored
 from test_vault_store_served import call, commit, store_thread
 
-from exomem import semantic_contract, semantic_units
-from exomem.cli_ops import OpError
-from exomem.vault_store import write
+from evermatter import semantic_contract, semantic_units
+from evermatter.cli_ops import OpError
+from evermatter.vault_store import write
 
 
 def test_a_store_save_can_finish_while_a_reviewed_kind_is_prepared(
     stored: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The next registry must neither occupy the mutation queue nor reach readers before it commits."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     subject = "Knowledge Base/Notes/Launch journal.md"
     body = (

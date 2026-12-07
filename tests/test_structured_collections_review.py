@@ -7,8 +7,8 @@ from types import MappingProxyType
 import pytest
 import yaml
 
-from exomem import memory_refs
-from exomem import structured_collections as collections
+from evermatter import memory_refs
+from evermatter import structured_collections as collections
 
 COLLECTION_ID = "bf7d5ef7-2e68-4b5f-8e4e-f0f58eb9ccaf"
 OTHER_ID = "b7fe66c0-ef6e-4e14-b22f-5855c6e37bf4"

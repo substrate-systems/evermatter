@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from exomem import (
+from evermatter import (
     commands,
     delete_file,
     embedding_index,
@@ -23,10 +23,10 @@ from exomem import (
     semantic_units,
     semantic_writes,
 )
-from exomem import (
+from evermatter import (
     find as find_module,
 )
-from exomem import move_file as move_file_module
+from evermatter import move_file as move_file_module
 
 _PAGE_ID = "55555555-5555-4555-8555-555555555555"
 _REL = "Knowledge Base/Sources/reconcile-units.md"
@@ -61,12 +61,12 @@ def _write(
 def test_a_warm_reconcile_preview_without_unit_indexes_does_not_rescan_pages(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import lifecycle_statuses
+    from evermatter import lifecycle_statuses
 
     _write(tmp_path, "## Capture\n\nThe imported body stays in the cached source snapshot.\n")
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     semantic_writes.build_posthoc_corpus(tmp_path, status_basis=lifecycle_statuses.Basis(tmp_path))
 
     def unexpected_scan(*args, **kwargs):
@@ -192,7 +192,7 @@ Keep retry windows bounded.
     finally:
         conn.close()
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)
@@ -323,7 +323,7 @@ Parent conclusion.
     finally:
         conn.close()
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     repaired = reconcile.reconcile(tmp_path)
     current = semantic_index.build_parent_index_state(tmp_path, path)
 
@@ -416,7 +416,7 @@ def test_reconcile_repairs_unit_drift_without_markdown_changes_and_is_idempotent
 ) -> None:
     state = _seed_sidecars(tmp_path)
     source = (tmp_path / _REL).read_bytes()
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     conn = sqlite3.connect(lexstore.lexical_path(tmp_path))
     try:
@@ -475,9 +475,9 @@ def test_a_page_written_after_the_corpus_read_keeps_the_unit_rows_its_write_inde
     parent. Those rows carry the page's bytes as they are now, so they are the write's: a run that
     removed them as stale would undo that write and report it as drift that the run left.
     """
-    from exomem import index_sync, maintenance_jobs
+    from evermatter import index_sync, maintenance_jobs
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     # Another page, read once, so the lexical sidecar exists before the run as in any used vault.
     other = tmp_path / "Knowledge Base" / "Sources" / "other.md"
     other.parent.mkdir(parents=True)
@@ -522,7 +522,7 @@ def test_move_trash_and_recovery_keep_all_unit_sidecars_on_the_live_parent(
         status="draft",
     )
     moved_rel = "Knowledge Base/Notes/Insights/moved-reconcile-units.md"
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "defer", lambda *_args: False)
@@ -593,8 +593,8 @@ def test_an_old_generation_reads_incomplete_until_reconcile_restores_coverage_an
     label that only the status overlay defines. This catches a reader that serves
     old rows as a proved answer, and a rebuild that leaves coverage or classes stale.
     """
-    from exomem import relation_queue
-    from exomem.governance.principal import library_scope
+    from evermatter import relation_queue
+    from evermatter.governance.principal import library_scope
 
     pages = {}
     for name, status in (("live", "active"), ("parked", "parked")):
@@ -697,7 +697,7 @@ def test_an_old_generation_reads_incomplete_until_reconcile_restores_coverage_an
     assert before["lexical"] is None
     assert before["queue"]["status"] != "available"
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)

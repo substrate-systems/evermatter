@@ -25,7 +25,7 @@ FULL_CI_JOBS = {
 }
 
 #: The two sharded test tiers: (job id, the scope step's shard-count variable,
-#: EXOMEM_TEST_TIER value).
+#: EVERMATTER_TEST_TIER value).
 #: Together with the nightly-owned tests/test_latency_gate.py (the
 #: `retrieval-latency` job) they cover exactly the previous lean suite —
 #: pinned below by test_pr_tiers_partition_the_lean_suite_exactly.
@@ -116,7 +116,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
         f"--junitxml=test-results/junit-{tier}-"
         "${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml"
     ) in run_step["run"]
-    assert run_step["env"]["EXOMEM_TEST_TIER"] == tier
+    assert run_step["env"]["EVERMATTER_TEST_TIER"] == tier
 
     junit_step = next(
         step for step in job["steps"] if step.get("name") == "Upload test timing evidence"
@@ -265,10 +265,10 @@ def test_harness_module_list_is_pinned_to_the_import_derivation() -> None:
 
 def _collect_items(label: str, tier: str | None, extra_args: list[str]) -> set[str]:
     env = os.environ.copy()
-    env.pop("EXOMEM_TEST_TIER", None)
-    env.pop("EXOMEM_VAULT_PATH", None)
+    env.pop("EVERMATTER_TEST_TIER", None)
+    env.pop("EVERMATTER_VAULT_PATH", None)
     if tier is not None:
-        env["EXOMEM_TEST_TIER"] = tier
+        env["EVERMATTER_TEST_TIER"] = tier
     result = subprocess.run(
         [
             sys.executable,
@@ -392,14 +392,14 @@ def test_pr_tiers_partition_the_lean_suite_exactly() -> None:
 
 
 def test_an_unknown_test_tier_fails_collection_loudly() -> None:
-    """A typo'd EXOMEM_TEST_TIER must refuse to collect, not run some suite.
+    """A typo'd EVERMATTER_TEST_TIER must refuse to collect, not run some suite.
 
     Silently ignoring an unknown tier value would run the full suite in a job
     that believes it ran one tier — green, with the split quietly gone.
     """
     env = os.environ.copy()
-    env.pop("EXOMEM_VAULT_PATH", None)
-    env["EXOMEM_TEST_TIER"] = "bogus"
+    env.pop("EVERMATTER_VAULT_PATH", None)
+    env["EVERMATTER_TEST_TIER"] = "bogus"
     result = subprocess.run(
         [
             sys.executable,
@@ -918,10 +918,10 @@ def test_every_declared_guard_module_is_a_test_module_that_exists() -> None:
     [
         # A pull request that changes no test module still runs the guard modules: core on every runtime, and the
         # guards that tests/harness_modules.txt also lists on the floor only.
-        (["src/exomem/__init__.py"], False, {("3.11", "changed"), ("3.13", "changed")}, {("3.11", "changed")}),
+        (["src/evermatter/__init__.py"], False, {("3.11", "changed"), ("3.13", "changed")}, {("3.11", "changed")}),
         # Its own modules run too: core on every runtime, harness on the floor only.
         (
-            ["src/exomem/__init__.py", _CORE_MODULE, _HARNESS_MODULE],
+            ["src/evermatter/__init__.py", _CORE_MODULE, _HARNESS_MODULE],
             False,
             {("3.11", "changed"), ("3.13", "changed")},
             {("3.11", "changed")},
@@ -1051,7 +1051,7 @@ def test_change_scope_relies_on_docs_paths_being_outside_package_inputs() -> Non
     build = project["tool"]["hatch"]["build"]
     wheel = build["targets"]["wheel"]
     # These distribution roots justify omitting unchanged installed inputs.
-    assert set(wheel["packages"]) == {"src/exomem", "src/kb_mcp"}
+    assert set(wheel["packages"]) == {"src/evermatter", "src/exomem", "src/kb_mcp"}
     assert "force-include" not in build and "force-include" not in wheel
     assert set(build["targets"]["sdist"]["include"]) == {"/src", "/LICENSE", "/README.md", "/pyproject.toml"}
 

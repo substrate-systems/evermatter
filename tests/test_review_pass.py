@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from test_name_drift import without_scan_time
 
-from exomem import (
+from evermatter import (
     activation,
     audit,
     commands,
@@ -29,10 +29,10 @@ from exomem import (
     review_state,
     writer_lease,
 )
-from exomem import note as note_module
-from exomem.cli_ops import OpError
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import note as note_module
+from evermatter.cli_ops import OpError
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from tests.page_opens import pages_opened
 
 NOTES = "Knowledge Base/Notes/Insights"
@@ -206,7 +206,7 @@ def _hold(vault: Path) -> None:
 
 def _keep(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let the worker start no further pass, so a stale pass stays the held one."""
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_GAP_FACTOR", "1000000")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "1000000")
 
 
 def _withhold_from(vault: Path, audience: str) -> None:
@@ -398,7 +398,7 @@ def test_a_stale_listing_keeps_due_items_when_the_projection_cannot_be_read(
 def test_a_serving_vault_holds_a_pass_before_the_first_listing(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
     _unlinked_notes(vault, 3)
     _serve(vault, warm_managed_cell)
     passes.runs.clear()  # the due-state projection's own audit
@@ -416,12 +416,12 @@ def test_a_serving_vault_holds_a_pass_before_the_first_listing(
 def test_a_stale_pass_is_renewed_only_when_a_listing_reads_it(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
     edited = _unlinked_notes(vault, 3)[0]
     _serve(vault, warm_managed_cell)
     _hold(vault)
     held = len(passes.background())
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_MAX_AGE_SECONDS", "0.2")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_MAX_AGE_SECONDS", "0.2")
     with request_scope(OWNER):
         _edit(vault, edited)
     # A page changed, the pass aged past its maximum, the vault is quiet, and the gap has passed.
@@ -437,8 +437,8 @@ def test_a_stale_pass_is_renewed_only_when_a_listing_reads_it(
 def test_a_failed_pass_is_tried_again_only_when_a_listing_asks(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_GAP_FACTOR", "0.05")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.05")
     _unlinked_notes(vault, 3)
     _serve(vault, warm_managed_cell)
     passes.fail_in_worker = True
@@ -459,7 +459,7 @@ def test_a_failed_pass_is_tried_again_only_when_a_listing_asks(
 def test_many_stale_listings_start_one_background_pass(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
     edited = _unlinked_notes(vault, 3)[0]
     _serve(vault, warm_managed_cell)
     _hold(vault)
@@ -479,7 +479,7 @@ def test_many_stale_listings_start_one_background_pass(
 def test_two_background_passes_keep_the_minimum_gap(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
     edited = _unlinked_notes(vault, 3)[0]
     _serve(vault, warm_managed_cell)
     passes.delay = 0.3
@@ -496,8 +496,8 @@ def test_two_background_passes_keep_the_minimum_gap(
 def test_after_a_failed_pass_a_stale_listing_runs_its_own_audit(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_GAP_FACTOR", "0.05")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.05")
     edited = _unlinked_notes(vault, 3)[0]
     _serve(vault, warm_managed_cell)
     _hold(vault)
@@ -523,8 +523,8 @@ def test_after_a_failed_pass_a_stale_listing_runs_its_own_audit(
 def test_each_failure_in_a_row_doubles_the_gap(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, passes: _Passes
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_GAP_FACTOR", "0.05")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.05")
     _unlinked_notes(vault, 3)
     _serve(vault, warm_managed_cell)
     passes.fail_in_worker = True
@@ -634,8 +634,8 @@ def test_a_pass_waits_for_a_request_in_flight_and_finds_what_an_undisturbed_pass
     _unlinked_notes(vault, 3)
     _source(vault, "pending")
     _serve(vault, warm_managed_cell)
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_GAP_FACTOR", "0.05")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.05")
     with _request_in_flight() as end_request:
         review_pass.start(vault)
         # The pass is due after 0.1 s. A request may hold it for 2 s at one yield, so it still waits at 0.6 s.
@@ -663,7 +663,7 @@ def test_stopping_the_worker_ends_a_pass_that_waits_for_a_request(
 ) -> None:
     _unlinked_notes(vault, 3)
     _serve(vault, warm_managed_cell)
-    monkeypatch.setenv("EXOMEM_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
     with _request_in_flight():
         thread = review_pass.start(vault)
         time.sleep(0.6)

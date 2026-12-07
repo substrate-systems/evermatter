@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from exomem.governance import projection_store, projections, schema_v4
-from exomem.governance.policy import Policy
+from evermatter.governance import projection_store, projections, schema_v4
+from evermatter.governance.policy import Policy
 
 
 def verified_namespace(

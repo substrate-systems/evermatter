@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from canonical_snapshot import canonical_bytes
 
-from exomem import adoption_proposals, adoption_run, commands, find, get_page, relation_review
+from evermatter import adoption_proposals, adoption_run, commands, find, get_page, relation_review
 
 TODAY = dt.date(2026, 7, 14)
 

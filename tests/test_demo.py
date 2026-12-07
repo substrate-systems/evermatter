@@ -19,10 +19,10 @@ from pathlib import Path
 
 import pytest
 
-import exomem
-from exomem import commands, demo, lexstore, state_migration
-from exomem.__main__ import _core_op_names
-from exomem.__main__ import main as cli_main
+import evermatter
+from evermatter import commands, demo, lexstore, state_migration
+from evermatter.__main__ import _core_op_names
+from evermatter.__main__ import main as cli_main
 
 
 def _vault_signature(root: Path) -> list[tuple[str, bytes]]:
@@ -36,7 +36,7 @@ def _vault_signature(root: Path) -> list[tuple[str, bytes]]:
 
 
 def test_packaged_sample_vault_present() -> None:
-    assert demo.SAMPLE_VAULT.parent == Path(exomem.__file__).resolve().parent
+    assert demo.SAMPLE_VAULT.parent == Path(evermatter.__file__).resolve().parent
     assert demo.SAMPLE_VAULT.is_dir()
     assert (demo.SAMPLE_VAULT / "Knowledge Base" / "_Schema" / "SKILL.md").is_file()
     assert (demo.SAMPLE_VAULT / demo.target_path()).is_file()
@@ -186,16 +186,16 @@ def test_keep_flag_keeps_temp_dir_and_replays_with_its_retained_sibling_state(
 
 def test_env_restore_no_bleed_for_in_process_callers(monkeypatch: pytest.MonkeyPatch) -> None:
     """A sentinel env value set before run_demo() must come back EXACTLY
-    afterward, and EXOMEM_VAULT_PATH (unset before this test) must stay
+    afterward, and EVERMATTER_VAULT_PATH (unset before this test) must stay
     absent — no bleed into the calling process (this test suite)."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "sentinel-value")
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "sentinel-value")
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
     code = demo.run_demo(echo=lambda *_: None)
 
     assert code == 0
-    assert os.environ.get("EXOMEM_DISABLE_EMBEDDINGS") == "sentinel-value"
-    assert "EXOMEM_VAULT_PATH" not in os.environ
+    assert os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") == "sentinel-value"
+    assert "EVERMATTER_VAULT_PATH" not in os.environ
 
 
 def test_failure_path_empty_vault_exits_1_with_false_json_envelope(tmp_path: Path) -> None:
@@ -247,7 +247,7 @@ def test_demo_and_warm_not_registered_as_core_ops() -> None:
 def test_lean_env_names_are_actually_consumed_by_the_source() -> None:
     """Pins the rename-corruption fix for real: the retired repo scripts
     carried misspelled flag variants that nothing read (silent no-ops). Every
-    LEAN_ENV name must appear in src/exomem/** source OUTSIDE demo.py itself,
+    LEAN_ENV name must appear in src/evermatter/** source OUTSIDE demo.py itself,
     so a typo or one-sided rename can't reintroduce a dead flag."""
     src = Path(demo.__file__).resolve().parent
     corpus = "\n".join(
@@ -256,4 +256,4 @@ def test_lean_env_names_are_actually_consumed_by_the_source() -> None:
         if p.name != "demo.py"
     )
     for name in demo.LEAN_ENV:
-        assert name in corpus, f"{name} is set by demo but read nowhere in src/exomem"
+        assert name in corpus, f"{name} is set by demo but read nowhere in src/evermatter"

@@ -16,10 +16,10 @@ from test_vault_store_migration import rollback_apply, vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import restrict_external
 
-from exomem import find_corpus
-from exomem.collection_store import connection
-from exomem.governance import membership, policy, scope_sets
-from exomem.vault_store import write
+from evermatter import find_corpus
+from evermatter.collection_store import connection
+from evermatter.governance import membership, policy, scope_sets
+from evermatter.vault_store import write
 
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
 FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"

@@ -28,7 +28,7 @@ from hard_kill import KILLED, kill_self
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, migrate_apply
 from test_vault_store_projector import NOTES, commit, put, rows
 
-from exomem import (
+from evermatter import (
     commands,
     extraction_parts,
     file_watcher,
@@ -37,11 +37,11 @@ from exomem import (
     recall_policy,
     server_runtime,
 )
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import (
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -927,7 +927,7 @@ def test_a_file_whose_rows_the_recall_policy_withholds_is_refreshed_once(
 ):
     """An importer that commits a refresh for the same bytes at every event or sweep, so that a
     file that has no rows by policy moves the store's revision without end."""
-    monkeypatch.setattr("exomem.recall_policy.admits_markdown_content", lambda *args: False)
+    monkeypatch.setattr("evermatter.recall_policy.admits_markdown_content", lambda *args: False)
     loose = stored / "Outside" / "Withheld.md"
     loose.parent.mkdir()
     loose.write_bytes(b"# Withheld\n\nA page that recall policy keeps out of the search rows.\n")
@@ -1359,7 +1359,7 @@ def test_the_service_gives_its_watcher_an_importer_only_for_a_store_mode_vault(
 ):
     """A service that sends a file-mode vault's events to the importer, or one that leaves a
     store-mode vault's events to the file-mode machinery."""
-    monkeypatch.delenv("EXOMEM_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
     assert server_runtime._create_file_watcher(vault)._importer is None
 
     assert migrate_apply(vault) == 0

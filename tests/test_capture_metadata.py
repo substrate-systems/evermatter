@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capture_metadata
+from evermatter import capture_metadata
 
 pytestmark = pytest.mark.frame_codecs
 
@@ -327,8 +327,8 @@ def test_a_job_result_with_an_out_of_bounds_value_is_refused():
 
 def _extract_into_sidecar(vault, monkeypatch, original: Path, *, category: str, media_type: str) -> str:
     """Preserve `original`, run the worker's extraction on it with OCR stubbed, and return the sidecar text."""
-    from exomem import extract, media_worker, preserve
-    from exomem.ocr_models import OcrReading
+    from evermatter import extract, media_worker, preserve
+    from evermatter.ocr_models import OcrReading
 
     monkeypatch.setattr(extract, "_ocr_png", lambda _png: OcrReading("", ()))
     monkeypatch.setattr(extract, "_has_audio_stream", lambda _path: False)
@@ -344,7 +344,7 @@ def _extract_into_sidecar(vault, monkeypatch, original: Path, *, category: str, 
 
 
 def test_extraction_writes_exactly_the_stated_fields_into_the_sidecar(vault, tmp_path, monkeypatch):
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     photo = _jpeg(
         tmp_path / "phone.jpg", original="2024:06:01 14:03:22", offset="+03:00", gps=_HELSINKI,
@@ -362,7 +362,7 @@ def test_extraction_writes_exactly_the_stated_fields_into_the_sidecar(vault, tmp
 
 
 def test_extraction_of_a_scan_records_no_capture_date_and_no_position(vault, tmp_path, monkeypatch):
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     scan = _jpeg(tmp_path / "scan.jpg", modified="2025:03:09 10:00:00", gps={**_HELSINKI, 9: "V"})
 
@@ -373,8 +373,8 @@ def test_extraction_of_a_scan_records_no_capture_date_and_no_position(vault, tmp
 
 
 def test_extraction_of_a_video_records_its_utc_basis(vault, tmp_path, monkeypatch):
-    from exomem import extract, media_worker, preserve
-    from exomem.vault import parse_frontmatter
+    from evermatter import extract, media_worker, preserve
+    from evermatter.vault import parse_frontmatter
 
     clip = _video(tmp_path / "clip.mp4", "mp4", {"creation_time": "2024-06-01T23:30:00.000000Z"})
     monkeypatch.setattr(
@@ -396,7 +396,7 @@ def test_extraction_of_a_video_records_its_utc_basis(vault, tmp_path, monkeypatc
 
 
 def test_a_photo_that_states_no_time_takes_the_time_its_file_name_states(vault, tmp_path, monkeypatch):
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     stripped = _jpeg(tmp_path / "20200314_101112.jpg")
 
@@ -409,7 +409,7 @@ def test_a_photo_that_states_no_time_takes_the_time_its_file_name_states(vault, 
 
 
 def test_the_time_a_photo_states_wins_over_the_time_its_file_name_states(vault, tmp_path, monkeypatch):
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     photo = _jpeg(tmp_path / "20200314_101112.jpg", original="2024:06:01 14:03:22")
 
@@ -428,7 +428,7 @@ def test_the_time_a_photo_states_wins_over_the_time_its_file_name_states(vault, 
     ],
 )
 def test_the_upload_receipt_says_when_an_image_arrives_without_camera_metadata(vault, tmp_path, name, kwargs, noticed):
-    from exomem import preserve
+    from evermatter import preserve
 
     image = _jpeg(tmp_path / name, **kwargs)
 
@@ -443,7 +443,7 @@ def test_a_screenshot_or_diagram_arrives_with_no_notice_to_send_the_original(vau
     """A PNG never carried camera metadata, so telling the user to send the original would be noise."""
     from PIL import Image
 
-    from exomem import preserve
+    from evermatter import preserve
 
     diagram = tmp_path / "diagram.png"
     Image.new("RGB", (64, 48), (200, 30, 30)).save(diagram)

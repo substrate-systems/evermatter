@@ -34,7 +34,7 @@ from test_vault_store_graph_readers import (
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, SENTINEL, restrict_external
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     curation,
@@ -50,15 +50,15 @@ from exomem import (
     temporal,
     working_set_runtime,
 )
-from exomem import vault as vaults
-from exomem.cli_ops import OpError
-from exomem.collection_store import import_modes
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance import egress, operations
-from exomem.governance.principal import request_scope
-from exomem.governance.transaction import GovernanceError
-from exomem.vault_store import mode, ownership, read
-from exomem.writer_lease import invoke_command
+from evermatter import vault as vaults
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import import_modes
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance import egress, operations
+from evermatter.governance.principal import request_scope
+from evermatter.governance.transaction import GovernanceError
+from evermatter.vault_store import mode, ownership, read
+from evermatter.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(180)
 
@@ -578,15 +578,15 @@ def prepare_sample(root, monkeypatch, request, sample):
         monkeypatch.setattr(egress, "emit_boundary_receipt", lambda _collector: None)
     if sample == "maintain_memory:convert-originals":
         # Its preview refuses where the launcher cannot start a conversion; this sample proves its inventory read.
-        from exomem import artifact_lifecycle
+        from evermatter import artifact_lifecycle
         monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     if sample == "schema_memory:census":
-        from exomem import relation_census
+        from evermatter import relation_census
         monkeypatch.setattr(relation_census, "_cohort_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     if sample == "maintain_memory:fix":
         # The fix plan backfills a missing date with today, and its audit ages sources from today.
         # Both answers read one today, so a run that crosses midnight compares them.
-        from exomem import audit, audit_fix
+        from evermatter import audit, audit_fix
 
         today = dt.date.today()
 
@@ -772,7 +772,7 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
 
     if sample == "maintain_memory:tag-variants":
         # Tags remain canonical store facts when ordinary lexical retrieval uses its Python rung.
-        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+        monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     observations = []
     for damage in ("deleted", "poisoned"):
         for relative in owned:

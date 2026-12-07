@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from exomem.edit_operations import (
+from evermatter.edit_operations import (
     EDIT_OPERATION_ADAPTER,
     EditOperation,
     normalize_edit_arguments,
@@ -472,8 +472,8 @@ def test_surface_normalization_is_a_fixed_point_for_every_modifier_form(
 
 
 def test_product_metadata_and_bound_signature_advertise_only_primary_form() -> None:
-    from exomem import command_surface
-    from exomem.commands import product_commands_for
+    from evermatter import command_surface
+    from evermatter.commands import product_commands_for
 
     command = next(
         item for item in product_commands_for("mcp") if item.name == "edit_memory"
@@ -497,7 +497,7 @@ def test_product_metadata_and_bound_signature_advertise_only_primary_form() -> N
 
 
 def test_python_runtime_accepts_nested_and_deprecated_flat_forms(monkeypatch) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     calls: list[dict] = []
     monkeypatch.setattr(
@@ -533,7 +533,7 @@ NOTE_PATH = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-f
 def test_nested_edit_memory_replace_body_without_expected_hash_writes_nothing(
     vault: Path, hash_field: dict
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     page = vault / NOTE_PATH
     before = page.read_bytes()
@@ -551,8 +551,8 @@ def test_nested_edit_memory_replace_body_without_expected_hash_writes_nothing(
 
 def test_flat_edit_new_body_needs_expected_hash_and_succeeds_with_the_current_one(vault: Path) -> None:
     """The legacy `edit` alias and direct runtime callers reach `op_edit` without the operation schema."""
-    from exomem import commands
-    from exomem.vault import content_hash, parse_frontmatter
+    from evermatter import commands
+    from evermatter.vault import content_hash, parse_frontmatter
 
     page = vault / NOTE_PATH
     before = page.read_bytes()

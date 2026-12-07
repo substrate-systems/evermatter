@@ -23,8 +23,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, entity_types, relation_registry, vocabulary_authority, writer_lease
-from exomem.governance.principal import (
+from evermatter import commands, entity_types, relation_registry, vocabulary_authority, writer_lease
+from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
@@ -80,7 +80,7 @@ def test_a_limited_owner_save_that_needs_withheld_definitions_is_unavailable(
     operation: str,
     proposal: dict,
 ) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     restricted = {"available": False, "reason": "audience_restricted"}
     monkeypatch.setattr(egress, "owner_only_aggregate", lambda *a, **kw: restricted)
@@ -114,7 +114,7 @@ def test_a_v2_vault_without_a_grant_refuses_an_entity_creation(
         install_unit_session_boundary,
     )
 
-    from exomem import (
+    from evermatter import (
         activation_manifest,
         epistemic_graph,
         link,

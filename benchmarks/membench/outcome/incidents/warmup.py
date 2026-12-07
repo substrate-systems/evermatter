@@ -41,7 +41,7 @@ def answer_of(result: object) -> dict:
     a warm server. The ask requests ``response_detail="full"``; the reply is expanded back to the packet's
     own shape, so ``abstention`` and the other machinery keys read as they always did.
     """
-    from exomem import recall_summary
+    from evermatter import recall_summary
 
     failed = getattr(result, "is_error", getattr(result, "isError", None))
     try:
