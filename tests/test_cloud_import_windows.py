@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+from dataclasses import replace
 from pathlib import Path
 
 import httpx2
@@ -294,7 +295,8 @@ class Rig:
             async with httpx2.AsyncClient(transport=httpx2.MockTransport(self.cloud._api), headers=headers) as api:
                 async with httpx2.AsyncClient(transport=httpx2.MockTransport(self.cloud._storage)) as uploads:
                     return await import_folder(
-                        self.source, CONFIG, self.tmp / "checkpoint", cell=self.cell, api=api, uploads=uploads,
+                        self.source, kwargs.pop("config", CONFIG), self.tmp / "checkpoint", cell=self.cell,
+                        api=api, uploads=uploads,
                         progress=Progress(self.lines.append), poll_seconds=kwargs.pop("poll_seconds", 30),
                         sleep=self._sleep, clock=lambda: self.now, **kwargs)
         return asyncio.run(go())
@@ -848,6 +850,19 @@ def test_a_checkpoint_reused_for_another_source_is_a_mismatch_even_when_the_flag
         rig.run(file=True)
 
     assert refused.value.code == "CHECKPOINT_MISMATCH" and record.exists()
+
+
+def test_a_checkpoint_written_under_the_previous_cloud_origin_still_resumes(rig):
+    """Catches a stored checkpoint whose origin predates the Cloud domain move: a rerun after the move finds it."""
+    rig.files(a01__bin=800)
+    record = _stop_a_lone_import(rig, file=False)
+    state = json.loads(record.read_text())
+    state["config"]["api_base_url"] = "https://substratesystems.io"
+    record.write_text(json.dumps(state))
+
+    result = rig.run(config=replace(CONFIG, api_base_url="https://evermatter.ai"), file=False)
+
+    assert result["import_id"] == state["import_id"] and rig.cloud.completed
 
 
 def test_a_declared_lone_import_that_is_not_archived_is_refused_for_new_flags_and_not_blamed_on_the_source(rig):

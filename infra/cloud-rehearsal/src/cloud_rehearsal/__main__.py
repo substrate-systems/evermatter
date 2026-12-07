@@ -418,7 +418,8 @@ async def _run(args: argparse.Namespace) -> int:
             control = substrate.start(stack, source, pki, build.CELL_REPOSITORY,
                                       exports_enabled=args.owner_export)
             resolver = Resolver(pki.ca_path, {tls.SUBSTRATE_HOST: control.edge_host_port, tls.MCP_HOST: stack.k3s.ingress_host_port})
-            _wait_json(resolver, f"{substrate.PUBLIC_BASE_URL}/.well-known/oauth-authorization-server/api/evermatter/oauth", "Substrate")
+            # The Substrate ref pinned in infra/cellctl/tests/fixtures/substrate-contract.json serves only /api/exomem; the rehearsal flips when the pin moves.
+            _wait_json(resolver, f"{substrate.PUBLIC_BASE_URL}/.well-known/oauth-authorization-server/api/exomem/oauth", "Substrate")
             report.stages["substrate"]["egress_sealed"] = substrate.sealed_egress_refused(control)
             if not report.stages["substrate"]["egress_sealed"]:
                 raise RuntimeError("Substrate's network is not sealed: a TEST-NET address did not fail with no route")

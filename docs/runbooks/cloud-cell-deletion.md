@@ -183,7 +183,7 @@ Do this once, with the operator's approval and a prod grant. The private key goe
 3. Do not set the key in Preview or Development. Those builds run unreviewed code.
 4. Redeploy Substrate's current production deployment: `vercel redeploy <production deployment URL>`
 5. Read the deletion set with the key watcher's capability. The capability stays out of the command line:
-   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "url = \"%s\"\n" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed 's#/api/evermatter/alerts/#/api/evermatter/cell-deletions/#' | curl -sS --config - | jq .schema_version`
+   `bwsx-run EXOMEM_KEY_WATCHER_ALERT_URL -- sh -c 'printf "url = \"%s\"\n" "$EXOMEM_KEY_WATCHER_ALERT_URL"' | sed -E 's#/api/(exomem|evermatter)/alerts/#/api/evermatter/cell-deletions/#' | curl -sS --config - | jq .schema_version`
    Expect `1`. This proves the endpoint, not the key: with no valid key, the set is empty and still valid.
 
 Expected result: the next cell that Substrate deletes appears in the deletion set, with its `iat` and `purge_after`.

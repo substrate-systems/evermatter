@@ -33,7 +33,7 @@ from .cloud_import_job import _private_json
 # definition, which a test compares. The API base is Substrate's public origin, where the Cloud routes
 # under /api/evermatter are served.
 PRODUCTION_MCP_URL = cloud_address.MCP_URL
-PRODUCTION_API_BASE_URL = "https://evermatter.ai"
+PRODUCTION_API_BASE_URL = cloud_address.PRODUCTION_API_ORIGIN
 
 # Where a run is when it fails; the failure report names it.
 PREFLIGHT = "preflight"
@@ -461,6 +461,16 @@ def lands_declared(checkpoint: Path) -> bool:
     return bool(state.get("completed")) or (checkpoint / CIPHERTEXT).exists()
 
 
+def _stored_config(raw) -> dict:
+    """``raw`` config record, with its API origin folded to the stored spelling."""
+    if not isinstance(raw, dict):
+        return {}
+    stored = dict(raw)
+    if "api_base_url" in stored:
+        stored["api_base_url"] = cloud_address.stored_api_origin(stored["api_base_url"])
+    return stored
+
+
 async def import_source(source: Path, config: CloudImportClientConfig, checkpoint: Path, *,
                         scope: str | None = None, category: str | None = None,
                         include_hidden: bool = False, use_gitignore: bool = True,
@@ -524,7 +534,7 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
         plan: _Plan | None = None
         if record.exists():
             state = json.loads(record.read_text(encoding="utf-8"))
-            if state["source"] != str(source) or state["config"] != asdict(config):
+            if state["source"] != str(source) or _stored_config(state["config"]) != _stored_config(asdict(config)):
                 raise CloudImportError(PREFLIGHT, "CHECKPOINT_MISMATCH", "the checkpoint belongs to another source or Cloud endpoint")
             if state.get("selection", options) != options:
                 raise CloudImportError(PREFLIGHT, "CHECKPOINT_OPTIONS_CHANGED",
@@ -546,7 +556,7 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
                     _inventory(source, envelope, include_hidden=include_hidden, use_gitignore=use_gitignore,
                                progress=progress, max_members=max_members))
             _check_resources(plan, checkpoint, progress, free_bytes, reserve_bytes)
-            state = {"source": str(source), "config": asdict(config), "import_id": (window.import_id if window else None) or str(uuid.uuid4()),
+            state = {"source": str(source), "config": _stored_config(asdict(config)), "import_id": (window.import_id if window else None) or str(uuid.uuid4()),
                      "kind": plan.kind, "declared_files": plan.files, "declared_bytes": plan.bytes, "parts": {},
                      "envelope": envelope.model_dump() if envelope else None, "selection": options}
             if choices is not None:
@@ -775,7 +785,7 @@ def main(argv=None) -> int:
             config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
         except ValueError:
             raise CloudImportError(PREFLIGHT, "ENDPOINT_NOT_HTTPS", "the Cloud URLs must use HTTPS") from None
-        key = hashlib.sha256((str(args.source.resolve()) + config.api_base_url).encode()).hexdigest()
+        key = hashlib.sha256((str(args.source.resolve()) + cloud_address.stored_api_origin(config.api_base_url)).encode()).hexdigest()
         checkpoint = args.checkpoint or Path(user_state_dir("exomem")) / "cloud-imports" / key
         result = asyncio.run(_run(args, config, checkpoint, progress))
     except CloudImportError as error:

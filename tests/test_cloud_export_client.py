@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import zipfile
+from dataclasses import replace
 
 import httpx2
 import pytest
@@ -45,7 +46,7 @@ def _display(**overrides):
     return {**ready, **overrides}
 
 
-def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, identity_file=None):
+def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, identity_file=None, config=CONFIG):
     """Run the client against stand-in API and storage servers and return the outcome."""
     api_requests = []
     pending_once = {"left": 1}
@@ -73,7 +74,7 @@ def _download(tmp_path, *, storage, link=LINK, display=None, binding=None, ident
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(api),
                                       headers={"Authorization": "Bearer example-session"}) as client:
             return await cloud_export_client.download_export(
-                CONFIG, tmp_path / "out", identity_file=identity_file, api=client, poll_seconds=0,
+                config, tmp_path / "out", identity_file=identity_file, api=client, poll_seconds=0,
                 download_transport=httpx2.MockTransport(storage_handler))
 
     try:
@@ -254,6 +255,23 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
     assert len(requests) == 2 and requests[0] == requests[1]
     assert identity.read_bytes() == before
     assert (out_dir / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == ARCHIVE
+
+
+def test_a_key_written_under_the_previous_cloud_origin_still_decrypts_the_export(tmp_path, monkeypatch,
+                                                                                encrypted_export):
+    """Catches a kept age key filed before the Cloud domain move: a download after the move finds it."""
+    identity, archive, sealed, binding = encrypted_export
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    kept = cloud_export_client._identity_path("https://substratesystems.io", EXPORT_ID)
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(identity.read_bytes())
+
+    result, _, _ = _download(tmp_path, storage=lambda request: _served(sealed), binding=binding,
+                             display=_display(archive_bytes=1, archive_sha256=None),
+                             config=replace(CONFIG, api_base_url="https://evermatter.ai"))
+
+    assert result["export_id"] == EXPORT_ID
+    assert (tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip").read_bytes() == archive
 
 
 def test_export_resolves_the_age_program_from_an_absolute_search_directory(tmp_path, monkeypatch):
