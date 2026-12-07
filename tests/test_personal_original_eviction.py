@@ -423,7 +423,7 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
 
     monkeypatch.setattr(media_store.FilesystemStore, "hold_verified", slow_hold)
     woken = []
-    monkeypatch.setattr("exomem.media_worker.request_eviction",
+    monkeypatch.setattr("evermatter.media_worker.request_eviction",
                         lambda woken_vault, free_target: woken.append((woken_vault, free_target)))
 
     started = time.monotonic()
