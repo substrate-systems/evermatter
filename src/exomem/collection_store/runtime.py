@@ -1183,8 +1183,9 @@ REGISTRY_YIELD_SECONDS = 5.0
 VIEWS_POLL_DEFER_SECONDS = 10.0
 #: How long a views window runs before a queued request may end it between rows. Without it a request
 #: that lands between the gate and the window's first row stops the window with no row done, and under a
-#: steady request stream a tick then publishes only once per starvation bound (2 s or 10 s). This much
-#: always runs, so each tick that starts moves, and a request waits at most this long for a window.
+#: steady request stream a tick then publishes only once per starvation bound (`MAINTENANCE_DEFER_SECONDS`
+#: or `VIEWS_POLL_DEFER_SECONDS`). This much always runs, so each tick that starts moves, and a request
+#: waits at most this long for a window.
 VIEWS_WINDOW_MIN_SECONDS = 0.25
 # Bound watcher metadata independently of collection size; overflow requests a later census.
 _VIEW_CHANGE_CAPACITY = 1024
