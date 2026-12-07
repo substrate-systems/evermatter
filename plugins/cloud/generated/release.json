@@ -1,7 +1,7 @@
 {
   "version": "0.228.0",
   "skill_contract": "0cebf152e6812838345479fa1c41e8223e1f8efa8c21e46631125fa71ea5352f",
-  "corpus_digest": "e98fcc23a993619ad5501815fa9c9842f618db1ae9047a8b070a949fc8ebdb6b",
+  "corpus_digest": "248514e7cee71ab9c5b038a2564d9707c76d66d6e0fffa9d0394ddb6e9023fdd",
   "profile": "product-cloud",
   "resource": "https://mcp.evermatter.ai/mcp",
   "files": {
@@ -470,7 +470,7 @@
     "openai/assets/icon-small.png": "a71359a1bd315fc7575b3c8f655f01a905ba3ade181957650b922361b95df1a9",
     "openai/assets/icon.png": "33201ed915dbf2fd74fc4356e15741a123a91f8fa7ab4fd40d35b8420dda35e6",
     "openai/mcp.json": "fdbf5d3e7aea2efb5ae12132d30bdc2c3906a0790a4c67b70b9c02d42df671bd",
-    "openai/plugin.json": "2344cac48eb305d90df6661a066cf462f14f96936efad087d96562c492fe6fda",
+    "openai/plugin.json": "bd13409586a76fae9c4fe5dc3bde91a171850866d54cd96104e9fe170ef6a41c",
     "openai/skills/evermatter/SKILL.md": "c23915c8f1575f44f876536c72ef3bc96e596d9d2d7ea479e45057b559677f96",
     "openai/skills/evermatter/project-keys.yaml": "ed6764a07d255d58452c6f6a0c5449d72d9255e5d39d7b42a2513e8124531541",
     "openai/skills/evermatter/references/audit-checks.md": "fa5b777244d9d528e190ec569b53ae0959c801862e53864d3ea28a62db006291",
@@ -672,6 +672,6 @@
     "openai/skills/evermatter-review/references/vocabulary.md": "d51f5ebf7a1d103fc593ecd9e6d2b0442d9e8f4dd570790f5697c29d56360855",
     "openai/skills/evermatter-review/references/write-scope.md": "ef4c6efedba01ddf986539aa39252b90da974e14e4e5c924b4bf55b17302d897",
     "openai/skills/evermatter-review/references/writing.md": "be59f433118f4e74291b8dc0ee159012550a982d4e2d060c8c29cad5b340cfe0",
-    "openai.zip": "2d4a6275b94321c85df18a704aa4fc3a3703804dcad54fd70686d6ccf796d118"
+    "openai.zip": "78cc18e7f5afb81668592e061a282c4aeedc8097878efdc3e0fa04ac340566bc"
   }
 }
