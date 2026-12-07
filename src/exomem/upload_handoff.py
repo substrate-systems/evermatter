@@ -356,7 +356,7 @@ def _body_outcome(body: str, fallback: str) -> str:
     POSIX sh has no JSON parser and the Cloud gateway relays only JSON bodies, so the line takes the
     server's own top-level `outcome` field with a sed cut; `outcome_sentence` keeps `"` and `\\` out of it.
     """
-    return (f'm=$(sed -n \'s/.*"outcome":"\\([^"]*\\)".*/\\1/p\' {body} | head -n1); '
+    return (f'm=$(sed -n \'s/.*"outcome":"//p\' {body} | cut -d\'"\' -f1 | head -n1); '
             f'[ -n "$m" ] || m={shlex.quote(fallback)}; printf \'%s\\n\' "$m"; '
             f'echo "diagnostics: $(cat {body} 2>/dev/null)"')
 

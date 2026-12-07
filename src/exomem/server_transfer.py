@@ -1197,7 +1197,7 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     filename=filename,
                     content_type=upload.content_type, max_bytes=maximum,
                     # The ticket's bound digest wins; a send naming a different one is already refused.
-                    expected_sha256=bound_sha256 or digest_field,
+                    expected_sha256=bound_sha256 or digest_field or None,
                     import_key=ticket.get("import_key"),
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
