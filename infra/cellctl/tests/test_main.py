@@ -305,6 +305,18 @@ def test_the_export_ttl_keeps_its_exomem_value_when_both_names_differ(monkeypatc
     assert main.build_reconcile_config().export_ttl == timedelta(hours=12)
 
 
+@pytest.mark.parametrize("bad", ["0", "-2", "1.073741824e+09", "8.5"],
+                         ids=["zero", "negative", "helm-float-form", "fraction"])
+def test_cellctl_refuses_an_export_readback_floor_below_one_or_not_whole(monkeypatch, bad: str) -> None:
+    """Defect: a zero or malformed floor divides the archive bound by nothing, or guesses a bound the chart
+    never rendered; cellctl must say which value failed."""
+    _reconcile_env(monkeypatch)
+    monkeypatch.setenv("CELLCTL_EXPORT_READBACK_FLOOR_MIB", bad)
+
+    with pytest.raises(ValueError, match=f"CELLCTL_EXPORT_READBACK_FLOOR_MIB must be a positive whole number"):
+        main.build_reconcile_config()
+
+
 def test_cellctl_refuses_a_default_range_that_overlaps_the_backup_window(monkeypatch) -> None:
     # Catches a configuration that rolls unmeasured cells during the stopped nightly backups.
     monkeypatch.setenv("CELLCTL_UPGRADE_READY_DEADLINE_MINUTES", "30")
