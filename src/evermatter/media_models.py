@@ -6,9 +6,13 @@ import json
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import embedding_backend, text_scripts
+from . import text_scripts
+
+if TYPE_CHECKING:
+    # Lazy: speech_hints resolves media_models while `commands`/`server` import, which must stay off the numpy stack (test_lazy_imports).
+    from . import embedding_backend
 
 
 @dataclass(frozen=True)
@@ -141,6 +145,8 @@ def model_spec(kind: str) -> dict[str, Any]:
 
 
 def artifact_spec(spec: dict[str, Any]) -> embedding_backend.ServedArtifact:
+    from . import embedding_backend
+
     artifact = dict(spec["artifact"])
     artifact["files"] = tuple(artifact["files"])
     return embedding_backend.ServedArtifact(**artifact)
@@ -148,6 +154,8 @@ def artifact_spec(spec: dict[str, Any]) -> embedding_backend.ServedArtifact:
 
 def ensure_media_model(kind: str) -> MediaModel:
     """Fetch matching published bytes; new media artifacts never build on a host."""
+    from . import embedding_backend
+
     spec = model_spec(kind)
     artifact = artifact_spec(spec)
     _, digest = embedding_backend.ensure_artifact(spec["model"], artifact)
@@ -162,5 +170,7 @@ def cached_media_model(kind: str) -> MediaModel | None:
 
 def media_model_cached(kind: str) -> bool:
     """Report whether all pinned bytes are installed, without acquiring them."""
+    from . import embedding_backend
+
     spec = model_spec(kind)
     return embedding_backend.artifact_cached(spec["model"], artifact_spec(spec))
