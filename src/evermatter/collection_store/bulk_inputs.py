@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from .. import context_refs, origin_bindings, provenance, records
 from .. import structured_collections as collections
+from ..kbdir import managed_join
 from . import (
     link_values,
     record_inputs,
@@ -258,7 +259,7 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
             if resolved is None:
                 candidate.error = records._bulk_reject(index, "SOURCE_NOT_FOUND",
                     "source is not a preserved Sources or Evidence page; give that page's vault path, such as "
-                    "Knowledge Base/Sources/<folder>/<name>.md, not its title or a link", source=reference)
+                    f"{managed_join('Sources/<folder>/<name>.md')}, not its title or a link", source=reference)
                 continue
             values = (settlement.prepared_row(index, manifest, reference, resolved, raw["item"])
                       if settlement is not None else None)

@@ -1470,7 +1470,7 @@ def bulk_upsert_records(
                             index,
                             "SOURCE_NOT_FOUND",
                             "source is not a preserved Sources or Evidence page; give that page's vault path, such as "
-                            "Knowledge Base/Sources/<folder>/<name>.md, not its title or a link",
+                            f"{managed_join('Sources/<folder>/<name>.md')}, not its title or a link",
                             source=reference,
                         )
                     )

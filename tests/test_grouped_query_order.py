@@ -91,8 +91,8 @@ def test_a_group_limit_on_a_bucketed_key_keeps_the_window_repair(store):
 
 
 def test_an_unindexed_sort_names_the_field_and_the_fix(store):
-    from test_record_memory_query_route import refusal
     from test_collection_store_writer import CID
+    from test_record_memory_query_route import refusal
 
     _albums(store)
     error = refusal(store, "record_memory", action="query", collection=CID,
@@ -104,8 +104,8 @@ def test_an_unindexed_sort_names_the_field_and_the_fix(store):
 
 
 def test_an_empty_collection_answers_with_no_rows(store):
-    from test_record_memory_query_route import tool
     from test_collection_store_writer import CID
+    from test_record_memory_query_route import tool
 
     store.create_collection(manifest_path(), manifest(fields=FIELDS, summary=False), why="create", scaffold=False)
     for arguments in ({}, {"limit": 1}, {"columns": ["artist"], "limit": 1}):
