@@ -641,6 +641,30 @@ def prepare_sample(root, monkeypatch, request, sample):
 PROTECTED_READ = "protected read outside a governed or trusted view"
 
 
+#: Each call into file mode's freshness registry that a store-mode read makes on purpose, keyed by the
+#: called function and the source module and function that call it, with why it reads no stored page's
+#: disk state as truth (3.2). Every other call, and every repair request, is a violation.
+STORE_WITNESSES_ACCEPTED: dict[tuple[str, str], str] = {
+    ("signature_from_stat", "working_set_index.py _page_key"):
+        "keys a file that the store does not own on its stat, as D1 keeps such a file disk-canonical",
+}
+
+#: The violation of a store-mode read that consults the freshness registry or asks for a repair.
+FRESHNESS_WITNESS = "file-mode freshness witness or repair"
+
+
+def unaccepted_witnesses(events):
+    """The registry calls on a request thread and the repair requests that no entry above accepts."""
+    calls = [
+        (name, where) for name, where, thread in events["witnesses"] if thread in events["request_threads"]
+    ]
+    calls += [(name, where) for name, where, _thread in events["repairs"]]
+    return [
+        f"{name} from {where}" for name, where in calls
+        if (name, f"{where.split(':', 1)[0]} {where.rsplit(' ', 1)[-1]}") not in STORE_WITNESSES_ACCEPTED
+    ]
+
+
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
@@ -674,6 +698,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 # Compare full annotations with the store's current structures, not a stale file catalogue.
                 assert lexstore.ensure_fresh(vault)
             assert epistemic_graph.EpistemicGraphIndex(vault).available()
+        if name == "bootstrap":
+            # Its vocabulary section counts pages from the catalogue at the live Knowledge Base
+            # checkpoint, which a service seeds; the store counts its own rows at its revision.
+            kb = vaults.kb_root(vault)
+            freshness.seed(vault, "kb", ((str(path), freshness.stat_signature(path)) for path in find._walk_md(kb)))
+            assert lexstore.ensure_fresh(vault)
         if sample_arguments.get("links"):
             assert vaults.prime_inbound_index(vault, eager=True)
         with scope():
@@ -808,6 +838,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 violations.append("file-mode graph checkpoint read")
             if events["protected_reads"]:
                 violations.append(PROTECTED_READ)
+            if unaccepted_witnesses(events):
+                violations.append(FRESHNESS_WITNESS)
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

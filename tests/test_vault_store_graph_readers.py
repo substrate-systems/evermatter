@@ -11,6 +11,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -53,6 +54,7 @@ from exomem import (
     epistemic_graph,
     find,
     foreground_priority,
+    freshness,
     graph_read_publication,
     graph_sync,
     held_fs,
@@ -64,6 +66,7 @@ from exomem import (
     semantic_units,
     warmup,
     working_set,
+    working_set_runtime,
     writer_lease,
 )
 from exomem import vault as vaults
@@ -219,6 +222,39 @@ def comparable_graph(root, value):
     return compare(value)
 
 
+#: The seams through which a reader asks for a file-mode repair, lexical or graph, beyond the
+#: `machinery` seams that `record_store_reads` stubs; each still runs into those stubs.
+REPAIR_REQUESTS = (
+    (lexstore, "request_repair"),
+    (lexstore, "request_lag_repair"),
+    (lexstore, "_schedule_runtime_catalog_repair"),
+    (lexstore, "ensure_fresh"),
+    (epistemic_graph, "_record_graph_repair_demand"),
+    (working_set_runtime, "_defer_lexical_repair"),
+)
+
+#: The package's source folder; code objects name their file by this absolute path.
+_SOURCE = os.path.dirname(find.__file__) + os.sep
+
+
+def census_call(sink, name, function):
+    """`function`, recording each call from outside its own module with the nearest source frame."""
+    own = function.__code__.co_filename
+
+    def recorded(*arguments, **keywords):
+        frame = sys._getframe(1)
+        if frame.f_code.co_filename != own:
+            while frame is not None and not frame.f_code.co_filename.startswith(_SOURCE):
+                frame = frame.f_back
+            where = "tests" if frame is None else (
+                f"{frame.f_code.co_filename[len(_SOURCE):]}:{frame.f_lineno} {frame.f_code.co_name}"
+            )
+            sink.append((name, where, threading.get_ident()))
+        return function(*arguments, **keywords)
+
+    return recorded
+
+
 @contextlib.contextmanager
 def record_store_reads(root, monkeypatch, *, page_paths=None):
     """Record page filesystem reads, sidecar connections, repair and store snapshots.
@@ -233,7 +269,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
-        "checkpoints", "protected_reads",
+        "checkpoints", "protected_reads", "witnesses", "repairs",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -374,6 +410,16 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             )
         for owner_module, name in watched_calls:
             patch.setattr(owner_module, name, watching(getattr(owner_module, name), name))
+        # Every entry into the file-mode freshness witnesses, and every repair request, with the
+        # source frame that asked; each still answers (3.2).
+        for name, function in vars(freshness).items():
+            if inspect.isfunction(function) and function.__module__ == freshness.__name__:
+                patch.setattr(freshness, name, census_call(events["witnesses"], name, function))
+        for owner_module, name in REPAIR_REQUESTS:
+            patch.setattr(
+                owner_module, name,
+                census_call(events["repairs"], name, getattr(owner_module, name)),
+            )
         patch.setattr(filesystem_type, "parent", held_parent(filesystem_type.parent))
         patch.setattr(filesystem_type, "file", held_file(filesystem_type.file))
         patch.setattr(filesystem_type, "children", held_listing("children", filesystem_type.children))

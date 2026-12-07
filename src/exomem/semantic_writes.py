@@ -25,6 +25,7 @@ from . import (
     activation_manifest,
     call_spans,
     capabilities,
+    find_corpus,
     freshness,
     lifecycle_statuses,
     memory_schema,
@@ -2299,7 +2300,10 @@ def _preflight_existing(
         corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
             root, registry, language
         )
-    resolver_freshness_before = freshness.triple(root, "vault")
+    # A store-mode commit moves the revision, so no pre-commit corpus can prime the resolver after it,
+    # and the file registry's triple names no store revision (D3).
+    registry_keyed = not find_corpus.store_serves(root)
+    resolver_freshness_before = freshness.triple(root, "vault") if registry_keyed else None
     with (
         _write_metric("exomem_write_corpus_context_ms", str(operation)),
         mutation_timing_span(timings, "preflight.corpus_context"),
@@ -2311,7 +2315,7 @@ def _preflight_existing(
             status_basis=status_basis,
             writer_preflight=True,
         )
-    resolver_freshness_after = freshness.triple(root, "vault")
+    resolver_freshness_after = freshness.triple(root, "vault") if registry_keyed else None
     resolver_freshness = (
         resolver_freshness_before if resolver_freshness_before == resolver_freshness_after else None
     )
