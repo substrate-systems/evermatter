@@ -104,9 +104,9 @@ def test_real_projector_checks_preserved_proof_bytes(tmp_path, monkeypatch, sour
     )
     from epistemic.journeys.f29_claimed_routing_replay import routing_corpus
     from epistemic.projectors.exomem_vault import VaultProjector
-    from exomem import commands
+    from evermatter import commands
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path.with_name(tmp_path.name + "-state")))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path.with_name(tmp_path.name + "-state")))
     corpus = routing_corpus()
     sidecar = source_kind != "markdown"
     (tmp_path / "Knowledge Base").mkdir()
@@ -621,13 +621,13 @@ def test_development_driver_dry_run_writes_nothing_and_pins_each_arm(tmp_path, m
         taken_at="2026-09-08T12:00:00Z",
         envelope=AgentEnvelope(Path("/bin/false"), "fixture"),
         dry_run=True,
-        parent_env={"PATH": "/bin", "EXOMEM_STATE_ROOT": "/real-state"},
+        parent_env={"PATH": "/bin", "EVERMATTER_STATE_ROOT": "/real-state"},
     )
     assert not out.exists()
     assert result["claim_status"] == "development-only"
     for arm in result["arms"]:
-        assert arm["env"]["EXOMEM_STATE_ROOT"].startswith(str(out))
-        assert arm["env"]["EXOMEM_VAULT_PATH"].startswith(str(out))
+        assert arm["env"]["EVERMATTER_STATE_ROOT"].startswith(str(out))
+        assert arm["env"]["EVERMATTER_VAULT_PATH"].startswith(str(out))
         assert len(arm["argv"]) == len(routing_corpus().turns)
 
 

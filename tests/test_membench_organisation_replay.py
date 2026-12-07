@@ -521,7 +521,7 @@ def test_a_measured_session_that_opens_with_recall_meets_no_warm_up(tmp_path):
     paths, _ = runner.session_files(slot, spec, tmp_path / "files", hooked=False)
     entry = json.loads(paths["mcp.json"].read_text(encoding="utf-8"))["mcpServers"]["exomem"]
     # The client's own environment, as the executor starts it, and the entry's on top.
-    env = {**session_env(os.environ, slot, spec), **entry["env"], "EXOMEM_DISABLE_EMBEDDINGS": "1"}
+    env = {**session_env(os.environ, slot, spec), **entry["env"], "EVERMATTER_DISABLE_EMBEDDINGS": "1"}
 
     async def open_with_recall():
         transport = StdioTransport(entry["command"], entry["args"], env=env, cwd=str(slot.cwd))

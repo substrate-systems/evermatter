@@ -22,9 +22,9 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import episode_capture, prominence
-from exomem._hooks import exomem_capture_nudge as hook
-from exomem._hooks import exomem_retrieve_nudge as retrieve_hook
+from evermatter import episode_capture, prominence
+from evermatter._hooks import exomem_capture_nudge as hook
+from evermatter._hooks import exomem_retrieve_nudge as retrieve_hook
 
 SESSION = "session-episode-under-test"
 SUBSTANTIVE = "We compared the two lamps and settled the finish. " + "x" * 400
@@ -39,21 +39,21 @@ def _lane(key: str = "key"):
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "home"
     root.mkdir()
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(root))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(root))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     for name in (
-        "EXOMEM_CAPTURE_NUDGE_DISABLE",
-        "EXOMEM_CAPTURE_NUDGE_MIN_CHARS",
-        "EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC",
-        "EXOMEM_EPISODE_ASK_TURNS",
-        "EXOMEM_EPISODE_ASK_COOLDOWN_SEC",
+        "EVERMATTER_CAPTURE_NUDGE_DISABLE",
+        "EVERMATTER_CAPTURE_NUDGE_MIN_CHARS",
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC",
+        "EVERMATTER_EPISODE_ASK_TURNS",
+        "EVERMATTER_EPISODE_ASK_COOLDOWN_SEC",
     ):
         monkeypatch.delenv(name, raising=False)
     # The per-turn capture reminder has its own cooldown; zero it so each Stop
     # below is decided by the episode logic, not by that stamp.
-    monkeypatch.setenv("EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC", "0")
     return root
 
 
@@ -297,14 +297,14 @@ def test_a_record_made_in_answer_to_the_ask_is_counted(
 def test_prominence_off_is_silent(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "off")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
     assert _stops(monkeypatch, capsys, tmp_path, 20) == [None] * 20
 
 
 def test_the_threshold_follows_prominence(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     k, _cooldown = hook._EPISODE_ASK_PRESETS["maximal"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
     assert _is_episode_ask(results[-1])
@@ -329,7 +329,7 @@ def test_the_episode_ask_is_its_own_text_with_a_key_slot() -> None:
 
 def test_the_deployed_capture_hook_matches_the_packaged_one() -> None:
     root = Path(__file__).resolve().parents[1]
-    packaged = root / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py"
+    packaged = root / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py"
     deployed = root / "plugins" / "claude-code" / "hooks" / "exomem_capture_nudge.py"
     assert deployed.read_bytes() == packaged.read_bytes()
 
@@ -407,12 +407,12 @@ def test_hook_rest_redirect_does_not_forward_file_key(
     for thread in threads:
         thread.start()
     try:
-        monkeypatch.setenv("EXOMEM_HOST", "127.0.0.1")
-        monkeypatch.setenv("EXOMEM_REST_PORT", str(source.server_port))
-        monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+        monkeypatch.setenv("EVERMATTER_HOST", "127.0.0.1")
+        monkeypatch.setenv("EVERMATTER_REST_PORT", str(source.server_port))
+        monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
         service_env = tmp_path / "service.env"
-        service_env.write_text("EXOMEM_REST_API_KEY=disposable-test-key\n", encoding="utf-8")
-        monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(service_env))
+        service_env.write_text("EVERMATTER_REST_API_KEY=disposable-test-key\n", encoding="utf-8")
+        monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(service_env))
         if route == "episode":
             assert hook._episode_revision_count("ep-test") is None
         else:
@@ -466,12 +466,12 @@ def test_hook_rest_file_key_bypasses_environment_proxy(
     for thread in threads:
         thread.start()
     try:
-        monkeypatch.setenv("EXOMEM_HOST", "127.0.0.1")
-        monkeypatch.setenv("EXOMEM_REST_PORT", str(intended.server_port))
-        monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+        monkeypatch.setenv("EVERMATTER_HOST", "127.0.0.1")
+        monkeypatch.setenv("EVERMATTER_REST_PORT", str(intended.server_port))
+        monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
         service_env = tmp_path / "service.env"
-        service_env.write_text("EXOMEM_REST_API_KEY=disposable-test-key\n", encoding="utf-8")
-        monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(service_env))
+        service_env.write_text("EVERMATTER_REST_API_KEY=disposable-test-key\n", encoding="utf-8")
+        monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(service_env))
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
         monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.server_port}")
@@ -500,7 +500,7 @@ def test_a_revision_recorded_through_the_rest_door_suppresses_the_next_ask(
 ) -> None:
     """A recap recorded straight over REST -- a door this hook's transcript
     scan never sees -- still counts, exactly like a successful tool call."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
     calls: list[dict] = []
 
     def fake_urlopen(request, timeout):
@@ -533,8 +533,8 @@ def test_an_unconfigured_door_falls_back_to_todays_behavior(
     """No REST key resolves anywhere -- what a client that never enabled REST
     looks like -- and the ask fires exactly as it did before this door check
     existed. The hook must not even attempt a call in this case."""
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "does-not-exist.env"))
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "does-not-exist.env"))
 
     def fail_urlopen(request, timeout):
         raise AssertionError("no key resolved; the hook must not call out")
@@ -564,7 +564,7 @@ def test_a_door_error_falls_back_to_todays_behavior(
 ) -> None:
     """A configured door that errors -- a bad status, a malformed body, a
     timeout -- is exactly as silent as an unconfigured one: the ask fires."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
 
     def flaky_urlopen(request, timeout):
         return make_response()
@@ -583,7 +583,7 @@ def test_the_door_check_stays_within_its_bounded_timeout(
     """A door that hangs must not stall the Stop past the bounded timeout —
     the whole reason the retrieve hook's `_bounded` join pattern is reused
     rather than a bare blocking call."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
     monkeypatch.setattr(hook, "_EPISODE_DOOR_TIMEOUT_SECONDS", 0.05)
 
     def slow_urlopen(request, timeout):
@@ -609,7 +609,7 @@ def test_a_transcript_record_still_counts_without_consulting_the_door(
     """A successful `save_episode` tool call resets the counter before the
     ask is ever about to fire, so the door check -- which only runs right
     before an otherwise-due ask -- is never reached for it."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
 
     def fail_urlopen(request, timeout):
         raise AssertionError("a transcript-observed record needs no door check")
@@ -634,10 +634,10 @@ def test_a_blocking_service_env_stays_within_the_door_timeout(
 ) -> None:
     """Reading the REST key from `service.env` is part of the door check, so a
     service env that never yields (a FIFO nobody writes) is bounded too."""
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     fifo = tmp_path / "service.env"
     os.mkfifo(fifo)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(fifo))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(fifo))
     monkeypatch.setattr(hook, "_EPISODE_DOOR_TIMEOUT_SECONDS", 0.05)
 
     k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
@@ -660,7 +660,7 @@ def test_a_blocking_service_env_stays_within_the_door_timeout(
 
 def _counting_door(monkeypatch: pytest.MonkeyPatch) -> dict:
     """A door whose reported revision count the test moves by hand."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
     count = {"n": 0}
 
     def fake_urlopen(request, timeout):
@@ -707,7 +707,7 @@ def test_a_revision_after_the_ledger_count_drops_still_suppresses_the_ask(
     """A restored vault can report fewer revisions than were last seen. A new
     revision from another door after that must still count, not stay hidden
     until it passes the old high-water mark."""
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
     count = _counting_door(monkeypatch)
     k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
 
@@ -727,7 +727,7 @@ def test_a_revision_after_the_ledger_count_drops_still_suppresses_the_ask(
 def test_the_retrieve_hook_sends_client_and_session_on_both_rungs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "codex")
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
     bodies: list[dict] = []
 
     class _Response:
@@ -868,7 +868,7 @@ def _candidates_payload(
 
 def _ledger_door(monkeypatch: pytest.MonkeyPatch, **payload: object) -> dict:
     """A door whose `candidates` answer the test steers; `calls` records bodies."""
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
     ledger: dict = {"payload": payload, "calls": []}
 
     def fake_urlopen(request, timeout):
@@ -910,7 +910,7 @@ def test_one_committed_note_cannot_suppress_unresolved_candidates(
     tmp_path: Path,
     saved: bool,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
     ledger = _ledger_door(monkeypatch, step="decide")
 
     first = _stop(monkeypatch, capsys, _prepared(tmp_path))
@@ -947,7 +947,7 @@ def test_the_checkpoint_mirrors_the_ledgers_attempted_pending_and_covered_state(
 def test_a_session_without_candidates_never_consults_the_ledger(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-key")
 
     def fail_urlopen(request, timeout):
         raise AssertionError("no candidate was ever prepared in this session")
@@ -960,7 +960,7 @@ def test_a_session_without_candidates_never_consults_the_ledger(
 def test_disabled_execution_asks_only_for_decisions(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
     ledger = _ledger_door(monkeypatch, step="resume", execution="disabled")
     assert _stop(monkeypatch, capsys, _prepared(tmp_path)) is None
 
@@ -991,7 +991,7 @@ def test_the_coverage_ask_is_bounded_by_its_cooldown(
 def test_a_covered_ledger_is_read_again_only_when_the_workflow_moves(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
     ledger = _ledger_door(monkeypatch, step="none", pending=0, covered=1)
     assert _stop(monkeypatch, capsys, _prepared(tmp_path)) is None
     calls = len(ledger["calls"])
@@ -1009,9 +1009,9 @@ def test_a_covered_ledger_is_read_again_only_when_the_workflow_moves(
 def test_an_unavailable_ledger_falls_back_to_todays_behavior(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", "0")
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "missing.env"))
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "missing.env"))
     # Preparing a candidate is itself an attempted capture: this turn is answered.
     assert _stop(monkeypatch, capsys, _prepared(tmp_path)) is None
     # With nothing known about the ledger, the write answers this turn as before.
@@ -1028,16 +1028,16 @@ def test_the_checkpoint_reads_the_real_ledger_through_the_rest_door(
     """The payload the hook parses is the one the service actually returns."""
     from starlette.testclient import TestClient
 
-    from exomem import commands, episode_workflow, server
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, episode_workflow, server
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD"):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     client = TestClient(server.build_server(require_auth=False).http_app())
 
     def via_app(request, timeout):
@@ -1199,7 +1199,7 @@ def _codex_turn(tmp_path: Path, shape: str, command: str, *, exit_code: int | No
 
 @pytest.fixture
 def no_episode_ask(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_TURNS", "0")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_TURNS", "0")
 
 
 PUSH = ("Bash", {"command": "git push origin fix/x"}, False)
@@ -1280,7 +1280,7 @@ class TestCaptureReminderLandingGate:
     def test_the_most_aggressive_level_keeps_the_length_gate(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
     ) -> None:
-        monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
         assert _is_capture_reminder(_stop(monkeypatch, capsys, _claude_turn(tmp_path, SUBSTANTIVE)))
         assert _stop(monkeypatch, capsys, _claude_turn(tmp_path, "Short.", name="short.jsonl")) is None
 

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_spans, lexstore, working_set_runtime
+from evermatter import call_spans, lexstore, working_set_runtime
 
 #: Everyday words: every filler page holds all of them, so none is distinctive.
 EVERYDAY = tuple(
@@ -109,9 +109,9 @@ def test_the_carry_phrase_query_does_not_grow_with_the_pages_its_words_match(
 def test_warm_governed_carry_reuses_membership_without_parsing_the_corpus(
     vault: Path, monkeypatch: pytest.MonkeyPatch, audience: str
 ) -> None:
-    from exomem import find, lifecycle_statuses, state_paths, vault as vault_module
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter import find, lifecycle_statuses, state_paths, vault as vault_module
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
     from test_governance_egress import write_rule, write_scope
 
     _write(
@@ -185,9 +185,9 @@ def test_warm_governed_carry_reads_the_policy_once_however_many_vault_defined_pa
     the governance policy per carry, not one per matched page and turn word."""
     from test_governance_egress import write_rule, write_scope
 
-    from exomem import find, lifecycle_statuses, state_paths
-    from exomem.governance import egress, policy
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import find, lifecycle_statuses, state_paths
+    from evermatter.governance import egress, policy
+    from evermatter.governance.principal import owner_principal, request_scope
 
     overlay = lifecycle_statuses.registry_path(vault)
     overlay.parent.mkdir(parents=True, exist_ok=True)

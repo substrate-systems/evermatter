@@ -42,16 +42,16 @@ LIVE_PATHS = {
     # The real-S3 export transport tests run only in the live job.
     "infra/cellctl/tests/test_export_storage.py",
     "infra/cellctl/src/cellctl/exports.py",
-    "src/exomem/cloud_export.py",
-    "src/exomem/cell_backup.py",
-    "src/exomem/cloud_grant.py",
+    "src/evermatter/cloud_export.py",
+    "src/evermatter/cell_backup.py",
+    "src/evermatter/cloud_grant.py",
     # The protected executor scenario runs these modules in the executor image.
-    "src/exomem/cloud_executor_service.py",
-    "src/exomem/cloud_restore_permission.py",
-    "src/exomem/cloud_mount.py",
-    "src/exomem/cloud_service_config.py",
+    "src/evermatter/cloud_executor_service.py",
+    "src/evermatter/cloud_restore_permission.py",
+    "src/evermatter/cloud_mount.py",
+    "src/evermatter/cloud_service_config.py",
     # The export Jobs run this step module, which the real export test drives.
-    "src/exomem/cloud_export_steps.py",
+    "src/evermatter/cloud_export_steps.py",
     ".github/actions/free-runner-disk/action.yml",
 }
 

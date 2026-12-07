@@ -28,8 +28,8 @@ from .templates import PLAN_COMMAND, RECORD_COMMAND, SeedStep
 #: Seed-step command to its action table: the product function, the argument that
 #: names an item, and the row column that carries the item's identity.
 _SEED_COMMANDS = {
-    RECORD_COMMAND: ("exomem.record_memory", "record_memory", "item_key", "record_id"),
-    PLAN_COMMAND: ("exomem.plan_memory", "plan_memory", "plan_id", "plan_id"),
+    RECORD_COMMAND: ("evermatter.record_memory", "record_memory", "item_key", "record_id"),
+    PLAN_COMMAND: ("evermatter.plan_memory", "plan_memory", "plan_id", "plan_id"),
 }
 SEED_WHY = "seed the evaluation vault"
 #: The projector never reads a clock; any fixed instant names the snapshot.
@@ -46,7 +46,7 @@ def _command(name: str):
 def seed_vault(vault: Path, steps: Sequence[SeedStep]) -> None:
     """Initialise ``vault`` and run each step through the product command."""
 
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     vault.mkdir(parents=True, exist_ok=True)
     init_vault(vault, vault_layout="nested")
@@ -89,10 +89,10 @@ def apply_steps(vault: Path, steps: Sequence[SeedStep]) -> None:
 
 def _seed_product(vault: Path, step: SeedStep) -> None:
     """Bind only fixture guards from product responses; authored facts come from the step."""
-    from exomem import commands
-    from exomem.command_surface import resolve_command
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.command_surface import resolve_command
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal, request_scope
 
     command = resolve_command(step.command, commands.PRODUCT_COMMANDS)
     if command is None:
@@ -124,7 +124,7 @@ def _seed_product(vault: Path, step: SeedStep) -> None:
                 arguments.update(relation_disposition="reviewed_none", relation_review_hash=semantic["transition_hash"],
                                  relation_review_reason="The invented fixture asserts no relation to another page.")
         elif command.name == "adoption_studio" and step.match is not None:
-            from exomem.adoption_run import AdoptionRunStore
+            from evermatter.adoption_run import AdoptionRunStore
 
             store = AdoptionRunStore(vault)
             runs = [store.load(entry["run_id"]) for entry in store.list_runs()]
@@ -139,7 +139,7 @@ def _seed_product(vault: Path, step: SeedStep) -> None:
 
 def adoption_runs(state: Mapping) -> dict[str, dict]:
     """Read already-projected run JSON at the canonical owner's paths, retaining every other file."""
-    from exomem.adoption_run import AdoptionRunStore
+    from evermatter.adoption_run import AdoptionRunStore
 
     owner = AdoptionRunStore(Path("."))
     return {path: fact["value"] for path, fact in state.get("files", {}).items()
@@ -150,7 +150,7 @@ def adoption_runs(state: Mapping) -> dict[str, dict]:
 def _manifest_fields(vault: Path, manifest: str) -> dict[str, dict]:
     """The manifest's declared fields, from its YAML frontmatter."""
 
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     header, _, _ = parse_frontmatter((vault / manifest).read_text(encoding="utf-8"), strict=True)
     declared = header.get("item_schema", {}).get("fields", {})
@@ -190,8 +190,8 @@ def authored_unit(value: Mapping | None) -> dict:
 
 
 def _file_fact(path: Path, relative: str, evidence: dict, unknown: list, *, opaque: bool = False) -> dict:
-    from exomem import semantic_units
-    from exomem.vault import parse_frontmatter
+    from evermatter import semantic_units
+    from evermatter.vault import parse_frontmatter
 
     try:
         if path.is_symlink():
@@ -217,7 +217,7 @@ def _file_fact(path: Path, relative: str, evidence: dict, unknown: list, *, opaq
         if path.suffix == ".json":
             return {"kind": "json", "value": json.loads(raw)}
         if path.suffix in (".yaml", ".yml"):
-            from exomem.vault import yaml_safe_load
+            from evermatter.vault import yaml_safe_load
 
             return {"kind": "yaml", "value": _json_value(yaml_safe_load(raw.decode("utf-8")))}
         return {"kind": "opaque", "sha256": evidence[relative]["sha256"]}
@@ -227,7 +227,7 @@ def _file_fact(path: Path, relative: str, evidence: dict, unknown: list, *, opaq
 
 
 def _media_rows(vault: Path) -> dict:
-    from exomem.media_jobs import job_store_path
+    from evermatter.media_jobs import job_store_path
 
     path = job_store_path(vault)
     if not path.exists():
@@ -249,7 +249,7 @@ def _media_rows(vault: Path) -> dict:
 
 def governance_facts(vault: Path) -> dict:
     """Read authorization rows and verified receipt chains without creating or migrating state."""
-    from exomem.governance import receipts, schema_v4, store
+    from evermatter.governance import receipts, schema_v4, store
 
     result = {"status": "absent", "schema_version": None, "schema": [], "tables": {},
               "records": [], "event_paths": {}}
@@ -294,9 +294,9 @@ def read_end_state(vault: Path) -> dict:
 
     from epistemic.projectors.exomem_vault import VaultProjector
 
-    from exomem import prominence_preferences as preferences
-    from exomem import reserved_paths, review_state, state_paths
-    from exomem.governance.principal import OWNER_AUDIENCE, owner_principal, request_scope
+    from evermatter import prominence_preferences as preferences
+    from evermatter import reserved_paths, review_state, state_paths
+    from evermatter.governance.principal import OWNER_AUDIENCE, owner_principal, request_scope
 
     unknown: list[dict] = []
     try:
@@ -353,11 +353,11 @@ def read_end_state(vault: Path) -> dict:
     owner_preference = preferences._preference_path(vault, OWNER_AUDIENCE)
     preference_root = owner_preference.parent
     review_path = review_state.state_path(vault)
-    from exomem import artifact_role_state, due_state
-    from exomem.governance.store import sidecar_path as governance_path
-    from exomem.media_jobs import job_store_path, worker_lock_path
-    from exomem.working_set_heat import sidecar_path as heat_path
-    from exomem.working_set_index import sidecar_path as activation_path
+    from evermatter import artifact_role_state, due_state
+    from evermatter.governance.store import sidecar_path as governance_path
+    from evermatter.media_jobs import job_store_path, worker_lock_path
+    from evermatter.working_set_heat import sidecar_path as heat_path
+    from evermatter.working_set_index import sidecar_path as activation_path
 
     # SQLite's closed family suffixes come from the owner's shared path contract.
     heat_files = {Path(str(heat_path(vault)) + suffix) for suffix in reserved_paths._SQLITE_SUFFIXES}
@@ -406,8 +406,8 @@ def read_end_state(vault: Path) -> dict:
         except Exception as error:  # noqa: BLE001 - never replace a failed read with an empty store
             review = {"status": "unreadable", "error": type(error).__name__}
             unknown.append({"domain": "review", **review})
-        from exomem import registry_history
-        from exomem.vocabulary import instances, registry_specs
+        from evermatter import registry_history
+        from evermatter.vocabulary import instances, registry_specs
 
         registry_paths = {}
         histories = {}

@@ -31,9 +31,9 @@ from pathlib import Path
 
 from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refuse_unsafe_out_dir
 
-from exomem import recall_summary
-from exomem.client_config import place_learning_instruction
-from exomem.prominence import LEARNING_INSTRUCTION
+from evermatter import recall_summary
+from evermatter.client_config import place_learning_instruction
+from evermatter.prominence import LEARNING_INSTRUCTION
 
 from .. import billing, record
 from ..clbench.run import ClaudeSession, LimitRejected, QuestionLog
@@ -102,7 +102,7 @@ async def wait_until_search_answers(
     from fastmcp import Client
     from recall_parity import capture, reach
 
-    from exomem.find import RetrievalIndexWarming
+    from evermatter.find import RetrievalIndexWarming
 
     started = time.monotonic()
     while True:
@@ -273,7 +273,7 @@ def session_env(serving: Serving, work: Path, case_id: str, arm_env: dict) -> di
         **hook_env(work, case_id),
         # The server's native MCP activation mode, as the incident suite's full surface: the hooks route
         # recall through the agent's tools and never call a service of their own.
-        "EXOMEM_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **arm_env,
     }

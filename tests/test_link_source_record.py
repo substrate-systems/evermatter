@@ -11,8 +11,8 @@ import pytest
 from duplicate_fixtures import index
 from test_attachment_custody import _command, _hold, _local_session, _source_schema, lease  # noqa: F401
 
-from exomem import guards
-from exomem.vault import parse_frontmatter
+from evermatter import guards
+from evermatter.vault import parse_frontmatter
 
 LINK = {
     "provider": "ExampleProvider",
@@ -95,7 +95,7 @@ def test_a_bad_link_record_is_refused_and_names_the_key(vault: Path, lease, reco
 
 def test_the_address_lookup_shows_a_raw_protected_source_to_the_owner_only(vault: Path, lease) -> None:  # noqa: F811
     """A browser-login save that another caller can detect, or that the owner's pre-check misses."""
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         reply = _save(lease, vault, "by-url", link=LINK, raw_protection=True)

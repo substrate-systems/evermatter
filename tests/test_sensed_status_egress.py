@@ -16,10 +16,10 @@ import pytest
 import sensing_fixture as sf
 from test_governance_egress import SCOPE_ID, _external, write_rule
 
-from exomem import commands, dreamer, freshness, sensed_model, sensor_worker
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.writer_lease import invoke_command
+from evermatter import commands, dreamer, freshness, sensed_model, sensor_worker
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
 
 
 def _reset_governance() -> None:

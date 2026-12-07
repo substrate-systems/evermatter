@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import mutation_lock, request_budget, runtime_resources, writer_lease
-from exomem.cli_ops import OpError
+from evermatter import mutation_lock, request_budget, runtime_resources, writer_lease
+from evermatter.cli_ops import OpError
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +47,7 @@ def _busy() -> OpError:
 def test_waiters_are_capped_below_the_sync_workers(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "20")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "20")
     cap = max(1, runtime_resources.resolve_policy().sync_workers // 2)
     assert cap < runtime_resources.resolve_policy().sync_workers
     manager = _manager(tmp_path)
@@ -83,7 +83,7 @@ def test_waiters_are_capped_below_the_sync_workers(
 def test_a_wait_never_outlives_the_request_budget(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "40")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "40")
     guard = 0.8
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path), mutation_timeout_seconds=guard
@@ -106,7 +106,7 @@ def test_a_slow_attempt_is_not_started_again_past_the_request_budget(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The deadline leaves room for one guard timeout, not for slow preparation."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "40")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "40")
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path), mutation_timeout_seconds=0.2
     )
@@ -133,7 +133,7 @@ def test_a_wait_in_line_is_counted_before_a_slow_attempt_starts_again(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Writers ahead in line can spend the budget a slow attempt needs."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "40")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "40")
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path), mutation_timeout_seconds=0.2
     )
@@ -165,7 +165,7 @@ def test_a_wait_in_line_is_counted_before_a_slow_attempt_starts_again(
 def test_absorbed_retries_do_not_count_as_client_visible_busy(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "20")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "20")
     manager = _manager(tmp_path)
     bumps: list[str] = []
     monkeypatch.setattr(
@@ -184,7 +184,7 @@ def test_absorbed_retries_do_not_count_as_client_visible_busy(
     assert _run(manager, busy_then_ok) == "ok"
     assert bumps == []
 
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.05")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.05")
     with pytest.raises(OpError):
         _run(manager, lambda: (_ for _ in ()).throw(_busy()))
     assert bumps.count("exomem_mutation_busy_total") == 1
@@ -193,7 +193,7 @@ def test_absorbed_retries_do_not_count_as_client_visible_busy(
 def test_preparation_admission_retains_its_allowance_and_slot_across_physical_contention(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "2")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "2")
     manager = _manager(tmp_path)
     deadlines = []
 
@@ -237,7 +237,7 @@ def test_nested_ineligible_capture_cannot_borrow_preparation_admission(
     def outer():
         assert writer_lease._active_capture_preparation_retry() is not None
         if ineligible == "disabled":
-            monkeypatch.setenv("EXOMEM_CAPTURE_CONTENTION_ABSORB", "0")
+            monkeypatch.setenv("EVERMATTER_CAPTURE_CONTENTION_ABSORB", "0")
         return manager._run_absorbing_capture_contention(
             SimpleNamespace(name="episode_memory"),
             lambda: writer_lease._active_capture_preparation_retry(),
@@ -252,8 +252,8 @@ def test_nested_ineligible_capture_cannot_borrow_preparation_admission(
 def test_a_non_finite_or_huge_wait_setting_never_crashes_a_queued_waiter(
     tmp_path, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "16")
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", value)
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "16")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", value)
     assert writer_lease._capture_wait_seconds() <= 600.0
     manager = _manager(tmp_path)
     head = manager._capture_queue.enter_line()
@@ -268,7 +268,7 @@ def test_a_non_finite_or_huge_wait_setting_never_crashes_a_queued_waiter(
 def test_the_pre_boundary_warm_swallows_errors_but_not_assertion_errors(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     monkeypatch.setattr(reserved_paths, "identity_catalogue_ready", lambda root: False)
     monkeypatch.setattr(reserved_paths, "_identity_coordination_active", lambda root: False)
@@ -297,7 +297,7 @@ def test_warm_runs_after_the_replay_check() -> None:
 
 
 def test_follower_wait_reserves_delivery_and_guard_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     budget = request_budget.RequestBudget(seconds=30)
     token = request_budget.set_current(budget)
@@ -312,8 +312,8 @@ def test_a_read_completes_while_captures_wait(tmp_path, monkeypatch: pytest.Monk
     """Waiting captures share anyio's worker limiter with reads; the cap leaves room."""
     import anyio
 
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "20")
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "8")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "20")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "8")
     manager = _manager(tmp_path)
     release = threading.Event()
 

@@ -175,14 +175,14 @@ def test_no_exomem_surface_arms_environment_carries_no_exomem_variables_at_all(a
     # its oracle ceiling could still search memory). Both must have Evermatter
     # truly *absent* -- not merely denied via the tool allowlist over an
     # otherwise-normal isolated environment that still points
-    # EXOMEM_CONFIG_PATH/EXOMEM_VAULT_PATH at a real directory.
+    # EVERMATTER_CONFIG_PATH/EVERMATTER_VAULT_PATH at a real directory.
     variant = variant_for_case("C2")
     episode = generate_context_activation_episode(9, variant)
-    parent_env = {"PATH": "/usr/bin", "EXOMEM_VAULT_PATH": "/should/not/survive", "HOME": "/home/test"}
+    parent_env = {"PATH": "/usr/bin", "EVERMATTER_VAULT_PATH": "/should/not/survive", "HOME": "/home/test"}
     plan = context_activation_turn_argv(
         episode=episode, arm_id=arm_id, envelope=_FakeEnvelope(), out_dir=tmp_path / "out", parent_env=parent_env
     )
-    assert not any(key.startswith("EXOMEM_") for key in plan.env)
+    assert not any(key.startswith("EVERMATTER_") for key in plan.env)
 
 
 @pytest.mark.parametrize("arm_id", ["A2_raw_recall", "A3_compiler", "A4_nudged_recall"])
@@ -192,7 +192,7 @@ def test_other_arms_environment_does_carry_exomem_variables(arm_id: str, tmp_pat
     plan = context_activation_turn_argv(
         episode=episode, arm_id=arm_id, envelope=_FakeEnvelope(), out_dir=tmp_path / "out", parent_env={}
     )
-    assert any(key.startswith("EXOMEM_") for key in plan.env)
+    assert any(key.startswith("EVERMATTER_") for key in plan.env)
 
 
 @pytest.mark.parametrize("arm_id", ["A1_control", "A5_oracle_packet"])

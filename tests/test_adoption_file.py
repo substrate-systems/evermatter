@@ -15,7 +15,7 @@ from _public_call import public_call
 from fastmcp import Client
 from test_adoption_paging import PDF, _stage
 
-from exomem import (
+from evermatter import (
     adoption_run,
     client_artifacts,
     command_surface,

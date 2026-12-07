@@ -439,7 +439,7 @@ section are permanent. For each
 release the job reads the notes from the release tag's tree and writes the file with the code of the run
 that heals it: a run on main has main's code and a run on the release tag has that tag's code, so a healed
 file has the schema of that run's code, not always the newest. The file holds only that release's entry from
-`scripts/user_notes.py generate`, in the notes file format of `src/exomem/release_notes_format.py`, and an
+`scripts/user_notes.py generate`, in the notes file format of `src/evermatter/release_notes_format.py`, and an
 empty `releases` list when the release has no notes. A missing file therefore means the notes are missing,
 never that there are none. The job writes a "What's new" section at the top of the release page before it
 uploads the file, so a release that has the file has its page. A marker comment makes the write happen

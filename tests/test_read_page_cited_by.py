@@ -20,9 +20,9 @@ from test_collection_row_references import path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_page_citations import publish
 
-from exomem import commands, page_citations
-from exomem.collection_store import connection
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands, page_citations
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
 
 ALPHA_REF = f"exomem://memory/{ALPHA}"
 

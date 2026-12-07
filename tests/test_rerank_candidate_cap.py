@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 
-from exomem import commands, embeddings, readiness, server, writer_lease
-from exomem import find as find_module
-from exomem.__main__ import main
-from exomem.governance.principal import library_scope
+from evermatter import commands, embeddings, readiness, server, writer_lease
+from evermatter import find as find_module
+from evermatter.__main__ import main
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +50,7 @@ def _write_candidates(root: Path, count: int = 15) -> list[str]:
 
 def _enable_stub_reranker(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     scorer_counts: list[int] = []
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
 
@@ -145,7 +145,7 @@ def test_cap_does_not_enable_explicitly_disabled_reranking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_candidates(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(
         embeddings,
         "rerank_pairs",
@@ -168,7 +168,7 @@ def test_cap_does_not_change_auto_policy_decline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_candidates(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(find_module, "should_rerank", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         embeddings,
@@ -207,7 +207,7 @@ def test_pre_score_soft_failures_keep_fused_order_and_truthful_counts(
     reason: str,
 ) -> None:
     _write_candidates(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     baseline = commands.op_ask_memory(
         tmp_path,
         **_find_kwargs(rerank=False),
@@ -252,7 +252,7 @@ def test_failed_bounded_reranking_keeps_fused_order_and_exact_reason(
     reason: str,
 ) -> None:
     _write_candidates(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     baseline = commands.op_ask_memory(
         tmp_path,
         **_find_kwargs(rerank=False),
@@ -287,7 +287,7 @@ def test_score_application_failure_is_transactional_without_partial_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_candidates(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     baseline = commands.op_ask_memory(
         tmp_path,
         **_find_kwargs(rerank=False),
@@ -386,9 +386,9 @@ def test_product_and_canonical_mcp_schemas_are_strict_bounded_integers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
         str(vault.parent / "writer-lease-state"),
     )
     mcp = server.build_server(require_auth=False)
@@ -413,7 +413,7 @@ def test_rest_cli_descriptors_and_product_forwarding_include_candidate_cap(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
         str(vault.parent / "writer-lease-state"),
     )
     for command in (
@@ -454,7 +454,7 @@ def test_should_rerank_counts_unspaced_runs_as_query_words() -> None:
     """An ASCII query still counts whitespace words; a word mixing a spaced
     part and an unspaced run counts each, so a mixed-script query is not
     "one word" just because it has no spaces."""
-    from exomem import find_policy
+    from evermatter import find_policy
 
     assert find_policy.should_rerank([], "one two three four five")
     assert not find_policy.should_rerank([], "a-b c d e")
@@ -476,7 +476,7 @@ def test_a_media_sidecar_ranks_on_its_own_text_after_rerank(
             f"# {name}\n\nbounded reranker candidate needle\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(embeddings, "ranking_enabled", lambda: True)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(embeddings, "rerank_pairs", lambda _query, passages: [2.0] * len(passages))

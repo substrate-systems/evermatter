@@ -57,7 +57,7 @@ _SRC_PATH = REPO_ROOT / "src"
 if str(_SRC_PATH) not in sys.path:
     sys.path.insert(0, str(_SRC_PATH))
 
-from exomem.public_artifact_privacy import _scan_text  # noqa: E402
+from evermatter.public_artifact_privacy import _scan_text  # noqa: E402
 
 
 class MappingError(RuntimeError):

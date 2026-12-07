@@ -57,6 +57,11 @@ Once the platform selects the independent floor, the upgrade command SHALL refus
 - **WHEN** a chart release pins a next verifying key beside the current one
 - **THEN** admission accepts workloads with either key, and a later release that drops the old key refuses it
 
+#### Scenario: A release's proof is claimed for another release
+
+- **WHEN** the release verifier checks the proof of a release's cell image against a different release's tag or commit
+- **THEN** it refuses the image and appends nothing to the qualification record
+
 ### Requirement: Cell workloads run a closed pod template
 
 The admission policy SHALL accept a cell StatefulSet or Job only when its whole pod template has an allowlisted shape. Every container and init container SHALL meet all of these:

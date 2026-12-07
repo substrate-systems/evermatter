@@ -15,9 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import mutation_lock as mutation_lock_module
-from exomem.cli_ops import OpError
-from exomem.mutation_lock import (
+from evermatter import mutation_lock as mutation_lock_module
+from evermatter.cli_ops import OpError
+from evermatter.mutation_lock import (
     VaultMutationCoordinator,
     active_mutation_snapshot,
     last_mutation_timing,
@@ -1094,7 +1094,7 @@ def test_long_holder_warning_is_bounded_and_content_free(
         tmp_path / "state", vault, long_holder_seconds=0.01
     )
 
-    with caplog.at_level(logging.WARNING, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.mutation_lock"):
         with coordinator.hold(
             request_id="req-slow",
             operation="background_media_reconcile",
@@ -1111,7 +1111,7 @@ def test_long_holder_warning_is_bounded_and_content_free(
 
 
 def test_dynamic_retry_after_ms_scales_with_age_and_is_capped() -> None:
-    from exomem.mutation_lock import dynamic_retry_after_ms
+    from evermatter.mutation_lock import dynamic_retry_after_ms
 
     assert dynamic_retry_after_ms(None) == 750
     assert dynamic_retry_after_ms({"state": "free"}) == 750
@@ -1158,7 +1158,7 @@ def test_hold_emits_acquired_and_released_events_with_timing(
     vault.mkdir()
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
 
-    with caplog.at_level(logging.INFO, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.INFO, logger="evermatter.mutation_lock"):
         with coordinator.hold(request_id="req-timed", operation="remember", holder_kind="command"):
             pass
 
@@ -1197,7 +1197,7 @@ def test_long_hold_warning_is_guaranteed_on_release_without_any_probe(
         tmp_path / "state", vault, long_holder_seconds=0.01
     )
 
-    with caplog.at_level(logging.WARNING, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.mutation_lock"):
         with coordinator.hold(request_id="req-unprobed", operation="edit", holder_kind="command"):
             time.sleep(0.02)
             # Deliberately never call coordinator.snapshot() here.
@@ -1262,7 +1262,7 @@ def test_orphan_snapshot_reports_real_age_when_metadata_mutex_is_contended(
     metadata_handle = coordinator._open_lock_file(coordinator.metadata_lock_path)
     assert mutation_lock_module._try_os_lock(metadata_handle)
     try:
-        with caplog.at_level(logging.INFO, logger="exomem.mutation_lock"):
+        with caplog.at_level(logging.INFO, logger="evermatter.mutation_lock"):
             snapshot = coordinator.snapshot()
     finally:
         mutation_lock_module._release_os_lock(metadata_handle)
@@ -1580,7 +1580,7 @@ def test_the_private_state_root_is_creatable_under_a_missing_ancestor(
     the missing ancestor -- which surfaced as the whole server failing to start
     with `WinError 3`. Nothing in CI runs on Windows, so this is the guard.
     """
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     root = tmp_path / "home" / ".cache" / "exomem"
     assert not root.parent.exists()
@@ -1982,7 +1982,7 @@ def test_routine_reserved_state_holds_are_not_info_rows(
         SimpleNamespace(monotonic=lambda: 1.0, time=time.time, sleep=time.sleep),
     )
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         for _ in range(25):
             with _reserved_state_hold(coordinator):
                 pass
@@ -2011,7 +2011,7 @@ def test_collection_ownership_read_hold_is_declared_collection_read(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ownership read guard names its own kind, so a quick hold stays at DEBUG."""
-    from exomem.collection_store import ownership
+    from evermatter.collection_store import ownership
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -2028,7 +2028,7 @@ def test_collection_ownership_read_hold_is_declared_collection_read(
 
     # A request's ReadScope proves ownership without the boundary; the snapshot that keeps
     # canonical data beside its proof still holds it, and this vault has no store to read.
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"), \
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"), \
             contextlib.suppress(OpError), ownership.read_snapshot(vault):
         pass
 
@@ -2050,7 +2050,7 @@ def test_attributable_command_holds_stay_at_info(
     vault.mkdir()
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         with coordinator.hold(
             request_id="req-audit", operation="remember", holder_kind="command"
         ):
@@ -2082,7 +2082,7 @@ def test_a_slow_reserved_state_hold_stays_visible_at_info(
     vault.mkdir()
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         with _reserved_state_hold(coordinator):
             clock[0] += 0.3
 
@@ -2124,7 +2124,7 @@ def test_a_contended_acquire_stays_visible_at_info(
     thread.start()
     try:
         assert holder_in.wait(timeout=_OBSERVE_SECONDS)
-        with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+        with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
             contender = threading.Thread(
                 target=lambda: _enter_and_leave(coordinator), daemon=True
             )
@@ -2186,7 +2186,7 @@ def test_refusal_is_logged_at_warning_even_when_the_caller_swallows_it(
     thread.start()
     try:
         assert holder_in.wait(timeout=_OBSERVE_SECONDS)
-        with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+        with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
             with pytest.raises(OpError):
                 with coordinator.hold(timeout_seconds=0.03):
                     pytest.fail("contender entered a held mutation boundary")
@@ -2247,7 +2247,7 @@ def test_the_refusal_row_and_the_raised_error_cannot_drift_apart(
     thread.start()
     try:
         assert holder_in.wait(timeout=_OBSERVE_SECONDS)
-        with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+        with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
             with pytest.raises(OpError) as raised:
                 with coordinator.hold(timeout_seconds=0.03):
                     pytest.fail("contender entered a held mutation boundary")
@@ -2340,7 +2340,7 @@ def test_an_overdue_hold_still_warns_and_logs_its_long_hold_event(
         tmp_path / "state", vault, long_holder_seconds=0.001
     )
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         with _reserved_state_hold(coordinator):
             time.sleep(0.002)
 
@@ -2437,7 +2437,7 @@ def test_a_reserved_state_hold_is_demoted_below_250ms_and_loud_from_250ms(
     vault.mkdir()
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         with _reserved_state_hold(coordinator):
             clock[0] += 0.02
         with _reserved_state_hold(coordinator):
@@ -2467,7 +2467,7 @@ def test_a_genuinely_routine_hold_is_still_demoted(
     vault.mkdir()
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         with _reserved_state_hold(coordinator):
             clock[0] += 0.0005
 
@@ -2541,7 +2541,7 @@ def test_the_default_acquire_threshold_keeps_the_tens_of_milliseconds_band(
 def test_background_acquisitions_publish_distinct_opaque_identifiers(
     tmp_path: Path,
 ) -> None:
-    from exomem.mutation_lock import _SAFE_LABEL
+    from evermatter.mutation_lock import _SAFE_LABEL
 
     first_vault = tmp_path / "vault-a"
     second_vault = tmp_path / "vault-b"
@@ -2585,7 +2585,7 @@ def test_background_long_holder_warning_names_its_own_acquisition(
         tmp_path / "state", vault, long_holder_seconds=0.01
     )
 
-    with caplog.at_level(logging.WARNING, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.mutation_lock"):
         with coordinator.hold(
             operation="background_media_clip_commit", holder_kind="background"
         ):
@@ -2605,7 +2605,7 @@ def test_background_long_holder_warning_names_its_own_acquisition(
 def test_readiness_still_withholds_pid_from_a_background_holder(
     tmp_path: Path,
 ) -> None:
-    from exomem.runtime_readiness import build_runtime_readiness
+    from evermatter.runtime_readiness import build_runtime_readiness
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -2666,7 +2666,7 @@ def test_routine_background_holds_fold_into_one_info_summary(
     monkeypatch.setattr(mutation_lock_module, "_HOLD_SUMMARY_INTERVAL_SECONDS", 3600.0)
     mutation_lock_module._reset_hold_summary()
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         for _ in range(30):
             with _background_hold(coordinator):
                 pass
@@ -2685,7 +2685,7 @@ def test_routine_background_holds_fold_into_one_info_summary(
 
     caplog.clear()
     monkeypatch.setattr(mutation_lock_module, "_HOLD_SUMMARY_INTERVAL_SECONDS", 0.0)
-    with caplog.at_level(logging.INFO, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.INFO, logger="evermatter.mutation_lock"):
         with _background_hold(coordinator):
             pass
 
@@ -2702,7 +2702,7 @@ def test_routine_background_holds_fold_into_one_info_summary(
     # The window restarts after a summary.
     caplog.clear()
     monkeypatch.setattr(mutation_lock_module, "_HOLD_SUMMARY_INTERVAL_SECONDS", 3600.0)
-    with caplog.at_level(logging.INFO, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.INFO, logger="evermatter.mutation_lock"):
         with _background_hold(coordinator):
             pass
     assert _events(caplog, "mutation_lock_hold_summary") == []
@@ -2723,7 +2723,7 @@ def test_a_slow_background_hold_still_reports_itself(
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
     monkeypatch.setattr(mutation_lock_module, "_QUIET_HOLD_MS", 20.0)
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         with _background_hold(coordinator):
             clock[0] += 0.05
 
@@ -2744,7 +2744,7 @@ def test_unknown_and_control_holder_kinds_keep_their_audit_rows(
     vault.mkdir()
     coordinator = VaultMutationCoordinator(tmp_path / "state", vault)
 
-    with caplog.at_level(logging.DEBUG, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.DEBUG, logger="evermatter.mutation_lock"):
         for kind in ("vocabulary-authority-control", "some-future-kind"):
             with coordinator.hold(operation="op", holder_kind=kind):
                 pass
@@ -2761,11 +2761,11 @@ def test_the_metrics_snapshotter_flushes_a_due_hold_summary(
     """Review L4: a window was emitted only by the next quiet hold, so the last
     window before holds stopped was never logged. The snapshotter's tick flushes
     a window that is due."""
-    from exomem import metrics
+    from evermatter import metrics
 
     monkeypatch.setattr(mutation_lock_module, "_HOLD_SUMMARY_INTERVAL_SECONDS", 3600.0)
     mutation_lock_module._reset_hold_summary()
-    with caplog.at_level(logging.INFO, logger="exomem.mutation_lock"):
+    with caplog.at_level(logging.INFO, logger="evermatter.mutation_lock"):
         # This test owns the periodic flush, not filesystem latency. A real
         # slow hold correctly emits its own INFO row and is not summarized;
         # seed three real quiet samples so runner load cannot change the count.

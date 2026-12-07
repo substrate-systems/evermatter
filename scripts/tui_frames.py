@@ -21,8 +21,8 @@ sys.path.insert(0, str(ROOT / "tests" / "tui"))
 
 from _fake import FakeBackend  # noqa: E402
 
-from exomem.tui.app import ExomemTuiApp  # noqa: E402
-from exomem.tui.theme import GLYPHS_ASCII, GLYPHS_UNICODE  # noqa: E402
+from evermatter.tui.app import ExomemTuiApp  # noqa: E402
+from evermatter.tui.theme import GLYPHS_ASCII, GLYPHS_UNICODE  # noqa: E402
 
 SAMPLE_VAULT = "/data/sample-vault"
 

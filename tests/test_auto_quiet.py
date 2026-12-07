@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from exomem import auto_quiet
+from evermatter import auto_quiet
 
 
 def _forbid_torch_import(monkeypatch):
@@ -112,7 +112,7 @@ def test_decide_respects_env_pin() -> None:
     )
 
     assert decision.action == "none"
-    assert decision.reason == "EXOMEM_MODE pins mode"
+    assert decision.reason == "EVERMATTER_MODE pins mode"
 
 
 def test_pressure_probe_uses_non_torch_headroom(monkeypatch) -> None:
@@ -127,7 +127,7 @@ def test_pressure_probe_uses_non_torch_headroom(monkeypatch) -> None:
 
 
 def test_unavailable_probe_soft_fails_without_mode_change(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_AUTO_QUIET", "1")
+    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
     monkeypatch.setattr(
         auto_quiet.resource_status,
         "gpu_headroom",
@@ -146,7 +146,7 @@ def test_unavailable_probe_soft_fails_without_mode_change(monkeypatch) -> None:
 
 
 def test_manual_quiet_skips_gpu_queries_and_clears_pending_pressure(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_AUTO_QUIET", "1")
+    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
     auto_quiet.mode.write_mode("quiet")
     probes = []
     monkeypatch.setattr(
@@ -165,8 +165,8 @@ def test_manual_quiet_skips_gpu_queries_and_clears_pending_pressure(monkeypatch)
 
 
 def test_pinned_mode_skips_gpu_queries(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_AUTO_QUIET", "1")
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     probes = []
     monkeypatch.setattr(
         auto_quiet.resource_status,
@@ -182,8 +182,8 @@ def test_pinned_mode_skips_gpu_queries(monkeypatch) -> None:
 
 
 def test_disabling_auto_quiet_stops_queries_from_existing_watcher(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_AUTO_QUIET", raising=False)
-    config = Path(os.environ["EXOMEM_CONFIG_PATH"])
+    monkeypatch.delenv("EVERMATTER_AUTO_QUIET", raising=False)
+    config = Path(os.environ["EVERMATTER_CONFIG_PATH"])
     config.write_text(json.dumps({"auto_quiet": True}))
     probes = []
     monkeypatch.setattr(
@@ -205,7 +205,7 @@ def test_disabling_auto_quiet_stops_queries_from_existing_watcher(monkeypatch) -
 
 
 def test_automatic_quiet_still_monitors_and_restores_previous_mode(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_AUTO_QUIET", "1")
+    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
     auto_quiet.mode.write_mode("quiet")
     monkeypatch.setattr(auto_quiet.mode, "apply_live", lambda: None)
     probes = []
@@ -227,8 +227,8 @@ def test_automatic_quiet_still_monitors_and_restores_previous_mode(monkeypatch) 
 
 def test_start_if_enabled_is_default_off_and_env_gated(monkeypatch, tmp_path) -> None:
     auto_quiet.stop()
-    monkeypatch.delenv("EXOMEM_AUTO_QUIET", raising=False)
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_AUTO_QUIET", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
 
     assert auto_quiet.start_if_enabled() is None
 
@@ -249,7 +249,7 @@ def test_start_if_enabled_is_default_off_and_env_gated(monkeypatch, tmp_path) ->
         def join(self, timeout=None) -> None:
             return None
 
-    monkeypatch.setenv("EXOMEM_AUTO_QUIET", "1")
+    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
     monkeypatch.setattr(auto_quiet.threading, "Thread", FakeThread)
 
     thread = auto_quiet.start_if_enabled()

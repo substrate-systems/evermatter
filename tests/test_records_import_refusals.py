@@ -10,15 +10,15 @@ import json
 
 import pytest
 
-from exomem import server as server_module
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import server as server_module
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 @pytest.fixture
 def mcp(vault, monkeypatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     return server_module.build_server(require_auth=False)
 
 
