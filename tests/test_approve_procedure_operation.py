@@ -33,7 +33,7 @@ from test_procedure_approval import (
     write_raw,
 )
 
-from exomem import (
+from evermatter import (
     call_ledger,
     commands,
     memory_refs,
@@ -41,13 +41,13 @@ from exomem import (
     procedure_approval_operation,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem.__main__ import main
-from exomem.cli_ops import OpError
-from exomem.delete_file import delete_file
-from exomem.edit import edit
-from exomem.governance import egress, principal
-from exomem.governance.authorization_request import CredentialRule, credential_rule
+from evermatter import server as server_module
+from evermatter.__main__ import main
+from evermatter.cli_ops import OpError
+from evermatter.delete_file import delete_file
+from evermatter.edit import edit
+from evermatter.governance import egress, principal
+from evermatter.governance.authorization_request import CredentialRule, credential_rule
 
 STRANGER = principal.RequestPrincipal(audience_id="principal:person-a", surface="mcp")
 # The ref a result gives for the page. The ledger keeps a procedure under its bare id, so a result
@@ -58,10 +58,10 @@ EMITTED_REF = f"evermatter://memory/{REF_ID}"
 @pytest.fixture
 def mcp(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    for name in ("EXOMEM_DISABLE_TIER2", "EXOMEM_MCP_TOOL_SHAPE", "EXOMEM_MCP_LEGACY_COMPAT"):
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    for name in ("EVERMATTER_DISABLE_TIER2", "EVERMATTER_MCP_TOOL_SHAPE", "EVERMATTER_MCP_LEGACY_COMPAT"):
         monkeypatch.delenv(name, raising=False)
     call_ledger.reset_chain_cache()
     yield server_module.build_server(require_auth=False)

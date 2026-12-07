@@ -25,8 +25,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jsonschema import Draft202012Validator
 
-from exomem import cloud_cell, cloud_containment, cloud_origin, server
-from exomem.__main__ import _attach_main
+from evermatter import cloud_cell, cloud_containment, cloud_origin, server
+from evermatter.__main__ import _attach_main
 
 CELL_ID = "cellabcdefgh2345"
 TOKEN = "cloud-cell-bearer-for-upload-tests-0001"  # noqa: S105 - test fixture
@@ -79,15 +79,15 @@ def _upload_origin(key, login, ticket):
 
 def _configure_cell(monkeypatch):
     key = Ed25519PrivateKey.generate()
-    monkeypatch.setenv("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY", key.public_key().public_bytes(
+    monkeypatch.setenv("EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY", key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
     ).decode())
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL_ID)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", TOKEN)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_READ_ONLY", raising=False)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", TOKEN)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_READ_ONLY", raising=False)
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     return key
 
@@ -108,11 +108,11 @@ def cell(vault, monkeypatch):
 def _cell_with_keys(monkeypatch, *, upload_key: bool, proof_key: bool):
     """A cell given the gateway's public key under the upload name, the proof name, or both."""
     key = _configure_cell(monkeypatch)
-    pem = os.environ["EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"]
+    pem = os.environ["EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY"]
     if not upload_key:
-        monkeypatch.delenv("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY")
+        monkeypatch.delenv("EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY")
     if proof_key:
-        monkeypatch.setenv("EXOMEM_CLOUD_PROOF_PUBLIC_KEY", pem)
+        monkeypatch.setenv("EVERMATTER_CLOUD_PROOF_PUBLIC_KEY", pem)
     mcp = server.build_server(require_auth=True)
     app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
     try:
@@ -202,7 +202,7 @@ class _Gateway(httpx.BaseTransport):
 
 
 def test_cloud_reports_its_one_shot_cap_for_a_large_source(cell):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
 
     key, app, _ = cell
 
@@ -344,10 +344,10 @@ def test_a_legacy_evidence_duplicate_consumes_its_hold_without_storing_again(cel
     """A renamed held upload reuses old bytes and frees the session's upload quota."""
     from duplicate_fixtures import legacy_evidence_filing
 
-    from exomem import held_uploads, lexstore
+    from evermatter import held_uploads, lexstore
 
     key, app, vault = cell
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     rel = legacy_evidence_filing(vault, ORIGINAL)
     assert lexstore.get_store(vault).rebuild_atomic()
     before = {path: path.read_bytes() for path in (vault / "Knowledge Base/Evidence").rglob("*") if path.is_file()}
@@ -399,9 +399,9 @@ def test_receiver_refuses_before_claiming_the_ticket(cell, monkeypatch, refusal)
         elif refusal == "mcp_proof":
             headers["x-exomem-cloud-origin"] = _mcp_origin(key, LOGIN_A)["x-exomem-cloud-origin"]
         else:
-            monkeypatch.setenv("EXOMEM_CLOUD_READ_ONLY", "1")
+            monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
         refused = await _hold(client, headers, ticket)
-        monkeypatch.delenv("EXOMEM_CLOUD_READ_ONLY", raising=False)
+        monkeypatch.delenv("EVERMATTER_CLOUD_READ_ONLY", raising=False)
         proved = _upload_origin(key, LOGIN_A, ticket)
         del proved["authorization"]
         accepted = await _hold(client, proved, ticket)
@@ -487,7 +487,7 @@ def test_an_upload_cell_with_both_keys_publishes_a_handoff_and_serves_the_upload
 def test_two_different_keys_verify_with_the_proof_key_and_never_try_both(vault, monkeypatch):
     with _cell_with_keys(monkeypatch, upload_key=True, proof_key=True) as (upload_signer, _app):
         proof_signer = Ed25519PrivateKey.generate()
-        monkeypatch.setenv("EXOMEM_CLOUD_PROOF_PUBLIC_KEY", proof_signer.public_key().public_bytes(
+        monkeypatch.setenv("EVERMATTER_CLOUD_PROOF_PUBLIC_KEY", proof_signer.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode())
 
         assert cloud_origin.verify_request(_mcp_origin(proof_signer, LOGIN_A)) is not None
@@ -500,7 +500,7 @@ def test_staging_a_proof_key_keeps_both_gateway_signers_valid(vault, monkeypatch
         next_proof = _mcp_origin(next_signer, LOGIN_A)
         assert cloud_origin.verify_request(next_proof) is None
 
-        monkeypatch.setenv("EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY", next_signer.public_key().public_bytes(
+        monkeypatch.setenv("EVERMATTER_CLOUD_PROOF_NEXT_PUBLIC_KEY", next_signer.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
         ).decode())
         assert cloud_origin.verify_request(next_proof).origin == cloud_origin.Origin(**LOGIN_A)
@@ -678,9 +678,9 @@ def test_report_mode_accepts_a_verified_gateway_proof_without_a_bearer(cell, cap
 
 def test_cell_without_either_authentication_method_refuses_startup(vault, monkeypatch):
     _configure_cell(monkeypatch)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
-    monkeypatch.delenv("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY")
-    monkeypatch.delenv("EXOMEM_CLOUD_PROOF_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN")
+    monkeypatch.delenv("EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY")
+    monkeypatch.delenv("EVERMATTER_CLOUD_PROOF_PUBLIC_KEY", raising=False)
 
     with pytest.raises(cloud_cell.CloudConfigError, match="requires a gateway proof key or a cell bearer"):
         server.build_server(require_auth=True)
@@ -714,7 +714,7 @@ def test_stateful_cloud_mcp_keeps_the_bearer_gate(vault, monkeypatch, caplog):
 @pytest.mark.parametrize("transport", ["http", "sse"])
 def test_bearer_free_cell_refuses_a_stateful_transport(vault, monkeypatch, transport):
     _configure_cell(monkeypatch)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN")
     mcp = server.build_server(require_auth=True)
     try:
         with pytest.raises(cloud_cell.CloudConfigError, match="requires a cell bearer"):
@@ -725,7 +725,7 @@ def test_bearer_free_cell_refuses_a_stateful_transport(vault, monkeypatch, trans
 
 def test_cell_without_a_bearer_starts_and_accepts_a_proof(vault, monkeypatch):
     key = _configure_cell(monkeypatch)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN")
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN")
     mcp = server.build_server(require_auth=True)
     try:
         app = mcp.http_app(stateless_http=True, json_response=True)
@@ -768,7 +768,7 @@ def test_a_gateway_proof_must_satisfy_the_routes_required_scopes(vault, monkeypa
 def test_report_mode_without_a_gateway_key_logs_a_bearer_as_bearer_only_with_the_proof_unconfigured(
         cell, monkeypatch, caplog):
     _key, app, _vault = cell
-    monkeypatch.delenv("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY")
+    monkeypatch.delenv("EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY")
     caplog.set_level(logging.INFO)
 
     response = _run(app, lambda client: _list_tools(client))
@@ -816,7 +816,7 @@ def test_enforce_mode_refuses_a_bearer_alone_and_serves_a_valid_proof(enforcing_
 
 def test_enforce_mode_without_a_gateway_key_refuses_every_mcp_request_and_keeps_health(enforcing_cell, monkeypatch):
     _key, app = enforcing_cell
-    monkeypatch.delenv("EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY")
+    monkeypatch.delenv("EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY")
 
     async def scenario(client):
         return await _list_tools(client), await client.get("/health")

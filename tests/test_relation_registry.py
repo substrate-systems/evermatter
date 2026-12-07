@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import markdown_relations, relation_registry, semantic_blocks
+from evermatter import markdown_relations, relation_registry, semantic_blocks
 
 
 def _proposal(**extensions):
@@ -13,7 +13,7 @@ def _proposal(**extensions):
 
 
 def test_core_is_single_source_for_parser_and_graph() -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     core = relation_registry.core_registry()
     assert len(core.core) == 63
@@ -251,7 +251,7 @@ def test_unknown_semantic_relation_is_retained_but_validation_reports_it() -> No
 def test_canonical_markdown_relations_use_registry_extensions_and_retain_unknowns(
     tmp_path: Path,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault = tmp_path / "vault"
     relation_registry.save_registry(
@@ -435,7 +435,7 @@ def test_relation_inference_exposes_the_full_registered_vocabulary(tmp_path) -> 
     unused-but-apt relations stay invisible and authors fall back to `relates_to`
     or invent an unregistered word.
     """
-    from exomem import memory_schema
+    from evermatter import memory_schema
 
     (tmp_path / "Knowledge Base").mkdir(parents=True)
     inferred = memory_schema.infer_relation_registry(tmp_path)

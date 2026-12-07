@@ -25,8 +25,8 @@ from test_connector_boundary import SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_private_vocabulary_instances import private_instances as private_instances
 
-from exomem import note as note_module
-from exomem import preserve as preserve_module
+from evermatter import note as note_module
+from evermatter import preserve as preserve_module
 
 TODAY = dt.date(2026, 8, 23)
 
@@ -129,7 +129,7 @@ def test_an_ordinary_source_page_citation_is_unchanged(
     The new lookups are additive and ordered ahead of extension replacement, so
     this pins that the fallback survives rather than being displaced.
     """
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     added = add_module.add(
         vault,
@@ -276,7 +276,7 @@ def test_reconciliation_keeps_what_the_capture_owns(vault: Path) -> None:
     `## Preserved notes`, while the locator line was rewritten to
     `Evidence/evidence/uncategorized/` — a path that does not exist.
     """
-    from exomem import media_processing
+    from evermatter import media_processing
 
     binary, page = _source_media_page(vault)
 
@@ -296,7 +296,7 @@ def test_reconciliation_keeps_what_the_capture_owns(vault: Path) -> None:
 
 def test_reconciliation_still_fills_the_fields_it_owns(vault: Path) -> None:
     """Keeping the capture's fields must not cost the pipeline its own."""
-    from exomem import media_processing
+    from evermatter import media_processing
 
     binary, page = _source_media_page(vault)
 
@@ -316,7 +316,7 @@ def test_the_evidence_stub_path_is_unchanged(vault: Path) -> None:
     The Evidence sidecar is the shape the checks were written around, so it is
     the control: broadening them must not change what happens to it.
     """
-    from exomem import media_processing
+    from evermatter import media_processing
 
     stored = _preserve_image(vault)
     page = vault / stored.sidecar_path
@@ -339,7 +339,7 @@ def test_a_backfilled_sources_binary_names_its_own_tree(vault: Path) -> None:
     `Evidence/evidence/uncategorized/` — a locator line and a tag set naming a
     folder that does not exist.
     """
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     folder = vault / "Knowledge Base" / "Sources" / "Sessions"
     folder.mkdir(parents=True, exist_ok=True)
@@ -356,7 +356,7 @@ def test_a_backfilled_sources_binary_names_its_own_tree(vault: Path) -> None:
 
 
 def test_an_evidence_binary_still_names_evidence(vault: Path) -> None:
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     folder = vault / "Knowledge Base" / "Evidence" / "riverside" / "screenshots"
     folder.mkdir(parents=True, exist_ok=True)
@@ -377,7 +377,7 @@ def test_an_evidence_binary_still_names_evidence(vault: Path) -> None:
 
 
 def _staged(tmp: Path, name: str, data: bytes) -> object:
-    from exomem.add import SourceArtifact
+    from evermatter.add import SourceArtifact
 
     staged = tmp / name
     staged.parent.mkdir(parents=True, exist_ok=True)
@@ -394,7 +394,7 @@ def test_an_attached_transcript_becomes_a_classified_source(
     file-handle path led to Evidence — and Evidence is one-way, so the
     misrouting could not be corrected afterwards.
     """
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     added = add_module.add(
         vault,
@@ -427,7 +427,7 @@ def test_an_attached_transcript_becomes_a_classified_source(
 def test_the_artifact_and_its_page_share_one_resolved_stem(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     added = add_module.add(
         vault, source_schema, content="", title="Shared stem",
@@ -444,8 +444,8 @@ def test_a_racing_editor_cannot_have_its_page_replaced_by_a_source_capture(
     """Allocation does not authorize overwriting a companion that appears before publication."""
     import hashlib
 
-    from exomem import add as add_module
-    from exomem import vault as vault_module
+    from evermatter import add as add_module
+    from evermatter import vault as vault_module
 
     original = add_module.batch_atomic_write
     editor_bytes = "# External draft\nKeep these bytes.\n"
@@ -475,7 +475,7 @@ def test_a_second_capture_of_the_same_title_does_not_collide(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
     """Naming authority stays `add`'s uniquify, for the pair as well as the page."""
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     first = add_module.add(
         vault, source_schema, content="", title="Same title",
@@ -498,7 +498,7 @@ def test_a_second_capture_of_the_same_title_does_not_collide(
 def test_an_attached_source_is_citable_immediately(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     added = add_module.add(
         vault, source_schema, content="", title="Citable attachment",
@@ -516,8 +516,8 @@ def test_an_attached_image_survives_reconciliation(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
     """The group-3 fix, exercised through the real capture path."""
-    from exomem import add as add_module
-    from exomem import media_processing
+    from evermatter import add as add_module
+    from evermatter import media_processing
 
     added = add_module.add(
         vault, source_schema, content="", title="Walkthrough photo",
@@ -546,7 +546,7 @@ def test_capture_source_routes_file_handles_to_sources(
     so what this exercises is the part that differs: where the bytes are
     committed and what describes them.
     """
-    from exomem import client_artifacts, commands
+    from evermatter import client_artifacts, commands
 
     staged_dir = tmp_path / "staged"
     staged_dir.mkdir()
@@ -588,7 +588,7 @@ def test_capture_source_routes_file_handles_to_sources(
 
 
 def _schema(vault: Path):
-    from exomem import schema as schema_module
+    from evermatter import schema as schema_module
 
     return schema_module.load_source_schema(vault)
 
@@ -601,7 +601,7 @@ def _schema(vault: Path):
 def test_identical_bytes_reach_different_lanes_by_command(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     captured = add_module.add(
         vault, source_schema, content="", title="Same bytes as a source",
@@ -626,7 +626,7 @@ def test_no_lane_decision_reads_the_file_type(
     point: inference would put the decision back somewhere other than the
     caller's intent, and that is where the defect came from.
     """
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     image_source = add_module.add(
         vault, source_schema, content="", title="Screenshot kept as material",
@@ -662,8 +662,8 @@ def test_the_artifact_pointer_is_grouped_by_tree_not_by_field_name(
     the exact confusion this change exists to end, reproduced in the review
     surface.
     """
-    from exomem import add as add_module
-    from exomem import review_context
+    from evermatter import add as add_module
+    from evermatter import review_context
 
     added = add_module.add(
         vault, source_schema, content="", title="Grouped by tree",
@@ -681,7 +681,7 @@ def test_the_artifact_pointer_is_grouped_by_tree_not_by_field_name(
 
 
 def test_an_evidence_artifact_pointer_still_groups_as_evidence(vault: Path) -> None:
-    from exomem import review_context
+    from evermatter import review_context
 
     stored = _preserve_image(vault)
     frontmatter = {"evidence_file": stored.path}
@@ -697,8 +697,8 @@ def test_an_evidence_artifact_pointer_still_groups_as_evidence(vault: Path) -> N
 def test_promotion_of_a_captured_source_still_requires_a_reason(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
-    from exomem import add as add_module
-    from exomem import move_file as move_file_module
+    from evermatter import add as add_module
+    from evermatter import move_file as move_file_module
 
     added = add_module.add(
         vault, source_schema, content="", title="Promotable attachment",
@@ -716,7 +716,7 @@ def test_promotion_of_a_captured_source_still_requires_a_reason(
 
 
 def test_evidence_still_cannot_be_moved_out(vault: Path) -> None:
-    from exomem import move_file as move_file_module
+    from evermatter import move_file as move_file_module
 
     stored = _preserve_image(vault)
 
@@ -732,7 +732,7 @@ def test_evidence_still_cannot_be_moved_out(vault: Path) -> None:
 
 
 def _promotable(vault: Path, source_schema, tmp_path: Path, name: str = "receipt.png"):
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     return add_module.add(
         vault, source_schema, content="", title="Warranty receipt",
@@ -751,7 +751,7 @@ def test_promotion_moves_the_artifact_and_its_page_together(
     in Evidence with no page at all — the unaddressable state this change
     exists to remove — and the operation reported success.
     """
-    from exomem import move_file as move_file_module
+    from evermatter import move_file as move_file_module
 
     added = _promotable(vault, source_schema, tmp_path)
     destination = "Knowledge Base/Evidence/warranty/receipts/receipt.png"
@@ -772,7 +772,7 @@ def test_promotion_moves_the_artifact_and_its_page_together(
 def test_the_moved_page_points_at_the_moved_bytes(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
-    from exomem import move_file as move_file_module
+    from evermatter import move_file as move_file_module
 
     added = _promotable(vault, source_schema, tmp_path)
     destination = "Knowledge Base/Evidence/warranty/receipts/receipt.png"
@@ -784,7 +784,7 @@ def test_the_moved_page_points_at_the_moved_bytes(
         promotion_reason="the appliance failed; this is the proof of purchase",
     )
 
-    from exomem import page_lineage, record_formats
+    from evermatter import page_lineage, record_formats
 
     page = (vault / f"{destination}.md").read_text(encoding="utf-8")
     assert f"evidence_file: {destination}" in page
@@ -800,9 +800,9 @@ def test_the_moved_page_points_at_the_moved_bytes(
 
 def test_raw_text_source_promotion_retains_bytes_identity_and_protection(vault: Path, source_schema) -> None:
     """A supported promotion must carry the original pair and protection token."""
-    from exomem import add as add_module
-    from exomem import move_file as move_file_module
-    from exomem.governance import raw_protection
+    from evermatter import add as add_module
+    from evermatter import move_file as move_file_module
+    from evermatter.governance import raw_protection
 
     original = "exact UTF-8 source — with trailing whitespace  \n"
     added = add_module.add(
@@ -810,7 +810,7 @@ def test_raw_text_source_promotion_retains_bytes_identity_and_protection(vault: 
         source_type="transcript", raw_protection=True,
     )
     before = raw_protection.binding(vault, added.artifact_path)[0]
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     example = "\n```yaml\nevidence_file: example.txt\ndata_file: example.txt\nraw_protection:\n  artifact_path: example.txt\n```\n"
     page_path = vault / added.path
@@ -836,7 +836,7 @@ def test_raw_text_source_promotion_retains_bytes_identity_and_protection(vault: 
 
 def test_raw_source_keeps_new_vocabulary_private(vault: Path, source_schema) -> None:
     """Protected source metadata must not become global schema vocabulary."""
-    from exomem import add, project_keys, source_taxonomy
+    from evermatter import add, project_keys, source_taxonomy
 
     saved = add.add(
         vault, source_schema, content="Exact private original", title="Private source",
@@ -855,7 +855,7 @@ def test_moving_the_page_moves_the_artifact_too(
     vault: Path, source_schema, tmp_path: Path
 ) -> None:
     """Either half addresses the unit; neither can be relocated alone."""
-    from exomem import move_file as move_file_module
+    from evermatter import move_file as move_file_module
 
     added = _promotable(vault, source_schema, tmp_path, "invoice.png")
     destination = "Knowledge Base/Evidence/warranty/receipts/invoice.png"
@@ -874,8 +874,8 @@ def test_moving_the_page_moves_the_artifact_too(
 
 def test_a_lone_page_still_moves_by_itself(vault: Path, source_schema) -> None:
     """The pair rule must not capture an ordinary source page."""
-    from exomem import add as add_module
-    from exomem import move_file as move_file_module
+    from evermatter import add as add_module
+    from evermatter import move_file as move_file_module
 
     added = add_module.add(
         vault, source_schema, content="Ordinary captured text.",
@@ -909,7 +909,7 @@ def test_an_artifact_stored_before_this_change_becomes_citable(vault: Path) -> N
     nothing else. The existing media back-fill cannot reach them: it walks media
     files only.
     """
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     binary = _orphan(
         vault, "Knowledge Base/Evidence/riverside/exports/counts.csv", b"segment,count\npier,412\n"
@@ -934,7 +934,7 @@ def test_the_back_fill_leaves_the_lane_alone(vault: Path) -> None:
     media, so it would take the media sidecar branch and prove nothing about the
     non-media branch this test is named for.
     """
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     binary = _orphan(vault, "Knowledge Base/Sources/Other/notes.json", b'{"a": 1}')
 
@@ -949,7 +949,7 @@ def test_the_back_fill_leaves_the_lane_alone(vault: Path) -> None:
 
 
 def test_the_back_fill_is_idempotent(vault: Path) -> None:
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     binary = _orphan(vault, "Knowledge Base/Evidence/r/e/counts.csv", b"a,b\n1,2\n")
 
@@ -965,7 +965,7 @@ def test_the_back_fill_is_idempotent(vault: Path) -> None:
 
 def test_the_back_fill_still_routes_media_to_the_media_stub(vault: Path) -> None:
     """Media pages stay reconciliation's to own, back-fill included."""
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     binary = _orphan(vault, "Knowledge Base/Evidence/r/s/shot.png", _PNG)
 
@@ -978,7 +978,7 @@ def test_the_back_fill_still_routes_media_to_the_media_stub(vault: Path) -> None
 
 
 def test_the_walk_reaches_unpaged_artifacts_in_both_trees(vault: Path) -> None:
-    from exomem import backfill
+    from evermatter import backfill
 
     _orphan(vault, "Knowledge Base/Evidence/r/e/counts.csv", b"a,b\n1,2\n")
     _orphan(vault, "Knowledge Base/Sources/Other/notes.json", b'{"a": 1}')
@@ -1030,7 +1030,7 @@ def test_every_media_kind_captures_as_a_source(
     vault: Path, source_schema, tmp_path: Path, kind: str, filename: str, payload: bytes
 ) -> None:
     """One stored copy, one page, citable — for each extraction kind."""
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     added = add_module.add(
         vault, source_schema, content="", title=f"Matrix {kind}",
@@ -1053,7 +1053,7 @@ def test_every_media_kind_captures_as_a_source(
 def test_every_media_kind_preserves_as_evidence(
     vault: Path, kind: str, filename: str, payload: bytes
 ) -> None:
-    from exomem import preserve as preserve_mod
+    from evermatter import preserve as preserve_mod
 
     stored = preserve_mod.preserve(
         vault, scope="matrix", category=kind, filename=filename,
@@ -1071,7 +1071,7 @@ def test_no_artifact_is_written_to_both_trees(
     vault: Path, source_schema, tmp_path: Path, kind: str, filename: str, payload: bytes
 ) -> None:
     """No byte duplication: one stored copy per captured artifact."""
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
     add_module.add(
         vault, source_schema, content="", title=f"Single copy {kind}",
@@ -1115,15 +1115,15 @@ def test_capture_source_and_compiled_write_feedback_through_the_mcp_surface(
     import asyncio
     import json
 
-    from exomem import client_artifacts, server
-    from exomem.governance import principal as principal_module
+    from evermatter import client_artifacts, server
+    from evermatter.governance import principal as principal_module
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
 
     original = _PNG if mode == "pending-media" else b"Speaker A: the pier reopened."
     filename = "map.png" if mode == "pending-media" else "transcript.txt"
@@ -1190,7 +1190,7 @@ def test_capture_source_and_compiled_write_feedback_through_the_mcp_surface(
         assert (vault / page_path).exists()
         assert outcome["hash_algorithm"] == "sha256"
         if mode == "pending-media":
-            from exomem import media_processing
+            from evermatter import media_processing
 
             media_processing.reconcile_media(vault, vault / stored_path, explicit=True)
             assert "processing_state: pending" in (vault / page_path).read_text(encoding="utf-8")
@@ -1245,9 +1245,9 @@ def test_capture_source_and_compiled_write_feedback_through_the_mcp_surface(
 
 
 def test_selected_private_relation_alias_keeps_registered_rich_feedback(private_instances, vault) -> None:
-    from exomem import relation_registry
-    from exomem.governance.principal import request_scope
-    from exomem.vocabulary import instances
+    from evermatter import relation_registry
+    from evermatter.governance.principal import request_scope
+    from evermatter.vocabulary import instances
 
     with request_scope(private_instances("full")):
         overlay = instances.select(vault, relation_registry.SPEC, SCOPE).overlay(vault)
@@ -1287,7 +1287,7 @@ def test_a_minted_upload_capability_names_its_lane() -> None:
     client that cannot expose file handles: whoever posts the bytes would pick
     the lane, and the convenient choice would be whatever the form defaulted to.
     """
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
     secret = "test-secret"
     evidence = upload_tokens.mint_for_endpoint(secret, "https://example.invalid")
@@ -1303,7 +1303,7 @@ def test_a_minted_upload_capability_names_its_lane() -> None:
 
 def test_a_lane_bound_token_does_not_verify_for_the_other_lane() -> None:
     """The lane rides inside the signature, so it cannot be swapped in transit."""
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
     secret = "test-secret"
     source_token = upload_tokens.mint(secret, scope=upload_tokens.upload_scope("source"))
@@ -1317,7 +1317,7 @@ def test_a_lane_bound_token_does_not_verify_for_the_other_lane() -> None:
 
 
 def test_transfer_artifact_refuses_an_unknown_lane(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     with pytest.raises(ValueError, match="INVALID_MODE"):
         commands.op_transfer_artifact(vault, operation="upload", lane="wherever")
@@ -1327,9 +1327,9 @@ def test_an_upload_without_a_token_names_the_held_route(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Agents that asked for a plain upload on a server without a token gave up and saved nothing."""
-    from exomem import commands
+    from evermatter import commands
 
-    monkeypatch.delenv("EXOMEM_UPLOAD_TOKEN", raising=False)
+    monkeypatch.delenv("EVERMATTER_UPLOAD_TOKEN", raising=False)
 
     with pytest.raises(ValueError, match="hold=true and expected_sha256"):
         commands.op_transfer_artifact(vault, operation="upload", lane="source")
@@ -1345,16 +1345,16 @@ def test_an_upload_lands_in_the_lane_its_token_was_minted_for(
     """
     from starlette.testclient import TestClient
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     secret = "upload-secret"
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", secret)
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", secret)
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
 
     client = TestClient(server.build_server(require_auth=False).http_app())
     payload = b"Speaker A: the pier reopened."
@@ -1390,7 +1390,7 @@ def test_a_byte_identical_retry_replays_instead_of_capturing_twice(
     than an error. Replay is keyed on the idempotency key at the lease layer and
     is independent of the narrow-boundary set `preserve_artifacts` belongs to.
     """
-    from exomem import client_artifacts, commands, schema, writer_lease
+    from evermatter import client_artifacts, commands, schema, writer_lease
 
     blob = tmp_path / "transcript.txt"
     blob.write_bytes(b"raw material")
@@ -1445,7 +1445,7 @@ def _boundary_probe(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | No
     """Record, in order, every staging fetch and every mutation-lock entry."""
     import contextlib
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     events: list[tuple[str, str | None]] = []
     original = writer_lease.LeaseManager.mutation_guard
@@ -1463,7 +1463,7 @@ def _boundary_probe(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | No
 def test_a_file_capture_fetches_before_taking_the_mutation_lock(
     vault: Path, source_schema, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts, commands, writer_lease
+    from evermatter import client_artifacts, commands, writer_lease
 
     events = _boundary_probe(monkeypatch)
     blob = tmp_path / "transcript.txt"
@@ -1498,7 +1498,7 @@ def test_every_staged_file_is_fetched_before_the_first_commit(
     vault: Path, source_schema, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The whole batch stages first — the point of narrowing, not just file one."""
-    from exomem import client_artifacts, commands, writer_lease
+    from evermatter import client_artifacts, commands, writer_lease
 
     events = _boundary_probe(monkeypatch)
 
@@ -1535,7 +1535,7 @@ def test_a_text_capture_still_runs_under_the_wide_boundary(
     vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`add` self-guards nowhere, so the text lane must keep the outer lock."""
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     events = _boundary_probe(monkeypatch)
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "capture_source")
@@ -1556,9 +1556,9 @@ def test_the_kill_switch_restores_the_wide_boundary_for_a_file_capture(
     vault: Path, source_schema, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The narrowing keeps the same escape hatch every other narrowed lane has."""
-    from exomem import client_artifacts, commands, writer_lease
+    from evermatter import client_artifacts, commands, writer_lease
 
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
     events = _boundary_probe(monkeypatch)
     blob = tmp_path / "transcript.txt"
     blob.write_bytes(b"raw material")

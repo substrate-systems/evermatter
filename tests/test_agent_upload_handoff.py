@@ -16,18 +16,18 @@ import pytest
 from _curl_send import curl_request
 from fastmcp import FastMCP
 
-from exomem import auth_sessions, held_uploads, server_auth, server_transfer
-from exomem.__main__ import _attach_main
-from exomem.governance import principal
+from evermatter import auth_sessions, held_uploads, server_auth, server_transfer
+from evermatter.__main__ import _attach_main
+from evermatter.governance import principal
 
 
 @pytest.fixture
 def upload_env(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://capture.example")
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
-    monkeypatch.delenv("EXOMEM_UPLOAD_TOKEN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://capture.example")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.delenv("EVERMATTER_UPLOAD_TOKEN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
     authority = auth_sessions.SessionAuthority.local(
         directory=tmp_path / "sessions", signing_root="synthetic-private-signing-key",
         issuer="https://capture.example", audience="https://capture.example/mcp",
@@ -54,7 +54,7 @@ def upload_env(vault, tmp_path, monkeypatch):
 
 
 def _prepare(env, data=b"exact original\n", *, lane="source", **kwargs):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
     vault, who, *_ = env
     with principal.request_scope(who):
         return upload_handoff.prepare_upload(
@@ -104,7 +104,7 @@ class _ASGISyncTransport(httpx.BaseTransport):
 
 
 def _settled_source_receipt(client, location, headers):
-    from exomem import upload_sessions
+    from evermatter import upload_sessions
 
     deadline = time.monotonic() + 6
     while True:
@@ -149,7 +149,7 @@ def test_cli_handoff_holds_exact_bytes_for_only_the_issuing_session(upload_env, 
 
 
 def test_upload_files_selects_a_resumable_handoff_for_a_large_source(upload_env):
-    from exomem import commands, public_tools, upload_handoff, upload_sessions
+    from evermatter import commands, public_tools, upload_handoff, upload_sessions
 
     vault, who, *_ = upload_env
     size = upload_handoff.MAX_BYTES + 1
@@ -167,7 +167,7 @@ def test_upload_files_selects_a_resumable_handoff_for_a_large_source(upload_env)
 
 
 def test_large_source_respects_the_session_limit_and_an_explicit_hold(upload_env, monkeypatch):
-    from exomem import upload_handoff, upload_sessions
+    from evermatter import upload_handoff, upload_sessions
 
     limit = upload_handoff.MAX_BYTES + 1
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(limit))
@@ -180,9 +180,9 @@ def test_large_source_respects_the_session_limit_and_an_explicit_hold(upload_env
 
 
 def test_resumable_ticket_cannot_be_read_as_a_legacy_multipart_ticket(upload_env, monkeypatch):
-    from exomem import private_state, upload_handoff
+    from evermatter import private_state, upload_handoff
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     vault = upload_env[0]
     data = b"recording"
     handoff = _prepare(upload_env, data, size_bytes=len(data))
@@ -199,9 +199,9 @@ def test_resumable_ticket_cannot_be_read_as_a_legacy_multipart_ticket(upload_env
 
 
 def test_resumable_ticket_survives_access_refresh(upload_env, monkeypatch):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     vault, who, authority, _, _ = upload_env
     clock = [time.time()]
     monkeypatch.setattr(authority, "clock", lambda: clock[0])
@@ -230,14 +230,14 @@ def test_resumable_ticket_survives_access_refresh(upload_env, monkeypatch):
 
 
 def test_resumable_ticket_rechecks_the_current_owner_before_spending(upload_env, monkeypatch):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     vault, _, authority, bearer, _ = upload_env
     data = b"recording"
     digest = hashlib.sha256(data).hexdigest()
     handoff = _prepare(upload_env, data, size_bytes=len(data))
-    monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+    monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
 
     assert asyncio.run(authority.validate(bearer)) is not None
     with pytest.raises(ValueError, match="UPLOAD_HANDOFF_UNAVAILABLE"):
@@ -247,9 +247,9 @@ def test_resumable_ticket_rechecks_the_current_owner_before_spending(upload_env,
 
 
 def test_resumable_ticket_survives_an_unreadable_login_store(upload_env, monkeypatch):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     vault, _, authority, _, _ = upload_env
     data = b"recording"
     digest = hashlib.sha256(data).hexdigest()
@@ -271,22 +271,22 @@ def test_resumable_ticket_survives_an_unreadable_login_store(upload_env, monkeyp
 
 
 def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vault, tmp_path, monkeypatch):
-    from exomem import upload_handoff
-    from exomem.lease_coordinator import create_app
+    from evermatter import upload_handoff
+    from evermatter.lease_coordinator import create_app
 
     cache_parent = tmp_path / "cache-parent"
     cache_parent.write_text("an existing file")
     for key, value in {
-        "EXOMEM_BASE_URL": "https://capture.example",
-        "EXOMEM_GITHUB_USER_ID": "42",
-        "EXOMEM_OWNER_OAUTH_SUBJECT": "github:42",
-        "EXOMEM_JWT_SIGNING_KEY": "test-signing-key",
-        "EXOMEM_UPLOAD_MAX_BYTES": "8",
-        "EXOMEM_OAUTH_STORAGE_URL": "https://coordinator.example",
-        "EXOMEM_OAUTH_STORAGE_NAMESPACE": "fixture",
-        "EXOMEM_OAUTH_STORAGE_TOKEN": "test-coordinator-token",
-        "EXOMEM_SESSION_STALE_GRACE_SECONDS": "3600",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(cache_parent),
+        "EVERMATTER_BASE_URL": "https://capture.example",
+        "EVERMATTER_GITHUB_USER_ID": "42",
+        "EVERMATTER_OWNER_OAUTH_SUBJECT": "github:42",
+        "EVERMATTER_JWT_SIGNING_KEY": "test-signing-key",
+        "EVERMATTER_UPLOAD_MAX_BYTES": "8",
+        "EVERMATTER_OAUTH_STORAGE_URL": "https://coordinator.example",
+        "EVERMATTER_OAUTH_STORAGE_NAMESPACE": "fixture",
+        "EVERMATTER_OAUTH_STORAGE_TOKEN": "test-coordinator-token",
+        "EVERMATTER_SESSION_STALE_GRACE_SECONDS": "3600",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(cache_parent),
     }.items():
         monkeypatch.setenv(key, value)
     transport = httpx.ASGITransport(app=create_app(
@@ -321,8 +321,8 @@ def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vaul
 def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     upload_env, tmp_path, monkeypatch, capsys,
 ):
-    from exomem import reserved_paths, source_imports, upload_handoff, upload_sessions
-    from exomem.governance import lifecycle
+    from evermatter import reserved_paths, source_imports, upload_handoff, upload_sessions
+    from evermatter.governance import lifecycle
     from test_governance_receipts import _write_restricting_policy
 
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
@@ -424,7 +424,7 @@ def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     ("protocol", "tus 0.2.0"), ("resend_header", "Authorization"), ("metadata", ["filename"]),
 ])
 def test_attach_checks_the_advertised_source_session_contract(upload_env, monkeypatch, tmp_path, field, value):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
 
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
     data = b"exact Source original"
@@ -445,7 +445,7 @@ def test_attach_checks_the_advertised_source_session_contract(upload_env, monkey
 
 def test_attach_accepts_a_descriptor_naming_the_renamed_secret_header(upload_env, monkeypatch, tmp_path, capsys):
     """While writers flip, a handoff descriptor may already name `Evermatter-Upload-Secret`."""
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
 
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
     data = b"exact Source original"
@@ -463,7 +463,7 @@ def test_attach_accepts_a_descriptor_naming_the_renamed_secret_header(upload_env
 
 
 def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload_env, monkeypatch, tmp_path, capsys):
-    from exomem import upload_handoff, upload_sessions
+    from evermatter import upload_handoff, upload_sessions
 
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
     data = b"exact Source original"
@@ -496,7 +496,7 @@ def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload
 
 @pytest.mark.parametrize("revoke_at", [None, "restart", "staging", "owner_binding", "publication"])
 def test_a_complete_source_part_recovers_under_its_issuing_login(upload_env, monkeypatch, revoke_at):
-    from exomem import upload_handoff, upload_sessions, upload_stage
+    from evermatter import upload_handoff, upload_sessions, upload_stage
 
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
     data = b"Durable bytes before the state can change."
@@ -543,7 +543,7 @@ def test_a_complete_source_part_recovers_under_its_issuing_login(upload_env, mon
     if revoke_at == "restart":
         asyncio.run(authority.revoke_bearer(bearer, reason="test"))
     if revoke_at == "owner_binding":
-        monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+        monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
         assert asyncio.run(authority.validate(bearer)) is not None
     if revoke_at == "staging":
         stage = upload_stage.stage
@@ -556,7 +556,7 @@ def test_a_complete_source_part_recovers_under_its_issuing_login(upload_env, mon
 
         monkeypatch.setattr(upload_stage, "stage", revoke_after_staging)
     if revoke_at == "publication":
-        from exomem import vault as vault_module
+        from evermatter import vault as vault_module
 
         after = vault_module._after_batch_destination_published
         revoked = False
@@ -629,11 +629,11 @@ def test_cli_sends_the_declared_name_literally_whatever_the_local_name(upload_en
 def test_held_audio_capture_preserves_the_per_item_diarization_choice(
     upload_env, source_schema, lane, monkeypatch,
 ):
-    from exomem import commands, media_jobs
-    from exomem.vault import parse_frontmatter
+    from evermatter import commands, media_jobs
+    from evermatter.vault import parse_frontmatter
 
     vault, who, *_ = upload_env
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     data = b"held audio bytes"
     ticket = _prepare(upload_env, data, lane=lane)
     uploaded = _post(upload_env, ticket, data, filename="recording.m4a", lane=lane)
@@ -665,12 +665,12 @@ def test_an_uploaded_recording_keeps_the_tracks_its_file_handle_declares(upload_
     # The public file handle refuses a field it does not list, so the declaration must reach the save through it.
     from fastmcp import Client
 
-    from exomem import media_jobs, preserve, server
+    from evermatter import media_jobs, preserve, server
 
     vault, who, *_ = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     data = b"held audio bytes"
     lane = tool.removeprefix("save_")
     ticket = _prepare(upload_env, data, lane=lane)
@@ -699,10 +699,10 @@ def test_an_uploaded_recording_keeps_the_tracks_its_file_handle_declares(upload_
     ids=["label-syntax-in-a-name", "empty"],
 )
 def test_an_upload_whose_tracks_cannot_be_read_is_refused_and_stores_nothing(upload_env, monkeypatch, tracks, refusal):
-    from exomem import commands, media_jobs
+    from evermatter import commands, media_jobs
 
     vault, who, *_ = upload_env
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     data = b"held audio bytes"
     ticket = _prepare(upload_env, data, lane="evidence")
     uploaded = _post(upload_env, ticket, data, filename="recording.m4a", lane="evidence")
@@ -721,8 +721,8 @@ def test_an_upload_whose_tracks_cannot_be_read_is_refused_and_stores_nothing(upl
 
 @pytest.mark.parametrize("override", [None, True])
 def test_source_title_correction_keeps_the_original_speaker_choice(upload_env, source_schema, override):
-    from exomem import commands, preserve
-    from exomem.vault import content_hash
+    from evermatter import commands, preserve
+    from evermatter.vault import content_hash
 
     vault, who, *_ = upload_env
     data = b"source audio bytes"
@@ -748,8 +748,8 @@ def test_source_title_correction_keeps_the_original_speaker_choice(upload_env, s
 
 
 def test_non_speech_source_correction_does_not_depend_on_the_media_ledger(upload_env, source_schema):
-    from exomem import commands, media_jobs
-    from exomem.vault import content_hash
+    from evermatter import commands, media_jobs
+    from evermatter.vault import content_hash
 
     vault, who, *_ = upload_env
     data = b"original binary bytes"
@@ -774,7 +774,7 @@ def test_non_speech_source_correction_does_not_depend_on_the_media_ledger(upload
 
 
 def test_revoked_expired_and_foreign_tickets_share_one_refusal(upload_env, monkeypatch):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
     revoked = _prepare(upload_env)
     expired = _prepare(upload_env)
     asyncio.run(upload_env[2].revoke_bearer(upload_env[3], reason="test"))
@@ -804,7 +804,7 @@ def test_hash_mismatch_publishes_no_held_bytes(upload_env):
 
 def test_ticket_consumption_must_be_durable_before_the_body_is_accepted(upload_env, monkeypatch):
     """A crash can replay an unflushed ticket and recreate a cancelled upload's identity."""
-    from exomem import private_state
+    from evermatter import private_state
 
     descriptor = _prepare(upload_env)
     body_read = False
@@ -906,7 +906,7 @@ def test_failed_cancellation_keeps_payload_ownership_and_quota_beyond_expiry(upl
 
 def test_unconfirmed_cancellation_rename_leaves_payload_for_retry(upload_env, monkeypatch):
     """A failed directory flush must not delete bytes whose cleanup ownership could disappear."""
-    from exomem import private_state
+    from evermatter import private_state
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
@@ -1045,7 +1045,7 @@ def test_cli_checks_the_server_receipt_before_returning_a_handle(upload_env, tmp
 
 
 def test_unverified_owner_cannot_issue_a_ticket(upload_env):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         with pytest.raises(ValueError, match="UPLOAD_HANDOFF_UNAVAILABLE:.*personal HTTP MCP"):
             upload_handoff.prepare_upload(upload_env[0], lane="source", expected_sha256="0" * 64)
@@ -1096,7 +1096,7 @@ def test_file_size_cannot_exceed_the_ticket_limit(upload_env):
 
 
 def test_ticket_cannot_cross_deployments(upload_env, monkeypatch):
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
     ticket = _prepare(upload_env)
     monkeypatch.setattr(upload_handoff.artifact_recovery, "deployment", lambda _: "another-deployment")
     response = _post(upload_env, ticket)
@@ -1123,7 +1123,7 @@ def test_only_one_concurrent_request_can_claim_a_ticket(upload_env):
 
 def test_a_worker_whose_launcher_declared_nothing_cannot_activate_cancellation(upload_env, monkeypatch):
     """A new worker under an old launcher must keep held bytes redeemable."""
-    from exomem import artifact_lifecycle, state_migration
+    from evermatter import artifact_lifecycle, state_migration
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
@@ -1142,7 +1142,7 @@ def test_a_worker_whose_launcher_declared_nothing_cannot_activate_cancellation(u
 
 def test_a_newer_launchers_unknown_lifecycle_formats_do_not_stop_this_worker(monkeypatch):
     """A later launcher declares formats this release never wrote; a downgrade must still start."""
-    from exomem import artifact_lifecycle, state_migration
+    from evermatter import artifact_lifecycle, state_migration
 
     cancellation = state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset())
@@ -1153,7 +1153,7 @@ def test_a_newer_launchers_unknown_lifecycle_formats_do_not_stop_this_worker(mon
 
 def test_unknown_and_foreign_handles_never_record_the_cancellation_format(upload_env, monkeypatch):
     """Only proven ownership may add a step to every later downgrade."""
-    from exomem import artifact_lifecycle, state_migration
+    from evermatter import artifact_lifecycle, state_migration
 
     vault, who, *_ = upload_env
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
@@ -1169,7 +1169,7 @@ def test_unknown_and_foreign_handles_never_record_the_cancellation_format(upload
 
 def test_a_url_in_a_cancellation_batch_names_the_handle_and_cancels_nothing(upload_env, monkeypatch):
     """An agent that passes the attachment URL learns what to send instead; its real hold survives."""
-    from exomem import artifact_lifecycle, commands, state_migration
+    from evermatter import artifact_lifecycle, commands, state_migration
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
@@ -1190,14 +1190,14 @@ def test_a_url_in_a_cancellation_batch_names_the_handle_and_cancels_nothing(uplo
 
 def test_a_read_only_cloud_cell_refuses_cancellation_before_deleting_bytes(upload_env, monkeypatch):
     """Read-only mode refuses every mutation, including writes outside canonical writer custody."""
-    from exomem import artifact_lifecycle, commands, writer_lease
-    from exomem.cli_ops import OpError
+    from evermatter import artifact_lifecycle, commands, writer_lease
+    from evermatter.cli_ops import OpError
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     monkeypatch.setattr(artifact_lifecycle, "_activated", set())
-    monkeypatch.setenv("EXOMEM_CLOUD_READ_ONLY", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "transfer_artifact")
     with principal.request_scope(who):
         with pytest.raises(OpError) as refused:
@@ -1211,7 +1211,7 @@ def test_a_read_only_cloud_cell_refuses_cancellation_before_deleting_bytes(uploa
 @pytest.mark.parametrize("managed_worker", [False, True])
 def test_only_a_standalone_server_is_its_own_cancellation_launcher(monkeypatch, tmp_path, managed_worker):
     """Cloud cells and foreground servers can cancel; a managed worker still needs its launcher's claim."""
-    from exomem import artifact_lifecycle, cuda_containment, logging_config, server, state_migration
+    from evermatter import artifact_lifecycle, cuda_containment, logging_config, server, state_migration
 
     class Started(Exception):
         pass
@@ -1230,7 +1230,7 @@ def test_only_a_standalone_server_is_its_own_cancellation_launcher(monkeypatch, 
 
 def test_cancellation_activation_flushes_consumed_tickets_before_enrollment(upload_env, monkeypatch):
     """A failed activation barrier must leave the upload and its previous format intact."""
-    from exomem import artifact_lifecycle, private_state, state_migration, upload_handoff
+    from evermatter import artifact_lifecycle, private_state, state_migration, upload_handoff
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
@@ -1262,7 +1262,7 @@ def test_offline_cancellation_cleanup_can_resume_without_retiring_other_formats(
     import time
     from pathlib import Path
 
-    from exomem import artifact_lifecycle, state_migration
+    from evermatter import artifact_lifecycle, state_migration
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
@@ -1287,7 +1287,7 @@ def test_offline_cancellation_cleanup_can_resume_without_retiring_other_formats(
     assert state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID in required
     assert state_migration.COLLECTIONS_SQLITE_ONLY_COMPATIBILITY_ID in required
     monkeypatch.setattr(Path, "unlink", original_unlink)
-    from exomem.__main__ import _simple_maintain_main
+    from evermatter.__main__ import _simple_maintain_main
 
     assert _simple_maintain_main([
         "--vault", str(vault), "--migrate-state", "--offline",
@@ -1303,8 +1303,8 @@ def test_offline_cancellation_cleanup_can_resume_without_retiring_other_formats(
 
 def test_an_operator_can_finish_cancellations_without_a_launcher_deadline(upload_env, monkeypatch, capsys):
     """A standalone or Cloud downgrade needs the cleanup command a person can type."""
-    from exomem import artifact_lifecycle, state_migration
-    from exomem.__main__ import _simple_maintain_main
+    from evermatter import artifact_lifecycle, state_migration
+    from evermatter.__main__ import _simple_maintain_main
 
     vault, who, *_ = upload_env
     held = _post(upload_env, _prepare(upload_env)).json()
@@ -1324,7 +1324,7 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
     # An agent that ran a send without the ticket's form fields got a 400 and lost the ticket.
     from fastmcp import Client
 
-    from exomem import server
+    from evermatter import server
     _, who, *_, receiver = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
@@ -1353,7 +1353,7 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
 
 def test_a_refused_send_says_a_retry_needs_a_new_upload(upload_env):
     # The claim spends the ticket, so an agent that retries it unaided is refused again with no way on.
-    from exomem import upload_handoff
+    from evermatter import upload_handoff
     descriptor = _prepare(upload_env)
     refused = _post(upload_env, descriptor, lane="")
     assert refused.status_code == 400
@@ -1369,7 +1369,7 @@ def test_import_id_survives_a_new_hosted_upload_and_stays_scoped_to_the_importer
 ):
     from fastmcp import Client
 
-    from exomem import server
+    from evermatter import server
 
     vault, who, authority, _, _ = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)
@@ -1416,7 +1416,7 @@ def test_import_id_survives_a_new_hosted_upload_and_stays_scoped_to_the_importer
     assert repeated["state"] == "already_stored"
     conflict = capture(b"different file\r\n")
     assert conflict["code"] == "IMPORT_IDENTITY_CONFLICT"
-    from exomem import lexstore
+    from evermatter import lexstore
 
     lexstore.get_store(vault).rebuild_atomic()
     reused = capture(original, import_identity="same-meeting-in-a-second-feed")
@@ -1427,7 +1427,7 @@ def test_import_id_survives_a_new_hosted_upload_and_stays_scoped_to_the_importer
     second = capture(b"different file\r\n")
     assert second["outcome"] == "stored" and second["ref"] != first["ref"]
 
-    from exomem import source_custody
+    from evermatter import source_custody
 
     # This duplicate has a managed erasure obligation. A new import ID must
     # leave no durable pointer to it, while a different file can bind that ID.
@@ -1446,7 +1446,7 @@ def test_import_id_survives_a_new_hosted_upload_and_stays_scoped_to_the_importer
 def test_import_id_refuses_a_container_with_a_normalized_extension(upload_env, source_schema):
     from test_document_containers import container_bytes
 
-    from exomem import commands
+    from evermatter import commands
 
     vault, who, *_ = upload_env
     data = container_bytes([("note.txt", b"Original document.")])
@@ -1467,8 +1467,8 @@ def test_import_id_refuses_a_container_with_a_normalized_extension(upload_env, s
 def test_import_retry_completes_the_original_after_source_publication_stops(
     upload_env, source_schema, monkeypatch,
 ):
-    from exomem import commands
-    from exomem import vault as vault_module
+    from evermatter import commands
+    from evermatter import vault as vault_module
 
     vault, who, *_ = upload_env
     original = b"Record bytes\x00\xff"
@@ -1518,7 +1518,7 @@ def test_concurrent_held_uploads_with_the_same_import_id_file_once(upload_env, s
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from exomem import commands
+    from evermatter import commands
 
     vault, who, *_ = upload_env
     original = b"The gate survey is complete.\r\n"
@@ -1544,8 +1544,8 @@ def test_concurrent_held_uploads_with_the_same_import_id_file_once(upload_env, s
     assert first["hash"] == second["hash"] == hashlib.sha256(original).hexdigest()
     assert sum(row.get("state") == "already_stored" for row in (first, second)) == 1
 
-    from exomem import note
-    from exomem import vault as vault_module
+    from evermatter import note
+    from evermatter import vault as vault_module
 
     page = vault / first["page"]
     frontmatter, body, _ = vault_module.parse_frontmatter(page.read_text(encoding="utf-8"))
@@ -1569,14 +1569,14 @@ def _mcp_client(upload_env, monkeypatch, tmp_path):
     """The real tool surface under this fixture's synthetic session."""
     from fastmcp import Client
 
-    from exomem import call_ledger, server
+    from evermatter import call_ledger, server
 
     _, who, *_ = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     call_ledger.reset_chain_cache()
     return Client(server.build_server(require_auth=False))
 
@@ -1596,7 +1596,7 @@ def _capture_seam(vault, tmp_path, monkeypatch, data=b"attached bytes\n"):
     """The fetch and store seams a files call crosses; returns the fetch log."""
     from contextlib import nullcontext
 
-    from exomem import client_artifacts, writer_lease
+    from evermatter import client_artifacts, writer_lease
 
     fetches: list[str] = []
     digest = hashlib.sha256(data).hexdigest()
@@ -1680,7 +1680,7 @@ def test_files_on_the_source_lane_are_refused_before_any_fetch(upload_env, tmp_p
 
 
 def test_files_with_a_ticket_argument_names_it(upload_env):
-    from exomem import public_tools
+    from evermatter import public_tools
 
     wire = public_tools.UploadFiles(lane="source", files=[_HANDLE], expected_sha256="0" * 64)
     with pytest.raises(public_tools.Refusal) as refused:
@@ -1691,7 +1691,7 @@ def test_files_with_a_ticket_argument_names_it(upload_env):
 
 def test_an_empty_files_list_still_gets_its_ticket(upload_env):
     """A client can fill a declared file param with no attachment; the call must not be stuck refusing."""
-    from exomem import public_tools
+    from evermatter import public_tools
 
     wire = public_tools.UploadFiles(lane="source", files=[], expected_sha256="0" * 64)
     tool, arguments = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
@@ -1699,7 +1699,7 @@ def test_an_empty_files_list_still_gets_its_ticket(upload_env):
 
 
 def test_files_on_the_import_lane_names_the_lane(upload_env):
-    from exomem import public_tools
+    from evermatter import public_tools
 
     wire = public_tools.UploadFiles(lane="import", files=[_HANDLE])
     with pytest.raises(public_tools.Refusal) as refused:
@@ -1710,7 +1710,7 @@ def test_files_on_the_import_lane_names_the_lane(upload_env):
 
 def test_a_cloud_cell_refuses_files_before_any_fetch(upload_env, tmp_path, monkeypatch):
     """Even the evidence route a cell could serve is refused; its gateway signs only the save tools."""
-    from exomem import cloud_cell, public_tools
+    from evermatter import cloud_cell, public_tools
 
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *args, **kwargs: True)
     fetches = _capture_seam(upload_env[0], tmp_path, monkeypatch)
@@ -1755,8 +1755,8 @@ def test_a_stray_argument_names_itself_and_its_fix(upload_env, monkeypatch, tmp_
 
 def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_path, monkeypatch):
     """One store refusal does not cover a capture's other files, so the reply must not say nothing was saved."""
-    from exomem import client_artifacts, commands
-    from exomem.cli_ops import OpError
+    from evermatter import client_artifacts, commands
+    from evermatter.cli_ops import OpError
 
     vault, who, *_ = upload_env
     _capture_seam(vault, tmp_path, monkeypatch)
@@ -1792,7 +1792,7 @@ def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_pa
 def _destination_ticket(upload_env, data=b"exact original\n"):
     vault, who, *_ = upload_env
     with principal.request_scope(who):
-        from exomem import upload_handoff
+        from evermatter import upload_handoff
 
         return upload_handoff.prepare_upload(
             vault, lane="evidence", expected_sha256=hashlib.sha256(data).hexdigest(),
@@ -1801,7 +1801,7 @@ def _destination_ticket(upload_env, data=b"exact original\n"):
 
 
 def _status(upload_env, who, name):
-    from exomem import commands
+    from evermatter import commands
 
     with principal.request_scope(who):
         return commands.op_transfer_artifact(upload_env[0], operation="status", status=name)
@@ -1842,7 +1842,7 @@ def test_an_unknown_or_foreign_status_name_gets_one_identical_answer(upload_env)
 
 
 def test_an_expired_status_gets_the_not_found_answer(upload_env):
-    from exomem import private_state, upload_handoff
+    from evermatter import private_state, upload_handoff
 
     vault, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1855,7 +1855,7 @@ def test_an_expired_status_gets_the_not_found_answer(upload_env):
 
 def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkeypatch):
     """A person who opens the link late must not be told "not yet" about a ticket the server now refuses."""
-    from exomem import upload_handoff, upload_tokens
+    from evermatter import upload_handoff, upload_tokens
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1866,7 +1866,7 @@ def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkey
 
 def test_writing_a_status_removes_records_whose_time_ran_out(upload_env, monkeypatch):
     """Every destination upload leaves a record, so without a sweep the store grows with use."""
-    from exomem import private_state, upload_handoff
+    from evermatter import private_state, upload_handoff
 
     vault, *_ = upload_env
     first = _destination_ticket(upload_env)
@@ -1887,7 +1887,7 @@ def test_a_refused_send_records_its_code(upload_env):
 
 
 def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, monkeypatch):
-    from exomem import commands
+    from evermatter import commands
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1905,7 +1905,7 @@ def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, 
 
 def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
     """A break may come after the save committed, so "refused" could tell the person a kept file was lost."""
-    from exomem import commands
+    from evermatter import commands
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1922,8 +1922,8 @@ def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
 
 def test_a_save_on_arrival_with_an_unknown_outcome_reads_unknown_not_held(upload_env, monkeypatch):
     """The save may have kept the file, so "held" would send the person to keep it again."""
-    from exomem import commands
-    from exomem.cli_ops import OpError
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1942,7 +1942,7 @@ def test_a_save_on_arrival_with_an_unknown_outcome_reads_unknown_not_held(upload
 
 def test_a_save_on_arrival_waits_out_the_service_warm_up(upload_env, monkeypatch):
     """The dispatcher refuses an unkeyed write while the service warms up; a file-mode upload commits directly."""
-    from exomem import readiness
+    from evermatter import readiness
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1972,8 +1972,8 @@ def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_sto
 ):
     from fastmcp import Client
 
-    from exomem import server, upload_handoff, upload_sessions
-    from exomem.vault import parse_frontmatter
+    from evermatter import server, upload_handoff, upload_sessions
+    from evermatter.vault import parse_frontmatter
 
     vault, who, *_ = upload_env
     monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)

@@ -593,7 +593,7 @@ def test_the_offer_protocol_names_match_the_command_that_reads_them() -> None:
     manifests = _manifests()
     from cellctl import manifests as cell_manifests
 
-    from exomem import cell_original_offer
+    from evermatter import cell_original_offer
 
     assert cell_manifests.ORIGINAL_OFFER_REQUEST_FIELDS == cell_original_offer.REQUEST_FIELDS
     assert Path(cell_manifests.ORIGINAL_OFFER_REQUEST_DIR) == cell_original_offer.REQUEST_DIR

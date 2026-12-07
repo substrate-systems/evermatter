@@ -5,10 +5,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embeddings, freshness, lexstore
-from exomem import find as find_module
-from exomem.governance.principal import library_scope
-from exomem.structured_filters import FilterError, compile_filter
+from evermatter import embeddings, freshness, lexstore
+from evermatter import find as find_module
+from evermatter.governance.principal import library_scope
+from evermatter.structured_filters import FilterError, compile_filter
 
 
 def _write_page(
@@ -86,8 +86,8 @@ def filter_vault(vault: Path) -> Path:
 def test_raw_unit_candidates_do_not_displace_guest_recall_or_cross_cache_views(
     filter_vault, result_level, monkeypatch
 ):
-    from exomem import commands, due_state
-    from exomem.governance import principal
+    from evermatter import commands, due_state
+    from evermatter.governance import principal
 
     # The vault's Source pages are a backlog; the recall envelope that reports it is not under test.
     monkeypatch.setattr(due_state, "should_emit", lambda *_args, **_kwargs: False)
@@ -478,7 +478,7 @@ def test_text_unit_recall_falls_back_when_registry_makes_fts_rows_stale(
 def test_python_unit_ranking_breaks_zero_score_ties_toward_active_parent(
     filter_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     _write_page(
         filter_vault,
         "a-superseded",
@@ -555,7 +555,7 @@ def test_invalid_filter_fails_before_candidate_search(
 def test_real_vector_lane_ranks_only_filter_eligible_parents(
     filter_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     index = embeddings.get_embedding_index(filter_vault)
 
     def vector(first: float, second: float = 0.0) -> np.ndarray:

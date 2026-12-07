@@ -18,7 +18,7 @@ from test_vault_store_read_write import rows, stored, stored_body, writer  # noq
 from test_vault_store_served import call, store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     context_refs,
@@ -30,12 +30,12 @@ from exomem import (
     semantic_writes,
     served_context,
 )
-from exomem import vault as vault_files
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, runtime
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import principal
-from exomem.vault_store import batch, mode, projector, relationships, unit_anchors, write
+from evermatter import vault as vault_files
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, runtime
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import principal
+from evermatter.vault_store import batch, mode, projector, relationships, unit_anchors, write
 
 
 def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch):  # noqa: F811
@@ -50,7 +50,7 @@ def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch): 
             write.Origin.GOVERNED, "Save an observation.", puts=(write.PagePut(path, original),),
         ))
         assert projector.Projector(stored, run=lambda work: work(seed_writer)).run_pass().projected == 1
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     with principal.library_scope():
         lexstore.ensure_fresh(stored)
         units = semantic_index.selected_parent_index_state(stored, path).document.units
@@ -207,7 +207,7 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
 
 @pytest.mark.parametrize("restore_bytes", [False, True], ids=["surviving-copy", "restored-bytes"])
 def test_a_queued_reference_cannot_pin_a_later_page_version(stored, writer, monkeypatch, restore_bytes):  # noqa: F811
-    from exomem.collection_store import edit_back
+    from evermatter.collection_store import edit_back
 
     path = "Knowledge Base/Notes/Switches.md"
     line = b"- [rule] Check the switch.\n"
@@ -486,7 +486,7 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
         reordered_embed = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]["items"][0]
     assert moved_text.encode() in stored_body(served, home)
     assert reordered_embed["unit_ref"] == unit.unit_ref
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     with monkeypatch.context() as scoped, principal.library_scope():
         scoped.setattr(egress, "restricted_release_filter", lambda _root, **_kwargs: lambda path: path != home)
@@ -515,7 +515,7 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
     ).fetchone() == ("ambiguous",)
     assert rows(served, "SELECT path, name, units FROM store_unit_block_conflicts") == [(home, name, 2)]
     assert graph.unit_links(BETA).total == 0
-    from exomem import attention, audit
+    from evermatter import attention, audit
 
     with principal.library_scope():
         [conflict] = [finding for finding in audit._check_relationship_orphans(served) if finding.path == home]
@@ -707,7 +707,7 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
             write.Origin.GOVERNED, "Record the navigation rule.", puts=(write.PagePut(home, source),),
         ))
         assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 1
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
     mcp = _build(monkeypatch)
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         page = _tool(mcp, "read_page", {"page": home, "part": "units"})
@@ -763,7 +763,7 @@ def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, w
     assert expanded["stopped"] == "byte_limit" and len(item_sizes) < 64
     assert sum(item_sizes) <= 256 * 1024 < sum(item_sizes) + item_sizes[0]
 
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     arrival = "Knowledge Base/Notes/Arrival.md"
     write.commit(writer, write.StoreChange(
@@ -781,8 +781,8 @@ def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, w
 
 
 def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(served, writer, monkeypatch):  # noqa: F811
-    from exomem import attention, audit
-    from exomem.governance import egress
+    from evermatter import attention, audit
+    from evermatter.governance import egress
 
     home = "Knowledge Base/Notes/Observations/Buoy.md"
     source = (
@@ -904,7 +904,7 @@ def test_same_page_supersession_is_a_hard_reference_but_a_saved_locator_is_soft(
 
 @pytest.mark.parametrize("page_target", [False, True])
 def test_page_edit_requires_retire_units_to_drop_a_stored_relationship_source(served, writer, page_target):  # noqa: F811
-    from exomem import attention, audit
+    from evermatter import attention, audit
 
     home = "Knowledge Base/Notes/Observations/Lantern.md"
     line = "- [rule] Keep the lantern dry. ^lantern\n"
@@ -948,9 +948,9 @@ def test_page_edit_requires_retire_units_to_drop_a_stored_relationship_source(se
 
 
 def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_identity(served, writer, monkeypatch):  # noqa: F811
-    from exomem import attention, audit, unit_moves
-    from exomem.governance import lifecycle
-    from exomem.move_file import MoverView
+    from evermatter import attention, audit, unit_moves
+    from evermatter.governance import lifecycle
+    from evermatter.move_file import MoverView
 
     destination = "Knowledge Base/Notes/Workshop.md"
     read_only = "Knowledge Base/Notes/Guide.md"
@@ -977,14 +977,14 @@ def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_iden
             scoped.setattr(unit_moves, "mover_view", lambda _root: MoverView(
                 visible=lambda path: path != hidden, restricted=True, limited=False,
             ))
-            scoped.setenv("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "1")
+            scoped.setenv("EVERMATTER_UNIT_MOVE_MAX_REFERRERS", "1")
             with pytest.raises(OpError, match="UNIT_MOVE_TOO_WIDE") as refused:
                 commands.op_observe_memory(
                     served, destination, operation="move", unit_ref=old, reason="Keep workshop rules together.",
                 )
             assert refused.value.details["referring_pages"] == 2
             assert stored_body(served, BETA) == source
-            scoped.setenv("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "2")
+            scoped.setenv("EVERMATTER_UNIT_MOVE_MAX_REFERRERS", "2")
             result = commands.op_observe_memory(
                 served, destination, operation="move", unit_ref=old, reason="Keep workshop rules together.",
             )
@@ -1125,8 +1125,8 @@ def test_insert_after_an_unanchored_unit_keeps_the_placement_reference(served, w
 
 
 def test_a_referrer_continuation_recounts_current_visible_paths(served, writer, monkeypatch):  # noqa: F811
-    from exomem import attention, audit
-    from exomem.governance import egress
+    from evermatter import attention, audit
+    from evermatter.governance import egress
 
     paths = [f"Knowledge Base/Notes/Tide Reference {index:02d}.md" for index in range(55)]
     write.commit(writer, write.StoreChange(
@@ -1160,7 +1160,7 @@ def test_a_referrer_continuation_recounts_current_visible_paths(served, writer, 
 
 @pytest.mark.parametrize("binding", ["unanchored", "current", "detached", "both", "authored-link"])
 def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer, binding):  # noqa: F811
-    from exomem import attention, audit
+    from evermatter import attention, audit
 
     referrer = b"# Alpha\n\n![[Beta#^chart]]\n"
     if binding == "authored-link":
@@ -1213,7 +1213,7 @@ def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(se
 
 
 def test_attach_after_page_id_backfill_keeps_the_saved_unit_address(served, writer):  # noqa: F811
-    from exomem import attention, audit, memory_refs
+    from evermatter import attention, audit, memory_refs
 
     source = relationships.UnitIdentity("guide-unit", ALPHA, "guide")
     detached = relationships.UnitIdentity("chart-unit", BETA, "chart")
@@ -1248,7 +1248,7 @@ def test_attach_after_page_id_backfill_keeps_the_saved_unit_address(served, writ
 
 
 def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retirement(served, writer):  # noqa: F811
-    from exomem import attention, audit
+    from evermatter import attention, audit
 
     source = relationships.UnitIdentity("road-rule", ALPHA, "road")
     target = relationships.UnitIdentity("lamp-rule", BETA, "lamp")
@@ -1280,7 +1280,7 @@ def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retir
 def test_duplicate_fold_moves_unit_edges_and_aliases_and_compensation_restores_them(served, writer):  # noqa: F811
     from test_curation_execution import _apply, _propose
 
-    from exomem import curation, memory_refs
+    from evermatter import curation, memory_refs
 
     kept = "Knowledge Base/Sources/Session/Original.md"
     copy = "Knowledge Base/Sources/Session/Copy.md"
@@ -1412,7 +1412,7 @@ def _observe_with_its_review(served, content, *, related, path=LIFECYCLE_PAGE): 
 
 def _anchor_every_unit(served, writer, monkeypatch, *, who=None, path=LIFECYCLE_PAGE):  # noqa: F811
     """Run the background anchor writer over the page's units, as the store thread does for a served page."""
-    from exomem.collection_store import edit_back
+    from evermatter.collection_store import edit_back
 
     project = projector.Projector(served, run=lambda work: work(writer))
     assert project.run_pass().held == 0
@@ -1448,7 +1448,7 @@ def test_an_observation_commits_on_a_page_whose_anchors_the_background_writer_ad
 def test_an_anchor_preserves_lifecycle_state_denied_to_its_original_saver(
     served, writer, monkeypatch, public_matter_writer, denied_artifact,  # noqa: F811
 ):
-    from exomem.governance import connector_boundary, egress
+    from evermatter.governance import connector_boundary, egress
 
     _, authenticate = public_matter_writer
     _page_with_a_lifecycle_record(served, writer, related=denied_artifact == "slot")
@@ -1530,8 +1530,8 @@ def test_anchoring_rejects_an_admitted_history_alias_but_ignores_the_same_denied
 def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_history(
     served, writer, monkeypatch, public_matter_writer,  # noqa: F811
 ):
-    from exomem import vocabulary_auxiliaries
-    from exomem.governance import connector_boundary
+    from evermatter import vocabulary_auxiliaries
+    from evermatter.governance import connector_boundary
 
     _, authenticate = public_matter_writer
     _page_with_a_lifecycle_record(served, writer, related=True)
@@ -1577,7 +1577,7 @@ def test_stored_lifecycle_primary_authorization_does_not_grow_with_denied_histor
 def test_withheld_history_does_not_change_a_scoped_writers_decision_limit(
     served, writer, public_matter_writer, withheld_history,  # noqa: F811
 ):
-    from exomem.vault_store import read
+    from evermatter.vault_store import read
 
     _, authenticate = public_matter_writer
     _page_with_a_lifecycle_record(served, writer, related=True)
@@ -1615,7 +1615,7 @@ def test_anchor_rechecks_expiry_inside_publication(served, writer, monkeypatch):
     from contextlib import contextmanager
     from types import SimpleNamespace
 
-    from exomem.collection_store import edit_back
+    from evermatter.collection_store import edit_back
 
     _page_with_a_lifecycle_record(served, writer, related=True)
     projector.Projector(served, run=lambda work: work(writer)).run_pass()
@@ -1654,7 +1654,7 @@ def test_anchor_rechecks_expiry_inside_publication(served, writer, monkeypatch):
 
 def _prepared_first_anchor(served, writer, monkeypatch):  # noqa: F811
     """Queue the page's first unanchored unit and prepare its anchor, as the detached reader does."""
-    from exomem.collection_store import edit_back
+    from evermatter.collection_store import edit_back
 
     _page_with_a_lifecycle_record(served, writer, related=True)
     projector.Projector(served, run=lambda work: work(writer)).run_pass()
@@ -1712,7 +1712,7 @@ def test_a_pending_anchor_ends_with_an_encoding_failure(
     served, writer, monkeypatch,  # noqa: F811
 ):
     """An anchor with no expiry must leave the retry queue when the page cannot be decoded."""
-    from exomem.collection_store import edit_back
+    from evermatter.collection_store import edit_back
 
     path = "Knowledge Base/Notes/Insights/Tide.md"
     original = (
@@ -1836,8 +1836,8 @@ def test_a_withheld_note_type_does_not_bypass_anchor_admission(
 ):
     from test_note_type_registry import MEETING_TYPE
 
-    from exomem import note_types, semantic_contract
-    from exomem.governance import connector_boundary
+    from evermatter import note_types, semantic_contract
+    from evermatter.governance import connector_boundary
 
     _, authenticate = public_matter_writer
     path = "Knowledge Base/Notes/Meetings/Tide.md"

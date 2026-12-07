@@ -1,6 +1,6 @@
 """Draw a seeded tuning and held-out sample of distinct queries from query logs.
 
-Input is ``queries.jsonl`` as ``exomem.query_log.log_find_call`` writes it; the
+Input is ``queries.jsonl`` as ``evermatter.query_log.log_find_call`` writes it; the
 only fields read are ``query`` and ``outcome``. Every rule that drops a record
 is structural, never a judgement about what a query means:
 

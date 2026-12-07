@@ -38,7 +38,7 @@ from test_vault_store_migration import build_indexes, migrate_apply, rollback_ap
 from test_vault_store_projector import NOTES
 from test_vault_store_rederive import settle_to_the_end
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     delete_file,
     file_watcher,
@@ -62,10 +62,10 @@ from exomem import (
     trash_metadata,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.collection_store import connection as collection_connection
-from exomem.governance.principal import library_scope
-from exomem.vault_store import derivation, held, importer, projector, read, rederive, write
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection as collection_connection
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import derivation, held, importer, projector, read, rederive, write
 
 coordinator_url = store_media_suite.coordinator_url
 vault = store_media_suite.vault
@@ -176,9 +176,9 @@ def stored_original(stored, store_thread):
 
 def run_media_child(stored, log_dir):
     result = subprocess.run(
-        [sys.executable, "-m", "exomem.media_worker_child", "--vault", str(stored),
+        [sys.executable, "-m", "evermatter.media_worker_child", "--vault", str(stored),
          "--parent-pid", str(os.getpid()), "--idle-seconds", "0.1"],
-        env={**os.environ, "EXOMEM_LOG_DIR": str(log_dir)},
+        env={**os.environ, "EVERMATTER_LOG_DIR": str(log_dir)},
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -359,7 +359,7 @@ def test_an_upload_past_the_suffix_bound_is_answered_busy_before_its_body_until_
     def blocked_behind_projection(*_args, **_kwargs):
         raise trash_metadata.PlacementChanged(placement)
 
-    with monkeypatch.context() as blocked, caplog.at_level("INFO", logger="exomem.media_bindings"):
+    with monkeypatch.context() as blocked, caplog.at_level("INFO", logger="evermatter.media_bindings"):
         blocked.setattr(media_bindings, "_derive_round", blocked_behind_projection)
         followed = media_bindings.follow(stored)
         busy = media_store.upload_refusal(stored, 10, "clip.mp4", "source", before_body=True)
@@ -1488,7 +1488,7 @@ def test_a_rebuild_names_its_store_snapshot_and_releases_it_before_staging(
         stored, selected_store, store_thread, monkeypatch):
     """Catches a rebuild whose store snapshot the WAL bound cannot name, or that holds it through staging and
     publication, which keeps every store commit made meanwhile in the WAL."""
-    from exomem.collection_store import connection as store_connection
+    from evermatter.collection_store import connection as store_connection
 
     allow(selected_store, stored, 100)
     bind(store_thread, range(2), size=10)
@@ -1743,7 +1743,7 @@ def test_a_rebuild_keeps_its_projection_while_another_ledger_writer_has_the_slot
 
 
 def test_a_busy_ledger_leaves_follow_behind_without_losing_its_checkpoint(stored, selected_store, store_thread):
-    from exomem.writer_lease import read_commit_generation
+    from evermatter.writer_lease import read_commit_generation
 
     assert media_bindings.rebuild(stored)
     previous = checkpoint_of(stored)
@@ -2298,7 +2298,7 @@ def test_window_status_and_the_storage_record_use_the_current_projection(stored,
     from test_media_store import _window_policy, _window_status
 
     _window_policy(selected_store, monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     assert media_bindings.recover(stored)
     bind(store_thread, range(1), size=30)
     assert media_bindings.follow_store(stored)

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     archive_members,
     cell_backup,
     cell_original_offer,
@@ -19,7 +19,7 @@ from exomem import (
     reserved_paths,
     state_paths,
 )
-from exomem.__main__ import main
+from evermatter.__main__ import main
 
 CELL = "abcdefghijklmnop"
 PAYLOAD = b"the bytes the binding names\n" * 4096
@@ -32,7 +32,7 @@ ORIGINAL = "Knowledge Base/Evidence/Field/photo.bin"
 def repository(tmp_path_factory):
     """One restic repository for the module: `restic init` derives its key slowly, and each test uses its own paths."""
     if shutil.which("restic") is None:
-        if os.environ.get("EXOMEM_REQUIRE_RESTIC"):
+        if os.environ.get("EVERMATTER_REQUIRE_RESTIC"):
             pytest.fail("restic is not on PATH: the core-tests job installs the pinned release")
         pytest.skip("restic is not on PATH; run scripts/ci-install-restic.sh or install restic >= 0.17.1")
     location = tmp_path_factory.mktemp("repository")
@@ -45,7 +45,7 @@ def repository(tmp_path_factory):
 def archive(repository, tmp_path, monkeypatch):
     """A vault of a cell's shape under a temporary root, with the Job's restic environment pointing at the repository."""
     for name, value in {"RESTIC_REPOSITORY": str(repository), "RESTIC_PASSWORD": "an invented password",
-                        "RESTIC_CACHE_DIR": str(tmp_path / "cache"), "EXOMEM_CLOUD_CELL_ID": CELL}.items():
+                        "RESTIC_CACHE_DIR": str(tmp_path / "cache"), "EVERMATTER_CLOUD_CELL_ID": CELL}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(cell_original_offer, "TERMINATION_LOG", tmp_path / "termination")
     vault = tmp_path / "data" / "vault"
@@ -189,11 +189,11 @@ def test_the_kept_copy_slot_matches_the_exclude_that_the_cell_and_cellctl_keep(a
 def test_the_offer_command_runs_in_a_job_pod_whose_image_selects_the_service_profile(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """The cell image selects the service profile for every process, and a Job pod is not in Cloud mode."""
-    from exomem import __main__ as cli
-    from exomem import cloud_grant
+    from evermatter import __main__ as cli
+    from evermatter import cloud_grant
 
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     monkeypatch.setattr(cloud_grant, "check_repository", lambda **kwargs: None)
 
     assert cli.main(["cell-original-offer", "--request-dir", str(tmp_path / "no-request")]) == 1

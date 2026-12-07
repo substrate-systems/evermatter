@@ -67,7 +67,7 @@ def _fetch(target: str, timeout_seconds: int) -> _Response:
 
 def _freshness_value(headers: Any, name: str) -> str | None:
     """The freshness header under either spelling; a conflicting pair reads empty."""
-    # Mirrors src/exomem/wire_headers.read for this one header family. The probe runs
+    # Mirrors src/evermatter/wire_headers.read for this one header family. The probe runs
     # from a bare checkout and must not depend on the package's layout, which the
     # package rename moves; delete this copy when writers flip and only x-evermatter-
     # names are read.

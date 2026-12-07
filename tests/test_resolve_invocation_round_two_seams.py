@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import commands
-from exomem.command_surface import resolve_invocation
-from exomem.governance import authorization_request, egress
-from exomem.governance.authorization_request import AuthorizationRouteUnclassified, CredentialRule
+from evermatter import commands
+from evermatter.command_surface import resolve_invocation
+from evermatter.governance import authorization_request, egress
+from evermatter.governance.authorization_request import AuthorizationRouteUnclassified, CredentialRule
 
 
 def _command(name: str):

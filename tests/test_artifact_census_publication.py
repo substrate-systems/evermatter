@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import create_file, file_watcher, move_file, preserve, request_budget, reserved_paths
-from exomem.file_watcher import FileWatcher
-from exomem.governance import artifact_census, egress, lifecycle, membership, policy
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
-from exomem.vault_store.importer import Importer, ImportReport
+from evermatter import create_file, file_watcher, move_file, preserve, request_budget, reserved_paths
+from evermatter.file_watcher import FileWatcher
+from evermatter.governance import artifact_census, egress, lifecycle, membership, policy
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter.vault_store.importer import Importer, ImportReport
 
 KB = "Knowledge Base"
 WITHHELD_DIR = f"{KB}/Notes/Patterns"
@@ -468,7 +468,7 @@ def test_a_pooled_original_is_named_to_a_restricted_caller_exactly_as_an_ordinar
     path, so its name resolved to nothing, or to the page `<name>.md`, and a scope on the original's path or suffix
     withheld an ordinary file's name but showed the pooled one's. The ordinary arm is the reference: every arm must
     redact alike. A visible original's name and a note whose name merely contains a dot stay readable."""
-    from exomem import artifact_lifecycle, original_pool
+    from evermatter import artifact_lifecycle, original_pool
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     if pooled:
@@ -508,7 +508,7 @@ def test_a_suffixless_original_never_pools_so_its_name_redacts_like_any_withheld
     """Catches a pooled suffix-less original leaking its bare name. A pool-only filing exists on disk solely as its
     companion `LICENSE.md`, which the census cannot tell from a note, so it proposed no original alias and a
     restricted caller read `LICENSE` unredacted. Such an original keeps an ordinary file, which the census lists."""
-    from exomem import artifact_lifecycle, original_pool, originals
+    from evermatter import artifact_lifecycle, original_pool, originals
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)

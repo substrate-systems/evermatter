@@ -13,7 +13,7 @@ a summary — and there is a comparison step with exactly two tiers:
 **Blocking** — a difference that invalidates a comparison. The interpreter
 (``python_version``, ``python_implementation``), product identity
 (``exomem_version``, the product repo's head, and *any* dirty tree), the
-captured ``EXOMEM_*`` knobs, and the version of any distribution inside the
+captured ``EVERMATTER_*`` knobs, and the version of any distribution inside the
 product's runtime closure.
 
 **Reported** — recorded and surfaced, never invalidating. Every other
@@ -65,7 +65,7 @@ from pathlib import Path
 
 from membench import GENERATOR_VERSION
 
-_ENV_PREFIXES = ("EXOMEM_",)
+_ENV_PREFIXES = ("EVERMATTER_",)
 
 def product_distributions() -> tuple[str, ...]:
     """The distribution names the measured path is rooted at.
@@ -76,7 +76,7 @@ def product_distributions() -> tuple[str, ...]:
     The product owns its names (it was renamed once), so this reads them
     from the product only when a closure is computed.
     """
-    from exomem.install_info import DISTRIBUTION_NAMES
+    from evermatter.install_info import DISTRIBUTION_NAMES
 
     return DISTRIBUTION_NAMES
 
@@ -290,9 +290,9 @@ def capture_environment(
     for label, path in (extra_repos or {}).items():
         repos[label] = repo_state(path)
     try:
-        import exomem
+        import evermatter
 
-        exomem_version = getattr(exomem, "__version__", "unknown")
+        exomem_version = getattr(evermatter, "__version__", "unknown")
     except Exception:
         exomem_version = "unavailable"
     distributions = installed_distributions()

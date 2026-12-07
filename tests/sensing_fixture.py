@@ -19,7 +19,7 @@ from pathlib import Path
 
 import dreamer_fixture as fx
 
-from exomem import dreamer, sensed_model, sensing, sensor_worker
+from evermatter import dreamer, sensed_model, sensing, sensor_worker
 
 KB = fx.KB
 SEAL = f"{KB}/Notes/Insights/seal-wear.md"
@@ -159,7 +159,7 @@ def aside() -> str:
 
 def enable(monkeypatch, *identities: sensing.InstrumentIdentity, vectors=None) -> None:
     """Sensing on, with stub instruments active and stored vectors from `vectors`."""
-    monkeypatch.setenv("EXOMEM_SENSING", "on")
+    monkeypatch.setenv("EVERMATTER_SENSING", "on")
     active = {identity.instrument_id: identity for identity in (identities or (STUB,))}
     monkeypatch.setattr(sensed_model, "active_instruments", lambda: dict(active))
     table = vectors or {}

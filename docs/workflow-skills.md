@@ -37,7 +37,7 @@ agent is doing right now.
 The canonical definitions ship in:
 
 ```text
-src/exomem/_scaffold/_Schema/workflow-skills/
+src/evermatter/_scaffold/_Schema/workflow-skills/
 ```
 
 `evermatter init` copies them into new vaults under

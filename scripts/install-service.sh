@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename (--package-version can install one); the D5 removal review flips it.
 # Install or update exomem as a per-user service on macOS (launchd) or Linux
 # (systemd --user). Release mode is the product path; repo-dev keeps the checkout
 # .venv path available for contributors.
@@ -35,9 +36,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/_service-common.sh"
 
 # The bind host and port may be named under any of their names in the process environment.
-BIND_HOST="$(exomem_process_setting EXOMEM_BIND_HOST)"
+BIND_HOST="$(exomem_process_setting EVERMATTER_BIND_HOST)"
 BIND_HOST="${BIND_HOST:-127.0.0.1}"
-PORT="$(exomem_process_setting EXOMEM_PORT)"
+PORT="$(exomem_process_setting EVERMATTER_PORT)"
 PORT="${PORT:-8765}"
 
 usage() {
@@ -153,7 +154,7 @@ esac
 
 # `onnx` is an install lane, not a doctor profile. It expects exactly the vector
 # lane `hybrid` expects — same model, same sidecar — and only the serving runtime
-# differs, which doctor already resolves from EXOMEM_EMBED_BACKEND.
+# differs, which doctor already resolves from EVERMATTER_EMBED_BACKEND.
 DOCTOR_PROFILE="$PROFILE"
 EMBED_BACKEND=""
 if [[ "$PROFILE" == "onnx" ]]; then
@@ -360,7 +361,7 @@ if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 ]]; then
     fi
     BIND_HOST="$EXISTING_HOST"
 fi
-VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_VAULT_PATH)"
+VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EVERMATTER_VAULT_PATH)"
 [[ -n "$VAULT" ]] || die "EVERMATTER_VAULT_PATH is required in $ENV_FILE"
 
 # The vault path is the cell's identity: its state root, index and graph are
@@ -368,7 +369,7 @@ VAULT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_VAULT_PATH)"
 # different knowledge base, which is never what an upgrade means. A drifted
 # live config against a stale `--env-file` is exactly how that happens, so
 # require the move to be asked for rather than inferred.
-PERSISTED_VAULT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EXOMEM_VAULT_PATH)"
+PERSISTED_VAULT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EVERMATTER_VAULT_PATH)"
 if [[ "$EXISTING_SERVICE" == 1 && -n "$PERSISTED_VAULT" && "$PERSISTED_VAULT" != "$VAULT" ]]; then
     if [[ "$REBIND_VAULT" != 1 ]]; then
         die "refusing to rebind the existing service's vault:
@@ -378,12 +379,12 @@ pass --rebind-vault to move it deliberately, or correct $ENV_FILE"
     fi
     echo "Rebinding the service vault from $PERSISTED_VAULT to $VAULT as requested."
 fi
-DOTENV_STATE_ROOT="$(exomem_dotenv_file_value "$ENV_FILE" EXOMEM_STATE_ROOT)"
-PROCESS_STATE_ROOT="$(exomem_process_setting EXOMEM_STATE_ROOT)"
+DOTENV_STATE_ROOT="$(exomem_dotenv_file_value "$ENV_FILE" EVERMATTER_STATE_ROOT)"
+PROCESS_STATE_ROOT="$(exomem_process_setting EVERMATTER_STATE_ROOT)"
 PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(exomem_platform_state_root)}}"
 [[ "$PREFERRED_STATE_ROOT" == /* ]] \
     || die "managed EVERMATTER_STATE_ROOT must be absolute"
-PERSISTED_STATE_ROOT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EXOMEM_STATE_ROOT)"
+PERSISTED_STATE_ROOT="$(exomem_dotenv_file_value "$SERVICE_ENV_FILE" EVERMATTER_STATE_ROOT)"
 exomem_refuse_hosted_state_root_conflicts "$ENV_FILE" "$SERVICE_ENV_FILE"
 if [[ "$SEAMLESS" == 1 && "$EXISTING_SERVICE" == 1 && -z "$PERSISTED_STATE_ROOT" ]]; then
     die "--seamless bootstrap requires the installed service.env state-root binding"
@@ -649,7 +650,7 @@ elif [[ -z "$PERSISTED_STATE_ROOT" ]]; then
     # root while adding the rest of the parsed dotenv environment.
     persist_fresh_state_root_binding
 fi
-exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 
 if [[ "$MODE" == "release" ]]; then
     echo "Installing $PACKAGE_REQUIREMENT into the release service venv..."
@@ -670,7 +671,7 @@ SERVICE_ENV_STAGING_FILE="$(mktemp "$CONFIG_ROOT/service.env-rendered.XXXXXX")"
 
 # Parse dotenv with the package's own dependency, render systemd/launchd-safe
 # forms, and create a shell-quoted temporary export file for doctor.
-EXOMEM_MANAGED_STATE_ROOT_DEFAULT="${EXOMEM_STATE_ROOT:-$(exomem_platform_state_root)}" \
+EXOMEM_MANAGED_STATE_ROOT_DEFAULT="${EVERMATTER_STATE_ROOT:-$(exomem_platform_state_root)}" \
 EXOMEM_PROFILE_EMBED_BACKEND="$EMBED_BACKEND" \
     "$VENV_PYTHON" - \
     "$ENV_FILE" \
@@ -707,10 +708,10 @@ for key, value in values.items():
         raise SystemExit(f"multiline service environment values are not supported: {key}")
 
 # A setting may carry any of its three names in the dotenv. The shell has already refused an
-# EXOMEM_/EVERMATTER_ vault, state-root or hosted-state-root conflict. The published files below
-# name every setting EVERMATTER_X, with the value that the package would read (EXOMEM_X, else
-# EVERMATTER_X, else KB_MCP_X), so the unit never holds two names for one setting.
-NAME_PREFIXES = ("EXOMEM_", "EVERMATTER_", "KB_MCP_")
+# EVERMATTER_/EXOMEM_ vault, state-root or hosted-state-root conflict. The published files below
+# name every setting EVERMATTER_X, with the value that the package would read (EVERMATTER_X, else
+# EXOMEM_X, else KB_MCP_X), so the unit never holds two names for one setting.
+NAME_PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 PUBLISHED_PREFIX = "EVERMATTER_"
 
 def names(suffix: str) -> list[str]:
@@ -760,7 +761,7 @@ Path(systemd_path).write_bytes(
 )
 # The process file is sourced by the installer's own shell, which then runs `exomem` commands.
 # It is deleted after that and is never published, so it follows the rule for a script that
-# forces a value on the commands it starts: each setting lands as EXOMEM_X with its other
+# forces a value on the commands it starts: each setting lands as EVERMATTER_X with its other
 # spellings removed (exomem_export_setting). A value the dotenv names then replaces what the
 # shell inherited, and a command started from that shell never sees two names for it.
 process_lines = []
@@ -795,7 +796,7 @@ source "$PROCESS_ENV_FILE"
 rm -f "$PROCESS_ENV_FILE"
 PROCESS_ENV_FILE=""
 # The dotenv may name the vault under any of its names; the commands below take it as a flag.
-RENDERED_VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
+RENDERED_VAULT="$(exomem_process_setting EVERMATTER_VAULT_PATH)"
 
 echo "Offline state migration..."
 "$VENV_PYTHON" -m exomem maintain --vault "$RENDERED_VAULT" \

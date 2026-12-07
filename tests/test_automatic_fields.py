@@ -25,9 +25,9 @@ from test_planning_mutation import _manifest as planning_manifest
 from test_single_purpose_tools_mcp import _call, _session
 from test_single_purpose_tools_mcp import build as build  # noqa: F401 - the fixture, by name
 
-from exomem import automatic_collection, commands, envelope, structured_collections
-from exomem.cli_ops import OpError
-from exomem.plan_memory import plan_memory
+from evermatter import automatic_collection, commands, envelope, structured_collections
+from evermatter.cli_ops import OpError
+from evermatter.plan_memory import plan_memory
 
 # One outside claim that arrives after the collection exists, and a dated observation of it.
 CLAIM = {"title": "second", "outside_claim": "the maker says 40 g", "checked_on": "2026-11-21"}

@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import access as access_module
-from exomem import personalize as p
-from exomem.__main__ import main
+from evermatter import access as access_module
+from evermatter import personalize as p
+from evermatter.__main__ import main
 
 
 def _scan(*folders, junk=None, children_omitted=0) -> dict:

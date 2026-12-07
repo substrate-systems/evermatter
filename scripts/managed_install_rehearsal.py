@@ -54,9 +54,9 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import store_mode_rehearsal as isolation  # noqa: E402
 from store_mode_rehearsal import Refusal  # noqa: E402
 
-from exomem.env_compat import rename_settings  # noqa: E402
-from exomem.install_info import DISTRIBUTION_NAMES, distribution_probe  # noqa: E402
-from exomem.managed_runtime import UNATTENDED_REPORT  # noqa: E402
+from evermatter.env_compat import is_module_command, rename_settings  # noqa: E402
+from evermatter.install_info import DISTRIBUTION_NAMES, distribution_probe  # noqa: E402
+from evermatter.managed_runtime import UNATTENDED_REPORT  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 UPGRADE_SH = SCRIPTS / "upgrade.sh"
@@ -116,7 +116,7 @@ class Live:
     env_files: tuple[Path, ...]
 
     def setting(self, name: str) -> str | None:
-        """A setting by its `EXOMEM_` name, whichever prefix the live environment spelled it with."""
+        """A setting by its `EVERMATTER_` name, whichever prefix the live environment spelled it with."""
         return self.environment.get(name)
 
     @property
@@ -128,7 +128,7 @@ class Live:
         return Path(self.require("STATE_ROOT")).expanduser()
 
     def require(self, suffix: str) -> str:
-        value = self.setting(f"EXOMEM_{suffix}")
+        value = self.setting(f"EVERMATTER_{suffix}")
         if not value:
             raise Refusal(f"the live service environment sets no {suffix}; the run cannot copy it.")
         return value
@@ -149,12 +149,11 @@ def read_live(unit_file: Path) -> Live:
             assignments.update(word.split("=", 1) for word in shlex.split(value) if "=" in word)
         elif key == "EnvironmentFile":
             env_files.append(Path(value.strip().removeprefix("-")).expanduser())
-    marker = ["-m", "exomem.service_manager", "serve"]
-    # The shipped unit runs its launcher in isolated mode; a unit installed before that has no `-I`.
+        # The shipped unit runs its launcher in isolated mode; a unit installed before that has no `-I`.
     module_arg = 2 if exec_args[1:2] == ["-I"] else 1
-    if exec_args[module_arg:module_arg + 3] != marker:
+    if not is_module_command(exec_args[module_arg:], "evermatter.service_manager", "serve"):
         raise Refusal(
-            f"{unit_file} is not a managed unit: its ExecStart is not `-m exomem.service_manager serve`."
+            f"{unit_file} is not a managed unit: its ExecStart is not `-m evermatter.service_manager serve`."
         )
     try:
         runtime_dir = Path(exec_args[exec_args.index("--runtime-dir") + 1])
@@ -196,8 +195,10 @@ def _probe(python: Path, code: str, *args: str) -> str:
 
 _VERSION_PROBE = distribution_probe("found") + "if found is not None:\n    print(found)\n"
 _EXTRAS_PROBE = (
+    # Release boundary: the rehearsal's launcher and worker interpreters can be earlier releases; the D5 removal review flips it.
     "import sys; from exomem.service_upgrade import PROFILES; print(PROFILES[sys.argv[1]])"
 )
+# Release boundary: the rehearsal's launcher and worker interpreters can be earlier releases; the D5 removal review flips it.
 _KEY_PROBE = "import sys; from pathlib import Path; from exomem.state_paths import vault_state_key; print(vault_state_key(Path(sys.argv[1])))"
 
 
@@ -484,12 +485,12 @@ def environment_text(plan: Plan, live: Live) -> str:
     elif live.environment.get("HF_HOME"):
         lines["HF_HOME"] = live.environment["HF_HOME"]
     for suffix in ("PRELOAD_MODELS", "STANDBY_WARM_SECONDS", "COLD_START_SECONDS"):
-        if live.setting(f"EXOMEM_{suffix}") is not None:
-            lines[f"EVERMATTER_{suffix}"] = live.setting(f"EXOMEM_{suffix}") or ""
+        if live.setting(f"EVERMATTER_{suffix}") is not None:
+            lines[f"EVERMATTER_{suffix}"] = live.setting(f"EVERMATTER_{suffix}") or ""
     lines["EVERMATTER_LOCAL_PORT"] = plan.local_port
     # The local session needs an owner identity; with none live, any numeric id and any login do.
-    lines["EVERMATTER_GITHUB_USER_ID"] = live.setting("EXOMEM_GITHUB_USER_ID") or "1"
-    lines["EVERMATTER_GITHUB_USERNAME"] = live.setting("EXOMEM_GITHUB_USERNAME") or "rehearsal"
+    lines["EVERMATTER_GITHUB_USER_ID"] = live.setting("EVERMATTER_GITHUB_USER_ID") or "1"
+    lines["EVERMATTER_GITHUB_USERNAME"] = live.setting("EVERMATTER_GITHUB_USERNAME") or "rehearsal"
     lines["EVERMATTER_JWT_SIGNING_KEY"] = random(32)
     lines["EVERMATTER_VAULT_BACKUP_CONFIG"] = plan.backup / "config.json"
     return "".join(f"{name}={value}\n" for name, value in lines.items())
@@ -501,6 +502,7 @@ def unit_text(plan: Plan, memory_max: str, unset: Sequence[str]) -> str:
     return (
         "[Unit]\nDescription=exomem rehearsal copy\n\n[Service]\nType=simple\n"
         f"EnvironmentFile={plan.env_file}\nWorkingDirectory={plan.cwd}\n{unset_line}"
+        # Release boundary: the rehearsal's launcher and worker interpreters can be earlier releases; the D5 removal review flips it.
         f'ExecStart="{plan.python("launcher")}" -m exomem.service_manager serve --runtime-dir "{plan.managed}" '
         f'--worker-python "{plan.python("worker")}" --host 127.0.0.1 --port {plan.port} --unit-name {SERVICE_ID}.service\n'
         f"Restart=always\nRestartSec=5\nKillMode=control-group\nSendSIGKILL=yes\nTimeoutStopSec=30\nMemoryMax={memory_max}\n"
@@ -579,6 +581,7 @@ def build_copy(
     write_private(plan.backup / "config.json", json.dumps(backup))
     unit_env = {**env, **read_env_file(plan.env_file)}
     run(
+        # Release boundary: the rehearsal's launcher and worker interpreters can be earlier releases; the D5 removal review flips it.
         [str(plan.python("worker")), "-m", "exomem", "backup", "run", "--init-repository"],
         env=unit_env,
         cwd=plan.cwd,
@@ -656,6 +659,7 @@ def managed_status(plan: Plan) -> dict[str, Any]:
     done = run(
         [
             str(plan.python("launcher")),
+            # Release boundary: the rehearsal's launcher and worker interpreters can be earlier releases; the D5 removal review flips it.
             "-m",
             "exomem.service_upgrade",
             "--runtime-dir",
@@ -991,7 +995,7 @@ def rehearse(
             XDG_STATE_HOME=str(plan.home / ".local/state"),
             XDG_DATA_HOME=str(plan.home / ".local/share"),
             EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH="1",
-            EXOMEM_TRANSITION_RECEIPT_ROOT=str(plan.transitions),
+            EVERMATTER_TRANSITION_RECEIPT_ROOT=str(plan.transitions),
         )
         command = [
             "bash",

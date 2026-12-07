@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import bm25, find as find_module, freshness
-from exomem.governance.principal import library_scope
-from exomem.vault import walk_vault_md
+from evermatter import bm25, find as find_module, freshness
+from evermatter.governance.principal import library_scope
+from evermatter.vault import walk_vault_md
 
 
 def _write_page(root: Path, rel: str, *, body: str, updated: str = "2026-08-20") -> Path:
@@ -58,7 +58,7 @@ def _query(root: Path, query: str = "needle") -> tuple[list, dict]:
 
 @pytest.fixture(autouse=True)
 def _isolated_cache(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     find_module.clear_cache()
     bm25.clear_cache()
     yield

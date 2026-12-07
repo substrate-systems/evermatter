@@ -33,7 +33,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-# The setting-name rule (EXOMEM_X, else EVERMATTER_X, else KB_MCP_X) lives in one place.
+# The setting-name rule (EVERMATTER_X, else EXOMEM_X, else KB_MCP_X) lives in one place.
 . (Join-Path $PSScriptRoot '_service-common.ps1')
 $ForceAcknowledgement = 'I ACKNOWLEDGE SPLIT-BRAIN AND DATA-LOSS RISK'
 $script:ActiveAdapter = $null
@@ -216,7 +216,7 @@ function Get-IdentitySetting {
     # dotenv may still say EXOMEM_X, and both name one setting. Any other name is read as written.
     param([hashtable]$Values, [string]$Name, [string]$Source)
     $prefix = $script:ExomemSettingPrefixes | Where-Object { $Name.StartsWith($_, [StringComparison]::Ordinal) } | Select-Object -First 1
-    $canonical = if ($prefix) { 'EXOMEM_' + $Name.Substring($prefix.Length) } else { $Name }
+    $canonical = if ($prefix) { 'EVERMATTER_' + $Name.Substring($prefix.Length) } else { $Name }
     $lookup = { param($literal) if ($Values.ContainsKey($literal)) { [string]$Values[$literal] } else { $null } }.GetNewClosure()
     return Resolve-ExomemSetting -Name $canonical -Source $Source -Lookup $lookup
 }
@@ -253,7 +253,7 @@ function Get-IdentityContract {
     }
     if ($raw.instance_id -ne $Config.host.id) {
         if ($AllowUnavailable) { return @{ state = 'drift'; missing = @('instance_id'); manifest = $null; expected_base_url = $null } }
-        throw 'Effective EXOMEM_INSTANCE_ID does not match configured host.id.'
+        throw 'Effective EVERMATTER_INSTANCE_ID does not match configured host.id.'
     }
     try { $baseUrl = ConvertTo-NormalizedOrigin $raw.base_url } catch {
         if ($AllowUnavailable) { return @{ state = 'drift'; missing = @('base_url'); manifest = $null; expected_base_url = $null } }
@@ -261,7 +261,7 @@ function Get-IdentityContract {
     }
     if ($baseUrl -ne (Get-UrlOrigin $Config.health.stable_url)) {
         if ($AllowUnavailable) { return @{ state = 'drift'; missing = @('base_url'); manifest = $null; expected_base_url = $null } }
-        throw 'Effective EXOMEM_BASE_URL must equal the stable readiness origin.'
+        throw 'Effective EVERMATTER_BASE_URL must equal the stable readiness origin.'
     }
     $callback = "$baseUrl/auth/callback"
     $manifest = @{

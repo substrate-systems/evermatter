@@ -9,14 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_ledger, obs_cli
+from evermatter import call_ledger, obs_cli
 
 
 @pytest.fixture(autouse=True)
 def _log_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     return log_dir
 
 
@@ -124,8 +124,8 @@ def test_grep_lines_matches_pattern_across_rotated_and_live(_log_dir: Path) -> N
 
 @pytest.fixture
 def _fresh_chain(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("EXOMEM_CALL_LEDGER_DIR", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.delenv("EVERMATTER_CALL_LEDGER_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     call_ledger.reset_chain_cache()
     yield
     call_ledger.reset_chain_cache()
@@ -158,8 +158,8 @@ def test_trace_reads_the_ledger_archive_too(
     """Archive filenames are content-addressed, so the rotated generation is
     not `<name>.1` and filename order says nothing about age. A trace that only
     knew about `.1` would silently stop at the live file's first row."""
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_ROTATE_BYTES", "1")
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_KEEP_ROWS", "2")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_ROTATE_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_KEEP_ROWS", "2")
 
     for _ in range(6):
         _record("browse_memory")
@@ -175,8 +175,8 @@ def test_verify_ledger_is_clean_on_an_intact_chain(_log_dir: Path, _fresh_chain)
 
 
 def _rotated(monkeypatch: pytest.MonkeyPatch, count: int = 6) -> list[Path]:
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_ROTATE_BYTES", "1")
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_KEEP_ROWS", "2")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_ROTATE_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_KEEP_ROWS", "2")
     for _ in range(count):
         _record("browse_memory")
     segments = obs_cli._ledger_archive_generations()
@@ -221,7 +221,7 @@ def test_the_ledger_is_a_first_class_logs_file(_log_dir: Path) -> None:
 def test_logs_verify_exits_nonzero_on_a_broken_chain(_log_dir: Path, _fresh_chain) -> None:
     """The exit code is the contract a runbook or a CI step reads, so an intact
     chain and a broken one must not both look like success."""
-    from exomem.__main__ import _logs_main
+    from evermatter.__main__ import _logs_main
 
     for _ in range(3):
         _record("browse_memory")

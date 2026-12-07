@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     memory_schema,
     relation_registry,
     semantic_contract,
@@ -377,7 +377,7 @@ def test_a_restricted_writers_links_resolve_over_one_resolver_however_many_pages
     Its cost then grows with the square of the corpus; the filter still hides the withheld page."""
     from dataclasses import replace
 
-    from exomem import vault
+    from evermatter import vault
 
     builds: list[int] = []
     real = vault.WikilinkResolver.from_entries.__func__

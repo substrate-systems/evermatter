@@ -4,7 +4,7 @@ Drives the actual `ExomemBackend` (no fakes) through the UI against a
 disposable copy of the fixture vault — capture, packs, ask, citation preview,
 contradiction, review triage, status, restart persistence. Never touches a
 real user vault: the `vault` fixture copies `tests/fixtures` into tmp and
-points `EXOMEM_VAULT_PATH` there.
+points `EVERMATTER_VAULT_PATH` there.
 """
 
 from __future__ import annotations
@@ -15,11 +15,11 @@ import pytest
 
 pytest.importorskip("textual")
 
-from exomem import writer_lease  # noqa: E402
-from exomem.tui.app import ExomemTuiApp  # noqa: E402
-from exomem.tui.backend import ExomemBackend  # noqa: E402
-from exomem.tui.theme import GLYPHS_UNICODE  # noqa: E402
-from exomem.vault import parse_frontmatter  # noqa: E402
+from evermatter import writer_lease  # noqa: E402
+from evermatter.tui.app import ExomemTuiApp  # noqa: E402
+from evermatter.tui.backend import ExomemBackend  # noqa: E402
+from evermatter.tui.theme import GLYPHS_UNICODE  # noqa: E402
+from evermatter.vault import parse_frontmatter  # noqa: E402
 
 pytestmark = pytest.mark.anyio
 
@@ -28,7 +28,7 @@ WRITEBACK_TITLE = "Progressive disclosure reversal test"
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state"))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()
@@ -154,7 +154,7 @@ async def test_ask_citation_contradiction_review(vault: Path):
         if options.display and options.option_count:
             await pilot.press("d")
             await _settle(app, pilot)
-            from exomem import review_state
+            from evermatter import review_state
 
             state_file = review_state.state_path(vault)
             assert state_file.exists(), "triage must persist through the governed path"
@@ -199,7 +199,7 @@ async def test_adopt_write_targets_session_vault_only(vault: Path, tmp_path: Pat
     # A folder outside the vault is refused, with remediation.
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    from exomem.tui.backend import BackendError
+    from evermatter.tui.backend import BackendError
 
     with pytest.raises(BackendError) as excinfo:
         backend.adopt_write(outside, "save-manifest")
