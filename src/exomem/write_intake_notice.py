@@ -17,12 +17,20 @@ rows. Each count is one range aggregate over the caller's client registration, h
 it holds. The process caches each caller's counts with the grace deadlines of its kept rows, and reads
 them again only after `PRAGMA data_version` shows a commit. A kept row joins the failed group when its
 grace ends with no store read. A read is a few aggregates, one read of the kept rows still in their
-grace (which the kept caps bound) and the names, under a short time bound. A read whose names do not
+grace (which the kept caps bound) and the names, under a time bound. A read whose names do not
 finish inside the bound keeps its counts and goes without names.
+
+One background thread for each vault refreshes the counts on its own connection: it checks
+`PRAGMA data_version` and reads when a commit shows. A reply asks for a refresh that starts after it
+asked, and waits a short time for it. A reply whose refresh has not finished answers from the last
+counts: a recent notice of something to review stands, and anything else is unknown, because only a
+fresh read can show that nothing failed. The refresh has a longer bound of its own, so a read that a busy
+service slows still reaches the cache and the next reply.
 """
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import sqlite3
@@ -38,10 +46,14 @@ log = logging.getLogger(__name__)
 NOTICE_KEY = "save_notice"
 FULL_LINE = "Kept saves are full; review them to keep new ones."
 UNKNOWN_LINE = "Evermatter could not check for failed saves; see review."
-#: A reply waits at most this long for another reply's count read, then uses the last counts.
+#: A reply waits at most this long to ask for a refresh, then uses the last counts.
 _LOCK_SECONDS = 0.01
-#: The bound of one count read: past it the read fails and the last counts stand.
+#: A reply waits at most this long for its refresh, then uses the last counts.
 _READ_SECONDS = 0.05
+#: The bound of one refresh (connect, version check and read): past it the refresh fails and the last counts stand.
+#: It is longer than a reply's wait because CPU-bound threads of a busy service slow a connect and read past that
+#: wait, and a refresh cut at the reply's wait would fail on every reply.
+_REFRESH_SECONDS = 2.0
 #: A failed read is tried again after 1 s, doubling to 30 s. The last counts stand for 60 s after
 #: the first failure; then the counts are unknown until a read succeeds.
 _RETRY_FIRST_SECONDS, _RETRY_MOST_SECONDS, _UNKNOWN_AFTER_SECONDS = 1.0, 30.0, 60.0
@@ -72,7 +84,9 @@ class Named:
     ref: str
     seq: int
     outcome: str
-    tool: str
+    #: The internal command. A reply names the tool that its own surface lists for it, because the read is cached for
+    #: every surface and runs off the reply.
+    command: str
     #: The save's title, or the note or collection it targets; None for a save that named neither.
     label: str | None
     code: str | None
@@ -152,8 +166,11 @@ def lines(counts: Counts) -> list[str]:
 
 def _diagnostics(save: Named) -> str:
     """The reference, code, tool and the refusal's own words of one named save, for the agent's tools."""
+    from . import write_intake
+
     words = f": {_clip(save.message)}" if save.message else ""
-    return f"{save.ref} {save.code or save.outcome} {save.tool}{words}"
+    tool = write_intake._listed_tool(save.command)  # noqa: SLF001
+    return f"{save.ref} {save.code or save.outcome} {tool}{words}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,12 +202,34 @@ class _Read:
                       full=self.full, named=named)
 
 
+class _Ask:
+    """One caller's refresh. Every reply for that caller joins it until the refresh starts, then waits on it."""
+
+    __slots__ = ("done", "fresh", "read")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        #: True once the refresh succeeded; `read` is then the caller's read, or None while the vault has no store.
+        self.fresh = False
+        self.read: _Read | None = None
+
+
 class _Counter:
-    """One vault's cached counts in this process, read on one connection of its own."""
+    """One vault's cached counts in this process, refreshed by one background thread on a connection of its own.
+
+    Only the refresh thread writes the connection, the cache and the failure state. A reply reads the cache and the
+    failure state without the lock: each read is one lookup, and a reply that misses an update uses the last counts.
+    """
 
     def __init__(self, vault_root: Path) -> None:
         self.vault_root = vault_root
+        #: Guards the asked refreshes and the thread's start. It is never held while a refresh runs.
         self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)
+        self.asked: dict[tuple[str, ...], _Ask] = {}
+        self.thread: threading.Thread | None = None
+        #: When the last thread start failed; None before the first failure and after a start succeeds.
+        self.thread_failed_at: float | None = None
         self.conn: sqlite3.Connection | None = None
         self.opened: tuple[int, int] | None = None
         self.observed_store = False
@@ -201,51 +240,133 @@ class _Counter:
         self.delay = _RETRY_FIRST_SECONDS
 
     def counts(self, scopes: tuple[str, ...]) -> Counts | None:
+        """The caller's counts from a refresh that starts after this call, or the last counts after `_READ_SECONDS`."""
+        asked_at = time.monotonic()
         if not self.lock.acquire(timeout=_LOCK_SECONDS):
             return self._last(self.cached.get(scopes), time.monotonic())
         try:
-            return self._counts(scopes)
+            if asked_at < self.retry_at:
+                return self._last(self.cached.get(scopes), asked_at)
+            # Not the refresh that runs now: it may have read the store before a failure that this reply must name.
+            ask = self.asked.get(scopes)
+            if ask is None:
+                ask = self.asked[scopes] = _Ask()
+                self.wake.notify()
+            self._start()
         finally:
             self.lock.release()
+        if ask.done.wait(max(0.0, asked_at + _READ_SECONDS - time.monotonic())) and ask.fresh:
+            return ask.read.counts(time.time()) if ask.read is not None else None
+        return self._last(self.cached.get(scopes), time.monotonic())
 
-    def _counts(self, scopes: tuple[str, ...]) -> Counts | None:
-        from . import write_intake
+    def _start(self) -> None:
+        """Start the refresh thread on first use, or again if it ended."""
+        if self.thread is not None and self.thread.is_alive():
+            return
+        # A process that cannot start a thread would otherwise log a traceback on every reply.
+        if (self.thread_failed_at is not None
+                and time.monotonic() - self.thread_failed_at < _RETRY_MOST_SECONDS):
+            return
+        # One thread for the life of the process, not one per refresh: on a busy service a thread start alone
+        # takes most of a reply's wait.
+        # An empty context: the thread serves every caller, so no request's context may reach its reads.
+        thread = threading.Thread(target=contextvars.Context().run, args=(self._refresh_loop,),
+                                  name="exomem-save-notice", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            if self.thread_failed_at is None:
+                log.warning("the save notice could not start its refresh thread", exc_info=True)
+            else:
+                log.debug("the save notice could not start its refresh thread")
+            self.thread_failed_at = time.monotonic()
+            return
+        self.thread_failed_at = None
+        self.thread = thread
 
-        now = time.monotonic()
-        deadline = now + _READ_SECONDS
-        hit = self.cached.get(scopes)
-        if now < self.retry_at:
-            return self._last(hit, now)
+    def _refresh_loop(self) -> None:
+        while True:
+            with self.wake:
+                while not self.asked:
+                    self.wake.wait()
+                scopes = next(iter(self.asked))
+                ask = self.asked.pop(scopes)
+            try:
+                self._refresh(scopes, ask)
+            finally:
+                ask.done.set()
+
+    def _refresh(self, scopes: tuple[str, ...], ask: _Ask) -> None:
+        """Read one caller's counts into the cache, and into `ask` when the read succeeds."""
+        started = time.monotonic()
+        if started < self.retry_at:
+            # Asked before a failure that the backoff now covers: its replies use the last counts.
+            return
+        deadline = started + _REFRESH_SECONDS
+        phase = "connect"
         try:
             conn = self._current(deadline)
             if conn is None:
-                return None
-            write_intake._limit_sqlite_work(conn, deadline)  # noqa: SLF001
-            try:
-                version = conn.execute("PRAGMA data_version").fetchone()[0]
-                current = self.cached.get(scopes)
-                if current is None or current[0] != version or current[1].retry_names(time.monotonic()):
-                    conn.execute("BEGIN")
-                    current = (version, _read(conn, scopes, deadline))
-                if time.monotonic() >= deadline and current[1].names_dropped_at is None:
-                    raise TimeoutError("save notice refresh timed out")
-            finally:
-                conn.set_progress_handler(None, 0)
-                if conn.in_transaction:
-                    conn.rollback()
-            if current is not hit:
-                if len(self.cached) >= _CACHED_CALLERS:
-                    self.cached.clear()
-                self.cached[scopes] = current
-        except Exception:  # noqa: BLE001 - an unreadable intake shows as unknown
-            log.debug("the save notice could not read the intake", exc_info=True)
-            self.failed_since = self.failed_since if self.failed_since is not None else now
-            self.retry_at = now + self.delay
-            self.delay = min(self.delay * 2, _RETRY_MOST_SECONDS)
-            self._close()
-            return self._last(hit, now)
+                ask.fresh = True
+                return
+            phase = "read"
+            # After `_current`: a new connection voids the cached versions, which another connection's do not match.
+            hit = self.cached.get(scopes)
+            current = self._read_current(conn, scopes, hit, deadline, started)
+        except Exception as error:  # noqa: BLE001 - an unreadable intake shows as unknown
+            self._failed(phase, error, started)
+            return
+        if current is not hit:
+            if len(self.cached) >= _CACHED_CALLERS:
+                self.cached.clear()
+            self.cached[scopes] = current
         self.failed_since, self.retry_at, self.delay = None, 0.0, _RETRY_FIRST_SECONDS
-        return current[1].counts(time.time())
+        ask.read, ask.fresh = current[1], True
+
+    def _read_current(
+        self, conn: sqlite3.Connection, scopes: tuple[str, ...], hit: tuple[int | None, _Read] | None,
+        deadline: float, started: float,
+    ) -> tuple[int | None, _Read]:
+        """The caller's read at the store's current version: `hit` while no commit shows, else a new read."""
+        from . import write_intake
+
+        write_intake._limit_sqlite_work(conn, deadline)  # noqa: SLF001
+        try:
+            version = conn.execute("PRAGMA data_version").fetchone()[0]
+            names_only = hit is not None and hit[0] == version
+            if names_only and not hit[1].retry_names(time.monotonic()):
+                return hit
+            try:
+                conn.execute("BEGIN")
+                return version, _read(conn, scopes, deadline)
+            except Exception as error:
+                if not names_only or not write_intake._store_contention(error):  # noqa: SLF001
+                    raise
+                # No commit since `hit`, so its counts still stand; its names wait for the next try.
+                log.warning("the save notice kept its counts: reading its names again failed after %d ms (%s: %s)",
+                            (time.monotonic() - started) * 1000, type(error).__name__, error)
+                return version, replace(hit[1], names_dropped_at=time.monotonic())
+        finally:
+            conn.set_progress_handler(None, 0)
+            if conn.in_transaction:
+                conn.rollback()
+
+    def _failed(self, phase: str, error: Exception, started: float) -> None:
+        """Record a failed refresh: the last counts stand for a while, and the next refresh waits out a backoff."""
+        from . import write_intake
+
+        now = time.monotonic()
+        contention = write_intake._store_contention(error)  # noqa: SLF001
+        # The backoff limits this to one line a second at most, and fewer as the failures go on.
+        log.warning("the save notice could not refresh its counts: the %s failed after %d ms (%s: %s)",
+                    phase, (now - started) * 1000, type(error).__name__, error)
+        if self.failed_since is None:
+            self.failed_since = now
+        self.retry_at = now + self.delay
+        self.delay = min(self.delay * 2, _RETRY_MOST_SECONDS)
+        if not contention:
+            # A fault may lie in the connection. A bound or a held lock leaves it, and its cached versions, usable.
+            self._close()
 
     def _current(self, deadline: float) -> sqlite3.Connection | None:
         """Return the read connection, or no store if this counter has never found one."""
@@ -445,7 +566,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         ).fetchall()
     return [Named(
         ref=write_intake.ref_for(row["id"]), seq=row["seq"], outcome=_outcome(row),
-        tool=write_intake._listed_tool(row["command"]),  # noqa: SLF001
+        command=row["command"],
         label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
         code=row["code"], message=row["message"], remediation=row["remediation"],
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,

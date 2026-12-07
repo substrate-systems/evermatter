@@ -198,6 +198,37 @@ def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
     assert _counts(_search(mcp)["save_notice"]) == "1 save failed; see review."
 
 
+def test_a_count_read_slower_than_the_reply_bound_reaches_a_later_reply(
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
+) -> None:
+    """Defect: a count read slower than a reply's bound failed and dropped its connection, so each later read
+    started cold and missed too, and the notice could not name a failed save."""
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    _end_every_grace(vault)
+    monkeypatch.setattr(write_intake_notice, "_READ_SECONDS", _intake_bounds_off_the_runner_clock["notice_read"])
+    read, gate = write_intake_notice._read, threading.Event()  # noqa: SLF001
+
+    def busy_read(*args, **kwargs):
+        gate.wait(timeout=3)
+        time.sleep(0.2)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake_notice, "_read", busy_read)
+    try:
+        while_reading = _search(mcp).get("save_notice")
+    finally:
+        gate.set()
+    later, deadline = None, time.monotonic() + 5
+    while later != "1 save failed; see review." and time.monotonic() < deadline:
+        notice = _search(mcp).get("save_notice")
+        later = _counts(notice) if notice else None
+        time.sleep(0.05)
+
+    assert while_reading == "Evermatter could not check for failed saves; see review."
+    assert later == "1 save failed; see review."
+
+
 @pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])
 def test_an_incomplete_receipt_upgrade_cannot_publish_counts(
     vault, managers, drainer, monkeypatch, upgrade_step,
