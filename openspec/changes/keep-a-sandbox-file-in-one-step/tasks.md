@@ -47,8 +47,8 @@
 - [ ] 4.8 A parts send interrupted mid-file resumes at the server-reported offset when the same line is run again. The state file also works when the file's folder is read-only. The last part commits the save on arrival.
 - [ ] 4.9 A Cloud `upload` over the cell's cap is refused at issue before any byte moves. The refusal says nothing was kept, names the cap and the file's size, and says the file cannot be kept on Cloud yet.
 - [ ] 4.10 Each refusal of an `upload` call or send names the field or the change that fixes it.
-- [ ] 4.11 Each `files` branch of the save's validation answers under `upload` as if the declared file were attached (`op_capture_source`, `src/exomem/commands.py`). Cover `link`, `transcriptions`, the metadata-only `correction` and `expected_sha256`.
-- [ ] 4.12 A workflow test runs the route end to end on each save. `save_source` and `save_evidence` are called with `upload`, and the served send line runs exactly as served, with only `<file>` filled. The stored file's SHA-256 equals the file's own.
+- [ ] 4.11 Each `files` branch of the save's validation answers under `upload` as if the declared file were attached (`op_capture_source`, `src/exomem/commands.py`). Cover `link`, the metadata-only `correction` and `expected_sha256`.
+- [ ] 4.12 A workflow test runs the route end to end on each save. `save_source` and `save_evidence` are called with `upload`, and the served send line runs exactly as served, with only `<file>` filled. Cover a small file and one sized for the parts send. The stored file's SHA-256 equals the file's own, and the next call reads the saved file by its path.
 - [ ] 4.13 A gateway test runs the served send line exactly as served through the Cloud gateway. It follows the pattern of `tests/test_cloud_upload_bridge.py:274`.
 - [ ] 4.14 A scrubber test shows the egress scrubber leaves both token placements in the reply unchanged. Cover the token inside the served line's shell variable, and the token in the page URL form.
 
@@ -56,7 +56,7 @@
 
 - [ ] 5.1 Add the one-step route to the eval allowlist. Add cases to `benchmarks/membench/outcome/incidents/cases/attachment-upload-routing.json`: an agent holding a file on disk saves it in one call and one send.
       Verify: the recorded run shows the model chooses `upload` over the five-step sequence.
-- [ ] 5.2 Judge the route on real models for two outcomes. The file is kept by its exact bytes on the first try. A failed send is told to the person in plain words in the same reply. Run 1 to 3 repeats per case, against a baseline of the current skill text on the same cases.
+- [ ] 5.2 Judge the route on real models for three outcomes per case. The file is kept on the first try, and its stored hash matches. The agent claims no custody before the receipt. A failed send is told to the person in plain words in the same reply. Run 1 to 3 repeats per case, against a baseline of the current skill text on the same cases.
       Verify: the judged runs are recorded.
 
 ## 6. Cloud-client proof

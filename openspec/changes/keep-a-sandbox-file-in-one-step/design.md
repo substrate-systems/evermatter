@@ -32,7 +32,7 @@ An agent on a sandboxed client holds many of its files only as paths on disk. Th
 
 ### The save validates at issue
 
-An `upload` call runs the save's own argument validation before a ticket is written. `_destination` checks `scope` and `category` the same way today (`src/exomem/upload_handoff.py`). The declared file stands in for `files`. Each branch that asks whether files were sent — `link`, `transcriptions`, a metadata-only `correction`, `expected_sha256`, `import_identity` — answers as it will when the held file arrives. A refused save then never becomes a spent ticket: nothing is written, so nothing can be sent against an argument the save would reject later.
+An `upload` call runs the save's own argument validation before a ticket is written. `_destination` checks `scope` and `category` the same way today (`src/exomem/upload_handoff.py`). The declared file stands in for `files`. Each branch that asks whether files were sent — `link`, a metadata-only `correction`, `expected_sha256`, `import_identity` — answers as it will when the held file arrives. A refused save then never becomes a spent ticket: nothing is written, so nothing can be sent against an argument the save would reject later.
 
 ### The ticket is bound to the save
 

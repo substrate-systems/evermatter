@@ -2,7 +2,7 @@
 
 ### Requirement: save_evidence takes an upload for a file on the client's disk
 
-`save_evidence` SHALL accept the `upload` object `save_source` takes, with its one list of excluded and carried fields. `upload` SHALL exclude `files`, and each refusal SHALL name the field. The call SHALL validate `scope`, `category` and `description` at issue, with the declared file standing in for `files`. Its send SHALL save on arrival as an evidence destination send does.
+`save_evidence` SHALL accept the `upload` object `save_source` takes, with its one list of excluded and carried fields. `upload` SHALL exclude `files` and `content`, and each refusal SHALL name the field. The call SHALL validate `scope`, `category` and `description` at issue, with the declared file standing in for `files`. Its send SHALL save on arrival as an evidence destination send does.
 
 #### Scenario: Proof on disk with no attachment
 

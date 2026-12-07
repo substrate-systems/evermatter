@@ -2,7 +2,7 @@
 
 ### Requirement: save_source takes an upload for a file on the client's disk
 
-`save_source` SHALL accept `upload`, an object of `filename` and `size_bytes`, declaring one file on the client's disk. The same field definition SHALL serve `save_evidence`. `upload` SHALL exclude `files` and `content`. `size_bytes` SHALL be the file's size, read before the call. An agent SHALL fall back to the `upload_files` sequence only when an older server refuses the `upload` argument.
+`save_source` SHALL accept `upload`, an object of `filename` and `size_bytes`, declaring one file on the client's disk. The same field definition SHALL serve `save_evidence`. `upload` SHALL exclude `files` and `content`. `size_bytes` SHALL be the file's size, read before the call. The shipped skill SHALL name the `upload_files` sequence as the fallback for one case only: an older server that refuses the `upload` argument.
 
 #### Scenario: An agent declares a file it cannot attach
 
@@ -17,8 +17,8 @@
 
 #### Scenario: An older server refuses upload
 
-- **WHEN** a server refuses the `upload` argument itself
-- **THEN** the agent keeps the file through the `upload_files` sequence instead
+- **WHEN** the shipped skill describes keeping a file on the client's disk
+- **THEN** it names the `upload_files` sequence only for a server that refuses the `upload` argument
 
 ### Requirement: An upload call validates the save at issue
 
