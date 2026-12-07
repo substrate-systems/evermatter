@@ -1080,7 +1080,7 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 
 ### Requirement: Notice counts stay current without slowing a reply
 
-The intake store's triggers SHALL update notice count rows in the transaction that changes a save. The serving process SHALL cache each caller's counts and refresh them when `PRAGMA data_version` changes or the read connection reopens. A refresh SHALL use point reads and a kept-cap-bounded read of grace deadlines under a 50 ms bound. A reply SHALL wait at most 10 ms for another reply's read.
+The intake store's triggers SHALL update notice count rows in the transaction that changes a save. The serving process SHALL cache each caller's counts and refresh them when `PRAGMA data_version` changes or the read connection reopens. A refresh SHALL run under a bound of its own: point reads and a kept-cap-bounded read of grace deadlines. A reply SHALL wait at most 10 ms to ask for a refresh and at most 50 ms for one that starts after it asked, and otherwise use the last counts.
 
 #### Scenario: A failure in the serving process is on the next reply
 

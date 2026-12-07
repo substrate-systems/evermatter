@@ -293,19 +293,24 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
 
 
+def _store_contention(error: BaseException) -> bool:
+    """Whether `error` is a time bound, a busy vault or a held store lock, which passes without a change to the store."""
+    if isinstance(error, TimeoutError):
+        return True
+    if isinstance(error, OpError):
+        return error.code == "MUTATION_BUSY"
+    if isinstance(error, sqlite3.OperationalError):
+        primary = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        return primary in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return False
+
+
 @contextmanager
 def _receipt_store_contention() -> Iterator[None]:
     try:
         yield
-    except TimeoutError:
-        raise _scoped_retry_unavailable() from None
-    except OpError as error:
-        if error.code != "MUTATION_BUSY":
-            raise
-        raise _scoped_retry_unavailable() from None
-    except sqlite3.OperationalError as error:
-        primary = getattr(error, "sqlite_errorcode", 0) & 0xFF
-        if primary not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+    except (TimeoutError, OpError, sqlite3.OperationalError) as error:
+        if not _store_contention(error):
             raise
         raise _scoped_retry_unavailable() from None
 
