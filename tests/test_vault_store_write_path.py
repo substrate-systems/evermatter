@@ -1114,7 +1114,7 @@ def test_a_page_written_into_a_split_lands_in_the_fuller_stored_spelling(served)
 
 
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
-def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
+def test_a_stored_split_is_merged_into_its_canonical_spelling(served, writer):  # noqa: F811
     """Defect: the merge reads only the disk and misses pages that only the store holds."""
     from exomem import path_variants
 
@@ -1124,10 +1124,14 @@ def test_a_stored_split_is_merged_into_its_canonical_spelling(served):
             vault_root=served,
             post_commit_fanout=False,
         )
-    vault_module.batch_atomic_write(
-        [planned(served, "Knowledge Base/Notes/stored only/Epsilon.md", GAMMA_TEXT, create_only=True)],
-        vault_root=served,
-        post_commit_fanout=False,
+    # A governed write refuses a second spelling, so the split arrives as an outside edit leaves it.
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside edit that splits a folder",
+            puts=(write.PagePut("Knowledge Base/Notes/stored only/Epsilon.md", GAMMA_TEXT.encode()),),
+        ),
     )
 
     preview = path_variants.preview(served)

@@ -96,6 +96,10 @@ class LinkResult:
     name: str = ""
     # Whether this is a preview, which saved nothing.
     preview: bool = False
+    # Whether the page keeps an `affiliation` as frontmatter text, which names no page and adds no edge.
+    affiliation_as_text: bool = False
+    # Whether the page also keeps a typed relation, which may already link what the affiliation names.
+    relations_saved: bool = False
 
     def as_dict(self) -> dict:
         value: dict[str, object] = {
@@ -111,14 +115,24 @@ class LinkResult:
             value["identity_decision"] = self.identity_decision
         if self.vocabulary_resolution is not None:
             value["vocabulary_resolution"] = self.vocabulary_resolution
+        page = self.name or self.path
+        outcomes: list[str] = []
+        next_actions: list[str] = []
         if self.relations_left_out:
             value["relations_left_out"] = [edge.as_dict() for edge in self.relations_left_out]
-            value["outcome"] = relation_barrier.left_out_outcome(
-                value["relations_left_out"], preview=self.preview
+            outcomes.append(
+                relation_barrier.left_out_outcome(value["relations_left_out"], preview=self.preview)
             )
-            value["next_action"] = relation_barrier.left_out_next_action(
-                self.name or self.path, self.relations_left_out
+            next_actions.append(relation_barrier.left_out_next_action(page, self.relations_left_out))
+        if self.affiliation_as_text:
+            value["affiliation_as_text"] = True
+            outcomes.append(
+                relation_barrier.affiliation_text_outcome(preview=self.preview, relations=self.relations_saved)
             )
+            next_actions.append(relation_barrier.affiliation_text_next_action(page, relations=self.relations_saved))
+        if outcomes:
+            value["outcome"] = ". ".join(outcomes)
+            value["next_action"] = " ".join(next_actions)
         return value
 
 
@@ -1287,6 +1301,13 @@ def link(
             [pair for pair in relation_pairs if pair not in dropped],
             leave_out=False,
         )
+    # `affiliation` is this writer's own closed argument, not a vocabulary entry: saved only for a type
+    # that declares it, it is text and adds no edge, so the receipt says so.
+    affiliation_as_text = bool(affiliation and affiliation.strip()) and "affiliation" in (
+        definition.optional_frontmatter
+    )
+    left_out_pairs = {(edge.relation, edge.target) for edge in left_out}
+    relations_saved = any(pair not in left_out_pairs for pair in relation_pairs)
     adjusted = filename_adjusted_warning(
         name, slug, planned=filename_slug, final=entity_path.stem, vault_root=vault_root
     )
@@ -1372,6 +1393,8 @@ def link(
             relations_left_out=left_out,
             name=display_name,
             preview=True,
+            affiliation_as_text=affiliation_as_text,
+            relations_saved=relations_saved,
         )
     committed = semantic_writes.commit_creation(
         vault_root,
@@ -1391,4 +1414,6 @@ def link(
         vocabulary_resolution=type_resolution,
         relations_left_out=left_out,
         name=display_name,
+        affiliation_as_text=affiliation_as_text,
+        relations_saved=relations_saved,
     )

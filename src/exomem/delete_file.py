@@ -62,6 +62,7 @@ from .vault import (
 )
 from .vault_store import availability as store_availability
 from .vault_store import ownership as store_ownership
+from .vault_store import read as store_read
 from .vault_store import targets as store_targets
 
 log = logging.getLogger(__name__)
@@ -455,7 +456,8 @@ def _delete_file_local(
     def trash_destination_exists(candidate: Path) -> bool:
         relative = candidate.relative_to(vault_root).as_posix()
         if store_writer is not None:
-            return store_targets.holds(vault_root, relative)
+            # The commit refuses a name that differs only by case from a stored one, so that name is taken too.
+            return store_targets.holds(vault_root, relative) or store_read.holds_case_key(vault_root, relative)
         try:
             reserved_paths.inspect_generic_path(vault_root, relative)
         except reserved_paths.ReservedPathLeafError as error:
@@ -974,7 +976,6 @@ def _trash_in_store(
     from .vault_store import batch as store_batch
     from .vault_store import binaries, governed
     from .vault_store import media as store_media
-    from .vault_store import read as store_read
     from .vault_store.write import BinaryDelete, Expect, PageDelete, PageMove, StoreConflict
 
     root = Path(vault_root)

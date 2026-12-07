@@ -48,6 +48,57 @@ def private_instances(configured_boundary, vault):
     return authenticate
 
 
+def test_an_entity_page_of_a_private_type_edits_its_kind_fields_against_its_own_registry(private_instances, vault):
+    """Catches the kind refusal reading the public entity types: a page of a private type is then
+    refused its own entity type, and an unknown `type` is told the private type does not exist."""
+    from exomem import commands
+    from exomem.governance.principal import request_scope
+
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(vault, "inspect", subject="entity-types", registry_scope=SCOPE)
+        saved = commands.op_schema_memory(
+            vault, "save", subject="entity-types", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private entity type.",
+            proposal={"upsert": {"venue": {
+                "label": "Venue", "guidance": "A recurring meeting place.", "parent": "concept",
+                "attributes": {"folder": "Private Venues", "optional_frontmatter": ["project"]},
+            }}},
+        )
+        assert saved["valid"], saved
+        page = commands.op_connect_memory(
+            vault, "create-entity", entity_type="venue", name="Tidal Ledger",
+            summary="A recurring synthetic ledger.", project="private-project", registry_scope=SCOPE,
+        )["path"]
+        before = (vault / page).read_bytes()
+
+        kept = commands.op_edit(vault, page, "Keep its entity type.", field="entity_type", value="venue",
+                                validate_only=True)
+        assert "error" not in kept, kept
+        with pytest.raises(Exception, match="KIND_UNKNOWN") as refused:
+            commands.op_edit(vault, page, "Set an unknown type.", field="type", value="gizmo")
+        assert "This page's entity type is `venue`" in str(refused.value)
+
+        # Pages of the public instance, which no project or selection binds, keep the public entity types.
+        person = commands.op_connect_memory(
+            vault, "create-entity", entity_type="person", name="Ada Quay", summary="An invented person.",
+            registry_scope="public",
+        )["path"]
+        note = "Knowledge Base/Notes/Insights/public-reading.md"
+        (vault / note).parent.mkdir(parents=True, exist_ok=True)
+        (vault / note).write_text(
+            "---\ntype: insight\nstatus: active\nexomem_id: 33333333-3333-4333-8333-333333333333\n"
+            "title: Public reading\n---\n# Public reading\n\nA plain public note.\n", encoding="utf-8",
+        )
+        assert "error" not in commands.op_edit(vault, note, "Retype it.", field="type", value="pattern",
+                                               validate_only=True)
+        assert "error" not in commands.op_edit(vault, person, "Keep it.", field="entity_type", value="person",
+                                               validate_only=True)
+        with pytest.raises(Exception, match="KIND_UNKNOWN") as public_refused:
+            commands.op_edit(vault, person, "Set an unknown type.", field="type", value="gizmo")
+        assert "This page's entity type is `person`" in str(public_refused.value)
+    assert (vault / page).read_bytes() == before
+
+
 def test_private_relation_alias_records_the_canonical_promoted_edge(private_instances, vault):
     from exomem import commands, review_state
     from exomem.governance.principal import request_scope

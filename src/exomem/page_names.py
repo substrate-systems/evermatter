@@ -26,6 +26,7 @@ from . import (
     capabilities,
     find,
     find_corpus,
+    lifecycle_statuses,
     memory_refs,
     page_ids,
     reserved_paths,
@@ -201,6 +202,27 @@ def _paths_for_head(
         )
 
 
+def _current(root: Path, paths: list[str]) -> list[str]:
+    """The pages among `paths` whose status is not historical (superseded or retired).
+
+    A historical page keeps its title as history, so a title it shares with a current page names that page.
+    A page whose status cannot be classified counts as current, so it still takes part in the choice.
+    """
+    basis = lifecycle_statuses.Basis(root)
+    current: list[str] = []
+    for path in paths:
+        try:
+            text = (Path(root) / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            current.append(path)
+            continue
+        frontmatter, _, _ = vault.parse_frontmatter(text)
+        lifecycle = basis.classify(frontmatter.get("status"), path=path, frontmatter=frontmatter)
+        if lifecycle.lifecycle_class is None or not lifecycle.historical:
+            current.append(path)
+    return current
+
+
 def _carries_head(root: Path, rel_path: str, head: str) -> bool:
     """Whether the page at `rel_path` has no id of its own, so that its path hash is its head."""
     found = read_identity(root, rel_path)
@@ -318,6 +340,8 @@ def resolve_page(
     ]
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
+    if 1 < len(paths) <= _MAX_CANDIDATES_READ:
+        paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=f"are titled \u201c{raw}\u201d")
     return resolve_reference(root, paths[0] if paths else raw)

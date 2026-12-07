@@ -108,7 +108,7 @@ async def _worker_route(cell_db):
             audience=AUDIENCE, grant_public_key=substrate.public_key, worker_names=lambda _fence: NAMES,
             physical_device_id=physical_device_id,
         )
-        app = service.restore_app(issuer, CollectorRegistry())
+        app = service.executor_app(service.restore_route(issuer, CollectorRegistry()))
         body = {"cell_id": cell, "operation_id": str(fence.attempt_id), "pod_uid": str(pod), "process_nonce": str(nonce)}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
             async def ask() -> httpx.Response:

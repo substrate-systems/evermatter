@@ -1369,6 +1369,23 @@ def test_descendant_ordinary_key_value_bullet_is_substantive_rich_body() -> None
     ]
 
 
+def test_a_leading_ordinary_key_value_bullet_is_substantive_rich_body() -> None:
+    # Only the language's reserved rows leave a unit empty; an authored "Label: text" row is content,
+    # so a page whose evidence starts with one is not refused as empty on every later edit.
+    markdown = """\
+## Evidence
+- Chat farewell: `Knowledge Base/Evidence/example/` (screenshots).
+- category: operational rule
+"""
+
+    document = parse_semantic_units(markdown, parent_ref=STABLE_PARENT_REF)
+
+    assert document.errors == ()
+    assert [(unit.kind, unit.metadata.get("chat_farewell")) for unit in document.units] == [
+        ("evidence", "`Knowledge Base/Evidence/example/` (screenshots).")
+    ]
+
+
 def test_nested_compact_and_rich_syntax_is_owned_by_one_rich_span() -> None:
     markdown = """\
 ## Finding
