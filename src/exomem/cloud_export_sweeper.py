@@ -1,10 +1,10 @@
 """The protected executor's cleanup of owner exports (contain-cloud-controller-compromise D4, "Owner exports").
 
 One pass ends attempts that can no longer finish or whose link ran out, removes the objects of ended attempts and
-purges the `exports/` prefix of deleted cells. Substrate's attempt row is the queue: each selector is one statement
-over a partial index and takes at most `SWEEP_LIMIT` rows, so a pass costs the same on a large fleet. Every call to
-the storage runs outside a database transaction, and every removal is safe to repeat, so a second executor or a
-crash between a removal and its stamp only repeats work. The bucket's lifecycle rule stays the backstop.
+purges the `exports/` prefix of deleted cells. Substrate's attempt row is the queue: each selector scans its
+partial index until it finds at most `SWEEP_LIMIT` due rows. Every call to the storage runs outside a database
+transaction, and every removal is safe to repeat, so a second executor or a crash between a removal and its stamp
+only repeats work. The bucket's lifecycle rule stays the backstop.
 """
 
 from __future__ import annotations

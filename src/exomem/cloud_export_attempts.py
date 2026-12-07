@@ -24,7 +24,8 @@ from .cloud_storage_binding import VolumeIdentity
 
 _READ_TIMEOUT = 0.5
 _WRITE_TIMEOUT = 1.0
-# A sweep pass is one statement over the partial indexes of the table, so its cost does not grow with the fleet.
+# A sweep pass's selectors each scan a partial index until they find this many due rows, so a pass costs in
+# proportion to the live rows it walks, not to the fleet's history.
 SWEEP_LIMIT = 20
 _ATTEMPT_COLUMNS = (
     "export_id", "cell_id", "source_binding_id", "authority_until", "pause_pod_uid", "captured_at",
