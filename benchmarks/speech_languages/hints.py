@@ -1,11 +1,13 @@
 """Speech vocabulary hints evaluation (design decision 7): build cases, run an engine over their arms, score.
 
     build  hints-dev.json -> Earnings-21 speaker turns and FLEURS cases -> WAVs + truth JSON + manifest
+           `build --set heldout` builds the held-out list once, only with --heldout-protocol <path>
     pack   how many true terms survive packing, per engine: needs the tokenizer, never decodes
     run    one engine over the cases and arms -> one JSONL (the product's own decode, hints passed to it)
            `run --members` decodes the no-hints arm only: the stage that feeds the other dispatches' channel priors
     score  case directory + run files -> per-case rows and per-arm summaries (decides nothing)
     pool   the score files of several shards -> one summary
+    terms  the language-term rule's pick for a text file, without a decode
 
 The held-out list is refused here: the held-out protocol builds it once, after the development gates are fixed.
 See README.md ("Hints dimension") for the method, licences and the dispatch.
@@ -14,9 +16,11 @@ See README.md ("Hints dimension") for the method, licences and the dispatch.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
+import platform
 import random
 import sys
 import tempfile
@@ -36,16 +40,76 @@ NAMES_FILE = "names.json"  # next to the cases: every call's names and turns, fo
 TERM_ARMS = ("none", "true", "true+distractors", "distractors")  # design decision 7, in the product's order
 
 
-def load_recipes(path: Path) -> dict:
+@functools.lru_cache(maxsize=1)
+def runner_identity() -> dict:
+    """The machine a decode ran on: CPU model and logical CPU count from /proc/cpuinfo, and the runner's name.
+
+    Recorded on the run header and on every decode record: a case's arms must come from one runner, and this
+    field is how the record shows they did.
+    """
+    cpu = None
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("model name"):
+                cpu = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    return {"cpu": cpu, "cpus": os.cpu_count(), "name": os.environ.get("RUNNER_NAME") or platform.node() or None}
+
+
+def load_recipes(path: Path, set_name: str = "dev", heldout_protocol: str | None = None) -> dict:
     recipes = json.loads(path.read_text(encoding="utf-8"))
-    if recipes.get("split") == "heldout":
-        run.fail(f"{path.name} is the held-out list: build it only through the held-out protocol")
-    if recipes.get("split") != "dev":
+    split = recipes.get("split")
+    if split == "heldout":
+        if set_name != "heldout":
+            run.fail(f"{path.name} is the held-out list: build it only through the held-out protocol (--set heldout)")
+        if heldout_protocol is None or not Path(heldout_protocol).is_file():
+            run.fail("--set heldout requires --heldout-protocol <path> naming the frozen protocol file, which must exist")
+        return expand_heldout(recipes, path)
+    if split != "dev":
         run.fail(f"{path.name}: 'split' must be 'dev'")
+    if set_name == "heldout":
+        run.fail(f"{path.name}: 'split' is 'dev', not 'heldout'; the held-out list is a different file")
     for key in ("corpus", "labels", "selection", "distractors", "calls", "member_calls", "pool_calls", "language_cases", "channels"):
         if key not in recipes:
             run.fail(f"{path.name}: missing '{key}'")
     return recipes
+
+
+def expand_heldout(heldout: dict, path: Path) -> dict:
+    """The held-out list plus what the protocol's case rules take from the development configuration.
+
+    The list holds only calls and turns. The distractor draw, the term rule, the channels and the channel
+    members come from hints-dev.json; the language and noise cases from this directory's held-out FLEURS
+    recipes. Development calls are name pool only: their turns are never built and never decoded, so no
+    development decode can reach a held-out prior.
+    """
+    directory = path.parent
+    dev = json.loads((directory / "hints-dev.json").read_text(encoding="utf-8"))
+    fleurs = json.loads((directory / "recipes-heldout.json").read_text(encoding="utf-8"))
+    language_categories = {"sustained", "rapid", "minority", "quiet_second", "switch_lowconf"}
+    languages, noise = [], []
+    for case in fleurs["cases"]:
+        codes = sorted({part["language"] for part in case["parts"] if part.get("type") == "speech"})
+        if case["category"] == "noise":
+            if not codes:  # a noise-only case is a hints case; noise between speech is not
+                noise.append(case["id"])
+            continue
+        if case["category"] in language_categories:
+            if len(codes) < 2:
+                run.fail(f"{case['id']} is not bilingual; the held-out language cases need two languages")
+            pick = random.Random(f"{dev['distractors']['seed']}:{case['id']}").choice(codes)
+            languages.append({"case": case["id"], "terms_language": pick})
+    return {
+        "name": heldout.get("name", path.stem), "split": "heldout",
+        "corpus": heldout["corpus"], "labels": heldout["labels"], "selection": heldout["selection"],
+        "distractors": dev["distractors"], "calls": heldout["calls"],
+        "member_calls": dev["member_calls"], "pool_calls": sorted(set(dev["calls"]) | set(dev["pool_calls"])),
+        "language_cases": {"recipes": "recipes-heldout.json", "terms": dev["language_cases"]["terms"],
+                           "cases": languages, "noise_cases": noise},
+        "channels": dev["channels"],
+    }
 
 
 def edge_trim(token: str) -> str:
@@ -113,12 +177,15 @@ def case_id_of(call: str, turn: int) -> str:
 
 
 def hints_block(kind: str, terms_language: str | None, terms: list[dict], mentions: list[dict], distractors: list[str],
-                call: str | None = None, turn: int | None = None, half: str | None = None) -> dict:
+                call: str | None = None, turn: int | None = None, half: str | None = None,
+                draw: dict | None = None) -> dict:
+    """`draw` records the distractor draw's inputs, so `run --distractor-seeds N` can reproduce and re-draw it."""
     return {"kind": kind, "terms_language": terms_language, "call": call, "turn": turn, "half": half,
-            "terms": terms, "mentions": mentions, "distractors": distractors}
+            "terms": terms, "mentions": mentions, "distractors": distractors, "draw": draw}
 
 
-def term_truth(excerpt: hints_corpus.Excerpt, case_id: str, kind: str, half: str | None, distractors: list[str], seed: int) -> dict:
+def term_truth(excerpt: hints_corpus.Excerpt, case_id: str, kind: str, half: str | None, distractors: list[str],
+               seed: int, draw: dict | None = None) -> dict:
     seconds = round(excerpt.seconds, 3)
     return {
         "case_id": case_id, "category": "terms", "seed": seed, "gap_seconds": 0.0, "sample_rate": run.SAMPLE_RATE,
@@ -127,13 +194,13 @@ def term_truth(excerpt: hints_corpus.Excerpt, case_id: str, kind: str, half: str
                      "utterance_id": f"{excerpt.call}:{excerpt.turn}", "reference_text": excerpt.reference_text,
                      "start": 0.0, "end": seconds, "scored_wer": True}],
         "hints": hints_block(kind, "en", list(excerpt.terms), list(excerpt.mentions), distractors,
-                             excerpt.call, excerpt.turn, half),
+                             excerpt.call, excerpt.turn, half, draw),
     }
 
 
 def cmd_build(args: argparse.Namespace) -> None:
     recipes_path = Path(args.recipes).resolve()
-    recipes = load_recipes(recipes_path)
+    recipes = load_recipes(recipes_path, args.set, args.heldout_protocol)
     out, cache = Path(args.out), Path(args.cache)
     corpus, labels = recipes["corpus"], hints_corpus.load_labels(recipes, recipes_path.parent)
     sources: dict[str, str] = {}
@@ -159,8 +226,11 @@ def cmd_build(args: argparse.Namespace) -> None:
     seed = recipes["distractors"]["seed"]
     # Language cases first: the FLEURS build is the part that needs the network the longest.
     lc = recipes["language_cases"]
+    languages = {c["case"]: c["terms_language"] for c in lc["cases"]}
+    noise_ids = set(lc["noise_cases"])
     wanted = [c["case"] for c in lc["cases"]] + list(lc["noise_cases"])
-    wanted = [case for case in wanted if not only or case in only]
+    wanted = [case for case in wanted if not only or case in only
+              or (case in languages and "kind:language" in only) or (case in noise_ids and "kind:noise" in only)]
     fleurs_truths: dict[str, dict] = {}
     if wanted:
         with tempfile.TemporaryDirectory(prefix="hints-fleurs-") as tmp:
@@ -171,23 +241,27 @@ def cmd_build(args: argparse.Namespace) -> None:
                 (out / f"{case}.wav").write_bytes((Path(tmp) / f"{case}.wav").read_bytes())
             fleurs_manifest = json.loads((Path(tmp) / "manifest.json").read_text(encoding="utf-8"))
         sources.update({f"fleurs:{k}": v for k, v in fleurs_manifest["source_files"].items()})
-    languages = {c["case"]: c["terms_language"] for c in lc["cases"]}
     for case, truth in fleurs_truths.items():
         reference = hints_score.reference_words(truth)
+        count = recipes["distractors"]["per_case"]
         if case in languages:
             language = languages[case]
             terms = language_terms(truth, language, lc["terms"])
             others = [word for other, t in fleurs_truths.items() if other != case for word in _language_words(t, language, lc["terms"])]
-            distractors = draw_distractors(case, terms, reference, others, seed, recipes["distractors"]["per_case"])
-            truth["hints"] = hints_block("language", language, terms, mentions_of(reference, terms), distractors)
+            distractors = draw_distractors(case, terms, reference, others, seed, count)
+            truth["hints"] = hints_block("language", language, terms, mentions_of(reference, terms), distractors,
+                                         draw={"seed": seed, "count": count, "pool": others,
+                                               "excluded": sorted({e["term"].casefold() for e in terms})})
         else:
-            distractors = draw_distractors(case, [], reference, pool_names, seed, recipes["distractors"]["per_case"])
-            truth["hints"] = hints_block("noise", None, [], [], distractors)
+            distractors = draw_distractors(case, [], reference, pool_names, seed, count)
+            truth["hints"] = hints_block("noise", None, [], [], distractors,
+                                         draw={"seed": seed, "count": count, "pool": pool_names, "excluded": []})
         _write_case(out, case, truth, manifest_cases)
 
     for call, turns in sorted(planned.items()):
         member = call in recipes["member_calls"]
-        chosen = [t for t in turns if not only or call in only or case_id_of(call, t) in only]
+        chosen = [t for t in turns if not only or call in only or case_id_of(call, t) in only
+                  or f"kind:{'member' if member else 'term'}" in only]
         if not chosen:
             continue
         missing = [t for t in chosen if t not in excerpts[call]]
@@ -204,7 +278,9 @@ def cmd_build(args: argparse.Namespace) -> None:
             others = [entry["term"] for other, items in names.items() if other != call for entry in items]
             # A member's turns get only the no-hints decode, so it needs no distractors.
             distractors = [] if member else draw_distractors(case, own, reference, others, seed, recipes["distractors"]["per_case"])
-            truth = term_truth(excerpt, case, "member" if member else "term", half, distractors, seed)
+            draw = None if member else {"seed": seed, "count": recipes["distractors"]["per_case"], "pool": others,
+                                        "excluded": sorted({e["term"].casefold() for e in own})}
+            truth = term_truth(excerpt, case, "member" if member else "term", half, distractors, seed, draw)
             truth["duration_seconds"] = round(len(wave) / run.SAMPLE_RATE, 3)
             run.write_wav(out / f"{case}.wav", wave)
             _write_case(out, case, truth, manifest_cases)
@@ -216,6 +292,8 @@ def cmd_build(args: argparse.Namespace) -> None:
     run.dump_json(out / "manifest.json", {
         "recipes": recipes["name"],
         "recipes_sha256": run.sha256_file(recipes_path),
+        **({"heldout_protocol_sha256": run.sha256_file(Path(args.heldout_protocol))}
+           if getattr(args, "heldout_protocol", None) else {}),
         "corpus": {**corpus, "licence": "transcripts CC BY-SA 4.0 (see README); audio is not covered by that statement"},
         "names_sha256": run.sha256_file(out / NAMES_FILE),
         "source_files": dict(sorted(sources.items())),
@@ -250,12 +328,15 @@ def load_dir(directory: Path) -> tuple[list[run.Case], str, dict]:
 
 
 def select_cases(cases: list[run.Case], only: list[str] | None) -> list[run.Case]:
-    """`only` names case ids or call ids; a call id selects every excerpt of that call."""
+    """`only` names case ids, call ids (every excerpt of the call), or `kind:<kind>` for a hints kind."""
     if not only:
         return cases
     wanted = set(only)
-    chosen = [c for c in cases if c.case_id in wanted or c.truth["hints"]["call"] in wanted]
-    if missing := wanted - {c.case_id for c in chosen} - {c.truth["hints"]["call"] for c in chosen}:
+    chosen = [c for c in cases if c.case_id in wanted or c.truth["hints"]["call"] in wanted
+              or f"kind:{c.truth['hints']['kind']}" in wanted]
+    matched = {c.case_id for c in chosen} | {c.truth["hints"]["call"] for c in chosen} \
+        | {f"kind:{c.truth['hints']['kind']}" for c in chosen}
+    if missing := wanted - matched:
         run.fail(f"no case or call is named {sorted(missing)}")
     return chosen
 
@@ -366,13 +447,13 @@ def language_prior(tmp: Path, language: str, groups: list[list[dict]]) -> dict:
 
 
 class FasterWhisperEngine:
-    """The product's faster-whisper CPU configuration."""
+    """The product's faster-whisper configuration: CPU by default, CUDA for the one GPU confirmation run."""
 
     name = "faster-whisper"
 
-    def __init__(self, threads: int | None, model: str):
+    def __init__(self, threads: int | None, model: str, device: str = "cpu"):
         os.environ["EXOMEM_ASR_BACKEND"] = "faster-whisper"
-        self.session = run.Session("cpu", model, None, False, None, False, None, threads)
+        self.session = run.Session(device, model, None, False, None, False, None, threads)
 
     def pack(self, terms: tuple):
         return self.session.extract.get_transcriber()._pack_hints(self.session.whisper, terms)
@@ -410,31 +491,55 @@ class OnnxEngine:
 ENGINES = {FasterWhisperEngine.name: FasterWhisperEngine, OnnxEngine.name: OnnxEngine}
 
 
-def make_engine(name: str, threads: int | None, model: str):
+def make_engine(name: str, threads: int | None, model: str, device: str = "cpu"):
     if threads is not None:
         os.environ["EXOMEM_CPU_THREADS"] = str(threads)  # read when the engine loads, the product's own mechanism
-    return ENGINES[name](threads, model)
+    if name == OnnxEngine.name:
+        if device != "cpu":
+            run.fail("the ONNX engine decodes on CPU only; --device applies to faster-whisper")
+        return OnnxEngine(threads, model)
+    return FasterWhisperEngine(threads, model, device)
 
 
 # --------------------------------------------------------------------------------------------- run
 
 
 class RunFile:
-    """The JSONL being written, the decodes already in it (a resumed run skips them) and the seeded ones."""
+    """The JSONL being written, the decodes a resume may keep and the member decodes seeded from other dispatches."""
 
     def __init__(self, path: Path, resume: bool):
-        self.path, self.decoded, self.kept, self.seeded = path, set(), {}, {}
+        self.path, self.decoded, self.done, self.kept, self.seeded, self.plans = path, set(), set(), {}, {}, {}
         if path.exists():
             if not resume:
                 run.fail(f"{path} exists; pass --resume to continue it or choose another file")
+            decodes: dict[str, set] = {}
+            nones: dict[str, dict] = {}
             for line in path.read_text(encoding="utf-8").splitlines():
                 record = json.loads(line)
-                if record["record"] == "decode" and record["status"] == "ok":
-                    self.decoded.add((record["case_id"], record["key"]))
+                if record["record"] == "arms":
+                    self.plans[record["case_id"]] = {entry["key"] for entry in record["arms"].values()}
+                elif record["record"] == "decode" and record["status"] == "ok":
+                    decodes.setdefault(record["case_id"], set()).add(record["key"])
                     if record["key"] == "none":
-                        self.kept[record["case_id"]] = record
+                        nones[record["case_id"]] = record
+            # A recorded decode stands only for a case complete in its recorded plan: a resume re-decodes every
+            # arm of an incomplete one, `none` included, so each case's arms come from one runner.
+            for case_id, keys in self.plans.items():
+                if keys <= decodes.get(case_id, set()):
+                    self.decoded.update((case_id, key) for key in keys)
+                    if case_id in nones:
+                        self.kept[case_id] = nones[case_id]
         path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = path.open("a", encoding="utf-8")
+
+    def plan_grew(self, case_id: str, keys: set) -> None:
+        """A plan that names prompts the file never planned: the case's recorded decodes were made under a smaller
+        plan on an earlier dispatch, so drop them — the case re-decodes its whole arm set on this runner."""
+        recorded = self.plans.setdefault(case_id, set())
+        if not keys <= recorded:
+            self.decoded = {(case, key) for case, key in self.decoded if case != case_id}
+            self.kept.pop(case_id, None)
+            recorded |= keys
 
     def write(self, record: dict) -> None:
         self.handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -469,48 +574,101 @@ def right_names(case: run.Case, record: dict) -> list[str]:
     return sorted({term.casefold() for term in right})
 
 
+def _same_segments(a: dict, b: dict) -> bool:
+    def pick(record: dict) -> list:
+        return [(s.get("start"), s.get("end"), s.get("text"), s.get("language")) for s in record.get("segments", [])]
+
+    return pick(a) == pick(b)
+
+
 def decode_once(engine, out: RunFile, case: run.Case, key: str, applied: tuple) -> None:
     """One decode per distinct (case, packed prompt): an arm whose prompt packs the same reads the first one.
 
-    A no-hints decode seeded from another dispatch is copied into this run file, not decoded again, when its audio
-    is this case's audio. A no-hints decode of a name-holding case records `right`, the names it spelled exactly.
+    A case's `none` decodes in this job: a members-stage decode feeds channel priors but never stands in for it,
+    so all of a case's arms come from one runner. When a seeded `none` exists the record reports whether it
+    decoded identically. A `none` decode of a name-holding case records `right`, the names it spelled exactly.
     """
-    if (case.case_id, key) in out.decoded:
+    if (case.case_id, key) in out.decoded or (case.case_id, key) in out.done:
         return
-    seeded = out.seeded.get(case.case_id) if key == "none" else None
-    if seeded is not None:
-        if seeded.get("wav_sha256") != run.sha256_file(case.wav):
-            run.fail(f"{case.case_id}: the seeded decode is of other audio than this build's; rebuild both from one commit")
-        record = {**seeded, "reused": True}
-    else:
-        record = engine.decode(case, applied, key)
-        record.update(record="decode", key=key, engine=engine.name)
-        if key == "none":
-            record["wav_sha256"] = run.sha256_file(case.wav)
-            if record["status"] == "ok" and case.truth["hints"]["kind"] in ("term", "member"):
-                record["right"] = right_names(case, record)
+    record = engine.decode(case, applied, key)
+    record.update(record="decode", key=key, engine=engine.name, runner=runner_identity())
+    if key == "none":
+        record["wav_sha256"] = run.sha256_file(case.wav)
+        if record["status"] == "ok" and case.truth["hints"]["kind"] in ("term", "member"):
+            record["right"] = right_names(case, record)
+        if record["status"] == "ok" and case.case_id in out.seeded:
+            record["seeded_identical"] = _same_segments(record, out.seeded[case.case_id])
     out.write(record)
     if record["status"] == "ok":
-        out.decoded.add((case.case_id, key))
+        out.done.add((case.case_id, key))
         if key == "none":
             out.kept[case.case_id] = record
-    state = "reused" if seeded is not None else record["status"] if record["status"] != "ok" else f"{record['wall_seconds']:.1f}s segments={len(record['segments'])}"
+    state = record["status"] if record["status"] != "ok" else f"{record['wall_seconds']:.1f}s segments={len(record['segments'])}"
     print(f"{engine.name} {case.case_id:<34} {key:<16} {state}", file=sys.stderr)
 
 
 def write_arms(engine, out: RunFile, case_id: str, plan: dict) -> None:
     """The case's arm plan, written before its decodes so a run that stops early still says what was planned."""
+    out.plan_grew(case_id, {entry["key"] for entry in plan.values()})
     public = {name: {k: v for k, v in entry.items() if not k.startswith("_")} for name, entry in plan.items()}
     out.write({"record": "arms", "case_id": case_id, "engine": engine.name, "arms": public})
 
 
-def run_term_layer(engine, out: RunFile, cases: list[run.Case], no_hints_only: bool = False) -> dict[str, dict]:
+def seed_draws(case: run.Case, draws: int) -> list[list[str]] | None:
+    """The distractor draws for `--distractor-seeds N`: draw 0 reproduces the build's, draw i re-draws with seed+i.
+
+    The build stores the draw's inputs in the truth's `draw` block, so each re-draw differs from it only by the
+    seed; draw 0 is checked against the baked distractors.
+    """
+    if draws == 1:
+        return None
+    block = case.truth["hints"].get("draw")
+    if block is None:
+        run.fail(f"{case.case_id}: --distractor-seeds {draws} needs the build's distractor-draw data; rebuild the cases")
+    reference = hints_score.reference_words(case.truth)
+    own = [{"term": term} for term in block["excluded"]]
+    drawn = [draw_distractors(case.case_id, own, reference, block["pool"], block["seed"] + i, block["count"])
+             for i in range(draws)]
+    if drawn[0] != case.truth["hints"]["distractors"]:
+        run.fail(f"{case.case_id}: the re-drawn seed-0 distractors differ from the build's; rebuild the cases")
+    return drawn
+
+
+def _draw_terms(hints: dict, arm: str, drawn: list[str]) -> tuple:
+    """One draw's ranked terms for a distractor-bearing arm: the true terms first for `true+distractors`."""
+    from exomem.speech_hints_catalogue import HintTerm
+
+    noise = tuple(HintTerm(term, "vocabulary") for term in drawn)
+    if arm == "true+distractors":
+        return tuple(HintTerm(entry["term"], "recording") for entry in hints["terms"]) + noise
+    return noise
+
+
+def run_term_layer(engine, out: RunFile, cases: list[run.Case], draws: int = 1, no_hints_only: bool = False) -> dict[str, dict]:
+    if draws > 1:
+        for case in cases:
+            if any(arm in term_arms(case.truth["hints"]) for arm in ("true+distractors", "distractors")) \
+                    and case.truth["hints"].get("draw") is None:
+                run.fail(f"{case.case_id}: --distractor-seeds {draws} needs the build's distractor-draw data; rebuild the cases")
     plans = {}
     for case in cases:
         arms = term_arms(case.truth["hints"])
-        plans[case.case_id] = {arm: plan_arm(engine, terms, "terms") for arm, terms in arms.items() if arm == "none" or not no_hints_only}
-        write_arms(engine, out, case.case_id, plans[case.case_id])
-        for entry in plans[case.case_id].values():
+        drawn = None if no_hints_only or not any(a in arms for a in ("true+distractors", "distractors")) \
+            else seed_draws(case, draws)
+        plan = {}
+        for arm, terms in arms.items():
+            if arm != "none" and no_hints_only:
+                continue
+            if drawn is not None and arm in ("true+distractors", "distractors"):
+                for i, draw in enumerate(drawn):
+                    name = arm if i == 0 else f"{arm}:d{i}"
+                    plan[name] = plan_arm(engine, _draw_terms(case.truth["hints"], arm, draw), "terms")
+                    plan[name]["draw"], plan[name]["draw_terms"] = i, draw
+            else:
+                plan[arm] = plan_arm(engine, terms, "terms")
+        plans[case.case_id] = plan
+        write_arms(engine, out, case.case_id, plan)
+        for entry in plan.values():
             decode_once(engine, out, case, entry["key"], entry["_terms"])
     return plans
 
@@ -525,9 +683,10 @@ def run_language_priors(engine, out: RunFile, cases: list[run.Case], plans: dict
             prior = language_prior(Path(tmp), language, [c.truth["hints"]["terms"] for c in group])
         out.write({"record": "vault", "id": f"lang:{language}", "pages": prior["pages"], "titles": prior["titles"]})
         for case in group:
-            entry = plans[case.case_id]["catalogue-lang"] = plan_arm(engine, prior["terms"], f"lang:{language}")
+            plans[case.case_id]["catalogue-lang"] = plan_arm(engine, prior["terms"], f"lang:{language}")
             write_arms(engine, out, case.case_id, plans[case.case_id])
-            decode_once(engine, out, case, entry["key"], entry["_terms"])
+            for planned in plans[case.case_id].values():
+                decode_once(engine, out, case, planned["key"], planned["_terms"])
 
 
 def catalogue_groups(cases: list[run.Case]) -> dict[str, tuple[list[run.Case], list[run.Case]]]:
@@ -544,11 +703,13 @@ def catalogue_groups(cases: list[run.Case]) -> dict[str, tuple[list[run.Case], l
     return groups
 
 
-def member_right(out: RunFile, names: dict, members: list[str], call: str) -> dict[str, set[str]]:
+def member_right(out: RunFile, names: dict, members: list[str], call: str,
+                 wavs: dict[str, Path] | None = None) -> dict[str, set[str]]:
     """Per member of `call`'s channel, the casefolded names that a no-hints decode of its turns spelled right.
 
     Read from the run files alone. A member whose turns lack a decode has no names to give, and the true names
-    never stand in for them, so the channel gets no prior: the refusal names the calls to decode first.
+    never stand in for them, so the channel gets no prior: the refusal names the calls to decode first. A member
+    decode of other audio than this build's is refused the same way.
     """
     decodes = {m: [out.none_decode(case_id_of(m, turn)) for turn in names["turns"][m]] for m in members}
     missing = {m: sum(d is None for d in found) for m, found in decodes.items() if None in found}
@@ -556,21 +717,29 @@ def member_right(out: RunFile, names: dict, members: list[str], call: str) -> di
         listed = ", ".join(f"{m} ({n} of {len(names['turns'][m])} turns)" for m, n in sorted(missing.items()))
         run.fail(f"no prior for the channel of call {call}: no no-hints decode of {listed}. "
                  "Decode them with the members stage and pass its run files to --seed; the prior never falls back to true names")
+    for member, found in decodes.items():
+        for turn, record in zip(names["turns"][member], found, strict=True):
+            wav = (wavs or {}).get(case_id_of(member, turn))
+            if wav is not None and record.get("wav_sha256") and record["wav_sha256"] != run.sha256_file(wav):
+                run.fail(f"{case_id_of(member, turn)}: the seeded no-hints decode is of other audio than this build's; "
+                         "rebuild both from one commit")
     return {m: {name for d in found for name in d["right"]} for m, found in decodes.items()}
 
 
-def refuse_unfinished_channels(out: RunFile, names: dict, cases: list[run.Case]) -> None:
+def refuse_unfinished_channels(out: RunFile, names: dict, cases: list[run.Case],
+                               wavs: dict[str, Path] | None = None) -> None:
     """Before the first decode: a shard whose channels lack member decodes would spend hours on arms it cannot finish."""
     for call in catalogue_groups(cases):
-        member_right(out, names, channel_members(names, call)[1:], call)
+        member_right(out, names, channel_members(names, call)[1:], call, wavs)
 
 
-def run_catalogue_layer(engine, out: RunFile, cases: list[run.Case], plans: dict[str, dict], names: dict) -> None:
+def run_catalogue_layer(engine, out: RunFile, cases: list[run.Case], plans: dict[str, dict], names: dict,
+                        wavs: dict[str, Path] | None = None) -> None:
     """Task 5.4a: the later excerpts of each development call, with the prior its channel's no-hints decodes could teach."""
     channels = names["channels"]
     for call, (earlier, later) in catalogue_groups(cases).items():
         order = channel_members(names, call)
-        right = member_right(out, names, order[1:], call)
+        right = member_right(out, names, order[1:], call, wavs)
         if not all(out.none_decode(c.case_id) for c in earlier):
             for case in later:
                 out.write({"record": "skip", "case_id": case.case_id, "arm": "catalogue",
@@ -594,27 +763,29 @@ def run_catalogue_layer(engine, out: RunFile, cases: list[run.Case], plans: dict
 
 
 def cmd_run(args: argparse.Namespace) -> None:
-    cases, manifest_sha, names = load_dir(Path(args.cases))
-    cases = select_cases(cases, args.only)
+    all_cases, manifest_sha, names = load_dir(Path(args.cases))
+    cases = select_cases(all_cases, args.only)
     if args.members:
         cases = [c for c in cases if c.truth["hints"]["kind"] in ("term", "member")]
     out = RunFile(Path(args.out), args.resume)
-    engine = make_engine(args.engine, args.threads, args.model)
+    engine = make_engine(args.engine, args.threads, args.model, args.device)
     code = run.code_identity()
     if code["standin_copy"]:
         run.fail("the hints evaluation measures the commit under test; run it from that checkout, not a stand-in copy")
     header = {"record": "run", "kind": "hints", "engine": engine.name, **engine.session.describe(),
               "cases_dir": args.cases, "manifest_sha256": manifest_sha, "repo_head": code["harness"], "code": code,
+              "runner": runner_identity(), "distractor_seeds": args.distractor_seeds,
               "only": args.only, "members_stage": args.members, "started_utc": datetime.now(UTC).isoformat(timespec="seconds")}
     header["seeds"] = [seed for directory in args.seed or [] for seed in out.seed(Path(directory), header)]
     out.write(header)
+    wavs = {c.case_id: c.wav for c in all_cases}
     if not (args.members or args.no_auto):
-        refuse_unfinished_channels(out, names, cases)
-    plans = run_term_layer(engine, out, cases, no_hints_only=args.members)
+        refuse_unfinished_channels(out, names, cases, wavs)
+    plans = run_term_layer(engine, out, cases, draws=args.distractor_seeds, no_hints_only=args.members)
     if not args.members:
         run_language_priors(engine, out, cases, plans)
         if not args.no_auto:
-            run_catalogue_layer(engine, out, cases, plans, names)
+            run_catalogue_layer(engine, out, cases, plans, names, wavs)
     print(f"wrote {args.out}")
 
 
@@ -641,15 +812,23 @@ def table(summary: dict) -> str:
     def rate(entry: dict) -> str:
         return "n/a" if entry.get("p") is None else f"{entry['p']:.3f} [{entry['lo']:.3f}, {entry['hi']:.3f}]"
 
-    lines = [f"{'engine':<15}{'kind':<10}{'arm':<24}{'cases':>6}  {'term error':<24}{'other error':<24}{'insertions':>11}{'at limit':>9}{'main moved':>11}"]
+    def delta(paired: dict) -> str:
+        interval = paired.get("clustered") or paired
+        mean, lo, hi = interval.get("mean"), interval.get("lo"), interval.get("hi")
+        if mean is None:
+            return "n/a"
+        return f"{mean:.3f} [{lo:.3f}, {hi:.3f}]" if lo is not None else f"{mean:.3f}"
+
+    lines = [f"{'engine':<15}{'kind':<10}{'arm':<24}{'cases':>6}  {'term error':<24}{'Δ term':<26}{'other error':<24}{'insertions':>11}{'at limit':>9}{'main moved':<12}"]
     for engine, kinds in sorted(summary.items()):
         for kind, arms in sorted(kinds.items()):
             for arm, entry in arms.items():
                 limit = sum(v["reached"] for v in entry["generation_limit"].values())
                 main = entry["main_windows"]
                 lines.append(
-                    f"{engine:<15}{kind:<10}{arm:<24}{entry['cases']:>6}  {rate(entry['term_error']):<24}{rate(entry['other_error']):<24}"
-                    f"{entry['insertions']['total']:>11}{limit:>9}  {main['changed']}/{main['compared']} (+{main['unmatched']})"
+                    f"{engine:<15}{kind:<10}{arm:<24}{entry['cases']:>6}  {rate(entry['term_error']):<24}{delta(entry['term_error_vs_none']):<26}"
+                    f"{rate(entry['other_error']):<24}{entry['insertions']['total']:>11}{limit:>9}  "
+                    f"{main['changed']}/{main['compared']} (+{main['unmatched']})"
                 )
     return "\n".join(lines)
 
@@ -674,6 +853,22 @@ def cmd_score(args: argparse.Namespace) -> None:
     print(f"scored {len(rows)} rows: {hints_score.states(rows)}; wrote {args.out}")
 
 
+def cmd_terms(args: argparse.Namespace) -> None:
+    """The language-term rule's pick for a text: a dry check of scripts without spaces, no decode needed."""
+    recipes = load_recipes(Path(args.recipes))
+    rule = dict(recipes["language_cases"]["terms"])
+    if args.min_characters is not None:
+        rule["min_characters"] = args.min_characters
+    if args.max_terms is not None:
+        rule["max_terms"] = args.max_terms
+    truth = {"regions": [{"kind": "speech", "language": args.language,
+                          "reference_text": Path(args.text_file).read_text(encoding="utf-8")}]}
+    terms = language_terms(truth, args.language, rule)
+    for entry in terms:
+        print(entry["term"])
+    print(f"{len(terms)} terms ({args.language})", file=sys.stderr)
+
+
 def cmd_pool(args: argparse.Namespace) -> None:
     """One summary over the score files of several shards (a dispatch decodes one shard of the cases)."""
     rows, owner = [], {}
@@ -694,10 +889,14 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     build = sub.add_parser("build", help="cases from hints-dev.json")
     build.add_argument("--recipes", default=str(HERE / "hints-dev.json"))
+    build.add_argument("--set", dest="set", choices=("dev", "heldout"), default="dev",
+                       help="which recipe split to build; heldout needs --heldout-protocol")
+    build.add_argument("--heldout-protocol", metavar="PATH",
+                       help="the frozen held-out protocol file; --set heldout requires it and it must exist")
     build.add_argument("--out", required=True)
     build.add_argument("--cache", default=str(hints_corpus.DEFAULT_CACHE))
     build.add_argument("--fleurs-root", default=str(run.DEFAULT_ROOT))
-    build.add_argument("--only", nargs="+", metavar="CASE_OR_CALL")
+    build.add_argument("--only", nargs="+", metavar="CASE_CALL_OR_KIND")
     build.set_defaults(func=cmd_build)
     for name, func, helptext in (("pack", cmd_pack, "true terms that survive packing, no decode"), ("run", cmd_run, "decode every arm of every case")):
         sp = sub.add_parser(name, help=helptext)
@@ -705,7 +904,8 @@ def main() -> None:
         sp.add_argument("--engine", required=True, choices=sorted(ENGINES))
         sp.add_argument("--model", default="large-v3", help="faster-whisper model name (the ONNX engine uses its pinned artifact)")
         sp.add_argument("--threads", type=int)
-        sp.add_argument("--only", nargs="+", metavar="CASE_OR_CALL")
+        sp.add_argument("--only", nargs="+", metavar="CASE_CALL_OR_KIND",
+                        help="case ids, call ids, or kind:<kind> (term, member, language, noise)")
         sp.add_argument("--out", required=True)
         sp.set_defaults(func=func)
         if name == "run":
@@ -714,7 +914,11 @@ def main() -> None:
             sp.add_argument("--members", action="store_true",
                             help="members stage: decode only the no-hints arm of the selected cases, for other dispatches' priors")
             sp.add_argument("--seed", nargs="+", metavar="DIR",
-                            help="folders of members-stage run files (same engine and model); their decodes are reused, not repeated")
+                            help="folders of members-stage run files (same engine and model); they feed channel priors, never a case's none")
+            sp.add_argument("--device", choices=("cpu", "cuda"), default="cpu",
+                            help="faster-whisper device (the design's GPU confirmation run passes cuda)")
+            sp.add_argument("--distractor-seeds", type=int, default=1, metavar="N",
+                            help="decode each distractor-bearing arm once per fixed draw, N draws")
     score = sub.add_parser("score", help="per-case rows and per-arm summaries")
     score.add_argument("--cases", required=True)
     score.add_argument("--runs", nargs="+", required=True)
@@ -724,6 +928,13 @@ def main() -> None:
     pool.add_argument("--scores", nargs="+", required=True)
     pool.add_argument("--out", required=True)
     pool.set_defaults(func=cmd_pool)
+    terms = sub.add_parser("terms", help="print the terms the language-term rule picks for a text")
+    terms.add_argument("--language", required=True, metavar="CODE")
+    terms.add_argument("--text-file", required=True, metavar="FILE")
+    terms.add_argument("--recipes", default=str(HERE / "hints-dev.json"))
+    terms.add_argument("--min-characters", type=int)
+    terms.add_argument("--max-terms", type=int)
+    terms.set_defaults(func=cmd_terms)
     args = parser.parse_args()
     args.func(args)
 

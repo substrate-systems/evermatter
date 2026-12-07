@@ -2,6 +2,8 @@
 
 Engine-free: it reads run files and the case directory, and decides nothing. Gates belong to the protocol.
 Intervals reuse run.py's: Student-t under 20 cases and the fixed-seed bootstrap above, Wilson for proportions.
+Paired checks on the Earnings-21 cases add a call-clustered bootstrap beside the case-level one: resample calls
+with replacement, mean over their cases, 95% percentile, the fixed seed and resamples of run.py.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import run
 
 BASELINE = "none"  # the arm every other arm is paired against
@@ -149,9 +152,12 @@ def case_rows(cases: list[run.Case], runs: dict) -> list[dict]:
         pools = {"terms": [e["term"] for e in hints["terms"]] + hints["distractors"]}
         pools.update({pool: runs["vaults"][pool]["titles"] for arm in plan["arms"].values() if (pool := arm["pool"]) in runs["vaults"]})
         for arm, packed in plan["arms"].items():
+            draw = packed.get("draw")  # a distractor draw beyond the first: `<arm>:d<i>` pools its own draw's names
+            arm_pools = {**pools, "terms": [e["term"] for e in hints["terms"]] + packed["draw_terms"]} if draw else pools
             row = {
                 "case_id": case.case_id, "engine": plan["engine"], "kind": hints["kind"], "category": case.category,
-                "arm": arm, "key": packed["key"], "pool": packed["pool"],
+                "arm": arm.rsplit(":d", 1)[0] if draw else arm, "draw": draw or 0, "cluster": hints.get("call"),
+                "key": packed["key"], "pool": packed["pool"],
                 "packing": {
                     "total": packed["total"], "dropped": packed["dropped"],
                     "applied": [entry["source"] for entry in packed["applied"]],
@@ -170,7 +176,7 @@ def case_rows(cases: list[run.Case], runs: dict) -> list[dict]:
                 **row,
                 "status": "ok",
                 "terms": term_outcomes(reference, hypothesis, hints["mentions"]),
-                "insertions": {pool: insertions(reference, hypothesis, names) for pool, names in pools.items()},
+                "insertions": {pool: insertions(reference, hypothesis, names) for pool, names in arm_pools.items()},
                 "generation": generation_limits(record.get("generation", [])),
                 "windows": window_changes(record, baseline),
                 "regions": region_measures(truth, record, hints["terms_language"]),
@@ -196,14 +202,55 @@ def _rate(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
 
 
-def _paired(rows: dict[str, dict], base: dict[str, dict], difference) -> dict:
-    """Mean over cases of `difference(arm row, no-hints row)`, with run.py's case interval."""
-    diffs = []
-    for case_id, row in rows.items():
-        value = difference(row, base[case_id]) if case_id in base else None
-        if value is not None:
-            diffs.append(value)
-    return run.case_interval(diffs)
+def cluster_interval(pairs: list[tuple[str, float]]) -> dict:
+    """Call-clustered bootstrap of a paired difference: resample calls with replacement, take the mean of the
+    drawn calls' per-case differences, 95% percentile (the protocol's method: run.py's fixed seed and resamples)."""
+    by_call: dict[str, list[float]] = {}
+    for cluster, value in pairs:
+        by_call.setdefault(cluster, []).append(value)
+    if not by_call:
+        return {"clusters": 0, "n": 0, "mean": None, "lo": None, "hi": None, "method": "cluster-bootstrap"}
+    per_call = [by_call[call] for call in sorted(by_call)]
+    n, mean = sum(len(v) for v in per_call), sum(v for values in per_call for v in values) / sum(len(v) for v in per_call)
+    if len(per_call) == 1:
+        return {"clusters": 1, "n": n, "mean": mean, "lo": None, "hi": None, "method": "cluster-bootstrap"}
+    rng = np.random.default_rng(run.BOOTSTRAP_SEED)
+    resampled = np.array([
+        np.concatenate([per_call[i] for i in draw]).mean()
+        for draw in rng.integers(0, len(per_call), size=(run.BOOTSTRAP_RESAMPLES, len(per_call)))
+    ])
+    lo, hi = np.percentile(resampled, [2.5, 97.5])
+    return {"clusters": len(per_call), "n": n, "mean": float(mean),
+            "lo": float(lo), "hi": float(hi), "method": "cluster-bootstrap"}
+
+
+def _paired(rows: dict[str, list[dict]], base: dict[str, list[dict]], difference) -> dict:
+    """Mean over cases of `difference(arm row, no-hints row)` — a case's seed draws average first — with run.py's
+    case interval and, where the cases cluster by call, the call-clustered bootstrap beside it."""
+    diffs, clusters = [], []
+    for case_id, instances in rows.items():
+        twin = base.get(case_id)
+        values = [difference(row, twin[0]) for row in instances] if twin else []
+        values = [value for value in values if value is not None]
+        if values:
+            diffs.append(sum(values) / len(values))
+            clusters.append(instances[0].get("cluster"))
+    result = run.case_interval(diffs)
+    if any(cluster is not None for cluster in clusters):
+        result["clustered"] = cluster_interval(list(zip(clusters, diffs, strict=True)))
+    return result
+
+
+def _spread(by_case: dict[str, list[dict]], measure) -> dict | None:
+    """The per-case range of a measure across its seed draws, as mean and max over cases; None under one draw."""
+    spans = []
+    for instances in by_case.values():
+        values = [value for value in (measure(row) for row in instances) if value is not None]
+        if len(values) > 1:
+            spans.append(max(values) - min(values))
+    if not spans:
+        return None
+    return {"mean": sum(spans) / len(spans), "max": max(spans)}
 
 
 def _gap(measure):
@@ -217,15 +264,20 @@ def _gap(measure):
 
 
 def summarise(rows: list[dict]) -> dict:
-    """Per engine, kind and arm: counts, pooled proportions with Wilson intervals, and paired differences."""
-    groups: dict[tuple, dict[str, dict]] = {}
+    """Per engine, kind and arm: counts, pooled proportions with Wilson intervals, and paired differences.
+
+    A case decoded under several distractor draws contributes one instance per draw: counts pool them, and its
+    paired difference is their mean; `seed_spread` reports the per-case range between draws.
+    """
+    groups: dict[tuple, dict[str, list[dict]]] = {}
     for row in rows:
         if row["status"] == "ok":
-            groups.setdefault((row["engine"], row["kind"], row["arm"]), {})[row["case_id"]] = row
+            groups.setdefault((row["engine"], row["kind"], row["arm"]), {}).setdefault(row["case_id"], []).append(row)
     summary: dict = {}
     for (engine, kind, arm), by_case in sorted(groups.items()):
         base = groups.get((engine, kind, BASELINE), {})
-        ok = list(by_case.values())
+        ok = [row for instances in by_case.values() for row in instances]
+        draws = max(len(instances) for instances in by_case.values())
         terms = {name: sum(r["terms"][name] for r in ok) for name in ("mentions", "missed", "other_words", "other_edits")}
         generation: dict[str, dict] = {}
         for r in ok:
@@ -238,15 +290,18 @@ def summarise(rows: list[dict]) -> dict:
             for part, counts in (r["windows"] or {}).items():
                 for name, value in counts.items():
                     windows[part][name] += value
-        summary.setdefault(engine, {}).setdefault(kind, {})[arm] = {
-            "cases": len(ok),
+        pack = [min(instances, key=lambda r: r.get("draw", 0)) for instances in by_case.values()]
+        entry = {
+            "cases": len(by_case),
+            "draws": draws,
             "term_error": {**run.wilson_interval(terms["missed"], terms["mentions"]), "mentions": terms["mentions"]},
             "other_error": run.wilson_interval(terms["other_edits"], terms["other_words"]),
             "term_error_vs_none": _paired(by_case, base, _gap(lambda r: _rate(r["terms"]["missed"], r["terms"]["mentions"]))),
             "other_error_vs_none": _paired(by_case, base, _gap(lambda r: _rate(r["terms"]["other_edits"], r["terms"]["other_words"]))),
             # Each row counts over its own pool (a vault's catalogue differs per case); its no-hints twin counts over the same one.
             "insertions": {
-                "total": sum(r["insertions"][r["pool"]] for r in ok),
+                "total": sum(sum(r["insertions"][r["pool"]] for r in instances) / len(instances)
+                             for instances in by_case.values()),
                 "vs_none": _paired(by_case, base, lambda r, b: r["insertions"][r["pool"]] - b["insertions"][r["pool"]]),
             },
             "wrong_language_share_vs_none": _paired(by_case, base, _gap(lambda r: r["regions"]["wrong_language_share"])),
@@ -255,12 +310,19 @@ def summarise(rows: list[dict]) -> dict:
             "main_windows": {**windows["main"], **run.wilson_interval(windows["main"]["changed"], windows["main"]["compared"])},
             "continuation_windows": windows["continuation"],
             "packing": {
-                "true_terms": sum(r["packing"]["true_total"] for r in ok),
-                "true_missing": sum(r["packing"]["true_missing"] for r in ok),
-                "applied": sum(len(r["packing"]["applied"]) for r in ok),
-                "dropped": sum(r["packing"]["dropped"] for r in ok),
+                "true_terms": sum(r["packing"]["true_total"] for r in pack),
+                "true_missing": sum(r["packing"]["true_missing"] for r in pack),
+                "applied": sum(len(r["packing"]["applied"]) for r in pack),
+                "dropped": sum(r["packing"]["dropped"] for r in pack),
             },
         }
+        if draws > 1:
+            entry["seed_spread"] = {
+                "term_error": _spread(by_case, lambda r: _rate(r["terms"]["missed"], r["terms"]["mentions"])),
+                "other_error": _spread(by_case, lambda r: _rate(r["terms"]["other_edits"], r["terms"]["other_words"])),
+                "insertions": _spread(by_case, lambda r: r["insertions"][r["pool"]]),
+            }
+        summary.setdefault(engine, {}).setdefault(kind, {})[arm] = entry
     return summary
 
 

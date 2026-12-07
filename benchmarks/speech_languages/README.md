@@ -15,7 +15,7 @@ the arms before the product changes.
 | `recipes-dev.json` | 27 development cases (FLEURS `dev` split), four of them switching into languages the model detects with low confidence. Iterate against these |
 | `recipes-heldout.json` | 32 held-out cases (FLEURS `test` split, language pairs that dev does not use, including one close pair, two switches into languages the model may detect with low confidence, and three long one-language recordings) |
 | `recipes-mono-long.json` | 6 development cases of about ten minutes each, one language per case (category `monolingual_long`, FLEURS `dev` split, languages that held-out does not use). Build with `--out <root>/cases/mono-long` |
-| `hints.py` | The hints dimension (see "Hints dimension" below): `build`, `pack`, `run`, `score`, `pool` |
+| `hints.py` | The hints dimension (see "Hints dimension" below): `build`, `pack`, `run`, `score`, `pool`, `terms` |
 | `hints-dev.json` | The hints development set: the corpus pin, the selected calls and turns, the member calls and their turns, the seeds, the FLEURS language cases and the channel sizes |
 | `hints-heldout.json` | The held-out call list. Nothing in this directory reads or builds it; the held-out protocol does, once |
 | `hints-labels.json` | Which corpus entity labels count as a name, and each one's category |
@@ -231,17 +231,26 @@ case, plus a manifest) with a `hints` block in each truth file.
   product, person and place. Number, money, date and percent labels are never terms. The label file maps
   `FAC`, the corpus's facility label, to a place; change that file to change the reading.
 - *Distractors* are names from other calls, drawn with a fixed seed. The key is the tagged tokens. The corpus's
-  `oracle_list.txt` is never used.
+  `oracle_list.txt` is never used. Each case's `truth.json` records the draw (seed, count, pool, exclusions), so
+  a rerun draws the same distractors and a `--distractor-seeds` run adds draws without rebuilding the case.
 - *Language cases* are bilingual cases of this directory's FLEURS recipes, with terms in one of the two
   languages. *Negative cases* give a full budget of distractors on speech and on noise.
-- Development and held-out calls are split by call with a fixed seed. `hints.py` builds the development set
-  only. It refuses the held-out list. A mapped call on neither side is a *member*: its turns get the no-hints
+- Development and held-out calls are split by call with a fixed seed. `hints.py build` builds the development
+  set by default. `--set heldout` builds the held-out list only when `--heldout-protocol` names an existing
+  protocol file — a guard against an accidental build — and expands it with the development set's term rule,
+  member calls, distractor pool and channel sizes, plus the language and noise cases of
+  `recipes-heldout.json`. A mapped call on neither side is a *member*: its turns get the no-hints
   decode only, to teach channel priors. A call whose turns do not map is pool: its names feed the distractors,
   and its audio is never used.
 
 **Arms.** In the product's order: no hints; the true terms as the recording's own hints; the true terms then
-distractors up to the budget; distractors only. Arms whose prompts pack identically share one decode.
-`hints.py pack` reports how many true terms survive packing, from the order and the tokenizer, without a decode.
+distractors up to the budget; distractors only. Arms whose prompts pack identically share one decode. Each
+case's `none` arm decodes in the same job as its other arms — a members-stage run file may feed a channel's
+prior but never stands in for a case's `none`, and `run` refuses a seeded decode of a case's own audio. The
+distractor-bearing arms decode once per fixed draw when `--distractor-seeds` is above 1, and each decode
+records the runner identity (name, CPU model, logical count) and whether it matches a seeded decode of the
+same audio. `hints.py pack` reports how many true terms survive packing, from the order and the tokenizer,
+without a decode.
 
 **Automatic layer.** The catalogue arms use synthetic vaults of up to 100, 1,000 and 5,000 Entity pages built
 through the product's catalogue code, with channels of 1, 5 and 20 calls. A channel holds the call under test
@@ -260,8 +269,11 @@ right, so a requested page count above that is capped, and the run file records 
 over each vault's whole catalogue; windows that reach the generation limit, per language; per-region character
 error rate where the region's language differs from the terms'; wrong-language share; main-window languages
 (these must not change); continuation-window language changes (reported). `score` writes per-case rows and
-per-arm summaries with Wilson intervals and paired differences against the no-hints arm. It decides nothing.
-A failed, skipped or missing decode keeps its own state in the rows and never counts as zero.
+per-arm summaries with Wilson intervals and paired differences against the no-hints arm. Where a check's
+cases cluster by call, a call-clustered bootstrap interval sits beside the case-level one: resample calls
+with replacement, mean over their cases, 95% percentile, `run.py`'s fixed seed and resamples. With more than
+one distractor seed the score averages each case's draws and reports the spread between them. It decides
+nothing. A failed, skipped or missing decode keeps its own state in the rows and never counts as zero.
 
 **Limits to read the numbers with.**
 
@@ -271,8 +283,16 @@ A failed, skipped or missing decode keeps its own state in the rows and never co
   with no twin in the no-hints decode as `unmatched`, never as unchanged.
 - A catalogue-layer case needs its call's earlier excerpts in the same run file. Shard a dispatch by whole
   calls; `hints.py run` records a `skip` for a later excerpt whose earlier ones did not run.
-- A `hints-dev` dispatch needs the members stage's run files of the same engine and model. A no-hints decode
-  copied from them is marked `reused` in the run file, with the timing of the dispatch that made it.
+- A `hints-dev` or `hints-heldout` dispatch needs the members stage's run files of the same engine and model;
+  they feed the channel priors only.
+- `--resume` re-decodes every arm of a case that is incomplete in any arm, `none` included, so a case's arms
+  always come from one runner.
+- `run`, `pack` and `build` take `--only` selectors: case ids, call ids, and `kind:<kind>` for `term`,
+  `member`, `language` and `noise` cases. `kind:language kind:noise` names the bilingual cases with terms in
+  one language and the negative distractor cases on speech and noise.
+- The faster-whisper arm takes `--device cpu|cuda` (cpu is the default); cuda is for the design's one GPU
+  confirmation run. `hints.py terms --language <code> --text-file <file>` prints the term pick for a text —
+  a dry check of the language rule for scripts without spaces that decodes nothing.
 - `score` takes the run files of one engine, shards included. `pool` joins score files across shards and engines.
   Pool the `hints-dev` scores only: the members stage writes none.
 
@@ -290,12 +310,22 @@ job keeps one dispatch running and one pending, so start the next dispatch when 
 
    A dispatch whose channels lack a member's decode, for example after a members dispatch stopped at its time
    limit, fails before its first decode and names the calls. Rerun the members stage for those calls.
-4. Repeat both stages with `-f engine=onnx` for the ONNX engine. Seeds of the other engine are refused.
-5. Download each `hints-dev` `speech-hints-runs-*` artifact. It holds the pack report, the run file,
+   `-f distractor_seeds=<n>` decodes each distractor-bearing arm once per fixed draw; the score averages the
+   draws per case and reports their spread.
+4. Language and noise subset. The bilingual language cases and the negative distractor cases need no members
+   stage — they hold no channel — and run in one dispatch:
+   `gh workflow run heavy-media.yml --ref <branch> -f suite=speech-hints -f cases=hints-dev -f engine=faster-whisper -f only="kind:language kind:noise" -f distractor_seeds=<n>`
+5. Repeat the stages with `-f engine=onnx` for the ONNX engine. Seeds of the other engine are refused.
+6. Download each `hints-dev` `speech-hints-runs-*` artifact. It holds the pack report, the run file,
    `score-*.json` and `suite.json`.
-6. Pool the shards: `.venv/bin/python -I benchmarks/speech_languages/hints.py pool --scores <score files> --out pooled.json`
+7. Pool the shards: `.venv/bin/python -I benchmarks/speech_languages/hints.py pool --scores <score files> --out pooled.json`
 
    The command prints one line per engine, kind and arm, and refuses a case that two shards both hold.
+
+The held-out run follows the same steps with `cases=hints-heldout`: its members stage is that dispatch with
+`-f members=true`, its run ids feed `seed_runs`, and its artifact names end `-members`. The job builds the
+held-out cases only because `ci-hints.sh` passes the frozen protocol file to `build --set heldout
+--heldout-protocol`; `build` refuses the list without it. Dispatch it once, when the protocol's gates are met.
 
 To build and score locally, run `hints.py build --out <dir>` then `hints.py score --cases <dir> --runs <run files>
 --out <score>`. `build` caches the corpus under `/tmp/speech-languages/earnings21`.

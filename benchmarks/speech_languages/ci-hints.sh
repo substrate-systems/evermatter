@@ -9,11 +9,16 @@
 #
 # Environment (defaults in brackets):
 #   WORKTREE   checkout under test                          [this script's repository]
-#   CASE_SET   hints-members | hints-dev | hints-timing     (required)
-#   ENGINE     faster-whisper | onnx                        (required for hints-members and hints-dev; hints.py checks the name)
-#   ONLY       space-separated case ids or call ids; builds and decodes only those. Shard by whole
-#              calls: the catalogue layer reads a call's earlier excerpts from the same run.
-#   SEED_DIR   folders of members-stage run files (hints-dev reuses their decodes) [$ROOT/seed]
+#   CASE_SET   hints-members | hints-dev | hints-heldout | hints-timing     (required)
+#   ENGINE     faster-whisper | onnx                        (required for hints-members, hints-dev and hints-heldout; hints.py checks the name)
+#   ONLY       space-separated case ids, call ids or kind:<kind> (term, member, language, noise); builds and
+#              decodes only those. Shard by whole calls: the catalogue layer reads a call's earlier excerpts
+#              from the same run. `kind:language kind:noise` names the bilingual and noise-only cases.
+#   MEMBERS    true: decode only the no-hints arm of the term and member cases — the members stage of a
+#              hints-heldout dispatch; its run files seed the held-out shards   [false]
+#   SEED_DIR   folders of members-stage run files; their decodes feed the channel priors, never a case's
+#              own no-hints arm                                            [$ROOT/seed]
+#   DISTRACTOR_SEEDS  each distractor-bearing arm decodes once per fixed draw, this many draws [1]
 #   THREADS    fixed CPU thread count                       [4]
 #   MODEL      faster-whisper model name                    [large-v3]
 #   DECODE_MINUTES  stop decoding after this long, then score what ran [320]
@@ -25,8 +30,12 @@
 # decodes only their no-hints arm on the chosen engine, and writes no score. Its run files seed the hints-dev
 # shards: a channel's prior reads what a no-hints decode of each member spelled right, so run it first.
 # hints-dev builds the development cases of hints-dev.json (never the held-out list), writes the
-# packing report (no decode), decodes every arm of every case on the chosen engine, and scores. It refuses to
-# start decoding when a channel's member decodes are not in SEED_DIR.
+# packing report (no decode), decodes every arm of every case on the chosen engine — each case's `none`
+# arm in the same job as its other arms — and scores. It refuses to start decoding when a channel's member
+# decodes are not in SEED_DIR.
+# hints-heldout builds the held-out list's cases — `hints.py build --set heldout` passes the frozen
+# protocol file explicitly — then runs like hints-dev; its members stage is the same dispatch with
+# MEMBERS=true. Do not dispatch it before the held-out protocol's development gates are met.
 # hints-timing times the catalogue's full build and one incremental update at the load target
 # (scripts/measure-speech-hints-catalogue.py); it needs no engine and no audio.
 set -euo pipefail
@@ -36,6 +45,8 @@ WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)
 CASE_SET=${CASE_SET:?"set CASE_SET to hints-dev or hints-timing"}
 ENGINE=${ENGINE:-}
 ONLY=${ONLY:-}
+MEMBERS=${MEMBERS:-false}
+DISTRACTOR_SEEDS=${DISTRACTOR_SEEDS:-1}
 THREADS=${THREADS:-4}
 MODEL=${MODEL:-large-v3}
 DECODE_MINUTES=${DECODE_MINUTES:-320}
@@ -53,11 +64,14 @@ HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
 # The dispatch inputs reach Python through the environment, never pasted into its source.
 write_suite() {
     CASE_SET="$CASE_SET" ENGINE="$ENGINE" ONLY="$ONLY" THREADS="$THREADS" MODEL="$MODEL" HEAD="$HEAD" \
+        MEMBERS="$MEMBERS" DISTRACTOR_SEEDS="$DISTRACTOR_SEEDS" \
         python3 - "$RUNS/suite.json" <<'EOF'
 import json, os, sys
 env = os.environ
 json.dump({"case_set": env["CASE_SET"], "engine": env["ENGINE"] or None, "only": env["ONLY"] or None,
-           "threads": int(env["THREADS"]), "model": env["MODEL"], "head": env["HEAD"]}, open(sys.argv[1], "w"), indent=1)
+           "threads": int(env["THREADS"]), "model": env["MODEL"], "head": env["HEAD"],
+           "members": env["MEMBERS"] == "true" or env["CASE_SET"] == "hints-members",
+           "distractor_seeds": int(env["DISTRACTOR_SEEDS"])}, open(sys.argv[1], "w"), indent=1)
 EOF
 }
 
@@ -68,7 +82,7 @@ case "$CASE_SET" in
         write_suite
         log "timing under $RUNS"
         exit 0 ;;
-    hints-dev|hints-members) ;;
+    hints-dev|hints-members|hints-heldout) ;;
     *) die "unknown CASE_SET $CASE_SET" ;;
 esac
 
@@ -76,14 +90,22 @@ esac
 read -r -a ONLY_IDS <<< "$ONLY"
 CASES="$ROOT/cases/$CASE_SET"
 SHARD=$(echo -n "$ONLY" | sha256sum | cut -c1-8)
+MEMBER_STAGE=false
+if [ "$CASE_SET" = hints-members ] || [ "$MEMBERS" = true ]; then MEMBER_STAGE=true; fi
 
 if [ ! -f "$CASES/manifest.json" ]; then
     log "build the $CASE_SET cases"
-    "$PY" -I "$BENCH/hints.py" build --out "$CASES" --cache "$ROOT/cache" --fleurs-root "$ROOT/fleurs" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+    if [ "$CASE_SET" = hints-heldout ]; then
+        "$PY" -I "$BENCH/hints.py" build --set heldout --recipes "$BENCH/hints-heldout.json" \
+            --heldout-protocol "$BENCH/protocol-hints-heldout.md" \
+            --out "$CASES" --cache "$ROOT/cache" --fleurs-root "$ROOT/fleurs" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+    else
+        "$PY" -I "$BENCH/hints.py" build --out "$CASES" --cache "$ROOT/cache" --fleurs-root "$ROOT/fleurs" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+    fi
 fi
 
 STAGE=()
-if [ "$CASE_SET" = hints-members ]; then
+if [ "$MEMBER_STAGE" = true ]; then
     STAGE=(--members)
 else
     log "packing report for $ENGINE"
@@ -97,13 +119,14 @@ fi
 log "decode on $ENGINE (stops after $DECODE_MINUTES minutes)"
 status=0
 timeout "${DECODE_MINUTES}m" "$PY" -I "$BENCH/hints.py" run --cases "$CASES" --engine "$ENGINE" --model "$MODEL" \
-    --threads "$THREADS" --out "$RUNS/hints-$ENGINE-$SHARD.jsonl" ${STAGE[@]:+"${STAGE[@]}"} ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"} \
+    --threads "$THREADS" --distractor-seeds "$DISTRACTOR_SEEDS" \
+    --out "$RUNS/hints-$ENGINE-$SHARD.jsonl" ${STAGE[@]:+"${STAGE[@]}"} ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"} \
     || status=$?
 [ "$status" -eq 0 ] || log "the decode ended early (status $status); the score below covers what ran"
 
 [ -f "$RUNS/hints-$ENGINE-$SHARD.jsonl" ] || die "no run file was written"
-# The members stage has no score: its development cases would pool twice with the hints-dev score of the same cases.
-if [ "$CASE_SET" = hints-dev ]; then
+# The members stage has no score: its cases would pool twice with the arms dispatch's score of the same cases.
+if [ "$MEMBER_STAGE" = false ]; then
     "$PY" -I "$BENCH/hints.py" score --cases "$CASES" --runs "$RUNS/hints-$ENGINE-$SHARD.jsonl" \
         --out "$RUNS/score-$ENGINE-$SHARD.json" || log "the score step failed; the run file is the evidence"
 fi

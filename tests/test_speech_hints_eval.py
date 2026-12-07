@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 from pathlib import Path
 
@@ -149,7 +150,9 @@ def term_case(directory: Path, call: str, turn: int, half: str | None, text: str
     block = hints.hints_block("member" if half is None else "term", "en", entries, mentions, ["Zeta Co"], call, turn, half)
     wav = directory / f"{case_id}.wav"
     wav.write_bytes(case_id.encode())
-    truth = {"regions": [{"kind": "speech", "language": "en", "reference_text": text}], "hints": block}
+    truth = {"duration_seconds": 5.0,
+             "regions": [{"kind": "speech", "language": "en", "config": "x", "start": 0.0, "end": 5.0,
+                          "reference_text": text, "scored_wer": True}], "hints": block}
     return run.Case(case_id, "terms", wav, truth)
 
 
@@ -182,13 +185,14 @@ NAMES = {
 HEADER = {"engine": "stand-in", "model": "tiny"}
 
 
-def members_stage_run(directory: Path, right: list[str], wav_sha: str = "x") -> Path:
-    """What a members-stage dispatch leaves for call-b's one turn: a run file whose no-hints decode names what it got right."""
+def members_stage_run(directory: Path, right: list[str], wav_sha: str = "x", case_id: str = "hints-call-b-t000",
+                      segments: list | None = None) -> Path:
+    """What a members-stage dispatch leaves for a call's turn: a run file whose no-hints decode names what it got right."""
     directory.mkdir()
     records = [
         {"record": "run", **HEADER, "repo_head": "abc"},
-        {"record": "decode", "case_id": "hints-call-b-t000", "key": "none", "status": "ok", "engine": "stand-in",
-         "wav_sha256": wav_sha, "right": right, "segments": []},
+        {"record": "decode", "case_id": case_id, "key": "none", "status": "ok", "engine": "stand-in",
+         "wav_sha256": wav_sha, "right": right, "segments": segments or []},
     ]
     (directory / "hints-stand-in-x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
     return directory
@@ -253,30 +257,176 @@ def test_a_channel_with_undecoded_members_gets_no_prior_and_names_them(tmp_path:
     assert engine.decodes == [], "nothing was decoded for a prior that cannot be built"
 
 
-def test_a_seeded_no_hints_decode_is_reused_not_repeated(tmp_path: Path) -> None:
-    case = term_case(tmp_path, "call-b", 0, None, "we met gamma works", ["Gamma Works"])
-    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
-    sha = run.sha256_file(case.wav)
-    out.seed(members_stage_run(tmp_path / "members", ["gamma works"], wav_sha=sha), HEADER)
-
-    hints.run_term_layer(engine, out, [case])
-
-    assert engine.decodes == [], "the member case has only the no-hints arm, and it was decoded in the members stage"
-    assert out.none_decode(case.case_id)["right"] == ["gamma works"]
-    written = [json.loads(line) for line in out.path.read_text(encoding="utf-8").splitlines()]
-    assert [r["reused"] for r in written if r["record"] == "decode"] == [True]
-
-
 def test_a_seed_of_other_audio_or_another_engine_is_refused(tmp_path: Path) -> None:
     case = term_case(tmp_path, "call-b", 0, None, "we met gamma works", ["Gamma Works"])
-    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
+    out = hints.RunFile(tmp_path / "run.jsonl", resume=False)
     out.seed(members_stage_run(tmp_path / "members", ["gamma works"], wav_sha="not-this-audio"), HEADER)
 
     with pytest.raises(SystemExit, match="other audio"):
-        hints.run_term_layer(engine, out, [case])
+        hints.member_right(out, NAMES, ["call-b"], "call-a", {case.case_id: case.wav})
 
     with pytest.raises(SystemExit, match="same engine and model"):
         hints.RunFile(tmp_path / "other.jsonl", resume=False).seed(tmp_path / "members", {**HEADER, "engine": "onnx"})
+
+
+def test_none_decodes_in_the_same_job_and_never_comes_from_a_seed(tmp_path: Path) -> None:
+    # A members-stage file holding this case's no-hints decode may feed channel priors, but the case's own
+    # `none` arm still decodes here: every arm of a case comes from one runner.
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    engine, out = StandInEngine(budget=50, heard={case.case_id: "we met alpha corp"}), hints.RunFile(
+        tmp_path / "run.jsonl", resume=False)
+    out.seed(members_stage_run(tmp_path / "members", ["alpha corp"], case_id=case.case_id,
+                               segments=[{"start": 0.0, "end": 1.0, "text": "we met alpha corp"}]), HEADER)
+
+    hints.run_term_layer(engine, out, [case])
+
+    assert engine.decodes[0] == (case.case_id, "none")
+    written = [json.loads(line) for line in out.path.read_text(encoding="utf-8").splitlines()]
+    none_record = next(r for r in written if r["record"] == "decode" and r["key"] == "none")
+    assert "reused" not in none_record
+    assert none_record["runner"]["cpu"] and none_record["runner"]["cpus"]
+    assert none_record["seeded_identical"] is True
+    assert none_record["right"] == ["alpha corp"]
+    assert out.none_decode(case.case_id) is none_record or out.none_decode(case.case_id) == none_record
+
+
+def test_resume_redecodes_every_arm_of_a_case_that_is_not_complete(tmp_path: Path) -> None:
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    done = term_case(tmp_path, "call-c", 0, "earlier", "we met delta inc", ["Delta Inc"])
+    engine = StandInEngine(budget=50)
+
+    def keys_of(subject) -> dict:
+        return {name: hints.plan_arm(engine, terms, "terms")["key"] for name, terms in hints.term_arms(subject.truth["hints"]).items()}
+
+    keys, done_keys = keys_of(case), keys_of(done)
+    path = tmp_path / "run.jsonl"
+    records = [
+        {"record": "run", **HEADER},
+        {"record": "arms", "case_id": case.case_id, "engine": "stand-in",
+         "arms": {name: {"key": key} for name, key in keys.items()}},
+        {"record": "decode", "case_id": case.case_id, "key": "none", "status": "ok", "segments": [], "right": []},
+        {"record": "decode", "case_id": case.case_id, "key": keys["true"], "status": "ok", "segments": []},
+        {"record": "arms", "case_id": done.case_id, "engine": "stand-in",
+         "arms": {name: {"key": key} for name, key in done_keys.items()}},
+        *[{"record": "decode", "case_id": done.case_id, "key": key, "status": "ok", "segments": []}
+          for key in done_keys.values()],
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    out = hints.RunFile(path, resume=True)
+    hints.run_term_layer(engine, out, [case, done])
+
+    decoded = {(case_id, key) for case_id, key in engine.decodes}
+    assert decoded == {(case.case_id, key) for key in keys.values()}, \
+        "an incomplete case re-decodes every arm, none included, so its arms come from one runner"
+    written = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert sum(1 for r in written if r["record"] == "decode" and r["case_id"] == case.case_id and r["key"] == "none") == 2
+    assert not {case_id for case_id, _ in engine.decodes} & {done.case_id}, "a complete case stays decoded"
+
+
+def test_distractor_seeds_decode_each_draw_and_the_score_averages_per_case(tmp_path: Path) -> None:
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    reference = hints_score.reference_words(case.truth)
+    pool = ["Bramble Foods", "Candlelight Media", "Dunmore Group", "Eastvale Partners"]
+    draw_zero = hints.draw_distractors(case.case_id, [{"term": "Alpha Corp"}], reference, pool, 7, 2)
+    case.truth["hints"]["distractors"] = draw_zero
+    case.truth["hints"]["draw"] = {"seed": 7, "count": 2, "pool": pool, "excluded": ["alpha corp"]}
+    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
+
+    plans = hints.run_term_layer(engine, out, [case], draws=3)
+
+    arms = plans[case.case_id]
+    assert [name for name in arms if name.startswith("distractors")] == ["distractors", "distractors:d1", "distractors:d2"]
+    assert {name for name in arms if name.startswith("true+distractors")} == {
+        "true+distractors", "true+distractors:d1", "true+distractors:d2"}
+    assert len({arms[name]["key"] for name in arms if name.startswith("distractors")}) == 3
+
+    runs = {"headers": [], "vaults": {}, "skips": {},
+            "arms": {case.case_id: {"engine": "e", "arms": {
+                "none": {"key": "none", "applied": [], "dropped": 0, "total": 1, "pool": "terms"},
+                "distractors": {"key": "k0", "applied": [], "dropped": 0, "total": 1, "pool": "terms",
+                                "draw": 0, "draw_terms": draw_zero},
+                "distractors:d1": {"key": "k1", "applied": [], "dropped": 0, "total": 1, "pool": "terms",
+                                   "draw": 1, "draw_terms": ["Candlelight Media", "Dunmore Group"]}}}},
+            "decodes": {
+                (case.case_id, "none"): {"record": "decode", "case_id": case.case_id, "key": "none", "status": "ok",
+                                        "segments": [{"start": 0.0, "end": 1.0, "text": "we met alpha corp", "language": "en"}]},
+                (case.case_id, "k0"): {"record": "decode", "case_id": case.case_id, "key": "k0", "status": "ok",
+                                       "segments": [{"start": 0.0, "end": 1.0, "text": "we met alpha", "language": "en"}]},
+                (case.case_id, "k1"): {"record": "decode", "case_id": case.case_id, "key": "k1", "status": "ok",
+                                       "segments": [{"start": 0.0, "end": 1.0, "text": "we met alpha corp", "language": "en"}]}}}
+
+    rows = hints_score.case_rows([case], runs)
+    summary = hints_score.summarise(rows)["e"]["term"]["distractors"]
+
+    # Draw 0 misses the only mention, draw 1 spells it right: the case averages to 0.5, and the spread shows.
+    assert summary["term_error"]["k"] == 1 and summary["term_error"]["n"] == 2
+    assert summary["term_error_vs_none"]["mean"] == pytest.approx(0.5)
+    assert summary["draws"] == 2
+    assert summary["seed_spread"]["term_error"] == {"mean": pytest.approx(1.0), "max": pytest.approx(1.0)}
+    assert summary["term_error_vs_none"]["clustered"]["clusters"] == 1
+
+
+def test_held_out_build_refuses_without_the_protocol_file(tmp_path: Path) -> None:
+    heldout = tmp_path / "hints-heldout.json"
+    heldout.write_text(json.dumps({"split": "heldout"}), encoding="utf-8")
+    protocol = tmp_path / "protocol-hints-heldout.md"
+
+    with pytest.raises(SystemExit, match="heldout-protocol"):
+        hints.cmd_build(argparse.Namespace(recipes=str(heldout), out=str(tmp_path / "cases"), cache=str(tmp_path / "c"),
+                                           fleurs_root=str(tmp_path / "f"), only=None, set="heldout",
+                                           heldout_protocol=str(protocol)))
+    with pytest.raises(SystemExit, match="heldout-protocol"):
+        hints.load_recipes(heldout, "heldout", None)
+
+
+def test_held_out_list_expands_from_the_dev_configuration(tmp_path: Path) -> None:
+    (tmp_path / "hints-dev.json").write_text(json.dumps({
+        "split": "dev", "distractors": {"seed": 5, "per_case": 3},
+        "calls": {"d1": [0]}, "member_calls": {"m1": [1, 2]}, "pool_calls": ["p1"],
+        "channels": {"seed": 9, "sizes": [1, 5, 20], "vault_pages": [100]},
+        "language_cases": {"terms": {"min_characters": 7, "max_terms": 12}, "cases": [], "noise_cases": []}}),
+        encoding="utf-8")
+    (tmp_path / "recipes-heldout.json").write_text(json.dumps({"cases": [
+        {"id": "ho-sustained-a-b", "category": "sustained",
+         "parts": [{"type": "speech", "language": "aa"}, {"type": "speech", "language": "bb"}]},
+        {"id": "ho-noise-only", "category": "noise", "parts": [{"type": "noise", "kind": "white"}]},
+        {"id": "ho-noise-mid", "category": "noise",
+         "parts": [{"type": "speech", "language": "aa"}, {"type": "noise", "kind": "pink"}]},
+        {"id": "ho-mono", "category": "monolingual", "parts": [{"type": "speech", "language": "aa"}]},
+    ]}), encoding="utf-8")
+    protocol = tmp_path / "protocol-hints-heldout.md"
+    protocol.write_text("frozen", encoding="utf-8")
+    heldout = tmp_path / "hints-heldout.json"
+    heldout.write_text(json.dumps({"name": "hints-heldout", "split": "heldout", "corpus": {},
+                                   "labels": "hints-labels.json", "selection": {}, "calls": {"h1": [0, 2]}}),
+                       encoding="utf-8")
+
+    recipes = hints.load_recipes(heldout, "heldout", str(protocol))
+
+    assert recipes["calls"] == {"h1": [0, 2]}
+    assert recipes["member_calls"] == {"m1": [1, 2]}
+    assert sorted(recipes["pool_calls"]) == ["d1", "p1"]
+    assert recipes["distractors"] == {"seed": 5, "per_case": 3}
+    assert recipes["channels"]["sizes"] == [1, 5, 20]
+    cases = recipes["language_cases"]
+    assert cases["recipes"] == "recipes-heldout.json"
+    assert cases["terms"] == {"min_characters": 7, "max_terms": 12}
+    assert cases["noise_cases"] == ["ho-noise-only"], "noise cases with speech are no hints case"
+    assert [c["case"] for c in cases["cases"]] == ["ho-sustained-a-b"]
+    assert cases["cases"][0]["terms_language"] == random.Random("5:ho-sustained-a-b").choice(["aa", "bb"])
+
+
+def test_only_selects_a_kind_of_case(tmp_path: Path) -> None:
+    term = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    language = term_case(tmp_path, "call-b", 0, "earlier", "we met gamma works", ["Gamma Works"])
+    language.truth["hints"]["kind"] = "language"
+
+    chosen = hints.select_cases([term, language], ["kind:language"])
+
+    assert [c.case_id for c in chosen] == [language.case_id]
+    with pytest.raises(SystemExit, match="kind:noise"):
+        hints.select_cases([term, language], ["kind:noise"])
 
 
 def test_term_error_counts_only_mentions_and_other_error_leaves_them_out() -> None:
