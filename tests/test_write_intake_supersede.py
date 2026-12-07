@@ -438,7 +438,7 @@ def test_a_later_save_does_not_mark_a_queued_save_whose_outcome_is_unknown(
 ) -> None:
     """Defect it guards: a save that may have committed is the owner's to settle. A later save of its title
     must not change its entry, or the agent tells the user the content is saved once when it may be twice."""
-    from exomem.vault import BatchTargetSummary, BatchWriteError
+    from evermatter.vault import BatchTargetSummary, BatchWriteError
 
     _writer, holder = managers
 
