@@ -20,12 +20,19 @@ def placement() -> tuple[str, str, str]:
     return str(vault), str(state), str(hosted) if hosted is not None else ""
 
 
+def _hand_settings_to_the_release_prefix() -> None:
+    # Every release this file runs under reads EXOMEM_ names, and some delete EVERMATTER_ ones on import, so the launcher's EVERMATTER_ settings move first.
+    for name in [name for name in os.environ if name.startswith("EVERMATTER_")]:
+        os.environ["EXOMEM_" + name[len("EVERMATTER_") :]] = os.environ.pop(name)
+
+
 def require_placement(expected: tuple[str, str, str]) -> None:
     if placement() != expected:
         raise ValueError("legacy worker uses a different vault or state directory")
 
 
 def main(argv: list[str]) -> int:
+    _hand_settings_to_the_release_prefix()
     from exomem import env_compat
 
     if not argv:
@@ -41,8 +48,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps(inherited[:2]))
         return 0
 
-    hosted = os.environ.get("EVERMATTER_HOSTED_STATE_ROOT", "").strip()
-    expected = os.environ["EVERMATTER_VAULT_PATH"], os.environ["EVERMATTER_STATE_ROOT"], str(Path(hosted)) if hosted else ""
+    hosted = os.environ.get("EXOMEM_HOSTED_STATE_ROOT", "").strip()
+    expected = os.environ["EXOMEM_VAULT_PATH"], os.environ["EXOMEM_STATE_ROOT"], str(Path(hosted)) if hosted else ""
     require_placement(expected)
     if argv[0] == "maintain":
         from exomem.__main__ import main as maintain
@@ -60,7 +67,7 @@ def main(argv: list[str]) -> int:
         path = None if dotenv_path is None else dotenv_load_guard(Path(dotenv_path))
         loaded = False if path is None else load_dotenv(dotenv_path=path, **kwargs)
         require_placement(expected)
-        os.environ["EVERMATTER_VAULT_PATH"], os.environ["EVERMATTER_STATE_ROOT"] = expected[:2]
+        os.environ["EXOMEM_VAULT_PATH"], os.environ["EXOMEM_STATE_ROOT"] = expected[:2]
         return loaded
 
     # The released server imports this callable and runs it before state admission.

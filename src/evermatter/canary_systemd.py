@@ -90,7 +90,8 @@ def render_units(
     cases: Path,
     mcp_url: str,
     report_file: Path,
-    token_env: str = "EVERMATTER_MCP_TOKEN",
+    # Release boundary: operators' environment files and units that earlier releases wrote and run name the token EXOMEM_MCP_TOKEN; the D5 removal review flips it.
+    token_env: str = "EXOMEM_MCP_TOKEN",
     interval: float = 300,
     call_timeout: float = 30,
     execution_timeout: float = 120,
@@ -650,7 +651,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("observer-python", "environment-file", "cases", "report-file"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--mcp-url")
-    parser.add_argument("--token-env", default="EVERMATTER_MCP_TOKEN")
+    # Release boundary: operators' environment files and units that earlier releases wrote and run name the token EXOMEM_MCP_TOKEN; the D5 removal review flips it.
+    parser.add_argument("--token-env", default="EXOMEM_MCP_TOKEN")
     parser.add_argument("--interval", type=float, default=300)
     parser.add_argument("--call-timeout", type=float, default=30)
     parser.add_argument("--execution-timeout", type=float, default=120)

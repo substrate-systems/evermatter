@@ -868,7 +868,11 @@ def _repair_spy(monkeypatch) -> list[dict]:
     def _spy(root, **kwargs):
         import traceback
 
-        frames = [f for f in traceback.extract_stack() if "exomem" in f.filename]
+        import evermatter
+
+        # Match the package's own directory: a checkout's path may or may not contain the package name.
+        package = str(Path(evermatter.__file__).resolve().parent)
+        frames = [f for f in traceback.extract_stack() if str(Path(f.filename).resolve()).startswith(package)]
         scheduled.append(
             {
                 "root": root,

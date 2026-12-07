@@ -1051,6 +1051,29 @@ def test_mcp_cli_emits_only_content_free_json_and_structured_warning(tmp_path, m
         assert secret not in output.out + output.err
 
 
+def test_a_unit_from_an_earlier_release_finds_its_token_after_the_import_renames_it(tmp_path, monkeypatch, capsys):
+    # Units written before the rename pass --token-env EXOMEM_MCP_TOKEN; importing this package moves that value to EVERMATTER_MCP_TOKEN.
+    import fastmcp
+
+    server = fastmcp.FastMCP("test")
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        return {"ok": True, "hits": []}
+
+    real_client = fastmcp.Client
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **kwargs: real_client(server))
+    monkeypatch.delenv("EXOMEM_MCP_TOKEN", raising=False)
+    monkeypatch.setenv("EVERMATTER_MCP_TOKEN", "observer-test-token")
+    path = tmp_path / "cases.json"
+    path.write_text(json.dumps([_canary_case()]))
+    gate.main(
+        ["--mcp-url", "https://observer.invalid/mcp", "--cases", str(path), "--token-env", "EXOMEM_MCP_TOKEN",
+         "--package-mode", "source"]
+    )
+    assert json.loads(capsys.readouterr().out).get("failure") != "missing-token"
+
+
 @pytest.mark.parametrize("cause_kind", ["http", "protocol", "timeout"])
 def test_cli_preserves_typed_initialization_failure_without_private_error_data(
     tmp_path, monkeypatch, capsys, cause_kind

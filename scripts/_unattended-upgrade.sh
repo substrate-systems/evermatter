@@ -14,15 +14,16 @@
 # cannot end it between the stop and the start. Every outcome that needs the operator leaves a report.
 
 # Waits, in seconds. The environment names exist so a test can shrink them; none is a setting to tune.
-UNATTENDED_POLL="${EVERMATTER_UNATTENDED_POLL:-2}"                    # between reads while a wait runs
-UNATTENDED_QUIET_READS="${EVERMATTER_UNATTENDED_QUIET_READS:-5}"      # consecutive quiet status reads the stop needs
-UNATTENDED_QUIET_INTERVAL="${EVERMATTER_UNATTENDED_QUIET_INTERVAL:-2}"
-UNATTENDED_QUIET_WINDOW="${EVERMATTER_UNATTENDED_QUIET_WINDOW:-60}"   # the longest the check waits for them
-UNATTENDED_TERM_WAIT="${EVERMATTER_UNATTENDED_TERM_WAIT:-30}"         # for the supervisor's graceful shutdown
+# Operators set these under EXOMEM_ before the rename; the shell has no setting aliases, so it reads both.
+UNATTENDED_POLL="${EVERMATTER_UNATTENDED_POLL:-${EXOMEM_UNATTENDED_POLL:-2}}"                    # between reads while a wait runs
+UNATTENDED_QUIET_READS="${EVERMATTER_UNATTENDED_QUIET_READS:-${EXOMEM_UNATTENDED_QUIET_READS:-5}}"      # consecutive quiet status reads the stop needs
+UNATTENDED_QUIET_INTERVAL="${EVERMATTER_UNATTENDED_QUIET_INTERVAL:-${EXOMEM_UNATTENDED_QUIET_INTERVAL:-2}}"
+UNATTENDED_QUIET_WINDOW="${EVERMATTER_UNATTENDED_QUIET_WINDOW:-${EXOMEM_UNATTENDED_QUIET_WINDOW:-60}}"   # the longest the check waits for them
+UNATTENDED_TERM_WAIT="${EVERMATTER_UNATTENDED_TERM_WAIT:-${EXOMEM_UNATTENDED_TERM_WAIT:-30}}"         # for the supervisor's graceful shutdown
 # How long to wait, after the lexical repair, for a worker that predates the matrix-warm readiness field.
 # MUST be sized from a large-vault rehearsal (tasks 5.2 and 5.3 of unattended-managed-installs): the
 # matrix load measured on a large vault, plus margin. 120 is a floor taken from no measurement.
-UNATTENDED_SETTLE="${EVERMATTER_UNATTENDED_SETTLE:-120}"
+UNATTENDED_SETTLE="${EVERMATTER_UNATTENDED_SETTLE:-${EXOMEM_UNATTENDED_SETTLE:-120}}"
 # The lexical repair phases in which no full repair runs. runtime_readiness._LEXICAL_REPAIR_PHASES holds every
 # phase, and tests/test_unattended_install.py fails when one named here is not among them. Any other phase
 # counts as a running full repair, so a phase added later makes a run wait or refuse, never stop mid-repair.
@@ -137,8 +138,8 @@ unattended_in_transient_unit() {
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
         XDG_BIN_HOME UV_CACHE_DIR UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
-        EVERMATTER_MANAGED_INSTALL_MANIFEST EVERMATTER_TRANSITION_RECEIPT_ROOT $(compgen -e | grep '^EVERMATTER_UNATTENDED_' || true); do
-        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
+        EVERMATTER_MANAGED_INSTALL_MANIFEST EVERMATTER_TRANSITION_RECEIPT_ROOT $(compgen -e | grep -E '^(EVERMATTER|EXOMEM)_UNATTENDED_' || true); do
+        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
     done
     setenv+=(--setenv="EVERMATTER_UNATTENDED_BACKUP_CWD=$caller_directory")
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
@@ -327,7 +328,7 @@ unattended_backup() {
     config="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     if [[ -z "$config" ]]; then
         config="$(exomem_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
-        directory="${EVERMATTER_UNATTENDED_BACKUP_CWD:-$PWD}"
+        directory="${EVERMATTER_UNATTENDED_BACKUP_CWD:-${EXOMEM_UNATTENDED_BACKUP_CWD:-$PWD}}"
     fi
     [[ -n "$config" ]] || unattended_die unchanged \
         "provide EVERMATTER_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \

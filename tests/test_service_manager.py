@@ -1900,7 +1900,8 @@ def test_released_legacy_worker_checks_its_own_working_directory_dotenv(tmp_path
     result = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, timeout=15, check=True)
     assert json.loads(result.stdout) == [str(vault), str(state)]
 
-    (tmp_path / ".env").write_text(f"EVERMATTER_VAULT_PATH={other}\n")
+    # Release boundary: the released worker reads its own working directory's .env, in its own EXOMEM_ names; the D5 removal review flips it.
+    (tmp_path / ".env").write_text(f"EXOMEM_VAULT_PATH={other}\n")
     result = subprocess.run(
         [*command, "worker", "--socket", str(tmp_path / "legacy.sock"), "--host", "127.0.0.1", "--port", "1"],
         cwd=tmp_path, env=env, capture_output=True, timeout=15,

@@ -640,6 +640,17 @@ def _http_diagnostics_factory(observations):
     return client_factory
 
 
+
+def _token_setting(name: str) -> str:
+    """The token under `name`, or under its `EVERMATTER_` name when this package's import renamed an alias."""
+    from . import env_compat
+
+    names = [name] + [
+        env_compat.CANONICAL_PREFIX + name[len(prefix) :] for prefix in env_compat.ALIAS_PREFIXES if name.startswith(prefix)
+    ]
+    return next((value for value in (os.environ.get(n, "").strip() for n in names) if value), "")
+
+
 def run_cli(args) -> int:
     from evermatter.log_events import JsonLinesFormatter
 
@@ -662,7 +673,7 @@ def run_cli(args) -> int:
             }
         )
     else:
-        token = os.environ.get(args.token_env, "").strip()
+        token = _token_setting(args.token_env)
         if not token:
             report = _canary_warning(
                 {
