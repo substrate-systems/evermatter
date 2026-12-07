@@ -599,7 +599,7 @@ def _destination_steps(endpoint: str, page_url: str | None, *, filename: str | N
     steps = [{**_send_step(endpoint, "evidence", "the file", "<file>", filename=filename),
               "text": "From a shell, send the file once; the server saves it as Evidence on arrival and returns "
                       "its stored_path, hash and `cite` wikilink. Replace <token> with this reply's `token` and <file> with "
-                      "its path. A refused send also uses up this upload."}]
+                      "its path."}]
     if page_url is not None:
         steps.append({"step": "page", "url": page_url,
                       "text": "With no shell or no network, give the person this link. They open it on the device that holds the "

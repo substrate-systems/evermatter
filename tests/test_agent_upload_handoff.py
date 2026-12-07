@@ -883,6 +883,10 @@ def test_a_value_error_after_the_file_was_held_is_never_a_size_refusal(upload_en
             )
     response = asyncio.run(send())
     assert response.status_code == 500
+    # The break may have come after bytes were held, so the ticket is not restored for a resend.
+    spent = _post(upload_env, descriptor)
+    assert spent.status_code == 401
+    assert spent.json()["code"] == "UPLOAD_HANDOFF_UNAVAILABLE"
 
 
 def test_ticket_consumption_must_be_durable_before_the_body_is_accepted(upload_env, monkeypatch):
