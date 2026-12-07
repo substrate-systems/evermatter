@@ -789,7 +789,8 @@ def test_ticket_consumption_must_be_durable_before_the_body_is_accepted(upload_e
     """A crash can replay an unflushed ticket and recreate a cancelled upload's identity."""
     from exomem import private_state
 
-    descriptor = _prepare(upload_env)
+    # A declared size admits the chunked send to the claim, which the durable spend then refuses.
+    descriptor = _prepare(upload_env, size_bytes=15, filename="original.txt")
     body_read = False
 
     def unavailable_directory(_store):
@@ -954,7 +955,7 @@ def test_cancellation_returns_busy_without_consuming_a_hold(upload_env):
 
 
 def test_chunked_body_is_bounded_before_multipart_spooling(upload_env):
-    descriptor = _prepare(upload_env, max_bytes=16)
+    descriptor = _prepare(upload_env, max_bytes=16, size_bytes=16, filename="large.bin")
     async def send():
         delivered = 0
         async def chunks():
@@ -1334,17 +1335,16 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
     assert receipt["outcome"] == "stored" and receipt["hash"] == digest
 
 
-def test_a_refused_send_says_a_retry_needs_a_new_upload(upload_env):
-    # The claim spends the ticket, so an agent that retries it unaided is refused again with no way on.
+def test_a_refused_send_leaves_the_ticket_for_a_fixed_retry(upload_env):
+    # The refusal kept nothing, so the claim is restored and a corrected send still spends the ticket.
     from exomem import upload_handoff
     descriptor = _prepare(upload_env)
     refused = _post(upload_env, descriptor, lane="")
     assert refused.status_code == 400
     assert "lane=source" in refused.json()["reason"]
-    assert upload_handoff.SPENT_REMEDY in refused.json()["reason"]
+    assert upload_handoff.RETRY_REMEDY in refused.json()["reason"]
     retried = _post(upload_env, descriptor)
-    assert retried.status_code == 401
-    assert retried.json()["reason"] == upload_handoff.TICKET_UNUSABLE_REASON
+    assert retried.status_code == 201
 
 
 def test_import_id_survives_a_new_hosted_upload_and_stays_scoped_to_the_importer(
@@ -1866,7 +1866,8 @@ def test_a_refused_send_records_its_code(upload_env):
     refused = _post(upload_env, ticket, lane="")
     assert refused.status_code == 400
     record = _status(upload_env, who, ticket["status"])
-    assert record["state"] == "refused" and record["code"] == "INVALID_UPLOAD"
+    # The refusal kept nothing, so the ticket reads not_received again and names its last refusal.
+    assert record["state"] == "not_received" and record["last_refusal"] == "INVALID_UPLOAD"
 
 
 def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, monkeypatch):

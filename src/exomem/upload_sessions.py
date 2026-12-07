@@ -612,16 +612,21 @@ class Session:
 
     def view(self) -> dict[str, Any]:
         """What `GET` answers: the state, and the receipt once committed."""
-        out: dict[str, Any] = {
+        out: dict[str, Any] = {}
+        receipt = self.record.get("receipt")
+        if isinstance(receipt, dict) and isinstance(receipt.get("outcome"), str):
+            # A receipt that leads with the plain sentence keeps that lead in the read.
+            out["outcome"] = receipt["outcome"]
+        out.update({
             "state": self.record["state"],
             "offset": self.offset(),
             "length": self.length,
-        }
+        })
         if self.record.get("code"):
             out["code"] = self.record["code"]
             out["reason"] = self.record.get("reason")
-        if self.record.get("receipt") is not None:
-            out["receipt"] = self.record["receipt"]
+        if receipt is not None:
+            out["receipt"] = receipt
         return out
 
 

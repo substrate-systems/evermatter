@@ -40,11 +40,15 @@ RESUMABLE_PREFIX = "exomem-upload-resumable:"
 #: measured and exchanged for a ticket through `prepare_upload`, once.
 CLAIM_PREFIX = "exomem-upload-claim:"
 #: The route a claim's served line posts its claim and the file's measured size to.
-CLAIM_PATH = "/upload/claim"
+CLAIM_PATH = "/upload/exchange"
 #: The exchange answer's response headers; the served line reads them with `curl -D` and parses no body.
-EXCHANGE_TOKEN_HEADER = "x-exomem-upload-token"
-EXCHANGE_KIND_HEADER = "x-exomem-upload-kind"
-EXCHANGE_TARGET_HEADER = "x-exomem-upload-target"
+#: The names are a wire contract shared with the Cloud gateway's own exchange.
+EXCHANGE_TOKEN_HEADER = "Exomem-Upload-Token"
+EXCHANGE_KIND_HEADER = "Exomem-Upload-Kind"
+EXCHANGE_TARGET_HEADER = "Location"
+#: The header values the exchange answers: the ticket's shape and the route the send posts to.
+EXCHANGE_SEND_KIND = "upload"
+EXCHANGE_SESSION_KIND = "upload-resumable"
 #: Lanes a ticket may name. The import lane is a ticket's alone: bearer tokens and `exomem attach` stay on the two lanes.
 HANDOFF_LANES = (*upload_tokens.UPLOAD_LANES, held_uploads.IMPORT_LANE)
 _TICKET_BYTES = 32
@@ -327,8 +331,9 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
 
 
 #: The sentences a served send line prints; the first one a failure leads with.
-_SENT_FILE = "Not sent: the file could not be read. Nothing was kept."
+_SENT_FILE = "Not sent: the file was not found or could not be read. Nothing was kept."
 _SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
+_SENT_PART = "Not sent: a part of the file could not be sent. The file is not kept yet."
 _SENT_UNKNOWN = "Whether it was saved is not known yet."
 
 
@@ -345,15 +350,16 @@ def _bound_line(
 
     `kind` is `send` or `session` for a ticket, and `claim` for the claim a sizeless call leaves on a
     personal server: its line measures the file, exchanges claim plus size for the ticket, then sends.
-    Every network call has a timeout, the line prints no progress, and a failure exits with one plain
-    sentence — the server's own reply when one was served.
+    Every network call has a timeout and runs silent (a curl error prints nothing of its own, so the
+    plain sentence it falls back to always leads), and the line prints no progress meter.
     """
     over = (f"Not sent: the file is $s bytes; Evermatter Cloud keeps one file of at most {cap:,} bytes in a "
             "call, so it cannot be kept on Cloud yet. Nothing was kept." if cloud else
             f"Not sent: the file is $s bytes and this upload holds at most {cap:,} bytes. Nothing was kept.")
     blocks = [
-        # The file's measured size and digest; `wc` on an unreadable file prints nothing.
-        'f=\'<file>\'; s=$(wc -c <"$f" 2>/dev/null | tr -d \' \\n\'); '
+        # The file must be there before anything moves; then its measured size and digest.
+        f'f=\'<file>\'; [ -f "$f" ] && [ -r "$f" ] || {{ echo \'{_SENT_FILE}\'; exit 1; }}; '
+        's=$(wc -c <"$f" 2>/dev/null | tr -d \' \\n\'); '
         f'[ -n "$s" ] || {{ echo \'{_SENT_FILE}\'; exit 1; }}; '
         'h=$(sha256sum "$f" 2>/dev/null | cut -d\' \' -f1); '
         '[ -n "$h" ] || h=$(shasum -a 256 "$f" 2>/dev/null | cut -d\' \' -f1); '
@@ -361,7 +367,7 @@ def _bound_line(
     ]
     unknown = f"{{ echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'; exit 1; }}"
     send = (
-        'curl -sS -m 600 -H "Authorization: Bearer $T" -F lane=' + shlex.quote(lane) + ' -F hold=1 '
+        'curl -s -m 600 -H "Authorization: Bearer $T" -F lane=' + shlex.quote(lane) + ' -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
         '${h:+-F sha256=$h} -F "file=@$f" "$u" || ' + unknown
     )
@@ -371,22 +377,22 @@ def _bound_line(
     )
     if exchange or kind == "session":
         blocks.append(state_dir)
+    base = endpoint.removesuffix("/upload")
     if exchange:
-        base = endpoint.removesuffix("/upload")
         blocks.append(
-            # The claim spends once; its answer's headers carry the send's token, kind and target.
-            f'curl -sS -m 60 -D "$D/h" -o "$D/r" --form-string "claim={credential}" '
+            # The claim spends once; its answer's headers carry the send's token, kind and target path.
+            f'curl -s -m 60 -D "$D/h" -o "$D/r" --form-string "claim={credential}" '
             f'--form-string "size_bytes=$s" {shlex.quote(base + CLAIM_PATH)} || '
             f'{{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
-            f'T=$({_header_read(EXCHANGE_TOKEN_HEADER)}); '
-            f'k=$({_header_read(EXCHANGE_KIND_HEADER)}); '
-            f'u=$({_header_read(EXCHANGE_TARGET_HEADER)}); '
+            f'T=$({_header_read(EXCHANGE_TOKEN_HEADER.lower())}); '
+            f'k=$({_header_read(EXCHANGE_KIND_HEADER.lower())}); '
+            f'u=$({_header_read("location")}); '
+            f'case "$u" in /*) u={shlex.quote(base)}"$u";; esac; '
             '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { cat "$D/r"; exit 1; }'
         )
-        blocks.append('if [ "$k" = session ]; then ' + _parts_send(base, filename, status, unknown)
-                      + '; else ' + send + '; fi')
+        blocks.append(f'if [ "$k" = {EXCHANGE_SESSION_KIND} ]; then '
+                      + _parts_send(base, filename, status, unknown) + '; else ' + send + '; fi')
     else:
-        base = endpoint.removesuffix("/upload")
         target = base + upload_sessions.SESSIONS_PATH if kind == "session" else endpoint
         blocks.append(f'T={shlex.quote(credential)}; u={shlex.quote(target)}')
         blocks.append(_parts_send(base, filename, status, unknown) if kind == "session" else send)
@@ -402,10 +408,14 @@ def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
     """
     tus = upload_sessions.TUS_VERSION
     secret_header = upload_sessions.SECRET_HEADER
+    # A part that fails before the last keeps nothing yet; the last part may have committed before a cut.
+    failed = (f'{{ if [ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]; then '
+              f'echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
+              f'echo \'{_SENT_PART}\'; echo "diagnostics: part_offset=$p"; fi; exit 1; }}')
     return (
         'if [ -f "$D/state" ]; then loc=$(sed -n 1p "$D/state"); sec=$(sed -n 2p "$D/state"); '
         's=$(sed -n 3p "$D/state"); h=$(sed -n 4p "$D/state"); else '
-        f'curl -sS -m 60 -D "$D/o" -o "$D/c" -X POST -H "Authorization: Bearer $T" '
+        f'curl -s -m 60 -D "$D/o" -o "$D/c" -X POST -H "Authorization: Bearer $T" '
         f'-H \'Tus-Resumable: {tus}\' -H "Upload-Length: $s" '
         f'-H "Upload-Metadata: filename $(printf %s {shlex.quote(filename)} | base64 | tr -d \'\\n\'),'
         f'sha256 $(printf %s "$h" | base64 | tr -d \'\\n\')" "$u" || {{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
@@ -414,23 +424,25 @@ def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
         f'sec=$({_header_read(secret_header.lower(), chr(34) + "$D/o" + chr(34))}); '
         '[ -n "$loc" ] && [ -n "$sec" ] || { cat "$D/c"; exit 1; }; '
         'printf \'%s\\n%s\\n%s\\n%s\\n\' "$loc" "$sec" "$s" "$h" > "$D/state"; chmod 600 "$D/state"; fi; '
-        'o=$(curl -sS -m 30 -D - -o "$D/n" -X HEAD '
+        'o=$(curl -s -m 30 -D - -o "$D/n" -X HEAD '
         f'-H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc" | '
         'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
         f'[ -n "$o" ] || {{ if [ -s "$D/n" ]; then cat "$D/n"; else echo \'{_SENT_UNKNOWN}\'; fi; exit 1; }}; '
         f'while [ "$o" -lt "$s" ]; do p=$o; '
         f'r=$(tail -c +$((o+1)) "$f" | head -c {upload_sessions.PART_BYTES} | '
-        f'curl -sS -m 600 -D - -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
+        f'curl -s -m 600 -D - -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
         '-H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' --data-binary @- "$loc") '
-        f'|| {unknown}; '
+        f'|| {failed}; '
         'o=$(printf %s "$r" | awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
         '[ "${o:-$p}" -gt "$p" ] || { cat "$D/p"; exit 1; }; done; '
         '[ "$o" -eq "$s" ] || { cat "$D/p"; exit 1; }; '
         'v=""; i=0; while [ "$i" -lt 60 ]; do '
-        f'v=$(curl -sS -m 30 -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || {unknown}; '
-        'case "$v" in *\'"state": "committed"\'*|*\'"state": "failed"\'*|*\'"state": "retryable"\'*) break;; esac; '
+        f'v=$(curl -s -m 30 -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || {unknown}; '
+        # The view is compact JSON; whitespace goes before the state check.
+        'case $(printf %s "$v" | tr -d \' \\t\\n\') in '
+        '*\'"state":"committed"\'*|*\'"state":"failed"\'*|*\'"state":"retryable"\'*) break;; esac; '
         'sleep 2; i=$((i+1)); done; printf \'%s\\n\' "$v"; '
-        'case "$v" in *\'"state": "committed"\'*) rm -f "$D/state";; esac'
+        'case $(printf %s "$v" | tr -d \' \\t\\n\') in *\'"state":"committed"\'*) rm -f "$D/state";; esac'
     )
 
 
@@ -446,17 +458,15 @@ def _bound_reply(
     return {
         "outcome": "The file is not kept yet.",
         "send": {"run": run, "shell": line},
-        "next": [{"step": "send", "text": run, "shell": line}, _status_step(status)],
-        "status": status, "upload_url": endpoint, "ttl_seconds": ttl,
-        "handoff_status": "handoff_prepared", "committed": False, "lane": lane,
-        "max_bytes": cap, "hold": True,
         "diagnostics": {
-            "claim" if exchange else "token": credential, "status": status,
+            "claim" if exchange else "token": credential, "status": status, "lane": lane,
+            "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
+            "filename": filename, "hold": True, "committed": False,
+            "handoff_status": "handoff_prepared", "if_transfer_fails": TRANSFER_FAILURE,
             **({"kind": kind, "target": endpoint.removesuffix("/upload") + upload_sessions.SESSIONS_PATH
                 if kind == "session" else endpoint} if not exchange else
                {"exchange": endpoint.removesuffix("/upload") + CLAIM_PATH}),
         },
-        "if_transfer_fails": TRANSFER_FAILURE,
     }
 
 
@@ -728,7 +738,7 @@ def prepare_upload(
                                         or bound_save is not None)
         # A bound call with no declared size on a personal server issues a claim, which the served line
         # exchanges for the ticket its measured size needs; a Cloud cell mints the capped ticket at once.
-        claim = bound and size_bytes is None and not cloud
+        claim = bound_save is not None and size_bytes is None and not cloud
         if resumable:
             try:
                 await _check_source_authority(vault_root, who)
@@ -744,7 +754,7 @@ def prepare_upload(
         if size_bytes is not None and size_bytes > limit:
             if cloud:
                 raise ValueError(f"TOO_LARGE: Evermatter Cloud takes a file of at most {limit:,} bytes in one upload, "
-                                 f"and this file is {size_bytes:,} bytes")
+                                 f"and this file is {size_bytes:,} bytes. It cannot be kept on Cloud yet.")
             if not resumable:
                 raise ValueError(f"TOO_LARGE: this handoff holds at most {limit:,} bytes")
             if size_bytes > upload_sessions.max_bytes_from_env():
@@ -791,7 +801,8 @@ def prepare_upload(
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         key = hashlib.sha256(secret.encode("ascii")).hexdigest()
-        name = (status or status_name(key)) if bound else None
+        name = ((status or status_name(key)) if bound_save is not None
+                else (status_name(key) if saved_to is not None and route is None else None))
         if claim:
             token = CLAIM_PREFIX + secret
         elif route is not None:
@@ -799,7 +810,7 @@ def prepare_upload(
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
-        if bound:
+        if bound_save is not None:
             # A bound reply carries its own outcome and one served line; the claim's kind resolves at exchange.
             steps = []
         elif resumable:
@@ -871,7 +882,7 @@ def prepare_upload(
                 **({"hold": True} if resumable_hold else {}),
                 **({"filename": filename} if bound else {}),
                 **({"declared_file": {"size_bytes": size_bytes, "filename": filename}}
-                   if size_bytes is not None and not resumable and not bound else {}),
+                   if size_bytes is not None and not resumable else {}),
                 **({"destination": saved_to} if saved_to is not None else {}),
                 **({"save": bound_save} if bound_save is not None else {}),
                 **({"status": name} if name is not None else {}),
@@ -883,7 +894,7 @@ def prepare_upload(
                 "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
                 "ticket_expires": expires, "state": "not_received",
             })
-        if bound:
+        if bound_save is not None:
             kind = "session" if resumable else "send"
             cap = upload_sessions.max_bytes_from_env() if claim else limit
             reply = _bound_reply(lane, endpoint, filename, name, kind, cap, ttl,
@@ -1092,8 +1103,12 @@ def exchange_claim(vault_root: Path, token: object, *, size_bytes: int) -> dict:
             private_state.sync_directory(store)
         raise
     diagnostics = reply.get("diagnostics") or {}
-    return {"token": diagnostics.get("token"), "kind": diagnostics.get("kind") or "send",
-            "target": diagnostics.get("target") or reply.get("upload_url"), "status": reply.get("status")}
+    session = diagnostics.get("kind") == "session"
+    return {
+        "token": diagnostics.get("token"), "status": diagnostics.get("status"),
+        "kind": EXCHANGE_SESSION_KIND if session else EXCHANGE_SEND_KIND,
+        "target": upload_sessions.SESSIONS_PATH if session else "/upload",
+    }
 
 
 def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincipal:

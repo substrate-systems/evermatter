@@ -61,6 +61,10 @@ DEFAULT_LOCAL_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024
 #: Multipart framing and form fields that ride with the file part. The early Content-Length checks
 #: take it as the most a body carries beyond its file; only a client that pads its fields exceeds it.
 _FORM_OVERHEAD_BYTES = 1024 * 1024
+#: The most a bound send's own form fields (lane, hold, filename, an optional sha256) and multipart
+#: framing add beside its file; a Cloud ticket's single request refuses a body larger than its cap
+#: plus this, before a byte moves.
+_BOUND_FORM_OVERHEAD_BYTES = 1024
 #: tus 1.0 (tus.io resumable-upload protocol): the extensions served. `upload_sessions`
 #: holds the version, the secret header and the route, which an upload handoff advertises.
 _TUS_EXTENSIONS = "creation,expiration,termination"
@@ -115,9 +119,25 @@ async def _ticket_admission(
     lane = ticket["lane"]
     declared = _header_count(request.headers.get("content-length", ""))
     if declared is not None and declared > ticket["max_bytes"] + _FORM_OVERHEAD_BYTES:
+        from . import upload_tokens
+
+        who = upload_tokens._principal_from_values(dict(ticket["principal"]))
         raise _AllowanceStop(_AllowanceAnswer(413, {
-            "code": "TOO_LARGE", "reason": upload_handoff.over_ticket(ticket["max_bytes"], ticket["principal"]),
+            "code": "TOO_LARGE", "reason": upload_handoff.over_ticket(ticket["max_bytes"], who),
         }, {}))
+    if declared is not None and _BOUND_FORM_OVERHEAD_BYTES < declared - ticket["max_bytes"] <= _FORM_OVERHEAD_BYTES:
+        from . import cloud_cell
+
+        if cloud_cell.cloud_mode_enabled():
+            # A Cloud ticket's one request is the whole send: its form is the line's small fixed set of
+            # fields, so a body already past the cap plus that framing is refused before a byte moves.
+            raise _AllowanceStop(_AllowanceAnswer(413, {
+                "code": "TOO_LARGE",
+                "reason": (f"Nothing was kept: Evermatter Cloud keeps one file of at most "
+                           f"{ticket['max_bytes']:,} bytes in a call, this file is at least "
+                           f"{declared - _BOUND_FORM_OVERHEAD_BYTES:,} bytes, and it cannot be kept on "
+                           "Cloud yet. This upload still works."),
+            }, {}))
     declared_file = ticket.get("declared_file")
     if declared_file is not None:
         answer = await _allowance_refused(
