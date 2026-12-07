@@ -277,11 +277,13 @@ class ProtectedExports:
             return Outcome.UNAVAILABLE, None
         lane = self._ranges if step == RANGE else self._json
         try:
-            # Run this route on a direct private listener with forwarded headers disabled.
-            with reserve_for_key(lane.by_peer, request.client.host, lane.per_peer), reserve_capacity(lane.capacity):
-                deadline = asyncio.get_running_loop().time() + step_seconds(step)
-                async with asyncio.timeout_at(deadline):
-                    return Outcome.OK, await self._run(step, request, values[0][7:], deadline)
+            deadline = asyncio.get_running_loop().time() + step_seconds(step)
+            async with asyncio.timeout_at(deadline):
+                # A forged token must not hold a lane slot for its TokenReview's span, so the review comes first.
+                pod = await self._reviews.review(values[0][7:], deadline)
+                # Run this route on a direct private listener with forwarded headers disabled.
+                with reserve_for_key(lane.by_peer, request.client.host, lane.per_peer), reserve_capacity(lane.capacity):
+                    return Outcome.OK, await self._run(step, request, pod, deadline)
         except anyio.WouldBlock:
             return Outcome.BUSY, None
         except _Stop as stop:
@@ -299,10 +301,9 @@ class ProtectedExports:
             logger.error("protected export %s failed: %s", step, type(error).__name__)
             return Outcome.UNAVAILABLE, None
 
-    async def _run(self, step: str, request: Request, token: str, deadline: float) -> dict | _Ciphertext:
+    async def _run(self, step: str, request: Request, pod: ReviewedPod, deadline: float) -> dict | _Ciphertext:
         body = await _json_body(request, step)
         export_id = UUID(body["export_id"])
-        pod = await self._reviews.review(token, deadline)
         cell_id = cell_of_namespace(pod.namespace, self._cell_namespace)
         pod_uid = cloud_cell.canonical_app_id(pod.pod_uid)
         if (pod_uid is None or pod.service_account != WORKER_SERVICE_ACCOUNT or not re.fullmatch(

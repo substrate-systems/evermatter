@@ -67,6 +67,9 @@ class Kubernetes:
     def __init__(self, cell: str, export_id: UUID) -> None:
         self.cell, self.export_id, self.namespace = cell, export_id, f"exo-cell-{cell}"
         self.staging_claim = f"export-staging-{export_id.hex}"
+        # A test gate that holds a TokenReview open, and the count of reviews that are answering right now.
+        self.review_gate: asyncio.Event | None = None
+        self.reviews_in_flight = 0
         self.documents: dict[str, dict] = {
             f"/api/v1/namespaces/{self.namespace}": {
                 "metadata": {"uid": str(uuid4()), "labels": {"exomem.io/cloud-cell": cell}},
@@ -110,25 +113,36 @@ class Kubernetes:
         }
 
     def client(self) -> httpx.AsyncClient:
-        def answer(request: httpx.Request) -> httpx.Response:
+        async def answer(request: httpx.Request) -> httpx.Response:
             if request.method == "POST":
-                return self._token_review(request)
+                return await self._token_review(request)
             document = self.documents.get(request.url.path)
             return httpx.Response(200, json=document) if document is not None else httpx.Response(404, json={})
 
         return httpx.AsyncClient(base_url="https://kubernetes.example.test", transport=httpx.MockTransport(answer))
 
-    def _token_review(self, request: httpx.Request) -> httpx.Response:
-        spec = json.loads(request.content)["spec"]
-        claims = jwt.decode(spec["token"], options={"verify_signature": False})
-        return httpx.Response(201, json={"status": {
-            "authenticated": True, "audiences": spec["audiences"],
-            "user": {
-                "username": f"system:serviceaccount:{self.namespace}:{WORKER_SERVICE_ACCOUNT}", "uid": str(uuid4()),
-                "extra": {"authentication.kubernetes.io/pod-name": [claims["name"]],
-                          "authentication.kubernetes.io/pod-uid": [claims["pod"]]},
-            },
-        }})
+    async def _token_review(self, request: httpx.Request) -> httpx.Response:
+        self.reviews_in_flight += 1
+        try:
+            if self.review_gate is not None:
+                await self.review_gate.wait()
+            spec = json.loads(request.content)["spec"]
+            try:
+                claims = jwt.decode(spec["token"], options={"verify_signature": False})
+                pod_name, pod_uid = claims["name"], claims["pod"]
+            except (jwt.DecodeError, KeyError, TypeError):
+                # A token that no service account of this cluster owns answers unauthenticated, as the API would.
+                return httpx.Response(201, json={"status": {"authenticated": False, "audiences": spec["audiences"]}})
+            return httpx.Response(201, json={"status": {
+                "authenticated": True, "audiences": spec["audiences"],
+                "user": {
+                    "username": f"system:serviceaccount:{self.namespace}:{WORKER_SERVICE_ACCOUNT}", "uid": str(uuid4()),
+                    "extra": {"authentication.kubernetes.io/pod-name": [pod_name],
+                              "authentication.kubernetes.io/pod-uid": [pod_uid]},
+                },
+            }})
+        finally:
+            self.reviews_in_flight -= 1
 
 
 @dataclass
@@ -190,10 +204,10 @@ class World:
     attempts: ExportAttempts
     app: Starlette
 
-    async def call(self, step: str, pod: UUID, fields: dict | None = None) -> httpx.Response:
-        """What a phase Pod sends: its token and the step's fields."""
+    async def call(self, step: str, pod: UUID, fields: dict | None = None, *, token: str | None = None) -> httpx.Response:
+        """What a phase Pod sends: its token and the step's fields; a forged token still reaches the TokenReview."""
         phase = next(phase for phase, steps in PHASE_STEPS.items() if step in steps)
-        token = jwt.encode(
+        token = token or jwt.encode(
             {"exp": int(time.time()) + 600, "pod": str(pod), "name": self.kube.pod_name(phase, pod), "jti": str(uuid4())},
             "fixture-only-token-accepted-by-fake-api", algorithm="HS256",
         )
@@ -521,3 +535,26 @@ async def test_an_executor_clock_ahead_of_the_database_cannot_push_the_link_past
         row = await world.attempt()
         assert published.status_code == 200
         assert row["link_expires_at"] - row["verified_at"] == timedelta(seconds=PRESIGN_MAX_SECONDS)
+
+
+async def test_a_forged_token_holds_no_lane_slot(cell_db) -> None:
+    """Defect: a forged token sat on a lane slot for its TokenReview's span, so a couple of forged calls could
+    hold every range slot and the export's own pack heard 'busy'."""
+    async with _world(cell_db) as world:
+        pack = await world.sealed()
+        world.kube.review_gate = asyncio.Event()
+        # The range lane admits two calls from one peer; three forged tokens must not make the third one "busy".
+        forged = [
+            asyncio.create_task(world.call(RANGE, uuid4(), {"offset": 0, "length": 1}, token="forged"))
+            for _ in range(3)
+        ]
+        deadline = asyncio.get_running_loop().time() + 5
+        while (world.kube.reviews_in_flight < len(forged) and not all(call.done() for call in forged)
+               and asyncio.get_running_loop().time() < deadline):
+            await asyncio.sleep(0.01)
+        world.kube.review_gate.set()
+        replies = await asyncio.gather(*forged)
+
+        assert world.kube.reviews_in_flight == 0
+        assert [reply.status_code for reply in replies] == [401] * len(forged)
+        assert (await world.call(RANGE, pack, {"offset": 0, "length": 1})).status_code == 200
