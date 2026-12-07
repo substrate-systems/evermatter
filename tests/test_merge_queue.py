@@ -24,7 +24,19 @@ spec.loader.exec_module(queue)
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc)
 
 
-def _pull(number, *, status=None, enabled_minutes_ago=30, gate=True, draft=False, auto=True, fork=False, branch=None):
+def _pull(
+    number,
+    *,
+    status=None,
+    enabled_minutes_ago=30,
+    gate=True,
+    draft=False,
+    auto=True,
+    fork=False,
+    branch=None,
+    files=(),
+    labels=(),
+):
     return queue.PullRequest(
         number=number,
         title=f"change {number}",
@@ -35,6 +47,8 @@ def _pull(number, *, status=None, enabled_minutes_ago=30, gate=True, draft=False
         auto_merge=NOW - timedelta(minutes=enabled_minutes_ago) if auto else None,
         checks_passed=gate,
         queue=status,
+        files=files,
+        labels=labels,
     )
 
 
@@ -93,22 +107,79 @@ def test_a_failed_pull_request_waits_until_auto_merge_is_enabled_on_it_again():
     assert [pull.number for pull in queue.plan([enabled_again], NOW).members] == [1]
 
 
+def test_a_red_main_batches_only_pull_requests_that_plausibly_fix_it():
+    """Catches an ordinary pull request starting a run on a red main, where it can only fail."""
+    red = frozenset({("tests.test_x", "test_y")})
+    older = _pull(1, enabled_minutes_ago=60)
+    held = _pull(2, status=_status("pending", "held: main cccccccccccc fails the same tests"), labels=(queue.FIX_LABEL,), enabled_minutes_ago=10)
+    fixer = _pull(3, files=("tests/test_x.py",), enabled_minutes_ago=5)
+
+    decision = queue.plan([older, held, fixer], NOW, red)
+
+    assert [pull.number for pull in decision.members] == [2, 3]
+    assert [pull.number for pull in decision.held_back] == [1]
+
+
+def test_a_red_main_with_no_fix_waits_and_holds_back_every_queued_pull():
+    """Catches the queue starting an ordinary batch that can only fail on a red main."""
+    decision = queue.plan([_pull(1), _pull(2)], NOW, frozenset({("tests.test_x", "test_y")}))
+
+    assert decision.wait == "main is red and no queued pull request fixes it"
+    assert [pull.number for pull in decision.held_back] == [1, 2]
+
+
+def test_an_unknown_hold_waits_for_mains_own_result_instead_of_batching():
+    """Catches a held-unknown pull request being tested before main's own CI reports."""
+    held_unknown = _pull(
+        1,
+        status=_status("pending", "held until main's CI finishes on cccccccccccc"),
+        files=("tests/test_x.py",),
+        labels=(queue.FIX_LABEL,),
+    )
+    fixer = _pull(2, files=("tests/test_x.py",), enabled_minutes_ago=5)
+
+    decision = queue.plan([held_unknown, fixer], NOW, frozenset({("tests.test_x", "test_y")}))
+
+    assert [pull.number for pull in decision.members] == [2]
+
+
+def test_a_label_does_not_jump_the_queue_while_main_is_green():
+    """Catches the fix label outranking an older pull request on a green main."""
+    labeled = _pull(1, labels=(queue.FIX_LABEL,), enabled_minutes_ago=5)
+    older = _pull(2, enabled_minutes_ago=60)
+
+    decision = queue.plan([labeled, older], NOW)
+
+    assert [pull.number for pull in decision.members] == [2, 1]
+
+
 @pytest.mark.parametrize(
-    "kind,members,result,attempt,expected,token",
+    "kind,members,result,attempt,cause,expected,token",
     [
-        ("batch", 2, "success", 1, "success", "passed"),
-        ("batch", 2, "failure", 1, "pending", "testing"),
-        ("batch", 2, "failure", 2, "pending", "retest alone"),
-        ("batch", 1, "failure", 2, "failure", "failed"),
-        ("retest", 1, "failure", 2, "failure", "failed"),
-        ("batch", 2, "cancelled", 1, "pending", "queued again"),
+        ("batch", 2, "success", 1, "", "success", "passed"),
+        ("batch", 2, "failure", 1, "", "pending", "testing"),
+        ("batch", 2, "failure", 2, "", "pending", "retest alone"),
+        ("batch", 1, "failure", 2, "", "failure", "failed"),
+        ("retest", 1, "failure", 2, "", "failure", "failed"),
+        ("batch", 2, "cancelled", 1, "", "pending", "queued again"),
+        ("batch", 2, "failure", 2, queue.MAIN, "pending", queue.HELD),
+        ("batch", 2, "failure", 2, queue.MAIN_UNKNOWN, "pending", queue.HELD_UNKNOWN),
     ],
-    ids=["passed", "first-failure-reruns", "batch-failed-twice-retests-alone", "solo-failed-twice", "retest-failed-twice", "cancelled"],
+    ids=[
+        "passed",
+        "first-failure-reruns",
+        "batch-failed-twice-retests-alone",
+        "solo-failed-twice",
+        "retest-failed-twice",
+        "cancelled",
+        "held-on-mains-own-failures",
+        "held-until-mains-ci-finishes",
+    ],
 )
-def test_a_finished_queue_run_sets_each_members_status(kind, members, result, attempt, expected, token):
+def test_a_finished_queue_run_sets_each_members_status(kind, members, result, attempt, cause, expected, token):
     heads = [(number, chr(96 + number) * 40) for number in range(1, members + 1)]
 
-    outcome = queue.verdicts(kind, heads, result, attempt, tree="t" * 40, base="c" * 12, main="c" * 40)
+    outcome = queue.verdicts(kind, heads, result, attempt, tree="t" * 40, base="c" * 12, main="c" * 40, cause=cause)
 
     assert [head for head, _, _ in outcome] == [head for _, head in heads]
     assert {state for _, state, _ in outcome} == {expected}
@@ -120,6 +191,12 @@ def test_a_finished_queue_run_sets_each_members_status(kind, members, result, at
     if attempt == 1 and result == "failure":
         # The rerun keeps the queue busy until the second attempt reports.
         assert all(description.endswith(queue.RERUN) for _, _, description in outcome)
+    if cause == queue.MAIN:
+        # A held member does not ask for a rerun or a retest; a fix for main goes first.
+        assert all(not description.endswith(queue.RERUN) for _, _, description in outcome)
+    if cause == queue.MAIN_UNKNOWN:
+        # advance() reads the held base back from the description's last token.
+        assert all(description.split()[-1] == "c" * 12 for _, _, description in outcome)
 
 
 def test_a_pass_is_withheld_when_main_moved_during_the_queue_run():
@@ -273,6 +350,138 @@ def test_a_queue_tested_push_drops_only_the_core_and_harness_shards(tmp_path, te
     assert len(json.loads(decision["harness_matrix"])) == shards // 4
 
 
+def _junit(*cases):
+    return (
+        "<testsuites><testsuite>"
+        + "".join(f'<testcase classname="{classname}" name="{name}">{child}</testcase>' for classname, name, child in cases)
+        + "</testsuite></testsuites>"
+    ).encode()
+
+
+def _job(name, conclusion="success", steps=(), status="completed"):
+    return {"name": name, "status": status, "conclusion": conclusion, "steps": list(steps)}
+
+
+def _step(name, conclusion="success"):
+    return {"name": name, "conclusion": conclusion}
+
+
+def _junit_artifact(identifier, created_at):
+    return {"id": identifier, "name": "core-py3.11-shard-1-junit", "expired": False, "created_at": created_at}
+
+
+def _failure_reader(monkeypatch, jobs, artifacts, xml, started="2026-11-23T11:00:00Z"):
+    monkeypatch.setattr(queue, "api", lambda *args, **kwargs: {"run_started_at": started})
+    monkeypatch.setattr(queue, "api_items", lambda path, key: {"jobs": jobs, "artifacts": artifacts}[key])
+    monkeypatch.setattr(queue, "artifact_xml", lambda artifact_id: xml[artifact_id])
+
+
+def test_run_failures_reads_only_the_attempts_own_artifacts(monkeypatch):
+    """Catches a rerun's older same-named artifact being read as the new attempt's failures."""
+    _failure_reader(
+        monkeypatch,
+        jobs=[
+            _job("required CI gate", "failure"),
+            _job("merge queue verdict", None, status="in_progress"),
+            _job("core tests (py3.11, shard 1/1)", "failure", [_step("Run tests (core tier)", "failure")]),
+        ],
+        artifacts=[
+            _junit_artifact(1, "2026-11-23T10:00:00Z"),
+            _junit_artifact(2, "2026-11-23T11:05:00Z"),
+        ],
+        xml={
+            1: [_junit(("tests.test_x", "test_old", '<failure message="boom"/>'))],
+            2: [_junit(("tests.test_x", "test_new", '<failure message="boom"/>'))],
+        },
+    )
+
+    assert queue.run_failures("42", 2) == frozenset({("tests.test_x", "test_new")})
+
+
+def test_run_failures_is_unknown_when_a_job_failed_outside_a_test_step(monkeypatch):
+    """Catches an install or setup failure being attributed to the tests."""
+    _failure_reader(
+        monkeypatch,
+        jobs=[
+            _job(
+                "core tests (py3.11, shard 1/1)",
+                "failure",
+                [_step("Install uv", "failure"), _step("Run tests (core tier)")],
+            )
+        ],
+        artifacts=[_junit_artifact(1, "2026-11-23T11:05:00Z")],
+        xml={1: [_junit(("tests.test_x", "test_y", '<failure message="boom"/>'))]},
+    )
+
+    assert queue.run_failures("42", 2) is None
+
+
+def test_run_failures_is_unknown_when_a_failed_test_job_left_no_junit_failure(monkeypatch):
+    """Catches a timed-out or crashed test job being read as zero test failures."""
+    _failure_reader(
+        monkeypatch,
+        jobs=[_job("core tests (py3.11, shard 1/1)", "failure", [_step("Run tests (core tier)", "failure")])],
+        artifacts=[_junit_artifact(1, "2026-11-23T11:05:00Z")],
+        xml={1: [_junit(("tests.test_x", "test_y", ""))]},
+    )
+
+    assert queue.run_failures("42", 2) is None
+
+
+def test_run_failures_keeps_a_collection_error_as_its_module(monkeypatch):
+    """Catches dropping the empty-classname testcase a collection error produces."""
+    _failure_reader(
+        monkeypatch,
+        jobs=[_job("core tests (py3.11, shard 1/1)", "failure", [_step("Run tests (core tier)", "failure")])],
+        artifacts=[_junit_artifact(1, "2026-11-23T11:05:00Z")],
+        xml={1: [_junit(("", "tests.test_x", '<error message="boom"/>'))]},
+    )
+
+    assert queue.run_failures("42", 2) == frozenset({("", "tests.test_x")})
+
+
+def test_a_hold_releases_only_on_a_green_main_that_ran_the_core_shards(monkeypatch):
+    """Catches a docs-only green run, which runs no shard, releasing the held batches."""
+    monkeypatch.setattr(
+        queue,
+        "api",
+        lambda path, *fields, method="GET": {
+            "git/commits/" + "m" * 40: {"tree": {"sha": "t" * 40}},
+            "commits/" + "m" * 40 + "/pulls": [],
+        }[path],
+    )
+    green = [{"id": 7, "conclusion": "success"}]
+    monkeypatch.setattr(
+        queue,
+        "api_items",
+        lambda path, key: {"workflow_runs": green, "jobs": [{"name": "lint + targeted types", "conclusion": "success"}]}[key],
+    )
+    # A docs-only push runs no core shard, so its green proves nothing about the tests.
+    assert not queue.released("m" * 40)
+
+    monkeypatch.setattr(
+        queue,
+        "api_items",
+        lambda path, key: {"workflow_runs": green, "jobs": [{"name": "core tests (py3.11, shard 1/24)", "conclusion": "success"}]}[key],
+    )
+    assert queue.released("m" * 40)
+
+
+def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
+    """Catches the holds outliving a queue run that already passed this exact tree."""
+    tree = "t" * 40
+    statuses = {
+        "git/commits/" + "m" * 40: {"tree": {"sha": tree}},
+        "commits/" + "m" * 40 + "/pulls": [{"head": {"sha": "h" * 40}}],
+        "commits/" + "h" * 40 + "/statuses": [
+            {"context": "merge queue", "state": "success", "description": f"passed on main abc1234; tree {tree}"}
+        ],
+    }
+    monkeypatch.setattr(queue, "api", lambda path, *fields, method="GET": statuses[path])
+
+    assert queue.released("m" * 40)
+
+
 def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     """Catches a renamed required check or workflow, which would leave every pull request unqueued."""
     import yaml
@@ -285,3 +494,13 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     assert [job["name"] for job in title["jobs"].values()] == [queue.TITLE_CHECK]
     # PyYAML reads the bare `on` key as True. The controller wakes when either required check finishes.
     assert controller[True]["workflow_run"]["workflows"] == [workflow["name"], title["name"]]
+    # Failure attribution reads these names back: a rename must fail this test, not the queue.
+    assert workflow["jobs"]["merge-queue-verdict"]["name"] == queue.VERDICT_JOB
+    assert workflow["jobs"]["core-tests"]["name"].startswith(queue.CORE_JOB)
+    for job in ("core-tests", "harness-tests"):
+        steps = workflow["jobs"][job]["steps"]
+        assert any(step.get("name", "").startswith(queue.TEST_STEP) for step in steps)
+        assert any(
+            step.get("uses", "").startswith("actions/upload-artifact") and step["with"]["name"].endswith(queue.JUNIT_SUFFIX)
+            for step in steps
+        )
