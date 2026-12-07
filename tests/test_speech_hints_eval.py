@@ -119,6 +119,19 @@ def test_language_terms_are_the_longest_distinct_words_in_order_of_first_mention
     assert [t["term"] for t in terms] == ["charlie", "delta-echo"]
 
 
+def test_a_script_without_spaces_gives_no_clause_as_a_term_and_hands_the_terms_to_the_other_language() -> None:
+    # Han text has no spaces between words, so a space-split token is a whole clause: it must never become a term,
+    # and a case whose pick is that language takes its terms from its other language.
+    truth = {"regions": [
+        {"kind": "speech", "language": "xx", "reference_text": "西班牙人开始了长达三个世纪的殖民时期 Moldova"},
+        {"kind": "speech", "language": "yy", "reference_text": "the colonial period lasted centuries"},
+    ]}
+
+    assert [t["term"] for t in hints.language_terms(truth, "xx", {"min_characters": 7, "max_terms": 12})] == ["Moldova"]
+    assert hints.terms_language(truth, "xx") == "yy"
+    assert hints.terms_language(truth, "yy") == "yy"
+
+
 class StandInEngine:
     """Packs with the real `pack_terms` under a word-count encoder; counts decodes instead of running a model.
 

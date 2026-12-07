@@ -28,6 +28,8 @@ import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
+import regex
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # `python -I` drops the script's own folder
 import hints_corpus  # noqa: E402
@@ -145,6 +147,24 @@ def draw_distractors(case_id: str, own: list[dict], reference: list[str], candid
     return random.Random(f"{seed}:{case_id}").sample(pool, min(count, len(pool)))
 
 
+# Unicode line-break classes ID and SA (UAX #14) mark scripts written without spaces between words, such as Han
+# or Thai. There a space-split token is a clause, not a word, and a clause would make a sentence prompt.
+UNSPACED_SCRIPT = regex.compile(r"[\p{Line_Break=Ideographic}\p{Line_Break=Complex_Context}]")
+
+
+def terms_language(truth: dict, picked: str) -> str:
+    """The language a case takes its terms from: the pick, unless its speech is written without spaces between
+    words (UNSPACED_SCRIPT), where words cannot be told apart; then the case's other spoken language."""
+    def unspaced(language: str) -> bool:
+        return any(UNSPACED_SCRIPT.search(r["reference_text"]) for r in truth["regions"]
+                   if r["kind"] == "speech" and r["language"] == language)
+
+    others = sorted({r["language"] for r in truth["regions"] if r["kind"] == "speech"} - {picked})
+    if unspaced(picked) and others and not unspaced(others[0]):
+        return others[0]
+    return picked
+
+
 def language_terms(truth: dict, language: str, rule: dict) -> list[dict]:
     """A language case's terms: the longest distinct words of its reference in `language`, in order of first mention.
 
@@ -157,6 +177,8 @@ def language_terms(truth: dict, language: str, rule: dict) -> list[dict]:
             for raw in region["reference_text"].split():
                 word = run.normalise(raw)
                 surface = unicodedata.normalize("NFC", edge_trim(raw))
+                if UNSPACED_SCRIPT.search(surface):
+                    continue
                 if word and " " not in word and surface and hints_corpus.speech_hints().term_error(surface) is None:
                     first.setdefault(word, surface)
     eligible = [word for word in first if len(word) >= rule["min_characters"]]
@@ -245,7 +267,7 @@ def cmd_build(args: argparse.Namespace) -> None:
         reference = hints_score.reference_words(truth)
         count = recipes["distractors"]["per_case"]
         if case in languages:
-            language = languages[case]
+            language = terms_language(truth, languages[case])
             terms = language_terms(truth, language, lc["terms"])
             others = [word for other, t in fleurs_truths.items() if other != case for word in _language_words(t, language, lc["terms"])]
             distractors = draw_distractors(case, terms, reference, others, seed, count)
