@@ -365,7 +365,14 @@ def settle(
     one keeps its result while the page's goes to a prior page. Every write is one batch guarded by the Source page's
     content hash, and only the speech stage of a waiting job ends.
     """
-    from . import extraction_parts, preserve, prior_extraction, speech_attach, temporal, transcript_links
+    from . import (
+        extraction_parts,
+        preserve,
+        prior_extraction,
+        speech_attach,
+        temporal,
+        transcript_links,
+    )
 
     def unit(commit: Callable[[Any], None]) -> Settled:
         current = speech_attach.resolve(vault, recording)
