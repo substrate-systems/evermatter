@@ -10,6 +10,7 @@ import shlex
 import stat
 import string
 import subprocess
+import sys
 import time
 import uuid
 from contextlib import ExitStack, aclosing, contextmanager
@@ -39,13 +40,12 @@ KEY_COMMAND_TIMEOUT_SECONDS = 10
 class CloudExportError(Exception):
     """A refusal whose code and message are safe to print: neither can carry the download link."""
 
-    def __init__(self, code: str, message: str, *, effects: list[str] | None = None,
+    def __init__(self, code: str, message: str, *,
                  retry_after: str | None = None, status: int | None = None,
                  retry_after_ms: int | None = None):
         super().__init__(code)
         self.code = code
         self.message = message
-        self.effects = effects
         self.retry_after = retry_after
         self.status = status
         self.retry_after_ms = retry_after_ms
@@ -124,6 +124,12 @@ def _protected_link(body: dict, export_id: str) -> tuple[str, int, str]:
 def _identity_path(api_base: str, export_id: str) -> Path:
     endpoint = hashlib.sha256(api_base.encode()).hexdigest()
     return state_paths.state_store_root() / "cloud-export-keys" / f"{endpoint}-{export_id}.age-key"
+
+
+def _managed_key(api_base: str, export_id: str) -> Path | None:
+    """The managed key path for an export this machine holds; a dangling symlink counts as held."""
+    managed = _identity_path(api_base, export_id)
+    return managed if managed.exists() or managed.is_symlink() else None
 
 
 def _age_program(name: str) -> str:
@@ -208,15 +214,65 @@ def _request_recipient(identity: Path) -> str:
     return recipient
 
 
+def _remove_created_key(identity_file: Path) -> None:
+    """Remove a key file this run created after a definitive refusal; a failure leaves a harmless orphan."""
+    try:
+        with _private_directory(identity_file.parent, create=False) as directory:
+            if os.name == "nt":
+                import msvcrt
+
+                descriptor = mutation_lock._open_secure_file_at(
+                    directory, identity_file.name, os.O_RDONLY, delete_access=True)
+                try:
+                    mutation_lock._windows_delete_handle(msvcrt.get_osfhandle(descriptor))
+                finally:
+                    os.close(descriptor)
+            else:
+                descriptor = mutation_lock._open_secure_file_at(
+                    directory, identity_file.name, os.O_RDONLY)
+                try:
+                    if mutation_lock._same_file_entry(directory, identity_file.name, descriptor):
+                        os.unlink(identity_file.name, dir_fd=directory.fd)
+                finally:
+                    os.close(descriptor)
+    except (OSError, mutation_lock.WindowsRuntimeDaclError):
+        pass
+
+
+def _same_id_refusal() -> CloudExportError:
+    return CloudExportError(
+        "EXPORT_ID_EQUALS_REPLACE",
+        "the new export's id (`--export-id`) must differ from the export `--replace` supersedes; "
+        "rerun without `--export-id` to mint a fresh id")
+
+
 async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
     """The cell's newest export display, as `GET .../exports` reports it."""
     _, body = await _api_json(api, "GET", base)
     return body["export"]
 
 
-def _export_command(out_dir: Path, *args: str) -> str:
-    """The command line a refusal prints, with the output folder quoted for a shell."""
-    return " ".join(("evermatter", "cloud", "export", "--out", shlex.quote(str(out_dir)), *args))
+def _export_command(out_dir: Path, endpoint: list[str], *args: str) -> str:
+    """The command line a refusal prints, with values quoted for a shell."""
+    tokens = ["evermatter", "cloud", "export", "--out", str(out_dir), *args, *endpoint]
+    return " ".join(shlex.quote(token) for token in tokens)
+
+
+def _given_endpoint_args(argv: list[str]) -> list[str]:
+    """The endpoint flags the owner typed on the command line, as tokens for suggested retries."""
+    endpoint_args: list[str] = []
+    index = 0
+    while index < len(argv):
+        flag, equals, _ = argv[index].partition("=")
+        # This command's own endpoint flag names, fixed by its parser.
+        if flag in ("--mcp-url", "--api-base-url", "--oauth-client-id"):  # nosemgrep: ep-word-set -- endpoint flags fixed by this command's own parser
+            if equals:
+                endpoint_args.append(argv[index])
+            elif index + 1 < len(argv):
+                endpoint_args += [argv[index], argv[index + 1]]
+                index += 1
+        index += 1
+    return endpoint_args
 
 
 def _replacement_effects(display: dict) -> list[str]:
@@ -233,11 +289,12 @@ def _replacement_effects(display: dict) -> list[str]:
     return effects
 
 
-def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir: Path) -> str | None:
+def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir: Path,
+                         endpoint: list[str]) -> str | None:
     """The export a new protected request must name as its predecessor, or None.
 
-    Only an expired or failed protected export is superseded without confirmation; a live one
-    refuses until the owner names it with `--replace`.
+    Only an expired protected export is superseded without confirmation: a failed export can
+    still become ready before publication, so it asks like packing and ready do.
     """
     state = display.get("state")
     if state == "none" or display.get("format") != PROTECTED_FORMAT:
@@ -245,89 +302,96 @@ def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir:
     newest = str(uuid.UUID(display["export_id"]))
     if newest == export_id:
         return None  # the newest export is the id this run requests: an exact retry
-    # The Cloud export protocol fixes this closed set of display states.
-    if state in ("expired", "failed"):  # nosemgrep: ep-word-set -- C6 display states fixed by Substrate's contract
+    # The Cloud export protocol fixes these display states; only expired can never become ready.
+    if state == "expired":
         return newest
     effects = _replacement_effects(display)
-    managed = _identity_path(origin, newest)
-    if managed.exists() or managed.is_symlink():
+    if _managed_key(origin, newest) is not None:
         alternatives = (f"This machine holds its key. To download it, run "
-                        f"`{_export_command(out_dir, '--export-id', newest)}`.\n"
+                        f"`{_export_command(out_dir, endpoint, '--export-id', newest)}`.\n"
                         f"To destroy it and pack a fresh export instead, run "
-                        f"`{_export_command(out_dir, '--replace', newest)}`.")
+                        f"`{_export_command(out_dir, endpoint, '--replace', newest)}`.")
     else:
         alternatives = ("Only a device that holds its key can download it.\n"
                         f"To destroy it and pack a fresh export, run "
-                        f"`{_export_command(out_dir, '--replace', newest)}`.")
+                        f"`{_export_command(out_dir, endpoint, '--replace', newest)}`.")
     raise CloudExportError(
         "REPLACE_NEEDS_CONFIRMATION",
         f"Your newest export is {newest} ({state}); nothing was requested.\n"
-        f"{alternatives}\n" + "\n".join(effects),
-        effects=effects)
+        f"{alternatives}\n" + "\n".join(effects))
 
 
-def _export_key_missing(export_id: str, display: dict, out_dir: Path, *, lead: str) -> CloudExportError:
+def _export_key_missing(export_id: str, display: dict, out_dir: Path, endpoint: list[str], *,
+                        lead: str, status: int | None = None) -> CloudExportError:
     """The refusal a protected export gets when this machine cannot decrypt it."""
     effects = _replacement_effects(display)
     message = "\n".join([
         lead,
         "Run this command on the device that requested it, or pass that device's key file with `--identity FILE`.",
         f"To destroy it and pack a fresh export with a new key on this machine, run "
-        f"`{_export_command(out_dir, '--replace', export_id)}`.",
+        f"`{_export_command(out_dir, endpoint, '--replace', export_id)}`.",
         *effects,
     ])
-    return CloudExportError("EXPORT_KEY_NOT_ON_THIS_MACHINE", message, effects=effects)
+    return CloudExportError("EXPORT_KEY_NOT_ON_THIS_MACHINE", message, status=status)
 
 
-def _key_missing_check(origin: str, out_dir: Path):
+def _key_missing_check(origin: str, out_dir: Path, endpoint: list[str]):
     """The first-GET check a plain download runs before any wait: refuse a keyless protected export."""
     def check(display: dict) -> None:
         if display.get("format") != PROTECTED_FORMAT:
             return
         export_id = str(uuid.UUID(display["export_id"]))
-        managed = _identity_path(origin, export_id)
-        if managed.exists() or managed.is_symlink():
+        if _managed_key(origin, export_id) is not None:
             return
         raise _export_key_missing(
-            export_id, display, out_dir,
+            export_id, display, out_dir, endpoint,
             lead=f"Export {export_id} is encrypted and this machine holds no key for it.")
     return check
 
 
-def _unconfirmed_replace(out_dir: Path, export_id: str, replaces: str) -> CloudExportError:
+def _unconfirmed_replace(out_dir: Path, endpoint: list[str], export_id: str, replaces: str) -> CloudExportError:
     """The outcome of a replacement the Cloud never answered: the named retry is free and never replaces twice."""
     return CloudExportError(
         "EXPORT_UNCONFIRMED",
         f"The Cloud did not confirm the request, so export {replaces} may already be replaced. "
-        f"Run `{_export_command(out_dir, '--replace', replaces, '--export-id', export_id)}` to finish; "
+        f"Run `{_export_command(out_dir, endpoint, '--replace', replaces, '--export-id', export_id)}` to finish; "
         "it never replaces twice.")
 
 
 async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudExportError, *,
-                               export_id: str, replaces: str, out_dir: Path) -> CloudExportError:
+                               export_id: str, replaces: str, out_dir: Path,
+                               endpoint: list[str]) -> CloudExportError:
     """What a refused replacement POST means for the owner; one follow-up GET resolves a conflict."""
     if error.code == "EXPORT_CONFLICT" or error.code == "EXPORT_IN_PROGRESS":
         try:
             display = await _current_export(api, base)
         except (CloudExportError, httpx2.TransportError):
-            return _unconfirmed_replace(out_dir, export_id, replaces)
+            return _unconfirmed_replace(out_dir, endpoint, export_id, replaces)
         if display.get("format") != PROTECTED_FORMAT:
             return CloudExportError(
                 "EXPORT_NOTHING_TO_REPLACE",
-                f"You have no export to replace. Run `{_export_command(out_dir, '--request')}`.")
+                f"You have no export to replace. Run `{_export_command(out_dir, endpoint, '--request')}`.",
+                status=error.status)
         newest = str(uuid.UUID(display["export_id"]))
         if newest == export_id:
             # The conflict says NEW exists with another recipient, so this machine's key cannot open it.
             return _export_key_missing(
-                newest, display, out_dir,
+                newest, display, out_dir, endpoint, status=error.status,
                 lead=f"Export {newest} was requested with a key this machine does not hold.")
         if newest != replaces:
             return CloudExportError(
                 "EXPORT_ALREADY_REPLACED",
                 f"Export {replaces} is no longer your current export; {newest} is {display.get('state')}. "
                 f"Nothing was replaced. To replace {newest}, run "
-                f"`{_export_command(out_dir, '--replace', newest)}`.")
-        return _unconfirmed_replace(out_dir, export_id, replaces)
+                f"`{_export_command(out_dir, endpoint, '--replace', newest)}`.",
+                status=error.status)
+        # OLD is still the open export, so the conflict means the new id is taken by another export.
+        return CloudExportError(
+            "EXPORT_ID_TAKEN",
+            f"Export id {export_id} is already taken by another request; nothing was replaced. "
+            f"Rerun `{_export_command(out_dir, endpoint, '--replace', replaces)}` "
+            "— without `--export-id` it mints a fresh id.",
+            status=error.status)
     if error.code == "RATE_LIMITED":
         retry_after = None
         if error.retry_after_ms is not None:
@@ -338,21 +402,22 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
             "RATE_LIMITED",
             f"You have reached the daily export limit. Nothing was replaced, and export {replaces} "
             f"is unchanged. You can export again after {retry_after or 'later'}.",
-            retry_after=retry_after)
+            retry_after=retry_after, status=error.status)
     if error.code == "INVALID_REQUEST":
-        return CloudExportError("INVALID_REQUEST", "this Cloud does not offer export replacement yet")
+        return CloudExportError("INVALID_REQUEST", "this Cloud does not offer export replacement yet",
+                                status=error.status)
     if error.status is not None and error.status >= 500:
-        return _unconfirmed_replace(out_dir, export_id, replaces)
+        return _unconfirmed_replace(out_dir, endpoint, export_id, replaces)
     return error
 
 
 async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str, recipient: str,
-                          origin: str, out_dir: Path) -> None:
+                          origin: str, out_dir: Path, endpoint: list[str]) -> None:
     """POST a protected export request, superseding only an ended export; re-decide once on a race."""
     retried = False
     while True:
         supersedes = _request_predecessor(await _current_export(api, base), export_id=export_id,
-                                          origin=origin, out_dir=out_dir)
+                                          origin=origin, out_dir=out_dir, endpoint=endpoint)
         payload = {"export_id": export_id, "format": PROTECTED_FORMAT, "recipient": recipient}
         if supersedes is not None:
             payload["supersedes_export_id"] = supersedes
@@ -360,30 +425,33 @@ async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str,
             await _api_json(api, "POST", base, payload=payload)
             return
         except CloudExportError as error:
-            if error.code != "EXPORT_IN_PROGRESS":
+            if error.code != "EXPORT_IN_PROGRESS" and error.code != "EXPORT_CONFLICT":
                 raise
             if retried:
-                error.message = "another export is already being packed; nothing was requested"
+                error.message = ("another export is already being packed; nothing was requested"
+                                 if error.code == "EXPORT_IN_PROGRESS"
+                                 else "the newest export changed during the request; nothing was requested")
                 raise
             retried = True
 
 
 async def _request_replacement(api: httpx2.AsyncClient, base: str, *, export_id: str, replaces: str,
-                               recipient: str, out_dir: Path) -> None:
+                               recipient: str, out_dir: Path, endpoint: list[str]) -> None:
     """POST the replacement of the export the owner named, and translate every refusal."""
     payload = {"export_id": export_id, "format": PROTECTED_FORMAT, "recipient": recipient,
                "supersedes_export_id": replaces}
     try:
         _, body = await _api_json(api, "POST", base, payload=payload)
     except httpx2.TransportError as error:
-        raise _unconfirmed_replace(out_dir, export_id, replaces) from error
+        raise _unconfirmed_replace(out_dir, endpoint, export_id, replaces) from error
     except CloudExportError as error:
         translated = await _replacement_refused(api, base, error, export_id=export_id,
-                                                replaces=replaces, out_dir=out_dir)
+                                                replaces=replaces, out_dir=out_dir,
+                                                endpoint=endpoint)
         raise translated from error
     accepted = body.get("export") or {}
     if accepted.get("export_id") != export_id or accepted.get("format") != PROTECTED_FORMAT:
-        raise _unconfirmed_replace(out_dir, export_id, replaces)
+        raise _unconfirmed_replace(out_dir, endpoint, export_id, replaces)
 
 
 async def _verified_chunks(link: str, size: int | None, sha256: str, transport):
@@ -551,7 +619,8 @@ async def _verify_then_publish(link: str, filename: str, size: int | None, sha25
 
 async def download_export(config: CloudImportClientConfig, out_dir: Path, *, export_id: str | None = None,
                           identity_file: Path | None = None, request_new: bool = False,
-                          replaces: str | None = None, api=None, download_transport=None,
+                          replaces: str | None = None, endpoint: list[str] | None = None,
+                          api=None, download_transport=None,
                           poll_seconds: float = POLL_SECONDS,
                           packing_deadline: float = PACKING_DEADLINE_SECONDS,
                           link_deadline: float = LINK_DEADLINE_SECONDS) -> dict:
@@ -564,28 +633,40 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
     origin = config.api_base_url.rstrip("/")
     base = origin + "/api/exomem/cloud/exports"
     managed_identity = request_new or replaces is not None
+    endpoint = endpoint or []
     try:
         if managed_identity:
             export_id = str(uuid.UUID(export_id)) if export_id is not None else str(uuid.uuid4())
-            identity_file = _identity_path(origin, export_id)
-            recipient = await asyncio.to_thread(_request_recipient, identity_file)
             if replaces is not None:
                 replaces = str(uuid.UUID(replaces))
-                await _request_replacement(api, base, export_id=export_id, replaces=replaces,
-                                           recipient=recipient, out_dir=out_dir)
-            else:
-                await _request_export(api, base, export_id=export_id, recipient=recipient,
-                                      origin=origin, out_dir=out_dir)
-        finish = _export_command(out_dir, "--export-id", export_id) if managed_identity else None
+                if replaces == export_id:
+                    raise _same_id_refusal()
+            identity_file = _identity_path(origin, export_id)
+            created_key = _managed_key(origin, export_id) is None
+            recipient = await asyncio.to_thread(_request_recipient, identity_file)
+            try:
+                if replaces is not None:
+                    await _request_replacement(api, base, export_id=export_id, replaces=replaces,
+                                               recipient=recipient, out_dir=out_dir, endpoint=endpoint)
+                else:
+                    await _request_export(api, base, export_id=export_id, recipient=recipient,
+                                          origin=origin, out_dir=out_dir, endpoint=endpoint)
+            except CloudExportError as error:
+                # A definitive refusal leaves the key this run minted orphaned, so it is removed;
+                # an unknown outcome keeps it, since the request may already exist under that key.
+                if created_key and error.status is not None and 400 <= error.status < 500:
+                    _remove_created_key(identity_file)
+                raise
+        finish = _export_command(out_dir, endpoint, "--export-id", export_id) if managed_identity else None
         try:
             display = await _wait_until_ready(
                 api, base, export_id, poll_seconds, packing_deadline,
-                key_check=None if identity_file is not None else _key_missing_check(origin, out_dir))
+                key_check=None if identity_file is not None else _key_missing_check(origin, out_dir, endpoint))
             # The id becomes a file name, so it must be a UUID whatever the server sent.
             ready_id = str(uuid.UUID(display["export_id"]))
             if identity_file is None:
-                managed = _identity_path(origin, ready_id)
-                if managed.exists() or managed.is_symlink():
+                managed = _managed_key(origin, ready_id)
+                if managed is not None:
                     identity_file = managed
                     managed_identity = True
             if identity_file is not None:
@@ -644,14 +725,18 @@ def main(argv=None) -> int:
     export_id = args.export_id or (str(uuid.uuid4()) if args.request or args.replace else None)
     ids = {**({"export_id": export_id} if args.request or args.replace else {}),
            **({"replaces_export_id": args.replace} if args.replace else {})}
+    endpoint = _given_endpoint_args(list(argv) if argv is not None else sys.argv[1:])
+    if args.replace is not None and export_id == args.replace:
+        error = _same_id_refusal()
+        print(json.dumps({"ok": False, "error": error.code, "message": error.message, **ids}))
+        return 1
     try:
         config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
         result = asyncio.run(download_export(config, args.out, export_id=export_id,
                                              identity_file=args.identity, request_new=args.request,
-                                             replaces=args.replace))
+                                             replaces=args.replace, endpoint=endpoint))
     except CloudExportError as error:
         print(json.dumps({"ok": False, "error": error.code, "message": error.message,
-                          **({"effects": error.effects} if error.effects else {}),
                           **({"retry_after": error.retry_after} if error.retry_after else {}),
                           **ids}))
         return 1
