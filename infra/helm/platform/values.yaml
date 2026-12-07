@@ -371,6 +371,24 @@ lockExtender:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 200m, memory: 192Mi}
 
+# contain-cloud-controller-compromise D8: the release verifier, a CronJob that appends each new release's
+# cell image to the qualification record after it checks the release's signed proof. It runs the
+# exomem-release-verifier image under the release-verifier service account of infra/image-admission, so the
+# chart creates neither the namespace nor the account. The repository pairs, the workflow and the image family
+# come from cellctl.cellImageRepositories and operatorDeploy. Off until the operator applies the admission
+# manifests and seeds the record (docs/runbooks/cloud-platform-deploy.md).
+releaseVerifier:
+  enabled: false
+  # ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest>, built from
+  # infra/release-verifier/Dockerfile on each release tag (release-please.yml). Always a digest, never a
+  # tag; the schema refuses to render the verifier without one.
+  image: ""
+  namespace: exomem-release-policy
+  # It runs on keyCustodian.nodeSelector, like the other credential holders.
+  resources:
+    requests: {cpu: 20m, memory: 96Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+
 # contain-cloud-controller-compromise D4: the protected executor. It serves the restore permission from its
 # own namespace, with its own database role and no cellctl code, and reads the worker's Pod-to-disk chain from
 # the Kubernetes API. Its image is built from the Dockerfile target protected-executor on each release tag
