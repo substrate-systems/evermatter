@@ -33,7 +33,13 @@ from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
 
-from evermatter import commands, write_intake, write_intake_access, write_intake_settle, writer_lease
+from evermatter import (
+    commands,
+    write_intake,
+    write_intake_access,
+    write_intake_settle,
+    writer_lease,
+)
 from evermatter import structured_collections as collections
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
