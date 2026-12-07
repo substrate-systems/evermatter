@@ -1189,7 +1189,7 @@ def test_ticket_cannot_cross_deployments(upload_env, monkeypatch):
     monkeypatch.setattr(upload_handoff.artifact_recovery, "deployment", lambda _: "another-deployment")
     response = _post(upload_env, ticket)
     assert response.status_code == 401
-    assert response.json()["reason"] == upload_handoff.TICKET_UNUSABLE_REASON
+    assert response.json()["reason"] == upload_handoff.REFUSED_CLAIM_REASON
 
 
 def test_only_one_concurrent_request_can_claim_a_ticket(upload_env):

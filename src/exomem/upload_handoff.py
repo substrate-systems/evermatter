@@ -59,6 +59,8 @@ _SOURCE_TICKET_STORE = "source-upload-handoffs"
 UNAVAILABLE_REASON = "no usable upload handoff"
 #: The upload route's content-free refusal for a ticket it cannot use: a new upload is always a valid way on.
 TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
+#: Every refused `/upload` claim's reason: neutral, because a save-bound send cannot use `upload_files`.
+REFUSED_CLAIM_REASON = f"{UNAVAILABLE_REASON}. Request a new handoff before trying again"
 #: A claimed ticket is spent whatever the send's outcome, so every refusal after the claim says so.
 SPENT_REMEDY = "This upload is used now; a retry needs a new one from upload_files."
 #: The spent remedy of a bound send's refusal: its upload came from the save call, never `upload_files`.
@@ -1211,25 +1213,6 @@ def say_ticket(reason: str, *, usable: bool, bound: bool = False) -> str:
     """
     remedy = RETRY_REMEDY if usable else BOUND_SPENT_REMEDY if bound else SPENT_REMEDY
     return reason.rstrip() + (" " if reason.rstrip().endswith(".") else ". ") + remedy
-
-
-def refused_ticket(vault_root: Path, token: str) -> dict | None:
-    """The stored record a refused one-send claim leaves: `None` when the ticket is spent or gone.
-
-    `claim_upload` deletes a ticket's record to spend it, so a missing record means the upload was
-    already used or expired. A record that still holds is live but unusable to this sender, or a
-    save's own; `bound_to_save` tells a bound send's rerun from an unbound one.
-    """
-    secret = parse_ticket(token)
-    if secret is None:
-        return {}
-    store = private_state.store(vault_root, STORE_DIRNAME)
-    key = hashlib.sha256(secret.encode("ascii")).hexdigest()
-    try:
-        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return record if isinstance(record, dict) else {}
 
 
 def claim_is_live(vault_root: Path, token: object) -> bool:

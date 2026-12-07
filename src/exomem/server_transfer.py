@@ -1559,25 +1559,16 @@ def _handoff_unavailable() -> JSONResponse:
 
 
 def _handoff_spent() -> JSONResponse:
-    """A refused claim on a spent or save-bound credential: it may have been sent, and the status read says."""
+    """The one answer to every refused `/upload` claim: revoked, expired, spent or unknown read the same.
+
+    One body, so a refusal never tells a token's holder whether the token ever existed; none of them can
+    be sent again, and a spent one may have been saved, which the status read settles.
+    """
     return JSONResponse({
         "outcome": upload_handoff.outcome_sentence(upload_handoff.SENT_SPENT),
         "code": "UPLOAD_HANDOFF_UNAVAILABLE",
-        "reason": f"{upload_handoff.UNAVAILABLE_REASON}. Request a new handoff before trying again",
+        "reason": upload_handoff.REFUSED_CLAIM_REASON,
         "handoff_spent": True}, status_code=401)
-
-
-def _refused_claim(vault_root: Path, token: str) -> JSONResponse:
-    """Answer a refused `/upload` claim.
-
-    A spent ticket's record is deleted at claim, and a save-bound record that is still unusable is a
-    save's own: both get the spent sentence, never the `upload_files` remedy a bound route cannot
-    use. A live unbound record keeps the unusable refusal.
-    """
-    record = upload_handoff.refused_ticket(vault_root, token)
-    if record is None or upload_handoff.bound_to_save(record):
-        return _handoff_spent()
-    return _handoff_unavailable()
 
 
 def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
@@ -1610,7 +1601,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
             except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
                 return stop.answer.response()
             except ValueError:
-                return _refused_claim(vault_root, ticket)
+                return _handoff_spent()
             return await _receive_ticket_upload(vault_root, request, claimed)
 
 
@@ -1891,7 +1882,7 @@ def register_transfer_routes(
             except _AllowanceStop as stop:  # answered before the claim, so the ticket stays usable
                 return stop.answer.response()
             except ValueError:
-                return _refused_claim(vault_root, presented)
+                return _handoff_spent()
             return await _receive_ticket_upload(vault_root, request, ticket)
         if not config.enabled and local_ingress.current_grant() is None:
             return JSONResponse(
