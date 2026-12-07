@@ -20,9 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 from fastmcp.client.auth import OAuth
-from platformdirs import user_state_dir
 
-from . import cloud_address, cloud_import_envelope, import_selection, import_stage
+from . import cloud_address, cloud_import_envelope, import_selection, import_stage, machine_paths
 from .cell_init import _ensure_private_directory
 from .cli_progress import Progress, human_bytes
 from .cloud_import import ARCHIVE_TOO_LARGE, DEFAULT_MAX_MEMBERS, DEFAULT_RESERVE_BYTES
@@ -778,7 +777,8 @@ def main(argv=None) -> int:
         except ValueError:
             raise CloudImportError(PREFLIGHT, "ENDPOINT_NOT_HTTPS", "the Cloud URLs must use HTTPS") from None
         key = hashlib.sha256((str(args.source.resolve()) + config.api_base_url).encode()).hexdigest()
-        checkpoint = args.checkpoint or Path(user_state_dir("exomem")) / "cloud-imports" / key
+        folder = machine_paths.resolved_journal_folder(machine_paths.CLOUD_IMPORT_CHECKPOINTS)
+        checkpoint = args.checkpoint or folder / key
         result = asyncio.run(_run(args, config, checkpoint, progress))
     except CloudImportError as error:
         held = _report_failure(error, checkpoint, progress) if checkpoint is not None else None

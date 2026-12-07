@@ -3335,6 +3335,27 @@ def _release_os_lock(
         _flock(handle.fileno(), _lock_unlock_posix)
 
 
+def lock_file_is_held(path: Path) -> bool:
+    """Whether a process holds the OS lock on an existing lock file. It never creates the file.
+
+    A file that cannot be opened or probed counts as held: the caller moves state only on proof that nothing holds it.
+    """
+    try:
+        handle = path.open("r+b")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    with handle:
+        try:
+            if not _try_os_lock(handle):
+                return True
+            _release_os_lock(handle)
+        except OSError:
+            return True
+    return False
+
+
 #: The label a holder record carries when its value was not recorded; readers treat it as absent.
 UNKNOWN_LABEL = "unknown"
 

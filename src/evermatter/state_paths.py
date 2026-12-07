@@ -11,9 +11,12 @@ order (design.md, settled):
 
 1. ``EVERMATTER_STATE_ROOT`` — absolute path, used verbatim (fixtures point it at
    a tmpdir; no test may write the real user state root);
-2. ``%LOCALAPPDATA%\exomem\state`` on Windows;
-3. ``$XDG_STATE_HOME/exomem/state`` else ``~/.local/state/exomem/state`` on
-   POSIX.
+2. ``%LOCALAPPDATA%\evermatter\state`` on Windows;
+3. ``$XDG_STATE_HOME/evermatter/state`` else ``~/.local/state/evermatter/state``
+   on POSIX.
+
+Steps 2 and 3 name the product directory through ``machine_paths``: a machine that
+has not run ``evermatter move-state`` keeps the pre-rename ``exomem`` directory.
 
 Consumers derive their directory from :func:`vault_state_dir` and never
 compose the root themselves — the placement suite pins both the resolver's
@@ -34,6 +37,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypeVar
+
+from . import machine_paths
 
 ENV_STATE_ROOT = "EVERMATTER_STATE_ROOT"
 ENV_HOSTED_STATE_ROOT = "EVERMATTER_HOSTED_STATE_ROOT"
@@ -292,13 +297,7 @@ def platform_default_state_root() -> Path:
     watch the REAL user location while every fixture runs under an injected
     ``EVERMATTER_STATE_ROOT`` tmpdir.
     """
-    if _is_windows():
-        local = os.environ.get("LOCALAPPDATA", "").strip()
-        base = Path(local) if local else Path.home() / "AppData" / "Local"
-        return base / "exomem" / "state"
-    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
-    return base / "exomem" / "state"
+    return machine_paths.resolved_state_home() / "state"
 
 
 def state_store_root() -> Path:
