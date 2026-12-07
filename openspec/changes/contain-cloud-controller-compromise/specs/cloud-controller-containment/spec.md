@@ -251,12 +251,22 @@ A cell SHALL decrypt a protected import only when the signed import grant names 
 
 ### Requirement: The owner can replace an export after key loss
 
-The authenticated owner SHALL be able to replace a packing or ready export with a new recipient. Substrate SHALL apply the existing limit and atomically supersede the confirmed predecessor. Replacement SHALL wait for its workers and local staging to clear. Remote cleanup SHALL retry independently. Home SHALL explain replacement and capture time. The platform SHALL hold no recovery key.
+The authenticated owner SHALL be able to replace a packing or ready export with a new recipient. Substrate SHALL apply the existing limit and atomically supersede the confirmed predecessor. Replacement SHALL wait for its workers and local staging to clear. Remote cleanup SHALL retry independently. Home and the CLI SHALL explain replacement and capture time. The platform SHALL hold no recovery key.
 
 #### Scenario: The owner loses the export key
 
 - **WHEN** the owner confirms a new export with a new recipient and Substrate accepts it
 - **THEN** the old request becomes superseded, any prior archive is scheduled for deletion, and the new request remains bound to its own recipient
+
+#### Scenario: The CLI replaces an export after key loss
+
+- **WHEN** the newest export is protected, the CLI holds no key for it, and the owner confirms the exact export id to replace
+- **THEN** the CLI requests a new protected export naming that id as the predecessor, and on acceptance it verifies the new archive's ciphertext digest and decrypts the download
+
+#### Scenario: The CLI supersedes an expired export without confirmation
+
+- **WHEN** the newest export is a protected export whose display state is expired and the owner requests a new protected export
+- **THEN** the CLI names it as the new request's predecessor without asking, and verifies the new export it downloads; a failed export asks like a live one, because it can still become ready
 
 ### Requirement: The controller cannot decrypt a cell's backups
 
