@@ -320,26 +320,12 @@ def _recovered_evidence_receipt(
         _name, protected = preserve_module._artifact_name(
             vault_root, scope, category, filename, raw_protection=raw_protection,
         )
-        _lookup, hit, families, wanted = evidence_reuse._find(
+        receipt = evidence_reuse.reuse_receipt(
             vault_root, scope=scope, category=category, sha256=sha256, protected=protected,
+            filename=filename, description=description, size=size, content_type=content_type,
         )
-        if hit is None:
+        if receipt is None:
             return None
-        listed = tuple(families) if families is not None else ()
-        artifact = preserve_module.DuplicateArtifact(
-            hash=sha256,
-            path=hit.payload.artifact_path or "",
-            sidecar_path=hit.path,
-            ref=hit.ref,
-            families=listed,
-            # The listed destination family proves the hand-over; whether the commit wrote it or found
-            # it listed already cannot be told apart after the fact.
-            family_added=any(evidence_reuse.same_family(pair, wanted) for pair in listed),
-            fields_not_applied=evidence_reuse._not_applied(hit, filename=filename, description=description),
-        )
-        receipt = artifact.receipt(
-            size=size, content_type=content_type or mimetypes.guess_type(artifact.path)[0],
-        )
         preserve_module.disclose_retained_speaker_choice(receipt, diarize)
         return receipt
     except Exception:  # noqa: BLE001 - a recovery that cannot answer reports the save unknown, never failed
