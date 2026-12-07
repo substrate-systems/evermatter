@@ -57,6 +57,20 @@ def test_a_video_platform_link_keeps_only_the_link_on_every_deployment(column: s
                             "save or download, then upload the file.")
 
 
+@pytest.mark.parametrize("column", ["personal", "hosted", "business"])
+def test_an_unlicensed_copy_site_keeps_only_the_link_on_every_deployment(column: str) -> None:
+    """A copy from an unlawful source falls outside private copying, so no deployment fetches from these hosts."""
+    row = policy.host_row("sci-hub.se")
+
+    assert row is not None
+    assert row is policy.host_row("libgen.is") is policy.host_row("annas-archive.org")
+
+    verdict = policy.verdict(row, "sci-hub.se", _setting(column))
+
+    assert verdict.state == "link-only"
+    assert verdict.reason == "This site shares copies without the rights holders' permission, so only the link is saved."
+
+
 def test_an_override_for_a_host_beats_an_override_for_a_route() -> None:
     row = policy.content_row("text/html")
     setting = _setting(routes={"page-capture": "off"}, hosts={"example.org": "link-only"})

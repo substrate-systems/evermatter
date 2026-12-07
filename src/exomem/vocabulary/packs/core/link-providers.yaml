@@ -134,3 +134,13 @@ entries:
       source_kind: video
       deployments: {personal: link-only, hosted: link-only, business: link-only}
       reason: Links from this site are saved as links. For a video, save it with the app's own save or download, then upload the file.
+  unlicensed-libraries:
+    label: Unlicensed copy site
+    description: Hosts known to distribute books, papers and other works without the rights holders' permission. A copy from an unlawful source is outside private copying, so every deployment keeps only the link.
+    attributes:
+      hosts: [libgen.is, libgen.rs, libgen.li, libgen.st, library.lol, sci-hub.se, sci-hub.st, sci-hub.ru, z-lib.org, z-library.sk, annas-archive.org, annas-archive.li, annas-archive.se]
+      route: link-only
+      max_bytes: 0
+      source_kind: article
+      deployments: {personal: link-only, hosted: link-only, business: link-only}
+      reason: This site shares copies without the rights holders' permission, so only the link is saved.
