@@ -233,8 +233,6 @@ def uses_local_configuration() -> bool:
 #: scan calls `configuration` per candidate, and a read and a parse per call cost the request threads
 #: the interpreter lock. One entry per config file; each write is a single atomic dict assignment.
 _CONFIG_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
-#: The vault path's resolved form, answered once per process: a placement answer, never evidence.
-_RESOLVED_VAULT: dict[Path, str] = {}
 
 
 def configuration(vault: Path) -> dict[str, object] | None:
@@ -272,14 +270,9 @@ def configuration(vault: Path) -> dict[str, object] | None:
 def configuration_entry(vault: Path, value: object) -> dict[str, object] | None:
     if not isinstance(value, dict) or not isinstance(value.get("vaults"), dict):
         raise ValueError("media store configuration requires vaults")
-    key = Path(vault)
-    resolved = _RESOLVED_VAULT.get(key)
-    if resolved is None:
-        resolved = str(key.resolve())
-        if len(_RESOLVED_VAULT) >= 16:
-            _RESOLVED_VAULT.clear()
-        _RESOLVED_VAULT[key] = resolved
-    selected = value["vaults"].get(resolved)
+    # Resolved on every call: a moved vault or a re-pointed link must select its own entry, and a lost
+    # store identity would make every evicted original look deleted.
+    selected = value["vaults"].get(str(Path(vault).resolve()))
     if selected is None:
         return None
     if not isinstance(selected, dict) or not isinstance(selected.get("store"), str) or not selected["store"]:
