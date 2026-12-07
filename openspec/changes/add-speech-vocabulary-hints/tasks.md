@@ -16,7 +16,7 @@
 
 - [x] 3.1 One shared function packs whole terms into a token budget with a given encoder; `speech.hints.max_tokens` per engine policy, refused at load when it leaves fewer than 224 tokens to generate
 - [x] 3.2 faster-whisper: `hotwords` on the batched options, the out-of-memory sequential options and the tail continuation
-- [x] 3.3 ONNX: hint tokens before the start token; the upstream tokenizer file in the shared artifact and a new digest; `tokenizers` in the `media-cpu` extra; the hints digest in the resume identity; `unsupported` with the old artifact
+- [x] 3.3 ONNX: hint tokens before the start token; the upstream tokenizer file in the shared artifact and a new digest; `tokenizers` in the `media-cpu` extra; the hints digest in the resume identity; `unsupported` with the old artifact. Ships with hints off (`decoding.hints.max_tokens: 0`) until a corrected decoder: the upstream int8 decoder's cache branch drops speech under a prompt
 - [x] 3.4 mlx-whisper: `unsupported`
 - [ ] 3.5 (deferred to its own change, design decision 9) the targeted second decode
 

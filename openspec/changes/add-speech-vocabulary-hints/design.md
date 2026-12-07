@@ -62,7 +62,7 @@ A term added while an import is being transcribed reaches every job claimed afte
 ### 4. Per engine
 
 - **faster-whisper:** the packed terms go to `hotwords`, on the batched options, on the sequential options used after an out-of-memory fallback, and through the tail continuation. `initial_prompt` stays unused: it behaves differently on the two paths and would share the same budget.
-- **ONNX:** the prompt becomes the previous-text token, the hint tokens, then the start, language and task tokens. The shared artifact adds the model's upstream tokenizer file, read with the `tokenizers` library, which the `media-cpu` extra gains. The resume record's identity includes the hints digest. A cell with the old artifact records `unsupported` and decodes as before.
+- **ONNX:** the prompt becomes the previous-text token, the hint tokens, then the start, language and task tokens. The shared artifact adds the model's upstream tokenizer file, read with the `tokenizers` library, which the `media-cpu` extra gains. The resume record's identity includes the hints digest. A cell with the old artifact records `unsupported` and decodes as before. **Shipped off:** `decoding.hints.max_tokens` is 0 because the pinned upstream int8 decoder's cache branch drops speech under a prompt — its KV-cache step returns logits that differ from a full recompute — so hint terms wait for a corrected decoder, the decode is the one without hints and the sidecar records `disabled`.
 - **mlx-whisper:** records `unsupported`.
 - **An engine that applies no hints says so first.** When the configured speech engine has a budget of 0 or cannot take hints, the `process_media` and upload replies say that hints are off on that engine, and the media skill tells the agent not to promise a fix.
 

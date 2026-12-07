@@ -831,7 +831,9 @@ class OnnxWhisperBackend:
                         **detection,
                         "compression_ratio_threshold": self.spec["decoding"]["compression_ratio_threshold"],
                     }
-                    if packed is None:
+                    if (engine_state := speech_hints.state_of(self)) is not None:
+                        report.hints_state = engine_state
+                    elif packed is None:
                         report.hints_state = HINTS_UNSUPPORTED
                     elif hints:
                         report.hints, report.hints_dropped = speech_hints.applied_as_data(packed), len(packed.dropped)

@@ -46,14 +46,15 @@ def test_a_model_whose_own_context_is_smaller_holds_the_budget_below_the_policys
     assert speech_hints.effective_budget(1000, context=10) == 0  # no room: the engine decodes without terms
 
 
-def test_the_shipped_budgets_leave_the_decoder_room_to_generate() -> None:
+def test_the_shipped_onnx_hints_are_off_and_the_faster_whisper_budget_leaves_room_to_generate() -> None:
     spec = media_models.model_spec("speech")
     policy = speech_hints.hints_policy()
 
-    for block in ("decoding", "faster_whisper"):
-        budget = speech_hints.engine_budget(block)
-        assert budget > 0
-        assert policy.context_tokens - policy.prompt_tokens - budget >= spec["decoding"]["max_new_tokens"]
+    # The ONNX engine ships hints off until a corrected decoder: its budget is 0.
+    assert speech_hints.engine_budget("decoding") == 0
+    faster_whisper = speech_hints.engine_budget("faster_whisper")
+    assert faster_whisper > 0
+    assert policy.context_tokens - policy.prompt_tokens - faster_whisper >= spec["decoding"]["max_new_tokens"]
 
 
 def test_an_engine_budget_that_leaves_fewer_tokens_to_generate_than_the_decoding_allows_is_refused_at_load() -> None:

@@ -610,7 +610,7 @@ def test_the_speech_policy_ships_both_onnx_mechanisms_off_until_the_held_out_gat
 
     assert decoding["per_window"] is False
     assert decoding["continue_single_timestamp"] is False
-    assert decoding["revision"] == 3 and decoding["revision_without_continuation"] == 2
+    assert decoding["revision"] == 4 and decoding["revision_without_continuation"] == 2
 
 
 def test_by_default_the_engine_detects_once_per_file_and_refuses_the_per_window_mode(monkeypatch, vault):
@@ -677,7 +677,7 @@ def test_with_the_continuation_on_the_decoding_carries_the_new_revision(monkeypa
 
     _segments, label = backend.transcribe(audio, vault_root=vault)
 
-    assert label.endswith(":decoding-3")
+    assert label.endswith(":decoding-4")
 
 
 # --- vocabulary hints: terms go before the start token, and only in decoding windows
@@ -725,16 +725,22 @@ def _terms(*names):
     return tuple(HintTerm(name, "recording") for name in names)
 
 
-def test_with_terms_the_prompt_is_the_previous_text_token_the_hint_tokens_and_then_the_usual_start(monkeypatch, vault):
+def test_with_terms_requested_the_shipped_policy_sends_no_prompt_tokens_and_reports_hints_off(monkeypatch, vault):
+    """The ONNX engine ships hints off (`decoding.hints.max_tokens: 0`) until a corrected decoder:
+    a decode with terms builds the same prompt as one without, and reports `disabled`."""
+    from exomem.asr_facts import AsrFacts
+
     audio = _recording(vault)
     backend, decoder = _hinting_backend(monkeypatch)
+    report = AsrFacts()
 
-    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Vantor"))
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Vantor"), report=report)
     list(segments)
 
-    # The first call is the language detection, which never sees a term; every window then decodes with them.
+    # The first call is the language detection, which never sees a term; every window then decodes without one.
     assert decoder.prompts[0] == [START]
-    assert set(map(tuple, decoder.prompts[1:])) == {(PREVIOUS, *b" Vantor", START, ENGLISH, TASK)}
+    assert set(map(tuple, decoder.prompts[1:])) == {(START, ENGLISH, TASK)}
+    assert report.hints_state == "disabled" and report.hints is None and report.hints_dropped is None
 
 
 @pytest.mark.parametrize("hints", [None, ()], ids=["no-argument", "no-term"])
@@ -767,8 +773,10 @@ def test_the_terms_that_fit_the_budget_are_packed_whole_and_reported(monkeypatch
 
 
 def test_an_artifact_without_the_tokenizer_file_decodes_as_before_and_reports_unsupported(monkeypatch, vault):
+    from exomem import speech_hints
     from exomem.asr_facts import AsrFacts
 
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 12)  # an enabled engine, for the artifact case
     audio = _recording(vault)
     backend, decoder = _hinting_backend(monkeypatch, encoder=None)
     report = AsrFacts()
@@ -781,6 +789,9 @@ def test_an_artifact_without_the_tokenizer_file_decodes_as_before_and_reports_un
 
 
 def _stopped_after_one_window(monkeypatch, audio, vault, terms):
+    from exomem import speech_hints
+
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 220)  # an enabled engine, for the resume key
     backend, window = _resumable_backend(monkeypatch, [], stop_after=1)
     backend._encode_hints = lambda text: list(text.encode())
     segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms(*terms))
