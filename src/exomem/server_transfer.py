@@ -1671,8 +1671,17 @@ def register_transfer_routes(
                 size_text = str(form.get("size_bytes") or "")
         except (MultiPartException, HTTPException, ClientDisconnect, ValueError):
             claim, size_text = "", ""
+
+        async def claim_outcome(message: str) -> str:
+            # The claim works again only when a refused issue actually put it back.
+            if await run_in_threadpool(upload_handoff.claim_is_live, vault_root, claim):
+                return f"Not sent: {message} Nothing was kept; the claim still works."
+            return (f"Not sent: {message} Nothing was kept. This upload can no longer be used; "
+                    "call the save again for a new one.")
+
         if upload_handoff.parse_ticket(claim, claim=True) is None or not size_text.isdigit():
-            return JSONResponse({"outcome": "Not sent: this claim cannot be exchanged. Nothing was kept.",
+            return JSONResponse({"outcome": "Not sent: this claim cannot be exchanged. This upload can no "
+                                            "longer be used; call the save again for a new one.",
                                  "code": "UPLOAD_HANDOFF_UNAVAILABLE"}, status_code=401)
         try:
             issued = await run_in_threadpool(
@@ -1683,13 +1692,14 @@ def register_transfer_routes(
                                  "code": "UPLOAD_ORIGIN_BUSY"}, status_code=503)
         except OpError as exc:
             error = error_dict(exc)
-            return JSONResponse({"outcome": f"Not sent: {error['message']} Nothing was kept; the claim still works.",
+            outcome = await claim_outcome(error["message"])
+            return JSONResponse({"outcome": outcome,
                                  "code": exc.code}, status_code=http_status_for(exc.code))
         except ValueError as exc:
             error = error_dict(exc)
             status_code = http_status_for(str(exc).split(":", 1)[0].split()[-1]) if ":" in str(exc) else 503
-            return JSONResponse({"outcome": f"Not sent: {error.get('message') or str(exc)} "
-                                           "Nothing was kept; the claim still works.",
+            outcome = await claim_outcome(error.get("message") or str(exc))
+            return JSONResponse({"outcome": outcome,
                                  "code": error.get("code") or "UPLOAD_HANDOFF_UNAVAILABLE"},
                                 status_code=status_code if status_code >= 400 else 503)
         return Response(status_code=201, headers={

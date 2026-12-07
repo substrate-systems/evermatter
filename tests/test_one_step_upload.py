@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -534,58 +533,103 @@ def test_the_line_says_one_plain_sentence_when_the_server_is_unreachable(
     assert output.strip().splitlines()[0].startswith("Not sent:")
 
 
+def _cut_curl_env(tmp_path, monkeypatch, *, fail_arg: str):
+    """A PATH whose `curl` fails exactly one request carrying `fail_arg`, as a cut that loses its answer."""
+    real_curl = shutil.which("curl")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    marker = tmp_path / "cut-done"
+    wrapper = tools / "curl"
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'for arg in "$@"; do\n'
+        f'    if [ "$arg" = "{fail_arg}" ] && [ ! -f "{marker}" ]; then : > "{marker}"; exit 28; fi\n'
+        'done\n'
+        f'exec "{real_curl}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    return marker, {**os.environ, "TMPDIR": str(tmp_path / "scratch"),
+                    "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
+
+
+def _committed_sessions(vault) -> int:
+    """How many upload sessions on this vault reached a committed state."""
+    from exomem import private_state
+
+    committed = 0
+    for dirname in (upload_sessions.STORE_DIRNAME, upload_sessions.SOURCE_STORE_DIRNAME):
+        store = private_state.store(vault, dirname)
+        if not store.exists():
+            continue
+        for meta in (*store.glob("*.json"), *store.glob("receipts/*.json")):
+            if json.loads(meta.read_text()).get("state") == upload_sessions.COMMITTED:
+                committed += 1
+    return committed
+
+
 @needs_shell
 def test_a_cut_parts_send_resumes_at_the_recorded_offset(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """A cut that drops one PATCH's answer: the same line run again resumes at the server's offset."""
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(48 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 16 * 1024)
     payload = b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(2200))
-    folder = tmp_path / "held"
-    folder.mkdir()
-    file = folder / "large.bin"
+    file = tmp_path / "large.bin"
     file.write_bytes(payload)
-    state_home = tmp_path / "scratch"
-    state_home.mkdir()
-    folder.chmod(0o555)  # the file's own folder need not be writable: state lives under TMPDIR
-    try:
-        with _listening(upload_env[-1]) as listener:
-            monkeypatch.setattr(upload_handoff, "upload_endpoint",
-                                lambda value: "http://{}:{}/upload".format(*listener))
-            reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
-            line = reply["send"]["shell"].replace("<file>", str(file))
-            env = {**os.environ, "TMPDIR": str(state_home)}
-            first = subprocess.Popen(["sh", "-c", line], env=env,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            state = state_home / f"exomem-upload-{reply['diagnostics']['status']}" / "state"
-            for _ in range(200):
-                if state.exists():
-                    break
-                if first.poll() is not None:
-                    break
-                time.sleep(0.05)
-            time.sleep(0.5)
-            first.kill()
-            first.wait(timeout=10)
-            assert state.exists(), "the cut left no resume point"
-            output = subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True,
-                                    timeout=120).stdout
-    finally:
-        folder.chmod(0o755)
+    marker, env = _cut_curl_env(tmp_path, monkeypatch, fail_arg="PATCH")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+        line = reply["send"]["shell"].replace("<file>", str(file))
+        cut = subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True, timeout=120)
+        assert cut.returncode != 0 and marker.exists(), cut.stdout + cut.stderr
+        # The rerun skips the spent claim's exchange and resumes the send at the recorded offset.
+        done = subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True, timeout=120)
+        output = done.stdout + done.stderr
 
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()
     stored = [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
     assert stored, output
-    vault, who, *_ = upload_env
-    with principal.request_scope(who):
-        for _ in range(40):
-            record = commands.op_transfer_artifact(
-                vault, operation="status", status=reply["diagnostics"]["status"])
-            if "arriving" not in json.dumps(record):
-                break
-            time.sleep(0.25)
-    assert "saved" in json.dumps(record)
+    assert _committed_sessions(vault) == 1
+
+
+@needs_shell
+def test_a_refused_one_send_ticket_is_sent_again_on_rerun(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """A send that kept nothing puts the ticket back; the same line run again sends the file."""
+    from exomem import media_store
+
+    refused = {"done": False}
+
+    def refuse_once(vault_root, file_bytes, filename, lane, **kwargs):
+        if kwargs.get("before_body") is False and not refused["done"]:
+            refused["done"] = True
+            return "the allowance is full"
+        return None
+
+    monkeypatch.setattr(media_store, "upload_refusal", refuse_once)
+    payload = b"send me twice"
+    file = tmp_path / "x.bin"
+    file.write_bytes(payload)
+    env = {**os.environ, "TMPDIR": str(tmp_path / "scratch")}
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+        line = reply["send"]["shell"].replace("<file>", str(file))
+        subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True, timeout=60)
+        assert refused["done"], "the first send was not refused"
+        # The refusal restored the ticket; the rerun skips the spent claim's exchange and sends again.
+        done = subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True, timeout=60)
+        output = done.stdout + done.stderr
+
+    vault = upload_env[0]
+    digest = hashlib.sha256(payload).hexdigest()
+    stored = [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
+    assert stored, output
 
 
 def _stub_sessions_app(*, refuse_from: int):

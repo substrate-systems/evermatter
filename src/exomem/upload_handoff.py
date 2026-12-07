@@ -382,7 +382,10 @@ def _bound_line(
     base = endpoint.removesuffix("/upload")
     if exchange:
         blocks.append(
-            # The claim spends once; its answer's headers carry the send's token, kind and target path.
+            # The claim spends once; a rerun uses the exchanged ticket kept in $D/x instead of
+            # exchanging again, so a cut send can resume or retry.
+            'if [ -f "$D/x" ]; then T=$(sed -n 1p "$D/x"); k=$(sed -n 2p "$D/x"); '
+            'u=$(sed -n 3p "$D/x"); else '
             f'curl -s -m 60 -D "$D/h" -o "$D/r" --form-string "claim={credential}" '
             f'--form-string "size_bytes=$s" {shlex.quote(base + CLAIM_PATH)} || '
             f'{{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
@@ -391,9 +394,10 @@ def _bound_line(
             f'u=$({_header_read("location")}); '
             f'case "$u" in /*) u={shlex.quote(base)}"$u";; esac; '
             '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { '
-            'm=$(sed -n \'s/.*"outcome":"\\([^"]*\\)".*/\\1/p\' "$D/r" | head -n1); '
+            'm=$(sed -n \'s/.*"outcome":"//;s/".*//p\' "$D/r" | head -n1); '
             f'[ -n "$m" ] || m={shlex.quote(_SENT_EXCHANGE)}; printf \'%s\\n\' "$m"; '
-            'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; }'
+            'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; }; '
+            'printf \'%s\\n%s\\n%s\\n\' "$T" "$k" "$u" > "$D/x"; chmod 600 "$D/x"; fi'
         )
         blocks.append(f'if [ "$k" = {EXCHANGE_SESSION_KIND} ]; then '
                       + _parts_send(base, filename, status, unknown) + '; else ' + send + '; fi')
@@ -1075,6 +1079,24 @@ def say_ticket(reason: str, *, usable: bool) -> str:
     """The refused send's plain next step: send again when nothing was kept, else ask for a new upload."""
     return reason.rstrip() + (" " if reason.rstrip().endswith(".") else ". ") + (
         RETRY_REMEDY if usable else SPENT_REMEDY)
+
+
+def claim_is_live(vault_root: Path, token: object) -> bool:
+    """Whether a claim's record is back and still exchangeable — true only when a refused issue restored it."""
+    secret = parse_ticket(token, claim=True)
+    if secret is None:
+        return False
+    store = private_state.store(vault_root, STORE_DIRNAME)
+    key = hashlib.sha256(secret.encode("ascii")).hexdigest()
+    try:
+        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+        who = upload_tokens._principal_from_values(dict(record["principal"]))
+        return (record.get("claim") is True and math.isfinite(float(record["expires"]))
+                and float(record["expires"]) > _now()
+                and record["deployment"] == artifact_recovery.deployment(vault_root)
+                and record["binding"] == held_uploads.principal_binding(who))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def exchange_claim(vault_root: Path, token: object, *, size_bytes: int) -> dict:
