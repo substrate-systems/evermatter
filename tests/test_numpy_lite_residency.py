@@ -8,12 +8,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem.embeddings import VECTOR_DIM, EmbeddingIndex
+from evermatter.embeddings import VECTOR_DIM, EmbeddingIndex
 
 
 @pytest.fixture(autouse=True)
 def _numpy_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
 
 
 def _vector(*values: float) -> np.ndarray:

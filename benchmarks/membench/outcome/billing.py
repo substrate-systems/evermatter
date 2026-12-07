@@ -21,10 +21,10 @@ from pathlib import Path
 KEY_VARIABLE = "ANTHROPIC_API_KEY"
 
 #: The declaration: the billing name that this run's sessions must report. Absent means subscription.
-ENV_VAR = "EXOMEM_OUTCOME_BILLING"
+ENV_VAR = "EVERMATTER_OUTCOME_BILLING"
 
 #: How a credit run supplies its key: inherited environment or a managed launcher.
-CREDIT_AUTH_ENV_VAR = "EXOMEM_OUTCOME_CREDIT_AUTH"
+CREDIT_AUTH_ENV_VAR = "EVERMATTER_OUTCOME_CREDIT_AUTH"
 
 #: Billing name -> the ``apiKeySource`` that a session on it reports. The CLI fixes these values:
 #: ``none`` for a subscription login, and the key's variable name when ``ANTHROPIC_API_KEY`` pays
@@ -169,11 +169,11 @@ def launched_turn(argv: Sequence[str], prompt: str, model: str, cwd, env: Mappin
     """One single-turn print session, ``argv`` as the turn builder made it, played through the credits launcher.
 
     The launcher picks the account, holds the key and keeps the spending ledger; it takes the user turn on stdin
-    and relays the CLI's own stream. ``EXOMEM_OUTCOME_CREDIT_BUDGET`` is each session's spending cap in USD.
+    and relays the CLI's own stream. ``EVERMATTER_OUTCOME_CREDIT_BUDGET`` is each session's spending cap in USD.
     """
-    budget = os.environ.get("EXOMEM_OUTCOME_CREDIT_BUDGET")
+    budget = os.environ.get("EVERMATTER_OUTCOME_CREDIT_BUDGET")
     if not budget:
-        raise SystemExit("a launcher credit run needs EXOMEM_OUTCOME_CREDIT_BUDGET, each session's cap in USD")
+        raise SystemExit("a launcher credit run needs EVERMATTER_OUTCOME_CREDIT_BUDGET, each session's cap in USD")
     # The turn builder writes `CLI -p PROMPT FLAGS...`; the launcher is the CLI and takes the prompt on stdin.
     if list(argv[1:3]) != ["-p", prompt]:
         raise RuntimeError("the turn builder's argv no longer starts with -p PROMPT")
@@ -185,7 +185,7 @@ def launched_turn(argv: Sequence[str], prompt: str, model: str, cwd, env: Mappin
                 rest.pop(0)
             continue
         flags.append(token)
-    command = ["harness", "claude-credits", "run", "--account", os.environ.get("EXOMEM_OUTCOME_CREDIT_ACCOUNT", "auto"),
+    command = ["harness", "claude-credits", "run", "--account", os.environ.get("EVERMATTER_OUTCOME_CREDIT_ACCOUNT", "auto"),
                "--model", model, "--budget", budget, "--reason", "membench incident session", "--cd", str(cwd),
                "--stream-json", "--", *flags]
     lines: list[str] = []

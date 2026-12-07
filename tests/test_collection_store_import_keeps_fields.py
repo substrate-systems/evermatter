@@ -17,11 +17,11 @@ from test_collection_store_derived import derived as derived
 from test_collection_store_import_exports import SAMPLES
 from test_collection_store_writer import store as store
 
-from exomem import commands
-from exomem.collection_store import importer, tokens, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import commands, context_refs
+from evermatter.collection_store import importer, tokens, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 CID = "0b7e3c52-6d1a-4f0e-9b8c-2a4d6e8f1a3c"
 OWNER = owner_principal(surface="mcp")
@@ -313,6 +313,27 @@ def test_a_link_that_the_file_states_is_added_though_nothing_else_changed(store)
 
     assert refresh("b", []) == (0, ["a.json]]"])
     assert refresh("c", [f"[[{first}]]"]) == (1, ["a.json]]", "syllabus]]", "c.json]]"])
+
+
+def test_a_refresh_after_the_scheme_switch_keeps_the_link_an_earlier_release_stored(store):
+    """An earlier release stored a page's ref in the old scheme. The same rows read again now resolve the page's title,
+    and a comparison of the ref's text alone rewrote the row and linked the page twice."""
+    create_modules(store)
+    mapping = {"rows": "modules[]", "fields": {"module_id": "id", "name": "name", "sources": "links"}}
+    handbook = str(uuid.UUID(int=7, version=4))
+    page = Path(store.root) / "Knowledge Base/Notes/Soil handbook.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(f"---\nexomem_id: {handbook}\ntitle: Soil handbook\n---\n\n# Soil handbook\n", encoding="utf-8")
+    earlier = f"{context_refs.STORED_SCHEME}://memory/{handbook}"
+    first = save_export(store, "catalogue", {"modules": [{"id": "m1", "name": "Soil basics", "links": [earlier]}]})
+    import_with(store, mapping, first, format="json-document")
+    copy = save_export(store, "catalogue-copy", {"modules": [{"id": "m1", "name": "Soil basics",
+                                                              "links": ["Knowledge Base/Notes/Soil handbook.md"]}]})
+
+    done = import_with(store, mapping, copy, format="json-document")
+
+    assert (done["rows"]["unchanged"], done["rows"]["updated"]) == (1, 0)
+    assert rows(store)[key_of(store, "m1")]["sources"] == [earlier, f"[[{first}]]"]
 
 
 def test_a_direct_bulk_upsert_still_replaces_the_row(store):

@@ -23,7 +23,7 @@ import test_governance_projected_runtime_lanes as projection_lanes
 from test_working_set_carry import CARRY_PAGE, SLED_ANCHOR, _seed_carry_pages
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     activation,
     artifact_role_state,
     audit,
@@ -55,11 +55,11 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
-from exomem.governance import principal, projected_graph, projection_runtime, projections
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.governance import principal, projected_graph, projection_runtime, projections
+from evermatter.governance.principal import owner_principal, request_scope
 
 KB = "Knowledge Base/Notes/Insights"
 ENTITIES = "Knowledge Base/Entities/Organizations"
@@ -834,7 +834,7 @@ def test_projected_graph_lane_ranks_a_plain_link_below_a_typed_edge(
     rank with the typed edges. Intended change 6 excludes this lane until the producer stores
     the parent, so every line here is CORE.
     """
-    for name in ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_CLIP", "EXOMEM_DISABLE_RANKING"):
+    for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP", "EVERMATTER_DISABLE_RANKING"):
         monkeypatch.delenv(name, raising=False)
     edges = {
         "a-links": "links_to",

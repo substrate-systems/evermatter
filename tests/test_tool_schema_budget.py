@@ -158,7 +158,9 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1600,
+    # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
+    # description (rename-stored-identifiers-to-evermatter): 1,601 B.
+    "save_episode": 1610,
     "save_evidence": 1650,
     # The one-call fetch sentence took it to 1,913 B on 2026-12-06 (acquire-sources-from-links).
     "save_source": 1920,
@@ -181,8 +183,8 @@ CLOUD_ONLY_CEILINGS: dict[str, int] = {
 
 
 def _cloud_total_budget() -> int:
-    from exomem import commands
-    from exomem.public_surface import public_surface
+    from evermatter import commands
+    from evermatter.public_surface import public_surface
 
     surface = public_surface()
     ordinary = set(surface.listed_names(commands.product_commands_for("mcp")))
@@ -281,7 +283,7 @@ def test_published_schemas_do_not_advertise_optional_null(server) -> None:
 def test_compaction_preserves_required_and_array_item_nullability() -> None:
     from jsonschema import validate
 
-    from exomem.command_surface import compact_input_schema
+    from evermatter.command_surface import compact_input_schema
 
     nullable = {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
     schema = {
@@ -327,10 +329,10 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
     """CLI and REST are not agent context: one pointer line, never on the MCP wire."""
     from starlette.testclient import TestClient
 
-    from exomem import semantic_authoring
-    from exomem.__main__ import main
+    from evermatter import semantic_authoring
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-test-key")
     server = _build_server(monkeypatch, tmp_path)
     pointer = semantic_authoring.CLI_REST_POINTER
     assert 'bootstrap(profile="full")' in pointer and "evermatter bootstrap --profile full" in pointer
@@ -358,7 +360,7 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
 def test_a_schema_capture_leaves_the_callers_state_root_alone() -> None:
     """Run from an operator shell, the inherited state root is the live
     service's, and every capture left a `schema_vault-<digest>` directory in it."""
-    caller_root = Path(os.environ["EXOMEM_STATE_ROOT"])
+    caller_root = Path(os.environ["EVERMATTER_STATE_ROOT"])
 
     def entries() -> list[str]:
         return sorted(path.name for path in caller_root.iterdir()) if caller_root.exists() else []

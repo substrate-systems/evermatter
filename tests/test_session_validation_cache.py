@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 
 
 def test_cache_persists_only_digest_key_and_encrypted_payload(tmp_path: Path) -> None:
-    from exomem.session_validation_cache import SessionValidationCache
+    from evermatter.session_validation_cache import SessionValidationCache
 
     path = tmp_path / "session-validations.sqlite"
     cache = SessionValidationCache(path, encryption_key=Fernet.generate_key())
@@ -39,7 +39,7 @@ def test_cache_persists_only_digest_key_and_encrypted_payload(tmp_path: Path) ->
 
 
 def test_cache_delete_and_wrong_key_fail_closed(tmp_path: Path) -> None:
-    from exomem.session_validation_cache import SessionValidationCache
+    from evermatter.session_validation_cache import SessionValidationCache
 
     path = tmp_path / "session-validations.sqlite"
     token = "session-token"
@@ -54,7 +54,7 @@ def test_cache_delete_and_wrong_key_fail_closed(tmp_path: Path) -> None:
 
 
 def test_cache_delete_family_clears_only_matching_access_sessions(tmp_path: Path) -> None:
-    from exomem.session_validation_cache import SessionValidationCache
+    from evermatter.session_validation_cache import SessionValidationCache
 
     cache = SessionValidationCache(
         tmp_path / "session-validations.sqlite",
@@ -70,7 +70,7 @@ def test_cache_delete_family_clears_only_matching_access_sessions(tmp_path: Path
 
 
 def test_cache_rejects_invalid_validation_timestamp(tmp_path: Path) -> None:
-    from exomem.session_validation_cache import SessionValidationCache
+    from evermatter.session_validation_cache import SessionValidationCache
 
     cache = SessionValidationCache(
         tmp_path / "session-validations.sqlite",
@@ -91,7 +91,7 @@ def test_delete_of_unknown_bearer_does_not_grow_block_list(tmp_path: Path) -> No
     # Every failed validation calls delete(), including forged bearers from
     # unauthenticated callers; a digest may only stay blocked when a cached row
     # actually existed, or the in-memory set grows without bound.
-    from exomem.session_validation_cache import SessionValidationCache
+    from evermatter.session_validation_cache import SessionValidationCache
 
     cache = SessionValidationCache(
         tmp_path / "session-validations.sqlite", encryption_key=Fernet.generate_key()

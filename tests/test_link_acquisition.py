@@ -26,7 +26,7 @@ from cryptography.x509.oid import NameOID
 from duplicate_fixtures import index
 from test_agent_upload_handoff import _mcp_client, _reply, upload_env  # noqa: F401 - upload_env is a fixture
 
-from exomem import client_artifacts, link_acquisition
+from evermatter import client_artifacts, link_acquisition
 
 ARTICLE = (
     b"<html><head><title>Notes on tides</title></head><body><nav>Home About</nav><article>"
@@ -472,8 +472,8 @@ def test_a_fetch_that_a_restart_interrupted_runs_again_and_saves(upload_env, ori
 
 
 def test_only_the_caller_who_started_a_fetch_reads_its_ref(upload_env, origin, monkeypatch, tmp_path):
-    from exomem import auth_sessions
-    from exomem.governance import principal
+    from evermatter import auth_sessions
+    from evermatter.governance import principal
 
     origin.serve("/article", ARTICLE)
     first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})

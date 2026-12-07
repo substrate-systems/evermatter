@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import test_adoption_consume as consume
 
-from exomem import (
+from evermatter import (
     _held_fs_posix,
     adoption_run,
     client_artifacts,
@@ -21,11 +21,11 @@ from exomem import (
     state_migration,
     state_paths,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 10, 27)
 MIB = 1024 * 1024
-CEILING_ENV = "EXOMEM_ADOPTION_MAX_FILE_BYTES"
+CEILING_ENV = "EVERMATTER_ADOPTION_MAX_FILE_BYTES"
 
 
 def _vault(tmp_path: Path) -> Path:
@@ -93,7 +93,7 @@ def _apply_all(vault: Path, run: dict, plan_id: str) -> dict:
 def test_the_ceiling_clears_the_client_pull_cap_on_a_cloud_cell_and_an_operator_can_set_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.delenv(CEILING_ENV, raising=False)
     default = client_artifacts.adoption_ceiling()
     assert default > client_artifacts.fetch_budget().max_file_bytes
@@ -106,7 +106,7 @@ def test_the_ceiling_clears_the_client_pull_cap_on_a_cloud_cell_and_an_operator_
 def test_a_cloud_cell_adopts_a_staged_artifact_over_the_client_pull_cap_without_holding_it_in_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     vault = _vault(tmp_path)
     size = client_artifacts.fetch_budget().max_file_bytes + 5 * MIB
     stage = _stage(vault, {"Recordings/long-take.bin": size})
@@ -173,7 +173,7 @@ def test_apply_stops_before_a_chunk_that_does_not_fit_the_free_space_and_a_later
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reserve, size = 100_000, 4000
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(reserve))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 1)
     vault = _vault(tmp_path)
     capacity = [reserve + 2 * size]  # after one filed copy a second fits the space, but not the space and the reserve
@@ -212,7 +212,7 @@ def test_a_continuation_that_stopped_before_removing_a_chunk_s_staged_copies_rem
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reserve, size = 100_000, 4000
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(reserve))
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(reserve))
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 1)
     vault = _vault(tmp_path)
     capacity = [reserve + 2 * size]  # the first call files one copy, then stops with a continuation
@@ -256,7 +256,7 @@ def test_a_continuation_that_stopped_before_removing_a_chunk_s_staged_copies_rem
 def test_an_import_rotates_the_live_log_instead_of_growing_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The import commit wrote its log entry around the rotation, so a 70,000-file import left a log of many MB
     that every later commit re-read and re-parsed. Each apply call logs one entry for what it filed."""
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     monkeypatch.setattr(vault_module, "LOG_ROTATE_KEEP_ENTRIES", 3)
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 5)
     vault = _vault(tmp_path)

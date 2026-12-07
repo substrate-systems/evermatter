@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from test_media_processing import _handle_stat
 
-from exomem import backfill, embeddings, extract, preserve, speech_tracks
+from evermatter import backfill, embeddings, extract, preserve, speech_tracks
 
 REL = "Knowledge Base/Evidence/Old/photos/legacy.jpg"
 
@@ -163,7 +163,7 @@ def _diarized_result(*a, **k):
 
 
 def test_rediarize_reextracts_plain_asr_sidecar(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(extract, "extract_text", _diarized_result)
     stats = backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=_quiet)
@@ -176,7 +176,7 @@ def test_rediarize_reextracts_plain_asr_sidecar(vault, monkeypatch: pytest.Monke
 
 
 def test_rediarize_reads_a_recording_with_declared_tracks_by_those_tracks(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     declared = [
         {"name": "Host", "stream": 0, "channel": None, "single_voice": False},
@@ -199,7 +199,7 @@ def test_rediarize_reads_a_recording_with_declared_tracks_by_those_tracks(vault,
 
 
 def test_rediarize_second_run_is_noop(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(extract, "extract_text", _diarized_result)
     backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=_quiet)
@@ -233,7 +233,7 @@ def test_needs_rediarize_classification(vault) -> None:
 
 
 def test_rediarize_guard_when_diarize_disabled(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     before = sidecar.read_text("utf-8")
     monkeypatch.setattr(
@@ -244,12 +244,12 @@ def test_rediarize_guard_when_diarize_disabled(vault, monkeypatch: pytest.Monkey
     stats = backfill.backfill_media(vault, do_clip=False, rediarize=True, log_fn=messages.append)
     assert stats.rediarized == 0
     assert sidecar.read_text("utf-8") == before
-    assert any("EXOMEM_DIARIZE" in m for m in messages)
+    assert any("EVERMATTER_DIARIZE" in m for m in messages)
 
 
 @pytest.mark.parametrize("queued", [False, True])
 def test_backfill_respects_a_skipped_speaker_choice(vault, monkeypatch, queued) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     binary = vault / "Knowledge Base/Evidence/Audio/recording.wav"
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -263,7 +263,7 @@ def test_backfill_respects_a_skipped_speaker_choice(vault, monkeypatch, queued) 
         )
     else:
         sidecar.write_text(preserve.set_diarize_pin(sidecar.read_text(), False))
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     choices = []
 
     def transcribe(_, *, media_type, diarize, timestamps, **_options):
@@ -283,10 +283,10 @@ def test_backfill_respects_a_skipped_speaker_choice(vault, monkeypatch, queued) 
 
 
 def test_a_choice_queued_during_backfill_wins_at_publication(vault, monkeypatch) -> None:
-    from exomem import commands, media_jobs
+    from evermatter import commands, media_jobs
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     binary = vault / "Knowledge Base/Evidence/Audio/recording.wav"
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_bytes(b"RIFF")
@@ -306,7 +306,7 @@ def test_a_choice_queued_during_backfill_wins_at_publication(vault, monkeypatch)
 
 
 def test_speech_backfill_releases_writer_authority_before_indexing(vault, monkeypatch) -> None:
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     binary = vault / "Knowledge Base/Evidence/Audio/recording.wav"
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -333,7 +333,7 @@ def test_speech_backfill_releases_writer_authority_before_indexing(vault, monkey
 def test_rediarize_soft_fail_leaves_sidecar_and_stops(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # extract_text soft-fails diarization by contract: the result comes back WITHOUT
     # +diarized. The sidecar must keep its exact bytes and the pass must circuit-break.
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _, s1 = _drop_audio_with_plain_transcript(vault, rel="Knowledge Base/Evidence/r/a.wav")
     _, s2 = _drop_audio_with_plain_transcript(vault, rel="Knowledge Base/Evidence/r/b.wav")
     calls: list = []
@@ -354,7 +354,7 @@ def test_rediarize_soft_fail_leaves_sidecar_and_stops(vault, monkeypatch: pytest
 
 
 def test_rediarize_does_not_rerun_clip(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     rel = "Knowledge Base/Evidence/v/talk.mp4"
     p = vault / rel
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -375,7 +375,7 @@ def test_rediarize_does_not_rerun_clip(vault, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_rediarize_dry_run_counts_without_writing(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     before = sidecar.read_text("utf-8")
     monkeypatch.setattr(
@@ -389,8 +389,8 @@ def test_rediarize_dry_run_counts_without_writing(vault, monkeypatch: pytest.Mon
 
 def test_backfill_passes_vault_root_to_extraction(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # The --vault the back-fill was invoked with must reach named attribution — env
-    # resolution (EXOMEM_VAULT_PATH) isn't populated by the CLI.
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    # resolution (EVERMATTER_VAULT_PATH) isn't populated by the CLI.
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _drop_audio_with_plain_transcript(vault, rel="Knowledge Base/Evidence/vr/c.wav")
     seen: dict = {}
 
@@ -416,7 +416,7 @@ def _timed_result(*a, **k):
 
 
 def test_retime_reextracts_flat_sidecar(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(extract, "extract_text", _timed_result)
     stats = backfill.backfill_media(vault, do_clip=False, retime=True, log_fn=_quiet)
@@ -428,9 +428,9 @@ def test_retime_reextracts_flat_sidecar(vault, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_retime_leaves_the_transcript_a_queued_reprocess_will_archive(vault, monkeypatch) -> None:
-    from exomem import commands, media_jobs
+    from evermatter import commands, media_jobs
 
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     binary, sidecar = _drop_audio_with_plain_transcript(vault)
     sidecar.write_text(preserve.set_diarize_pin(sidecar.read_text(), False))
     queued = commands.op_process_media(vault, path=binary.relative_to(vault).as_posix(), operation="reprocess")
@@ -446,7 +446,7 @@ def test_retime_leaves_the_transcript_a_queued_reprocess_will_archive(vault, mon
 
 
 def test_retime_second_run_is_noop(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(extract, "extract_text", _timed_result)
     backfill.backfill_media(vault, do_clip=False, retime=True, log_fn=_quiet)
@@ -475,7 +475,7 @@ def test_needs_retime_classification(vault) -> None:
 
 
 def test_retime_guard_when_gate_disabled(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
     _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(
         extract, "extract_text",
@@ -486,8 +486,8 @@ def test_retime_guard_when_gate_disabled(vault, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_retime_and_rediarize_share_one_extraction(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     calls = {"n": 0}
 
@@ -511,8 +511,8 @@ def test_retime_and_rediarize_share_one_extraction(vault, monkeypatch: pytest.Mo
 def test_retime_partial_win_writes_timed_disables_rediarize(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     _, sidecar = _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(extract, "extract_text", _timed_result)  # +timed but no +diarized
     stats = backfill.backfill_media(vault, do_clip=False, rediarize=True, retime=True, log_fn=_quiet)
@@ -524,7 +524,7 @@ def test_retime_partial_win_writes_timed_disables_rediarize(
 
 
 def test_needs_retime_skips_diarized_when_diarize_off(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     p = vault / "Knowledge Base/Evidence/x/meeting.wav"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"RIFF")
@@ -536,15 +536,15 @@ def test_needs_retime_skips_diarized_when_diarize_off(vault, monkeypatch: pytest
     # Diarize OFF → refuse (retiming would strip the [Fixture Speaker] label).
     assert backfill._needs_retime(sidecar, "audio") is False
     # Diarize ON → allowed (re-extraction regenerates labels + timestamps).
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     assert backfill._needs_retime(sidecar, "audio") is True
 
 
 def test_retime_alone_does_not_touch_diarized_recording(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     _, sidecar = _drop_audio_with_plain_transcript(
         vault, engine="faster-whisper:large-v3+diarized"
     )
@@ -559,7 +559,7 @@ def test_retime_alone_does_not_touch_diarized_recording(
 
 
 def test_backfill_warms_bge_before_extraction(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     order: list[str] = []
     monkeypatch.setattr(embeddings, "get_model", lambda: order.append("bge"))
     _, sidecar = _drop_audio_with_plain_transcript(vault)
@@ -578,7 +578,7 @@ def test_backfill_warms_bge_before_extraction(vault, monkeypatch: pytest.MonkeyP
 def test_backfill_skips_warmup_when_embeddings_disabled(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(
         embeddings, "get_model",
         lambda: (_ for _ in ()).throw(AssertionError("warmed bge with embeddings disabled")),

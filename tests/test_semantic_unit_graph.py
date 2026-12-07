@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     embeddings,
     epistemic_graph,
@@ -17,7 +17,7 @@ from exomem import (
     semantic_index,
     semantic_language_registry,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 _PAGE_ID = "33333333-3333-4333-8333-333333333333"
 _SOURCE = "Knowledge Base/Notes/Insights/unit-source.md"
@@ -613,7 +613,7 @@ def test_graph_context_unit_filters_work_with_embeddings_disabled(
     monkeypatch,
 ) -> None:
     _source, compact, rich = _unit_context_fixture(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     def forbidden_embed(*_args, **_kwargs):
         raise AssertionError("graph context must not load an embedding model")

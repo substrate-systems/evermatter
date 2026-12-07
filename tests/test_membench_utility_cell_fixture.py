@@ -91,7 +91,7 @@ def test_memory_arm_uses_real_shipped_tools_and_guidance(tmp_path):
 
 def test_guidance_loads_every_documented_reference_path():
     guidance = _load_guidance(ROOT)
-    schema_dir = ROOT / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema_dir = ROOT / "src" / "evermatter" / "_scaffold" / "_Schema"
     documented = {f"references/{path.name}" for path in (schema_dir / "references").glob("*.md")}
     assert documented <= set(guidance)
     for name in ("references/recall.md", "references/writing.md", "references/tools.md"):
@@ -101,7 +101,7 @@ def test_guidance_loads_every_documented_reference_path():
 def test_guidance_refuses_a_documented_path_that_is_missing(tmp_path):
     from membench.utility.runner import UtilityRunnerError
 
-    schema = tmp_path / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema = tmp_path / "src" / "evermatter" / "_scaffold" / "_Schema"
     (schema / "references").mkdir(parents=True)
     (schema / "SKILL.md").write_text("See [recall](references/recall.md).", encoding="utf-8")
     with pytest.raises(UtilityRunnerError, match="recall"):

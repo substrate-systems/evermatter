@@ -10,8 +10,8 @@ import datetime as dt
 
 import pytest
 
-from exomem import acquisition_policy as policy
-from exomem import client_artifacts as artifacts
+from evermatter import acquisition_policy as policy
+from evermatter import client_artifacts as artifacts
 
 
 def _setting(column: str = "personal", routes: dict | None = None, hosts: dict | None = None) -> policy.Setting:
@@ -92,7 +92,7 @@ def test_a_malformed_setting_is_refused_and_names_what_to_change(raw: str) -> No
 
 
 def test_an_unset_setting_selects_the_personal_column(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("exomem.cloud_cell.cloud_mode_enabled", lambda: False)
+    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda: False)
 
     assert policy.load_setting({}).column == "personal"
 

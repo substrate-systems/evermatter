@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     call_spans,
     corpus_aware,
     embedding_backend,
@@ -27,7 +27,7 @@ from exomem import (
     runtime_resources,
     semantic_index,
 )
-from exomem import find as find_module
+from evermatter import find as find_module
 
 PAGE = "Knowledge Base/Notes/Insights/reuse.md"
 PAGE_ID = "00000000-0000-4000-8000-0000000000a1"
@@ -68,8 +68,8 @@ class _Encoder:
 
 @pytest.fixture
 def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -154,8 +154,8 @@ def test_an_append_encodes_only_the_new_chunk_and_the_new_unit(live, monkeypatch
 def test_service_publication_proves_source_and_both_projections(live, monkeypatch) -> None:
     """Queue absence/mtime cannot acknowledge a missing projection or new source."""
     vault, target, _encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
     result = embeddings.upsert_after_write_status(vault, [target])
     proof = result.publication
@@ -179,7 +179,7 @@ def test_service_publication_proves_source_and_both_projections(live, monkeypatc
     proof = embeddings.upsert_after_write_status(vault, [target]).publication
     assert proof is not None and proof.current(vault)
     # Stored occurrences hold no selected meaning, so a registry edit owes them nothing.
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     registry = semantic_language_registry.registry_path(vault)
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -205,16 +205,16 @@ def test_a_rewrite_with_no_new_text_encodes_nothing(live, monkeypatch) -> None:
 
 def test_service_claims_need_their_own_publication_after_being_enabled(live, monkeypatch) -> None:
     """A vector proof cannot acknowledge optional claims that were never indexed."""
-    from exomem import claims
+    from evermatter import claims
 
     vault, target, _encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
     proof = embeddings.upsert_after_write_status(vault, [target]).publication
     assert proof is not None and proof.current(vault)
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     assert not proof.current(vault, claims_required=True)
     cold = embeddings.reconstruct_publication(vault, target)
     assert cold is not None and not cold.current(vault, claims_required=True)
@@ -234,12 +234,12 @@ def test_a_vault_claim_kind_publishes_the_checksum_its_claim_row_holds(live, mon
     the shipped kinds only, it computed another checksum than the row, so every publish of
     such a page reported `embedding_auxiliary_failed`.
     """
-    from exomem import claims, semantic_language_registry
+    from evermatter import claims, semantic_language_registry
 
     vault, target, _encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     semantic_language_registry.save_registry(vault, {
         "schema_version": 1,
         "categories": {},
@@ -264,12 +264,12 @@ def test_a_vault_claim_kind_publishes_the_checksum_its_claim_row_holds(live, mon
 
 def test_cold_claim_publication_refuses_another_encoder_space(live, monkeypatch) -> None:
     """A matching checksum/width cannot complete claims rejected by recall."""
-    from exomem import claims, recall_space
+    from evermatter import claims, recall_space
 
     vault, target, _encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     cold = embeddings.reconstruct_publication(vault, target)
@@ -282,13 +282,13 @@ def test_cold_claim_publication_refuses_another_encoder_space(live, monkeypatch)
 
 def test_claim_publication_and_reuse_follow_their_own_space_during_migration(live, monkeypatch) -> None:
     """A current new-space claim must complete while chunks still serve the old space."""
-    from exomem import claims, freshness, recall_space
+    from evermatter import claims, freshness, recall_space
 
     vault, target, _encoder = live
     old_model = "test/previous-384"
     new_model = "test/current-768"
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     monkeypatch.setattr(embeddings, "MODEL_NAME", old_model)
     calls = []
 
@@ -302,7 +302,7 @@ def test_claim_publication_and_reuse_follow_their_own_space_during_migration(liv
     original = embeddings.upsert_after_write_status(vault, [target]).publication
     assert original is not None
     monkeypatch.setattr(embeddings, "MODEL_NAME", new_model)
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     page = find_module._CACHE.get(target, vault)
     pages = {target: (page, freshness.stat_signature(target))}
     claims.upsert_claims_after_write(vault, [target], pages=pages)
@@ -324,11 +324,11 @@ def test_claim_publication_and_reuse_follow_their_own_space_during_migration(liv
 
 def test_cold_publication_refuses_malformed_semantic_unit_metadata(live, monkeypatch) -> None:
     """A row with current text/generation must still identify its exact unit."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     vault, target, _encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     owner = semantic_drain.SemanticDrain(vault)
@@ -343,7 +343,7 @@ def test_cold_publication_refuses_malformed_semantic_unit_metadata(live, monkeyp
 
 def test_cold_publication_reuses_older_coverage_without_ignoring_existing_fields(live) -> None:
     """An additive carrier namespace must not force unchanged vectors through the encoder."""
-    from exomem import embedding_index
+    from evermatter import embedding_index
 
     vault, target, encoder = live
     target.write_text(_source(["- [config_rule] Keep WAL enabled ^keep"]), encoding="utf-8")
@@ -421,8 +421,8 @@ def test_service_refuses_title_expansion_before_encoding_or_publication(live, mo
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     old_rows = _chunk_rows(vault)
     encoder.calls.clear()
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     replacement = _source([]).replace("title: Reuse", "title: " + "t" * 12000)
     replacement += "a\n\n" * 600
     target.write_text(replacement, encoding="utf-8")
@@ -438,17 +438,17 @@ def test_service_refuses_title_expansion_before_encoding_or_publication(live, mo
 
 @pytest.mark.parametrize("claims_enabled", [False, True])
 def test_service_snapshot_parse_stays_bounded_during_cache_reload_race(live, monkeypatch, claims_enabled) -> None:
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     vault, target, _encoder = live
     original = _source(["- [config_rule] Bound the input #sqlite ^obs-aaaa1111"])
     target.write_text(original, encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     if claims_enabled:
-        monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+        monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     else:
-        monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
+        monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
     cache_get = find_module._CACHE.get
     parse_page = find_corpus.parse_page
     parsed_bytes: list[int] = []
@@ -473,8 +473,8 @@ def test_service_bounds_dense_yaml_before_constructing_nodes(live, monkeypatch) 
     vault, target, encoder = live
     source = _source([]).replace("status: active", "status: active\ntags: [" + "a," * 75000 + "a]")
     target.write_text(source, encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     status = embeddings.upsert_after_write_status(vault, [target])
     assert status.code == "embedding_preparation_budget_exceeded"
     assert encoder.calls == []
@@ -487,8 +487,8 @@ def test_service_bounds_yaml_alias_expansion_before_construction(live, monkeypat
     nodes.extend(f"level{i}: &a{i} {{<<: [*a{i - 1}, *a{i - 1}]}}" for i in range(1, 21))
     source = _source([]).replace("status: active", "status: active\n" + "\n".join(nodes))
     target.write_text(source, encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     status = embeddings.upsert_after_write_status(vault, [target])
     assert status.code == "embedding_preparation_budget_exceeded"
     assert encoder.calls == []
@@ -499,7 +499,7 @@ def test_service_bounds_yaml_alias_expansion_before_construction(live, monkeypat
 
 
 def test_stored_text_vectors_never_creates_the_sidecar(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_DIR", str(tmp_path / "state"))
     vault = tmp_path / "vault"
     (vault / "Knowledge Base").mkdir(parents=True)
     index = embeddings.EmbeddingIndex(vault)
@@ -611,8 +611,8 @@ class _TaggedModel:
 
 @pytest.fixture
 def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     readiness.reset()
     log: list[tuple[str, str]] = []
@@ -810,7 +810,7 @@ def test_clearing_the_shared_indexes_releases_the_hand_off(lifecycle) -> None:
 
 
 def test_the_reaper_s_cache_eviction_releases_the_hand_off(lifecycle) -> None:
-    from exomem import model_reaper
+    from evermatter import model_reaper
 
     vault, log = lifecycle
     embeddings.get_model()
@@ -825,7 +825,7 @@ def test_the_reaper_s_cache_eviction_releases_the_hand_off(lifecycle) -> None:
 
 
 def test_the_reaper_s_model_unload_releases_the_hand_off(lifecycle) -> None:
-    from exomem import model_reaper
+    from evermatter import model_reaper
 
     vault, log = lifecycle
     embeddings.get_model()
@@ -909,11 +909,11 @@ def test_the_stamp_names_the_resident_encoder_s_own_identity(lifecycle) -> None:
 
 def test_small_multiline_parent_uses_actual_projection_reservation(live, monkeypatch) -> None:
     """Line-count estimates must not refuse an ordinary sub-KiB, few-chunk save."""
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     vault, target, _encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     source = _source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"])
     source = source.replace("# Reuse\n\n", "").replace("Existing prose.", "x\n" * 60)
     assert len(source.encode("utf-8")) <= 1024
@@ -927,14 +927,14 @@ def test_small_multiline_parent_uses_actual_projection_reservation(live, monkeyp
 
 def test_derived_batch_larger_than_proof_cache_finishes_without_reencoding(live, monkeypatch) -> None:
     """A governed multi-path change must not loop when its first proof is evicted."""
-    from exomem import deferred_index, index_sync, semantic_drain
-    from exomem import vault as vault_module
-    from exomem.derived_receipts import DerivedComponent
+    from evermatter import deferred_index, index_sync, semantic_drain
+    from evermatter import vault as vault_module
+    from evermatter.derived_receipts import DerivedComponent
 
     vault, target, encoder = live
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_CLAIM_LEVEL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
     owner = semantic_drain.SemanticDrain(vault)
     monkeypatch.setitem(semantic_drain._ACTIVE, str(vault.resolve()), owner)
     paths = []

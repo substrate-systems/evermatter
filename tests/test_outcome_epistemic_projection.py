@@ -34,7 +34,7 @@ from benchmarks.membench.world.pack import PACKS_DIR, load_pack
 from benchmarks.membench.world.planner import plan_world
 from benchmarks.membench.world.render import render
 from benchmarks.membench.world.surface import load_bank
-from exomem.public_artifact_privacy import scan_artifact
+from evermatter.public_artifact_privacy import scan_artifact
 
 VOCABULARY = Vocabulary.load()
 CATALOGUE = load_catalogue(implemented=core.implemented())

@@ -51,7 +51,7 @@ from test_latency_gate import (  # noqa: E402
     _paired_median_interval,
 )
 
-from exomem import (  # noqa: E402
+from evermatter import (  # noqa: E402
     commands,
     context_catalogue,
     embedding_backend,
@@ -64,7 +64,7 @@ from exomem import (  # noqa: E402
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance import principal  # noqa: E402
+from evermatter.governance import principal  # noqa: E402
 
 # This gate measures anchor resolution's semantic stage, which only the anchors compile runs.
 pytestmark = [pytest.mark.embeddings, pytest.mark.timeout(3600), pytest.mark.usefixtures("anchors_packet")]
@@ -137,7 +137,7 @@ _MEASURED: dict[str, Measured] = {}
 
 
 def _load_encoder(monkeypatch: pytest.MonkeyPatch) -> tuple[str, int]:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setenv(embeddings.ACTIVATION_MODEL_ENV, MODEL)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     assert embedding_backend.served_artifact(MODEL) is not None
@@ -154,16 +154,16 @@ def _compile_arms(root: Path, turns: list[tuple[str, str, str]], monkeypatch) ->
     packets: dict[str, dict[str, dict]] = {"on": {}, "off": {}}
     for arm in ("on", "off"):
         if arm == "off":
-            monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+            monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
         else:
-            monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+            monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         for case_id, prior_turn, turn in turns:
             working_set_runtime.reset_caches_for_tests()
             token = commands.op_activate_context(root, turn=prior_turn).get("continuity") if prior_turn else None
             packets[arm][case_id] = commands.op_activate_context(
                 root, turn=turn, continuity=token, include_timings=True
             )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     return packets
 
 
@@ -178,9 +178,9 @@ def _turn_slices(
     slices: dict[str, dict] = {}
     full_slices: dict[str, dict] = {}
     with monkeypatch.context() as scope:
-        scope.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-        scope.delenv("EXOMEM_ACTIVATION_TURN_SLICE", raising=False)
-        scope.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        scope.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+        scope.delenv("EVERMATTER_ACTIVATION_TURN_SLICE", raising=False)
+        scope.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         for case_id, turn in turns:
             working_set_runtime.reset_caches_for_tests()
             slices[case_id] = commands.op_activate_context(root, turn=turn)["turn_slice"]
@@ -197,16 +197,16 @@ def _slice_added_ms(root: Path, turns: list[str], monkeypatch: pytest.MonkeyPatc
     packet cache, in an order that alternates by pass so drift cancels. `LATENCY_PASSES` pairs per turn."""
     differences: list[float] = []
     with monkeypatch.context() as scope, principal.request_scope(principal.owner_principal(surface="library")):
-        scope.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-        scope.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        scope.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+        scope.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
         for setting in ("off", "on"):
-            scope.setenv("EXOMEM_ACTIVATION_TURN_SLICE", setting)
+            scope.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", setting)
             commands.op_activate_context(root, turn=turns[0])  # warm each path once
         for index in range(LATENCY_PASSES):
             for turn in turns:
                 total: dict[str, float] = {}
                 for setting in ("off", "on") if index % 2 == 0 else ("on", "off"):
-                    scope.setenv("EXOMEM_ACTIVATION_TURN_SLICE", setting)
+                    scope.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", setting)
                     working_set_runtime.reset_caches_for_tests(packets_only=True)
                     packet = commands.op_activate_context(root, turn=turn, include_timings=True)
                     assert ("turn_slice" in packet) == (setting == "on"), packet.get("abstention")

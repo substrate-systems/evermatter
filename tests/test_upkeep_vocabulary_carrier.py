@@ -13,7 +13,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import commands, dreamer, dreamer_families, dreamer_store, freshness, upkeep
+from evermatter import commands, dreamer, dreamer_families, dreamer_store, freshness, upkeep
 
 LATER = time.time() + 3 * 3600
 MINUTE = 60.0

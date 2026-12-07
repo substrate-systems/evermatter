@@ -28,7 +28,7 @@ from fastmcp import Client
 from test_adoption_paging import PDF, _stage
 from test_app_export_import import claude_conversation
 
-from exomem import (
+from evermatter import (
     adoption_plan,
     adoption_run,
     command_surface,
@@ -42,7 +42,7 @@ from exomem import (
     write_intake,
     writer_lease,
 )
-from exomem.governance import principal as principal_module
+from evermatter.governance import principal as principal_module
 
 DOCUMENTS = 8
 CHUNK_ITEMS = 2
@@ -55,8 +55,8 @@ BOUNDARY_ATTEMPT_SECONDS = 2
 # the first chunk still runs. Everything after the gate is the shipped CLI entry point.
 GATED_CLI = (
     "import pathlib, sys, time\n"
-    "import exomem.commands, exomem.product_invoke, exomem.writer_lease\n"
-    "from exomem.__main__ import main\n"
+    "import evermatter.commands, evermatter.product_invoke, evermatter.writer_lease\n"
+    "from evermatter.__main__ import main\n"
     "gate = pathlib.Path(sys.argv[1])\n"
     "while not gate.exists():\n"
     "    time.sleep(0.01)\n"
@@ -88,9 +88,9 @@ def test_agent_and_cli_writes_commit_while_an_import_apply_runs(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", str(CAPTURE_WAIT_SECONDS))
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", str(BOUNDARY_ATTEMPT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", str(CAPTURE_WAIT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", str(BOUNDARY_ATTEMPT_SECONDS))
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", CHUNK_ITEMS)
     writer_lease.reset_managers_for_tests()
@@ -198,9 +198,9 @@ RESERVE_SECONDS = 1.0
 def scaled_boundary(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A vault whose boundary turns overdue after `OVERDUE_SECONDS`, and the log folder that records its refusals."""
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", str(CAPTURE_WAIT_SECONDS))
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", str(BOUNDARY_ATTEMPT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", str(CAPTURE_WAIT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", str(BOUNDARY_ATTEMPT_SECONDS))
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setitem(
         mutation_lock.VaultMutationCoordinator.__init__.__kwdefaults__, "long_holder_seconds", OVERDUE_SECONDS
@@ -416,7 +416,7 @@ def test_a_finish_call_ends_for_a_waiting_write_and_the_next_call_removes_the_re
         reply = adoption_run.apply(vault, run_id=page["run_id"], plan_id=plan_id, continuation=reply["continuation"])
     assert reply["progress"]["remaining"] == 0
 
-    from exomem import adoption_consume
+    from evermatter import adoption_consume
 
     running, removals = threading.Event(), []
     real_remove = adoption_consume.remove_staged

@@ -25,15 +25,15 @@ from duplicate_fixtures import index
 from fastmcp.server import dependencies
 from test_link_acquisition import ARTICLE, Page, _pages, origin, upload_env  # noqa: F401 - fixtures
 
-from exomem import acquisition_broker, cloud_artifact_transport, link_acquisition
-from exomem import artifact_broker as broker_module
-from exomem.cloud_artifact_transport import (
+from evermatter import acquisition_broker, cloud_artifact_transport, link_acquisition
+from evermatter import artifact_broker as broker_module
+from evermatter.cloud_artifact_transport import (
     ACQUIRE_MAX_BYTES,
     ACQUIRE_PATH,
     GRANT_HEADER,
     url_digest,
 )
-from exomem.governance import principal
+from evermatter.governance import principal
 
 CELL = "cell-one"
 

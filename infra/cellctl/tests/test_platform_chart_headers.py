@@ -1773,6 +1773,57 @@ def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_envi
         assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
 
 
+def _cel_vectors(expression: str) -> list[list[str]]:
+    """The JSON list literals of a CEL expression, as data. The chart writes `&` as `\\u0026`; decoding removes the difference."""
+    decoder, vectors, index = json.JSONDecoder(), [], 0
+    while (index := expression.find('["', index)) != -1:
+        vector, index = decoder.raw_decode(expression, index)
+        vectors.append(vector)
+    return vectors
+
+
+def _cel_patterns(expression: str) -> set[str]:
+    # No CEL parser is installed here, and `.matches('<pattern>')` is the one call whose literal both copies share.
+    return set(re.findall(r"\.matches\('((?:[^'\\]|\\.)*)'\)", expression))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
+    """The failure: the chart's backup, restore or verification command, or cellctl's original-offer command, changes
+    and the copy in infra/image-admission keeps the old one. Under the floor, admission then refuses every legitimate Job."""
+    from cellctl.manifests import CellManifestSpec, render_original_offer_job
+
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    chart_rules = [_admission_expression(documents, message)
+                   for message in ("A backup Job must", "A restore Job must", "A backup verification Job must")]
+    workload = next(doc for doc in yaml.safe_load_all((REPO_ROOT / "infra/image-admission/workload-qualification.yaml")
+                                                       .read_text(encoding="utf-8")))
+    (floor_rule,) = [rule["expression"] for rule in workload["spec"]["validations"]
+                     if rule["message"].startswith("Under the backup retention floor, a container")]
+    offer = render_original_offer_job(
+        CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image="registry.example/cell@sha256:" + "a" * 64,
+                         replicas=1, read_only=False, enforce_pod_templates=True),
+        bucket_name="bucket", endpoint="https://object-storage.example")
+    (offer_command,) = [container["command"] for container in offer["spec"]["template"]["spec"]["containers"]]
+
+    floor_vectors = _cel_vectors(floor_rule)
+    chart_vectors = [vector for rule in chart_rules for vector in _cel_vectors(rule)]
+    assert chart_vectors and all(vector in floor_vectors for vector in chart_vectors)
+    assert [vector for vector in floor_vectors if vector not in chart_vectors] == [offer_command]
+    # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
+    assert set().union(*(_cel_patterns(rule) for rule in chart_rules)) <= _cel_patterns(floor_rule)
+    assert "['hourly', 'none']" in floor_rule and "daily" not in floor_rule
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))

@@ -22,7 +22,7 @@ from test_recent_promotions import _as
 from test_relation_endpoints import _page_path
 from test_undeclared_referents import _committed, _served_with_graph
 
-from exomem import (
+from evermatter import (
     due_state,
     graph_sync,
     lexstore,
@@ -59,8 +59,8 @@ PERSON_SUMMARY = "A synthetic sailor who keeps a logbook of her seasons."
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    for name in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    for name in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(name, raising=False)
     due_state.reset_emission_state()
     yield
@@ -120,7 +120,7 @@ def test_a_rich_turn_promotes_the_boat_and_leaves_the_incidental_and_one_off_nam
 ) -> None:
     vault, call = _served_with_graph(tmp_path, monkeypatch)
     # The product default backend: the packet's lexical evidence is unsupported under the kill switch.
-    monkeypatch.delenv("EXOMEM_LEXICAL_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_LEXICAL_BACKEND", raising=False)
 
     # The corpus before the turn: a person, the harbour as an entity, and earlier notes about both.
     _as(monkeypatch, "seed")

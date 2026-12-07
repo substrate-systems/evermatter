@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import snowballstemmer
 
-from exomem import bm25, text_scripts
+from evermatter import bm25, text_scripts
 
 _LEGACY_TOKEN = re.compile(r"[a-z0-9]+")
 _LEGACY_STEMMER = snowballstemmer.stemmer("english")

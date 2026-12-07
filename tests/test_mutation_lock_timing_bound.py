@@ -6,7 +6,7 @@ import contextvars
 import time
 from pathlib import Path
 
-from exomem.mutation_lock import VaultMutationCoordinator, last_mutation_timing
+from evermatter.mutation_lock import VaultMutationCoordinator, last_mutation_timing
 
 COORDINATORS = 2000
 HOLDS = 300

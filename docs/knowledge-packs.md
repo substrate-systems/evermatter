@@ -26,7 +26,7 @@ which makes it suitable for fresh or empty vaults.
 
 ## Schema
 
-Built-in packs live in `src/exomem/packs/*.json`. The runtime loads them with
+Built-in packs live in `src/evermatter/packs/*.json`. The runtime loads them with
 `importlib.resources`, validates them strictly, and exposes the schema in
 The `imports` operations report through `pack_schema`.
 

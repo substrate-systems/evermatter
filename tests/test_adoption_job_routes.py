@@ -4,9 +4,9 @@ import pytest
 import test_single_purpose_tools_mcp as pilot_mcp
 from test_single_purpose_tools_mcp import _call, _session
 
-from exomem import adoption_run, commands, find, operation_entries, request_budget, writer_lease
-from exomem.command_surface import resolve_invocation
-from exomem.vault import parse_frontmatter
+from evermatter import adoption_run, commands, find, operation_entries, request_budget, writer_lease
+from evermatter.command_surface import resolve_invocation
+from evermatter.vault import parse_frontmatter
 
 build = pilot_mcp.build
 

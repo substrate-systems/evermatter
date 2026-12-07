@@ -12,15 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import note as note_module
-from exomem import path_variants, project_keys
-from exomem import preserve as preserve_module
-from exomem import vault as vault_module
-from exomem.commands import op_maintain_memory
-from exomem.create_directory import create_directory
-from exomem.create_file import create_file
-from exomem.move_file import MoveFileError, move_file
+from evermatter import audit as audit_module
+from evermatter import note as note_module
+from evermatter import path_variants, project_keys
+from evermatter import preserve as preserve_module
+from evermatter import vault as vault_module
+from evermatter.commands import op_maintain_memory
+from evermatter.create_directory import create_directory
+from evermatter.create_file import create_file
+from evermatter.move_file import MoveFileError, move_file
 
 KB = "Knowledge Base"
 
