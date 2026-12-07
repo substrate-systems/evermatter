@@ -8,7 +8,7 @@ import logging
 import random
 import sys
 import types
-from importlib.machinery import ModuleSpec
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -224,8 +224,11 @@ def test_constructor_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch) -> N
         extract._get_whisper()
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_lazy_segment_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     class _Model:
+        feature_extractor = SimpleNamespace(chunk_length=30)
+
         def transcribe(self, _audio, **_options):
             def segments():
                 raise RuntimeError("CUDA driver version is insufficient")
@@ -450,6 +453,7 @@ class _FakeWhisper:
         self._info = info
         self.supported_languages = supported
         self.model = SimpleNamespace(device=device)  # where CTranslate2 reports that it runs
+        self.feature_extractor = SimpleNamespace(chunk_length=30, nb_max_frames=3000, time_per_frame=0.01)
         self.calls: list[tuple[object, dict]] = []
 
     def transcribe(self, audio, **options):  # faster-whisper returns (segments_generator, info)
@@ -464,6 +468,7 @@ def test_diarize_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert extract._diarize_enabled() is True
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("hello there", 0.0, 1.0), _FakeSeg("general kenobi", 1.0, 2.0)]
@@ -472,33 +477,6 @@ def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> N
     assert r.text == "hello there general kenobi"
     assert r.speakers is None
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"
-
-
-@pytest.fixture
-def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object, dict]]:
-    """faster-whisper's batched pipeline, recording the model, audio and options it is given."""
-    calls: list[tuple[object, object, dict]] = []
-
-    class _Pipeline:
-        def __init__(self, model) -> None:
-            self.model = model
-
-        def transcribe(self, audio, **options):
-            calls.append((self.model, audio, options))
-            failure = getattr(self.model, "batched_failure", None)
-
-            def decode():
-                if failure is not None:  # the engine fails when it decodes the first batch
-                    raise failure
-                yield from self.model._segs
-
-            return decode(), self.model._info
-
-    module = types.ModuleType("faster_whisper")
-    module.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
-    module.BatchedInferencePipeline = _Pipeline
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
-    return calls
 
 
 def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
@@ -515,35 +493,42 @@ def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
 
     policy = media_models.model_spec("speech")["faster_whisper"]
     ((used, audio, options),) = batched_calls
-    assert used is model and audio is decoded_audio
+    # The per-window default wraps the shared model in the recording hook; the copy decodes.
+    assert used.model._real is model.model and audio is decoded_audio
     assert options == {
-        "language": None, "multilingual": False, "batch_size": policy["batched"]["batch_size"],
+        "language": None, "multilingual": True, "batch_size": policy["batched"]["batch_size"],
+        "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
         **policy["batched"]["options"],
+        # The speech cuts come from the policy and the model's window length, so the language check cuts alike.
+        "vad_parameters": {**policy["batched"]["vad"], "max_speech_duration_s": 30},
     }
     assert options["without_timestamps"] is False  # the pipeline's own default gives one line per window
-    assert model.calls == []
     assert result.text == "tere" and result.asr.policy == policy["revision"]
     assert result.asr.decoding == "batched"
 
 
-def test_a_gpu_too_small_for_the_batch_decodes_the_file_sequentially_and_records_it(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+@pytest.mark.parametrize(
+    ("device", "failure"),
+    [("cuda", RuntimeError("CUDA failed with error out of memory")), ("cpu", MemoryError())],
+)
+def test_a_device_too_small_for_the_batch_decodes_the_file_sequentially_and_records_it(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list, device: str, failure: Exception
 ) -> None:
     from evermatter import media_models
 
-    model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cuda")
-    model.batched_failure = RuntimeError("CUDA failed with error out of memory")
+    model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device=device)
+    model.batched_failure = failure
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
 
     result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
     assert len(batched_calls) == 1  # the batched pipeline was tried first
-    assert model.calls[0][1] == {"language": None, "multilingual": False, **policy["options"]}
+    assert model.calls[0][1] == {"language": None, "multilingual": True, **policy["options"]}
     assert result.text == "tere" and result.asr.decoding == "sequential"
 
 
-def test_a_cpu_run_decodes_sequentially_even_where_the_batched_pipeline_exists(
+def test_a_cpu_run_decodes_in_batches_at_the_policy_cpu_batch_size(
     monkeypatch: pytest.MonkeyPatch, batched_calls: list
 ) -> None:
     from evermatter import media_models
@@ -554,13 +539,13 @@ def test_a_cpu_run_decodes_sequentially_even_where_the_batched_pipeline_exists(
     result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
-    assert batched_calls == []
-    assert model.calls[0][1] == {"language": None, "multilingual": False, **policy["options"]}
-    assert result.asr.decoding == "sequential"
+    ((_used, _audio, options),) = batched_calls
+    assert options["batch_size"] == policy["batched"]["cpu_batch_size"] > 0
+    assert result.text == "tere" and result.asr.decoding == "batched"
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_the_multilingual_mode_reaches_the_engine_in_either_pipeline_and_is_recorded(
+def test_the_multilingual_mode_reaches_the_engine_on_either_device_and_is_recorded(
     monkeypatch: pytest.MonkeyPatch, batched_calls: list, device: str
 ) -> None:
     monkeypatch.setenv(extract.ASR_LANGUAGE_ENV, "fi")  # the mode is a request, so it beats the default
@@ -570,11 +555,13 @@ def test_the_multilingual_mode_reaches_the_engine_in_either_pipeline_and_is_reco
 
     result = extract.extract_text(Path("x.wav"), media_type="audio", multilingual=True)
 
-    options = batched_calls[0][2] if device == "cuda" else model.calls[0][1]
+    options = batched_calls[0][2]
     assert options["multilingual"] is True and options["language"] is None
     facts = result.asr
-    assert (facts.language_mode, facts.language_source, facts.language) == ("multilingual", "requested", "et")
-    assert facts.language_requested is None and facts.language_probability is None
+    # A declared mode pins the mode, not the language; detection still owns the source.
+    assert (facts.language_mode, facts.language_source, facts.language) == ("multilingual", "detected", "et")
+    assert facts.language_mode_requested == "multilingual"
+    assert facts.language_requested is None and facts.language_probability == 0.6
 
 
 def test_a_declared_hallucination_guard_travels_with_the_word_timestamps_it_needs(
@@ -586,6 +573,7 @@ def test_a_declared_hallucination_guard_travels_with_the_word_timestamps_it_need
 
     spec = copy.deepcopy(media_models.model_spec("speech"))
     spec["faster_whisper"]["options"]["hallucination_silence_threshold"] = 2.0
+    spec["faster_whisper"]["batched"]["cpu_batch_size"] = 0  # the guard lives on the sequential path
     monkeypatch.setattr(media_models, "model_spec", lambda _name: spec)
     model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)])
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
@@ -596,18 +584,15 @@ def test_a_declared_hallucination_guard_travels_with_the_word_timestamps_it_need
     assert options["hallucination_silence_threshold"] == 2.0 and options["word_timestamps"] is True
 
 
-@pytest.mark.parametrize("engine", ["mlx", "onnx"])
-def test_an_engine_that_reads_one_language_per_file_refuses_the_multilingual_mode(engine: str) -> None:
-    from evermatter import onnx_asr_runtime
-
-    backend = extract.MlxWhisperBackend() if engine == "mlx" else onnx_asr_runtime.OnnxWhisperBackend()
+def test_an_engine_that_reads_one_language_per_file_refuses_the_multilingual_mode() -> None:
+    backend = extract.MlxWhisperBackend()
 
     with pytest.raises(extract.MultilingualUnsupported):
         backend.transcribe(Path("x.wav"), multilingual=True)
 
 
 def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_recorded(
-    monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float]
+    monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float], batched_calls: list
 ) -> None:
     from types import SimpleNamespace
 
@@ -623,13 +608,25 @@ def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_record
     result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
-    audio, options = model.calls[0]
+    ((_used, audio, options),) = batched_calls
     assert audio is decoded_audio
-    assert options == {"language": None, "multilingual": False, **policy["options"]}
+    assert options == {
+        "language": None, "multilingual": True, "batch_size": policy["batched"]["cpu_batch_size"],
+        "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
+        **policy["batched"]["options"],
+        "vad_parameters": {**policy["batched"]["vad"], "max_speech_duration_s": 30},
+    }
     assert options["vad_filter"] is True  # language is detected on speech, not on a quiet opening
     assert result.asr == asr_facts.AsrFacts(
-        language="et", language_probability=0.91, language_source="detected", language_mode="single",
-        decoding="sequential", speech_seconds=40.25, duration_seconds=61.5, policy=policy["revision"],
+        language="et", language_probability=0.91, language_source="detected", language_mode="multilingual",
+        decoding="batched", speech_seconds=40.25, duration_seconds=61.5, policy=policy["revision"],
+        languages={"et": 1.0}, language_seconds={"et": 1.0}, language_probability_seconds={"et": 0.91},
+        language_spans=[{"language": "et", "start": 0.0, "end": 1.0}], language_spans_truncated=False,
+        flags=[], flags_truncated=False,
+        thresholds={
+            **policy["detection"],
+            "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
+        },
     )
 
 
@@ -641,6 +638,7 @@ def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_record
         (None, None, None, "detected"),
     ],
 )
+@pytest.mark.usefixtures("batched_calls")
 def test_a_requested_language_beats_the_configured_one_and_both_beat_detection(
     monkeypatch: pytest.MonkeyPatch, requested, configured, forced, source
 ) -> None:
@@ -697,6 +695,7 @@ def test_pdf_text_names_each_page_including_a_page_read_by_ocr(
     )
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_labels_speakers_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("hello there", 0.0, 1.0), _FakeSeg("general kenobi", 1.0, 2.0)]
@@ -716,6 +715,7 @@ def test_transcribe_labels_speakers_when_enabled(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize(("deployment_default", "requested"), [("1", False), ("0", True)])
+@pytest.mark.usefixtures("batched_calls")
 def test_speech_item_choice_overrides_deployment_diarization(
     monkeypatch: pytest.MonkeyPatch, deployment_default: str, requested: bool
 ) -> None:
@@ -729,6 +729,7 @@ def test_speech_item_choice_overrides_deployment_diarization(
     assert ("Speaker A" in result.text) is requested
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_merges_consecutive_same_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("part one", 0.0, 1.0), _FakeSeg("part two", 1.0, 2.0)]
@@ -742,6 +743,7 @@ def test_transcribe_merges_consecutive_same_speaker(monkeypatch: pytest.MonkeyPa
     assert len(r.speakers) == 1
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_soft_fails_to_plain_when_diarization_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -761,6 +763,7 @@ def test_transcribe_soft_fails_to_plain_when_diarization_unavailable(
 # ---------------- optional: timed transcripts (EVERMATTER_SEMANTIC_SEGMENTS, default OFF) ----
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_gate_off_is_byte_identical_plain(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
@@ -771,6 +774,7 @@ def test_transcribe_gate_off_is_byte_identical_plain(monkeypatch: pytest.MonkeyP
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_plain_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
@@ -782,6 +786,7 @@ def test_transcribe_timed_plain_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.speakers is None
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_explicit_timestamps_override_environment_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -796,6 +801,7 @@ def test_transcribe_explicit_timestamps_override_environment_gate(
     assert result.engine == f"faster-whisper:{extract.WHISPER_MODEL}+timed"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_diarization_records_anonymous_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -814,6 +820,7 @@ def test_transcribe_diarization_records_anonymous_verification(
     assert result.speaker_verification == "anonymous"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_profile_label_is_only_used_when_resolver_returns_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -843,6 +850,7 @@ def test_transcribe_profile_label_is_only_used_when_resolver_returns_it(
         ("Speaker 27", None, "anonymous"),
     ],
 )
+@pytest.mark.usefixtures("batched_calls")
 def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
     label: str,
     matched_profile: str | None,
@@ -883,6 +891,7 @@ def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
     assert result.speaker_verification == verification
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_accepts_legacy_two_tuple_diarization_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -902,6 +911,7 @@ def test_transcribe_accepts_legacy_two_tuple_diarization_result(
 
 
 @pytest.mark.parametrize(("deployment_default", "requested"), [("1", None), ("0", True)])
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_records_unavailable_when_requested_diarization_cannot_run(
     monkeypatch: pytest.MonkeyPatch, deployment_default: str, requested: bool | None,
 ) -> None:
@@ -918,6 +928,7 @@ def test_transcribe_records_unavailable_when_requested_diarization_cannot_run(
     assert result.speaker_verification == "unavailable"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_diarized_per_segment_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
@@ -945,6 +956,7 @@ def test_transcribe_timed_diarized_per_segment_lines(monkeypatch: pytest.MonkeyP
     assert r.speakers[0]["text"] == "part one part two"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_gate_off_diarized_byte_identical(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
     monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
@@ -956,6 +968,7 @@ def test_transcribe_gate_off_diarized_byte_identical(monkeypatch: pytest.MonkeyP
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}+diarized"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_survives_diarization_soft_fail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -969,6 +982,7 @@ def test_transcribe_timed_survives_diarization_soft_fail(
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}+timed"
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_render_failure_falls_back_flat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -989,6 +1003,7 @@ def test_transcribe_timed_render_failure_falls_back_flat(
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"  # no lying +timed marker
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_explicit_timestamp_render_failure_does_not_return_untimed_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1010,6 +1025,7 @@ def test_explicit_timestamp_render_failure_does_not_return_untimed_transcript(
         extract._transcribe(Path("automatic.m4a"), "audio", timestamps=True)
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_explicit_timestamp_transcription_treats_silent_audio_as_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1123,6 +1139,7 @@ def test_readiness_never_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     extract.log_diarization_readiness(tmp_path)  # must not raise (prewarm contract)
 
 
+@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_soft_fails_when_diarize_raises(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1621,3 +1638,408 @@ def test_a_fresh_process_reads_the_ocr_inventory_from_its_cache(tmp_path) -> Non
     # A pack added to the deployment changes the listing, so the inventory is read again.
     _traineddata(tessdata / "est.traineddata", "Latin")
     assert "('est', 'Latin')" in fresh_inventory(f'List of available languages in "{tessdata}/" (2):\neng\nest')
+
+
+def test_the_per_window_hooks_call_sites_are_still_where_1_2_x_put_them() -> None:
+    """Fails when the pinned faster-whisper moves the internals the hook wraps."""
+    pytest.importorskip("faster_whisper")
+
+    import inspect
+
+    from faster_whisper.audio import pad_or_trim
+    from faster_whisper.transcribe import BatchedInferencePipeline, WhisperModel
+
+    # The batched path: one detect_language call per window, fed by the encoder
+    # output the same forward call produced — the proxy both records and reorders it.
+    batched = inspect.getsource(BatchedInferencePipeline.generate_segment_batched)
+    assert "self.model.model.detect_language(encoder_output)" in batched
+    # The library decodes each window in the first entry of its detection, which the switch rule reorders.
+    assert "token_to_id(segment_langs[0][0])" in batched
+    # The hook wraps `forward`: its signature and per-chunk offset/mel layout are the contract.
+    assert str(inspect.signature(BatchedInferencePipeline.forward)) == (
+        "(self, features, tokenizer, chunks_metadata, options)"
+    )
+    forward = inspect.getsource(BatchedInferencePipeline.forward)
+    assert 'chunk_metadata["duration"]' in forward and 'chunk_metadata["offset"]' in forward
+    # A segment's seek names its window: int(offset * frames_per_second).
+    assert 'seek=int(' in forward and 'chunk_metadata["offset"] * self.model.frames_per_second' in forward
+    # The generator pairs features[i] with chunks_metadata[i]; the tail resume slices by it.
+    generator = inspect.getsource(BatchedInferencePipeline._batched_segments_generator)
+    assert "features[i : i + batch_size]" in generator
+    assert "chunks_metadata[i : i + batch_size]" in generator
+    # The sequential path detects per window inside generate_segments, after
+    # `encoder_output = self.encode(segment)`, and sets tokenizer.language from results[0][0].
+    sequential = inspect.getsource(WhisperModel.generate_segments)
+    assert "self.model.detect_language(encoder_output)" in sequential
+    assert "results[0][0]" in sequential
+    assert "tokenizer.language = tokenizer.tokenizer.token_to_id(language_token)" in sequential
+    # The resume pads a window's own mel frames the library's way; window seconds come
+    # from the feature extractor.
+    model_source = inspect.getsource(WhisperModel)
+    assert "self.frames_per_second" in model_source
+    assert "time_per_frame" in model_source and "nb_max_frames" in model_source
+    assert callable(pad_or_trim)
+
+
+class _FakeView:
+    """A ctranslate2 StorageView stand-in: a numpy array plus a device label and a move log."""
+
+    def __init__(self, array, device: str = "cpu") -> None:
+        self.array = array
+        self.device = device
+        self.to_device_calls: list[str] = []
+        self.array_reads = 0
+
+    @property
+    def shape(self):
+        return self.array.shape
+
+    def __getitem__(self, key):
+        return self.array[key]
+
+    def __array__(self, dtype=None):
+        self.array_reads += 1
+        return self.array if dtype is None else self.array.astype(dtype)
+
+    def to_device(self, device):
+        label = device if isinstance(device, str) else getattr(device, "name", str(device))
+        self.to_device_calls.append(str(label).lower())
+        return _FakeView(self.array, str(label).lower())
+
+
+def _fake_ctranslate2(monkeypatch: pytest.MonkeyPatch):
+    """A `ctranslate2` module whose Device/StorageView keep the move log inspectable."""
+
+    class _Device:
+        cpu = "cpu"
+        cuda = "cuda"
+
+    class _StorageView:
+        @staticmethod
+        def from_array(array):
+            return _FakeView(array, "cpu")
+
+    module = types.ModuleType("ctranslate2")
+    module.Device = _Device
+    module.StorageView = _StorageView
+    monkeypatch.setitem(sys.modules, "ctranslate2", module)
+    return module
+
+
+def test_detect_slices_reads_a_cuda_encoder_output_from_a_host_copy(monkeypatch) -> None:
+    """StorageView.device reports the plain string 'cuda'; np.asarray on the device view
+
+    yields a shape-() object array, whose `host.shape[1]` raised IndexError and failed
+    every arm-P window on GPU. The host read must go through a moved copy.
+    """
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    detections = extract._WindowDetections({"slice_seconds": 10}, window_seconds=30.0, switch=True)
+    encoder = _FakeView(np.ones((2, 300, 8), dtype=np.float32), "cuda")
+    seen: list[_FakeView] = []
+
+    def detect(view):
+        seen.append(view)
+        return [(("<|et|>", 0.9),)] * len(view.array)
+
+    slices = detections._detect_slices(encoder, detect)
+
+    # The host read came off a moved copy; the device view itself was never read as an array.
+    assert encoder.array_reads == 0 and encoder.to_device_calls == ["cpu"]
+    # The slice batch moved back to the model's device before detection.
+    assert len(seen) == 1 and seen[0].device == "cuda"
+    assert slices is not None and len(slices) == 2 and all(len(each) == 3 for each in slices)
+    assert all(code == "et" for each in slices for code, _prob in each)
+
+
+def test_detect_slices_keeps_cpu_views_on_the_host(monkeypatch) -> None:
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    detections = extract._WindowDetections({"slice_seconds": 10}, window_seconds=30.0, switch=True)
+    encoder = _FakeView(np.ones((1, 300, 8), dtype=np.float32), "cpu")
+
+    def detect(view):
+        assert view.device == "cpu" and view.to_device_calls == []
+        return [(("<|en|>", 0.8),)] * len(view.array)
+
+    slices = detections._detect_slices(encoder, detect)
+
+    assert encoder.array_reads == 1 and encoder.to_device_calls == []
+    assert slices == [(("en", 0.8), ("en", 0.8), ("en", 0.8))]
+
+
+def test_a_window_with_no_detection_holds_the_language_the_rule_keeps() -> None:
+    """An empty per-window dist reached the decoder as `()` and crashed it with
+
+    IndexError; the held language decodes it instead, recorded as undetected.
+    """
+    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "et"
+    shown = detections.record(object(), lambda _view: [[("<|et|>", 0.9)], ()])
+    assert shown == [[("<|et|>", 0.9)], [("<|et|>", 0.0)]]
+    assert detections.items[1]["language"] is None
+    assert detections.items[1]["chosen"] == "et" and detections.items[1]["probability"] == 0.0
+    assert len(detections.items) == 2  # one item per window keeps by_seek/main aligned
+
+
+def test_an_undetected_first_window_has_no_language_to_decode_in() -> None:
+    """No earlier window holds a language, and the code names none: the decode stops and says why."""
+    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+
+    with pytest.raises(extract.ExtractionUnavailable, match="no language"):
+        detections.record(object(), lambda _view: [()])
+
+
+def _batch(*windows: tuple[str, float]) -> list:
+    """One `detect_language` result: like the model's, each window scores every code, top-1 first."""
+    codes = sorted({code for code, _ in windows} | {"de", "en"})
+    result = []
+    for top, probability in windows:
+        rest = (1.0 - probability) / (len(codes) - 1)
+        result.append([(f"<|{top}|>", probability)] + [(f"<|{code}|>", rest) for code in codes if code != top])
+    return result
+
+
+def _chosen(detections) -> list[str]:
+    return [item["chosen"] for item in detections.items]
+
+
+def test_an_isolated_weak_flip_decodes_in_the_language_around_it() -> None:
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+
+    shown = detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6), ("de", 0.97)))
+
+    assert _chosen(detections) == ["de", "de", "de"]
+    assert shown[1][0][0] == "<|de|>"  # the library decodes the first entry
+    assert detections.items[1]["overridden"] is True
+    # The held window carries the probability of the language it decodes in, not of the rejected one.
+    assert detections.items[1]["chosen_probability"] == pytest.approx(0.4)
+
+
+def test_a_weak_change_is_taken_when_the_next_window_also_leaves_the_language_before_it() -> None:
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+
+    detections.record(object(), lambda _view: _batch(("de", 0.95), ("hi", 0.6), ("ur", 0.7), ("hi", 0.8)))
+
+    # The next window need not agree on the new code; it only must not return to "de".
+    # Inside the new language, the isolated weak "ur" window is held like any other flip.
+    assert _chosen(detections) == ["de", "hi", "hi", "hi"]
+
+
+def test_a_weak_change_in_the_last_window_of_a_batch_is_taken() -> None:
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+
+    detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6)))
+
+    # No next window shows a flip, and holding would decode a real change in "de".
+    assert _chosen(detections) == ["de", "en"]
+
+
+def test_a_resumed_tail_looks_ahead_to_the_main_window_after_its_own() -> None:
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.round, detections.parents, detections.ahead = 1, ["de", "de"], ["en", "de"]
+
+    detections.record(object(), lambda _view: _batch(("en", 0.6), ("en", 0.6)))
+
+    # The first tail's next main window is in "en", the second's returns to "de".
+    assert _chosen(detections) == ["en", "de"]
+
+
+def test_a_path_that_detects_each_window_alone_takes_every_window_s_own_language() -> None:
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=False)
+    detections.phase = "chunk"
+    detections.previous = "de"
+
+    for window in (("de", 0.95), ("en", 0.6), ("de", 0.97)):
+        detections.record(object(), lambda _view, window=window: _batch(window))
+
+    assert _chosen(detections) == ["de", "en", "de"]
+
+
+def test_a_weak_flip_at_a_batchs_last_window_is_held_like_a_flip_inside_it() -> None:
+    """The decision must not change with the batch size: the batch's last window looks
+
+    ahead to the next batch's first window, which the pipeline detects with this batch.
+    """
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+    detections.lookahead = [("<|de|>", 0.91)]  # the next batch's first window, detected with this one
+
+    shown = detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6)))
+
+    assert _chosen(detections) == ["de", "de"]
+    assert shown[1][0][0] == "<|de|>"
+    assert detections.items[1]["following"] == "de"
+
+
+def test_the_window_the_previous_batch_looked_ahead_is_detected_once(monkeypatch) -> None:
+    """Its detection from the earlier call is reused as the batch's first result; the
+
+    batch's own `detect_language` sees only the windows after it.
+    """
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+    detections.precomputed = _batch(("en", 0.95))[0]  # scored early, for the previous batch's last window
+    seen: list[int] = []
+
+    def detect(view):
+        seen.append(view.array.shape[0])
+        return _batch(("de", 0.9), ("de", 0.95), ("de", 0.92))
+
+    detections.record(_FakeView(np.ones((4, 300, 8))), detect)
+
+    assert seen == [3]  # the first window is not detected again
+    assert _chosen(detections) == ["en", "de", "de", "de"]
+
+
+class _FakeSpeechModel:
+    """A WhisperModel stand-in for the per-window pipeline.
+
+    `encode` hands the feature rows back as the encoder output, `.model` is the
+    detection proxy over a canned real model, and `outputs` serves each `forward`
+    call's decoded windows in order.
+    """
+
+    def __init__(self, detections, real, outputs):
+        self.model = extract._RecordingModel(real, detections)
+        self.feature_extractor = SimpleNamespace(time_per_frame=1.0, nb_max_frames=300)
+        self.frames_per_second = 50
+        self.outputs = deque(outputs)
+
+    def encode(self, features):
+        return features
+
+
+class _FakePipelineBase:
+    """The library's `forward` shape: detect over the batch's encoder output, then decode."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def forward(self, features, tokenizer, chunks_metadata, options):
+        self.model.model.detect_language(self.model.encode(features))
+        return self.model.outputs.popleft()
+
+
+def test_a_flip_at_a_batchs_last_window_is_held_by_the_next_batchs_first(monkeypatch) -> None:
+    """Two forwards of batch size 4: the first batch's last window flips weakly and is
+
+    held by the second batch's first window, exactly as an in-batch flip is held; the
+    flipped window's own batch reuses the detection it got as the look-ahead.
+    """
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(8)]
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque(
+        [
+            [[("<|de|>", 0.91)]],  # the look-ahead: the next batch's first window
+            _batch(("de", 0.95), ("en", 0.6), ("de", 0.9), ("de", 0.95)),
+            _batch(("de", 0.9), ("de", 0.95), ("de", 0.9)),
+        ]
+    )
+    seen: list[int] = []
+    real = SimpleNamespace(
+        detect_language=lambda encoder_output: seen.append(encoder_output.shape[0]) or calls.popleft()
+    )
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [
+            [[{"text": "esimene.", "end": 5.0}] for _ in range(4)],
+            [[{"text": "teine.", "end": 5.0}] for _ in range(4)],
+        ],
+    )
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {})(model)
+    tokenizer = SimpleNamespace(language_code="de")
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(8)])
+
+    pipeline.forward(features[0:4], tokenizer, metas[0:4], SimpleNamespace(word_timestamps=False))
+    pipeline.forward(features[4:8], tokenizer, metas[4:8], SimpleNamespace(word_timestamps=False))
+
+    # Without the cross-batch look-ahead the weak "en" window at index 1 would be taken.
+    assert _chosen(detections) == ["de"] * 8
+    # The next batch's first window was detected once: look-ahead (1), batch 1 (4), rest of batch 2 (3).
+    assert seen == [1, 4, 3]
+
+
+def test_a_held_window_whose_decode_repeats_decodes_again_in_its_top_language() -> None:
+    """A held-back window can be a real switch: when its wrong-language decode repeats one
+
+    line in `redecode_repeats` adjacent segments, it decodes once more in its top-1.
+    """
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque(
+        [
+            _batch(("de", 0.95), ("en", 0.6), ("de", 0.9), ("de", 0.95)),  # window 1 is held
+            [[("<|en|>", 0.6), ("<|de|>", 0.4)]],  # the second decode sees the window's own top-1
+        ]
+    )
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    repeated = [{"text": " Üks rida.", "end": 5.0}, {"text": "üks rida.", "end": 10.0}, {"text": "ÜKS RIDA.", "end": 15.0}]
+    kept = [{"text": "teine tekst.", "end": 15.0}]
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [
+            [[{"text": "esimene.", "end": 5.0}], repeated, [{"text": "kolmas.", "end": 5.0}], [{"text": "neljas.", "end": 5.0}]],
+            [kept],
+        ],
+    )
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {"redecode_repeats": 3})(model)
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(4)])
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(4)]
+
+    outputs = pipeline.forward(features[0:4], SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False))
+
+    item = detections.items[1]
+    assert outputs[1] is kept
+    assert (item["chosen"], item["redecoded"]) == ("en", True)
+    assert item["chosen_probability"] == pytest.approx(0.6)
+    assert len(detections.items) == 4  # the second decode adds no window
+    assert not calls
+
+
+def test_a_held_window_whose_decode_does_not_repeat_keeps_the_held_language() -> None:
+    """The same hold with distinct adjacent lines is left alone: one decode per window."""
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque([_batch(("de", 0.95), ("en", 0.6), ("de", 0.9), ("de", 0.95))])
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    distinct = [{"text": "esimene lause.", "end": 5.0}, {"text": "teine lause.", "end": 10.0}]
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [[[{"text": "esimene.", "end": 5.0}], distinct, [{"text": "kolmas.", "end": 5.0}], [{"text": "neljas.", "end": 5.0}]]],
+    )
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {"redecode_repeats": 3})(model)
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(4)])
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(4)]
+
+    outputs = pipeline.forward(features[0:4], SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False))
+
+    item = detections.items[1]
+    assert outputs[1] is distinct
+    assert item["chosen"] == "de" and "redecoded" not in item
+    assert not calls  # no second decode
+

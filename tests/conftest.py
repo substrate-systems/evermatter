@@ -1673,3 +1673,39 @@ def activated_vault(vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(vocabulary_authority, "VocabularyAuthority", lambda _root: authority)
     assert authority.runtime_status().mode == "v2"
     return vault
+
+
+@pytest.fixture
+def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object, dict]]:
+    """faster-whisper's batched pipeline, recording the model, audio and options it is given.
+
+    The product decodes through it on every device. It decodes with the model's own
+    `transcribe`, so a fake model serves either path; a model's `batched_failure` fails
+    the first batch, as an engine that runs out of memory does.
+    """
+    import types
+    from importlib.machinery import ModuleSpec
+
+    calls: list[tuple[object, object, dict]] = []
+
+    class _Pipeline:
+        def __init__(self, model) -> None:
+            self.model = model
+
+        def transcribe(self, audio, **options):
+            calls.append((self.model, audio, options))
+            failure = getattr(self.model, "batched_failure", None)
+            if failure is None:
+                return self.model.transcribe(audio, **options)
+
+            def decode():
+                raise failure
+                yield
+
+            return decode(), None
+
+    module = types.ModuleType("faster_whisper")
+    module.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
+    module.BatchedInferencePipeline = _Pipeline
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    return calls

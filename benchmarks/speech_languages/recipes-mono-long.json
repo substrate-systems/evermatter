@@ -1,0 +1,14 @@
+{
+ "name": "mono-long",
+ "description": "Long monolingual recipes: FLEURS dev split, about ten minutes of speech in one language per case. Languages that recipes-heldout.json does not use. Iterate against these.",
+ "utterance_seconds": {"min": 6, "max": 20},
+ "exclude": [{"config": "en_us", "sentence_id": 1530, "reason": "an existing test fixture"}],
+ "cases": [
+  {"id": "monolong-fi", "category": "monolingual_long", "gap_seconds": 1.0, "seed": 7101, "parts": [{"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 50, "language": "fi"}]},
+  {"id": "monolong-hi", "category": "monolingual_long", "gap_seconds": 1.0, "seed": 7102, "parts": [{"type": "speech", "config": "hi_in", "split": "dev", "utterances": 53, "language": "hi"}]},
+  {"id": "monolong-ja", "category": "monolingual_long", "gap_seconds": 1.0, "seed": 7103, "parts": [{"type": "speech", "config": "ja_jp", "split": "dev", "utterances": 50, "language": "ja", "wer": false}]},
+  {"id": "monolong-cy", "category": "monolingual_long", "gap_seconds": 1.0, "seed": 7104, "parts": [{"type": "speech", "config": "cy_gb", "split": "dev", "utterances": 47, "language": "cy"}]},
+  {"id": "monolong-ka", "category": "monolingual_long", "gap_seconds": 1.0, "seed": 7105, "parts": [{"type": "speech", "config": "ka_ge", "split": "dev", "utterances": 56, "language": "ka"}]},
+  {"id": "monolong-sn", "category": "monolingual_long", "gap_seconds": 1.0, "seed": 7106, "parts": [{"type": "speech", "config": "sn_zw", "split": "dev", "utterances": 45, "language": "sn"}]}
+ ]
+}

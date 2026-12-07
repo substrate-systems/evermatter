@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
@@ -53,12 +54,17 @@ from . import (
 from .asr_facts import (
     DECODING_BATCHED,
     DECODING_SEQUENTIAL,
+    ENGINE_FASTER_WHISPER,
+    ENGINE_MLX,
     LANGUAGE_CONFIGURED,
     LANGUAGE_DETECTED,
     LANGUAGE_MODE_MULTILINGUAL,
     LANGUAGE_MODE_SINGLE,
     LANGUAGE_REQUESTED,
     AsrFacts,
+    check_settings,
+    derive_language_facts,
+    switch_choice,
 )
 from .capture_metadata import CaptureFacts
 from .media_types import (
@@ -242,7 +248,7 @@ def extract_text(
     vault_root: Path | None = None,
     timestamps: bool = False,
     language: str | None = None,
-    multilingual: bool = False,
+    multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: object = None,
     scene_frame: bool = False,
@@ -253,9 +259,10 @@ def extract_text(
     store to match against; without it attribution falls back to env resolution
     (`EVERMATTER_VAULT_PATH`), which the CLI does not populate from `--vault`.
 
-    `language` is a code the caller asks the speech engine to use, and `multilingual` asks it to
-    detect the language per decoding window instead; only audio and video read either, and a
-    caller gives at most one.
+    `language` is a code the caller asks the speech engine to use. `multilingual` declares
+    the detection mode: `True` asks for per-window detection, `False` for one language per
+    file, and an omitted mode means the default — per window on engines that support it.
+    Only audio and video read either, and a caller gives at most one.
 
     `diarize` requests or skips speaker labeling for this audio or video item. An omitted
     choice uses the deployment default.
@@ -271,8 +278,8 @@ def extract_text(
         options: dict[str, object] = {"timestamps": True} if timestamps else {}
         if language is not None:
             options["language"] = language
-        if multilingual:
-            options["multilingual"] = True
+        if multilingual is not None:
+            options["multilingual"] = multilingual
         if diarize is not None:
             options["diarize"] = diarize
         if tracks is not None:
@@ -539,6 +546,11 @@ class TranscriptionBackend(Protocol):
         ``track`` reads that audio stream or channel alone; only a recording with declared tracks
         passes it, and without it the backend reads the first audio stream as one mix.
 
+        A backend that decodes each window in its own detected language declares
+        ``supports_per_window = True`` on the class; the extractor passes ``multilingual=True``
+        only to those (or to any backend when the caller declared the mode — a backend that
+        cannot decode per window raises `MultilingualUnsupported` there).
+
         ``segments`` yields objects exposing ``.text`` / ``.start`` / ``.end``;
         ``engine_label`` is the provenance string stored on the sidecar (e.g.
         ``faster-whisper:large-v3``).
@@ -584,47 +596,526 @@ def _primed(segments: Iterable):
     return itertools.chain((first,), iterator)
 
 
+class _WindowDetections:
+    """Every per-window `detect_language` call of one decode, in call order.
+
+    `phase` is "file" while the library detects once for the whole file (eagerly,
+    inside `transcribe()`); the pipeline's `forward` or the first pull of the
+    sequential generator turns it to "chunk". The file detection seeds the switch
+    rule's `previous`; only chunk-phase calls become window entries. With `switch`,
+    a window decodes in the language `switch_choice` picks from its own detection,
+    `previous` and the next window of its batch; the result it returns leads with the
+    chosen language, which is what the library decodes with. Without `switch` (a
+    path that detects each window just before decoding it) every window keeps its
+    own top-1 language.
+    """
+
+    def __init__(self, policy: dict, window_seconds: float, *, switch: bool):
+        self.policy = policy
+        self.window_seconds = window_seconds
+        self.switch = switch
+        self.phase = "file"
+        # {"language","probability","chosen","chosen_probability","overridden","round","slices"}
+        self.items: list[dict] = []
+        self.previous: str | None = None
+        self.round = 0  # >0 while a batch of tail-resume windows decodes
+        self.parents: list[str | None] | None = None  # each tail's parent decode's chosen language
+        self.ahead: list[str | None] | None = None  # each tail's next main window's top-1 language
+        self.by_seek: dict[int, int] = {}  # batched path: a window's seek -> items index
+        self.last_chunk: int | None = None  # sequential path: the latest window's items index
+        self.precomputed: list | None = None  # this batch's first window's detection, scored with the previous batch
+        self.lookahead: list | None = None  # the next batch's first window's detection, scored with this batch
+        self.passthrough = False  # a re-decode in a held window's own top-1 needs no rule and no record
+
+    def record(self, encoder_output, detect) -> list:
+        """Record one `detect_language(encoder_output)` call's result, reordered for the rule.
+
+        `detect` is the real CTranslate2 call; slice detections for `language_mixed`
+        go through it too, but they are not recorded as windows.
+        """
+        if self.precomputed is not None and self.phase == "chunk" and not self.round:
+            first, self.precomputed = self.precomputed, None
+            results = [first] + self._detect_after_first(encoder_output, detect)
+        else:
+            results = detect(encoder_output)
+        if self.phase != "chunk":
+            dists = [window[0] for window in results if window]
+            if dists:
+                self.previous = dists[0][0][2:-2]
+            return results
+        if self.passthrough:
+            return results
+        switch_p = float(self.policy.get("switch_probability") or 0.0) if self.switch else 0.0
+        slices = self._detect_slices(encoder_output, detect)
+        lookahead = self.lookahead[0][0][2:-2] if self.lookahead and self.lookahead[0] else None
+        shown = []
+        for position, window in enumerate(results):
+            dist = [(token[2:-2], float(prob)) for token, prob in window]
+            before = (
+                self.parents[position]
+                if self.round and self.parents and position < len(self.parents)
+                else self.previous
+            )
+            if not dist:
+                # The model scored no language for this window's speech. The decode
+                # still needs a token: hold the language the switch rule would keep,
+                # and record the window as undetected so it flags `language_uncertain`.
+                # One item per window keeps the batch's `by_seek`/`main` alignment.
+                # With no earlier window to hold there is no language to decode in.
+                if before is None:
+                    raise ExtractionUnavailable("the speech model scored no language for the first window of speech")
+                chosen = before
+                self.items.append(
+                    {
+                        "language": None,
+                        "probability": 0.0,
+                        "chosen": chosen,
+                        "chosen_probability": 0.0,
+                        "overridden": False,
+                        "round": self.round,
+                        "following": None,
+                        "slices": slices[position] if slices else None,
+                    }
+                )
+                self.last_chunk = len(self.items) - 1
+                if not self.round:
+                    self.previous = chosen
+                shown.append([(f"<|{chosen}|>", 0.0)])
+                continue
+            top, probability = dist[0]
+            if self.round:  # a tail looks ahead to the main window after its own
+                following = self.ahead[position] if self.ahead and position < len(self.ahead) else None
+            else:  # the library detects a whole batch in this one call
+                upcoming = results[position + 1] if position + 1 < len(results) else None
+                # At the batch's edge the look-ahead is the next batch's first window: the
+                # batch size must not change the decision.
+                following = upcoming[0][0][2:-2] if upcoming else lookahead
+            chosen = switch_choice(top, probability, before, following, switch_p)
+            self.items.append(
+                {
+                    "language": top,
+                    "probability": probability,
+                    "chosen": chosen,
+                    "chosen_probability": dict(dist).get(chosen, 0.0),
+                    "overridden": chosen != top,
+                    "round": self.round,
+                    "following": following,
+                    "slices": slices[position] if slices else None,
+                }
+            )
+            self.last_chunk = len(self.items) - 1
+            if not self.round:
+                self.previous = chosen  # a tail never moves the language the next main window compares with
+            if chosen != top:
+                chosen_token = f"<|{chosen}|>"
+                window = [entry for entry in window if entry[0] == chosen_token] + [
+                    entry for entry in window if entry[0] != chosen_token
+                ]
+                if not window or window[0][0] != chosen_token:
+                    raise ExtractionUnavailable(f"the speech model's detection holds no entry for {chosen!r}")
+            shown.append(window)
+        return shown
+
+    def _detect_after_first(self, encoder_output, detect) -> list:
+        """`detect` on every window of `encoder_output` after the first.
+
+        The first window's language was already scored when the previous batch looked
+        ahead, so the batch's own call covers the rest — no window is detected twice.
+        A StorageView has no subscripting, so the rest goes through the host the way
+        `_detect_slices` moves slices.
+        """
+        import ctranslate2
+        import numpy as np
+
+        device = getattr(encoder_output, "device", "cpu")
+        device_name = device if isinstance(device, str) else getattr(device, "name", str(device))
+        off_host = str(device_name).lower() != "cpu"
+        if off_host:
+            host = np.asarray(encoder_output.to_device(ctranslate2.Device.cpu))
+        else:
+            host = np.asarray(encoder_output)
+        rest = host[1:]
+        if not rest.shape[0]:
+            return []
+        view = ctranslate2.StorageView.from_array(np.ascontiguousarray(rest))
+        if off_host:
+            view = view.to_device(getattr(ctranslate2.Device, str(device_name).lower()))
+        return detect(view)
+
+    def _detect_slices(self, encoder_output, detect) -> list | None:
+        """Per-window lists of `(code, probability)` — one per `slice_seconds` slice of encoder output.
+
+        Detection on a slice reuses the encoder output decoding computed: one extra
+        `detect_language` call for the whole batch's slices, and no encoder pass.
+        """
+        seconds = self.policy.get("slice_seconds")
+        if not seconds:
+            return None
+        import ctranslate2
+        import numpy as np
+
+        device = encoder_output.device
+        # `StorageView.device` is the string "cpu"/"cuda" or a `Device` member, by version.
+        device_name = device if isinstance(device, str) else getattr(device, "name", str(device))
+        off_host = str(device_name).lower() != "cpu"
+        if off_host:
+            host = np.asarray(encoder_output.to_device(ctranslate2.Device.cpu))
+        else:
+            host = np.asarray(encoder_output)
+        frames_per_second = host.shape[1] / self.window_seconds
+        stride = max(1, round(float(seconds) * frames_per_second))
+        windows: list[list] = [[] for _ in range(host.shape[0])]
+        pieces: list[tuple[int, object]] = []
+        for position in range(host.shape[0]):
+            for begin in range(0, host.shape[1], stride):
+                pieces.append((position, host[position : position + 1, begin : begin + stride]))
+        if not pieces:
+            return None
+        batch = ctranslate2.StorageView.from_array(
+            np.ascontiguousarray(np.concatenate([piece for _position, piece in pieces]))
+        )
+        if off_host:
+            batch = batch.to_device(getattr(ctranslate2.Device, str(device_name).lower()))
+        results = detect(batch)
+        for (position, _piece), window in zip(pieces, results, strict=True):
+            if window:
+                token, prob = window[0]
+                windows[position].append((token[2:-2], float(prob)))
+        return [tuple(windows_for_window) for windows_for_window in windows]
+
+
+class _RecordingModel:
+    """A CTranslate2 model proxy that routes every `detect_language` through a recorder."""
+
+    def __init__(self, real, detections: _WindowDetections):
+        self._real = real
+        self._detections = detections
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def detect_language(self, encoder_output, *args, **kwargs):
+        return self._detections.record(
+            encoder_output, lambda view: self._real.detect_language(view, *args, **kwargs)
+        )
+
+
+def _hooked_model(model, detections: _WindowDetections):
+    """A shallow copy of the cached WhisperModel whose `.model` is the recording proxy.
+
+    The shared model is never touched, so concurrent work sees the plain model.
+    """
+    import copy
+
+    hooked = copy.copy(model)
+    hooked.model = _RecordingModel(model.model, detections)
+    return hooked
+
+
+def _window_repeats(segments: list, run: int) -> bool:
+    """Whether a window's decoded segments repeat one normalised text in `run` adjacent segments.
+
+    The decoder's own per-segment compression check does not see it, because each
+    segment alone is short; a window decoded in the wrong language repeats the same
+    line across several segments.
+    """
+    streak, last = 0, None
+    for segment in segments:
+        text = " ".join(str(segment.get("text") or "").split()).casefold()
+        streak = streak + 1 if text == last else 1
+        last = text
+        if text and streak >= run:
+            return True
+    return False
+
+
+def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
+    """Yield each segment with its decoding window's language tags set on it."""
+    for segment in segments:
+        index = None
+        if detections is not None:
+            # The batched segment names its window by `seek` (int(chunk_offset*fps));
+            # the sequential path reads the latest detection at yield time.
+            index = detections.by_seek.get(getattr(segment, "seek", -1), detections.last_chunk)
+        if index is not None:
+            item = detections.items[index]
+            segment.language = item["chosen"]
+            segment.detected_language = item["language"]
+            segment.language_probability = item["chosen_probability"]
+            segment.window = index
+            segment.window_slices = item["slices"]
+            segment.window_redecoded = bool(item.get("redecoded"))
+        yield segment
+
+
+def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> type:
+    """A BatchedInferencePipeline that keeps each window's detection and resumes early stops.
+
+    After a batch decodes, each window whose last segment ends more than
+    `tail_min_seconds` before the window's speech ends is decoded again from there:
+    the window's own mel frames, padded as the library pads them, through `forward`
+    itself so every tail detects its own language. A window with no decoded segment
+    is not resumed; a resumed segment ends no later than its window's speech; at
+    most `tail_rounds` rounds per window.
+    """
+
+    tail_min = float(policy.get("tail_min_seconds") or 0.0)
+    tail_rounds = int(policy.get("tail_rounds") or 0)
+    repeats = int(policy.get("redecode_repeats") or 0)
+
+    class PerWindowPipeline(base):
+        def _detect_next(self, features, count: int):
+            """The next batch's first window's language detection, or None at the recording's end.
+
+            `features` is a slice of the recording's stacked chunk features, so the first
+            window of the batch after this one sits in the same array; it is encoded and
+            detected the same way its own batch does it, so the switch rule's look-ahead
+            reaches across the batch boundary. The result is reused for its window's own
+            record call, so no window is detected twice.
+            """
+            base = getattr(features, "base", None)
+            if base is None:
+                return None
+            start, rem = divmod(features.ctypes.data - base.ctypes.data, features.strides[0])
+            if rem or base.shape[1:] != features.shape[1:]:
+                raise ExtractionUnavailable("a batch's feature view does not align with the recording's stack")
+            position = start + count
+            if position >= base.shape[0]:
+                return None
+            encoder_output = self.model.encode(base[position : position + 1])
+            return self.model.model._real.detect_language(encoder_output)[0]
+
+        def _redecode(self, features, tokenizer, chunks_metadata, options, outputs, main):
+            """Decode each held window whose wrong-language decode repeats, in its own top-1.
+
+            The switch rule can hold a window that is a real change: the held decode then
+            repeats one line across segments, each too short for the decoder's own
+            compression check. The second decode runs the window alone through the same
+            `forward`, with the recorder passing its own detection through, so the window
+            decodes in its top-1 language. At most once per held window; holds are rare.
+            """
+            for position, index in enumerate(main):
+                item = detections.items[index]
+                if not item.get("overridden") or not _window_repeats(outputs[position], repeats):
+                    continue
+                detections.passthrough = True
+                try:
+                    redone = super().forward(
+                        features[position : position + 1], tokenizer, [chunks_metadata[position]], options
+                    )
+                finally:
+                    detections.passthrough = False
+                outputs[position] = redone[0]
+                item.update(
+                    chosen=item["language"], chosen_probability=item["probability"], redecoded=True
+                )
+            if main:
+                detections.previous = detections.items[main[-1]]["chosen"]
+
+        def resume_tails(self, features, tokenizer, chunks_metadata, options, outputs, main):
+            import numpy as np
+            from faster_whisper.audio import pad_or_trim
+
+            fps = self.model.frames_per_second
+            start: dict[int, float] = {}  # chunk position -> where its next tail starts, seconds into the chunk
+            used: dict[int, str | None] = {}  # chunk position -> the language its latest decode chose
+            for position, (meta, segments) in enumerate(zip(chunks_metadata, outputs, strict=True)):
+                used[position] = detections.items[main[position]]["chosen"] if main[position] is not None else None
+                if segments and meta["duration"] - (segments[-1]["end"] - meta["offset"]) > tail_min:
+                    start[position] = segments[-1]["end"] - meta["offset"]
+            for number in range(1, tail_rounds + 1):
+                if not start:
+                    break
+                positions, windows, metas = list(start), [], []
+                for position in positions:
+                    meta, begin = chunks_metadata[position], start[position]
+                    last = min(round(meta["duration"] * fps), features.shape[-1])
+                    windows.append(pad_or_trim(features[position][:, round(begin * fps) : last]))
+                    metas.append({"offset": meta["offset"] + begin, "duration": meta["duration"] - begin})
+                detections.round, detections.parents = number, [used[position] for position in positions]
+                # A tail of the batch's last window looks ahead to the next batch's first,
+                # the same look-ahead the switch rule gets for that window itself.
+                edge = (
+                    detections.lookahead[0][0][2:-2]
+                    if detections.lookahead and detections.lookahead[0]
+                    else None
+                )
+                detections.ahead = [
+                    detections.items[main[position + 1]]["language"]
+                    if position + 1 < len(main) and main[position + 1] is not None
+                    else edge
+                    for position in positions
+                ]
+                before = len(detections.items)
+                began = time.monotonic()
+                try:
+                    results = super().forward(np.stack(windows), tokenizer, metas, options)
+                finally:
+                    detections.round, detections.parents, detections.ahead = 0, None, None
+                indices = range(before, len(detections.items))
+                if len(indices) != len(positions):
+                    raise ExtractionUnavailable(
+                        f"{len(indices)} language detections for {len(positions)} resumed windows"
+                    )
+                tail_call = {
+                    "tails": len(positions),
+                    "generated_tokens": sum(len(segment["tokens"]) for segments in results for segment in segments),
+                    "seconds": round(time.monotonic() - began, 6),
+                }
+                for index in indices:
+                    detections.items[index]["tail_call"] = dict(tail_call)
+                begun, start = start, {}
+                for position, segments, index, tail_meta in zip(positions, results, indices, metas, strict=True):
+                    detections.by_seek.setdefault(int(tail_meta["offset"] * fps), index)
+                    used[position] = detections.items[index]["chosen"]
+                    meta, begin = chunks_metadata[position], begun[position]
+                    # A tail is padded to the full window; the decoder can stamp a segment's end into the padding.
+                    for segment in segments:
+                        segment["end"] = min(segment["end"], meta["offset"] + meta["duration"])
+                    outputs[position].extend(segments)
+                    ended = segments[-1]["end"] - meta["offset"] if segments else begin
+                    if ended > begin and meta["duration"] - ended > tail_min:
+                        start[position] = ended
+
+        def forward(self, features, tokenizer, chunks_metadata, options):
+            before, previous = len(detections.items), detections.phase
+            detections.phase = "chunk"
+            detections.window_seconds = features.shape[-1] * self.model.feature_extractor.time_per_frame
+            if not detections.items and getattr(tokenizer, "language_code", None):
+                # The first batch: compare with the language the library resolved for the recording,
+                # which can be a vote over several file-level detections, not the last one seen.
+                detections.previous = tokenizer.language_code
+            if detections.switch:
+                # This batch's last window looks ahead to the next batch's first; the previous
+                # look-ahead becomes the first window's own detection, so it is scored once.
+                detections.precomputed, detections.lookahead = (
+                    detections.lookahead,
+                    self._detect_next(features, len(chunks_metadata)),
+                )
+            try:
+                outputs = super().forward(features, tokenizer, chunks_metadata, options)
+            finally:
+                detections.phase = previous
+            new = list(range(before, len(detections.items)))
+            if new and len(new) != len(chunks_metadata):
+                raise ExtractionUnavailable(
+                    f"{len(new)} language detections for a batch of {len(chunks_metadata)} windows"
+                )
+            for position, index in enumerate(new):
+                meta = chunks_metadata[position]
+                detections.by_seek.setdefault(int(meta["offset"] * self.model.frames_per_second), index)
+            if detections.switch and repeats and new:
+                self._redecode(features, tokenizer, chunks_metadata, options, outputs, new)
+            if new and tail_min > 0 and tail_rounds > 0 and not options.word_timestamps:
+                self.resume_tails(features, tokenizer, chunks_metadata, options, outputs, new)
+            return outputs
+
+    return PerWindowPipeline
+
+
+def vad_parameters(policy: dict, chunk_length: float) -> dict:
+    """The speech cuts of the batched decode, as `VadOptions` keyword arguments.
+
+    The decode passes them to the batched pipeline and the language check cuts its windows with them,
+    so the two read the same speech. `batched.vad` in media_models.json holds the cuts, and the longest
+    speech piece is the model's window length, as the library's own batched default has it.
+    """
+    return {**policy["batched"]["vad"], "max_speech_duration_s": chunk_length}
+
+
 def _start_decoding(model, policy: dict, audio, *, language: str | None, multilingual: bool):
     """Begin one decode under the policy: `(segments, info, decoding path)`.
 
-    The path is batched windows on CUDA and one window after another on CPU. A GPU too small for
-    the batch size runs out of memory on the first batch; the file then decodes sequentially, so a
-    smaller card still transcribes. An error after the first segment is the job's to report.
+    The path is batched windows on every device, at the policy's batch size for the device
+    (`batch_size` on CUDA, `cpu_batch_size` on CPU); a batch size of 0 decodes one window after
+    another. A device too small for the batch size runs out of memory on the first batch (CUDA
+    memory on a GPU, a `MemoryError` on the host); the file then decodes sequentially, so a smaller
+    card or machine still transcribes. An error after the first segment is the job's to report.
+
+    With `multilingual` and no forced language, a recording proxy on the CTranslate2
+    model records each window's language detection (and applies the switch rule) and a
+    `forward` subclass resumes early-stopped windows; each yielded segment is tagged
+    with its window's language through `_tag_segments`. Forced decodes and the
+    one-language mode run unhooked.
 
     The batched pipeline ignores `condition_on_previous_text` and `hallucination_silence_threshold`,
     so its options (`batched` in media_models.json) leave both out.
     """
-    if _runs_on_cuda(model):
+    detections = None
+    shared = model
+    on_cuda = _runs_on_cuda(model)
+    batched = policy["batched"]
+    batch_size = int(batched["batch_size"] if on_cuda else batched["cpu_batch_size"])
+    if multilingual and language is None:
+        # Only the batched path detects a batch before decoding it, so only it can look ahead.
+        detections = _WindowDetections(
+            policy["detection"],
+            model.feature_extractor.nb_max_frames * model.feature_extractor.time_per_frame,
+            switch=batch_size > 0,
+        )
+        model = _hooked_model(model, detections)
+    if batch_size > 0:
         from faster_whisper import BatchedInferencePipeline
 
-        batched = policy["batched"]
+        options = dict(batched["options"])
+        # The decoder and the repetition flag read one declared threshold.
+        options.setdefault("compression_ratio_threshold", policy["options"].get("compression_ratio_threshold"))
+        # A fresh dict: the library pops `max_speech_duration_s` from the one it is given.
+        options["vad_parameters"] = vad_parameters(policy, shared.feature_extractor.chunk_length)
+        pipeline_cls = (
+            _per_window_pipeline(BatchedInferencePipeline, detections, policy["detection"])
+            if detections is not None
+            else BatchedInferencePipeline
+        )
         try:
-            segments, info = BatchedInferencePipeline(model).transcribe(
+            segments, info = pipeline_cls(model).transcribe(
                 audio,
                 language=language,
                 multilingual=multilingual,
-                batch_size=batched["batch_size"],
-                **batched["options"],
+                batch_size=batch_size,
+                **options,
             )
+            if detections is not None:
+                detections.phase = "chunk"
+                segments = _tag_segments(segments, detections)
             return _primed(segments), info, DECODING_BATCHED
-        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
-            if not asr_runtime.is_cuda_out_of_memory(error):
+        except Exception as error:  # noqa: BLE001 - only running out of memory falls back; the rest re-raises
+            out_of_memory = asr_runtime.is_cuda_out_of_memory(error) if on_cuda else isinstance(error, MemoryError)
+            if not out_of_memory:
                 raise
             log.warning(
-                "batched decoding ran out of GPU memory at batch size %s; decoding this file sequentially",
-                batched["batch_size"],
+                "batched decoding ran out of %s memory at batch size %s; decoding this file sequentially",
+                "GPU" if on_cuda else "host",
+                batch_size,
             )
+            # The failed attempt's recorded windows do not belong to this decode; a fresh
+            # hook on the shared model drives the sequential run below.
+            detections = None
+            model = shared
+            if multilingual and language is None:
+                detections = _WindowDetections(
+                    policy["detection"],
+                    model.feature_extractor.nb_max_frames * model.feature_extractor.time_per_frame,
+                    switch=False,
+                )
+                model = _hooked_model(model, detections)
     options = dict(policy["options"])
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
         options["word_timestamps"] = True
     segments, info = model.transcribe(audio, language=language, multilingual=multilingual, **options)
+    if detections is not None:
+        detections.phase = "chunk"
+        segments = _tag_segments(segments, detections)
     return segments, info, DECODING_SEQUENTIAL
 
 
 class FasterWhisperBackend:
     """CTranslate2 faster-whisper — CUDA or CPU (never Metal). Device and compute_type
     live in `_get_whisper`; this wrapper keeps the loader seam that tests patch."""
+
+    supports_per_window = True
+    family = ENGINE_FASTER_WHISPER
 
     def transcribe(
         self,
@@ -662,6 +1153,11 @@ class FasterWhisperBackend:
                         report.duration_seconds = _seconds(getattr(info, "duration", None))
                         report.decoding = decoding
                         report.policy = policy["revision"]
+                        report.language_mode = LANGUAGE_MODE_MULTILINGUAL if multilingual and language is None else LANGUAGE_MODE_SINGLE
+                        report.thresholds = {
+                            **policy["detection"],
+                            "compression_ratio_threshold": policy["options"].get("compression_ratio_threshold"),
+                        }
                     yield from segments
                 except Exception as exc:
                     typed = asr_runtime.as_compute_runtime_error(exc)
@@ -669,7 +1165,61 @@ class FasterWhisperBackend:
                         raise typed from exc
                     raise
 
-        return guarded_segments(), f"faster-whisper:{WHISPER_MODEL}"
+        return guarded_segments(), f"{ENGINE_FASTER_WHISPER}:{WHISPER_MODEL}"
+
+    @staticmethod
+    def check_basis() -> tuple[str, dict]:
+        """The model and the settings a language check of this engine reads: a recorded check holds while both stay."""
+        from . import media_models
+
+        policy = media_models.model_spec("speech")["faster_whisper"]
+        return WHISPER_MODEL, check_settings(policy["detection"], vad=policy["batched"]["vad"])
+
+    def detect_windows(
+        self,
+        path: Path,
+        *,
+        vault_root: Path | None = None,
+        track: Track | None = None,
+    ) -> tuple[list[dict], dict]:
+        """Detect the language of each window without decoding text.
+
+        The windows are the ones the default decode reads: the library's VAD chunks, cut with the
+        batched decode's own options (`vad_parameters`) and collected at the feature extractor's window
+        length. Each window gets one encoder pass and one detection call. The report names the engine,
+        the model and the settings the check read, so a recorded check reopens when either changes.
+        """
+        from faster_whisper.audio import pad_or_trim
+        from faster_whisper.vad import VadOptions, collect_chunks, get_speech_timestamps
+
+        from . import media_models
+
+        with runtime_resources.model_execution():
+            policy = media_models.model_spec("speech")["faster_whisper"]
+            model = _get_whisper()
+            chunk_length = model.feature_extractor.chunk_length
+            audio = _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track)
+            speech_chunks = get_speech_timestamps(audio, VadOptions(**vad_parameters(policy, chunk_length)))
+            audio_chunks, chunks_metadata = collect_chunks(audio, speech_chunks, max_duration=chunk_length)
+            windows: list[dict] = []
+            offset = 0.0
+            for waveform, meta in zip(audio_chunks, chunks_metadata, strict=True):
+                if not len(waveform):
+                    continue
+                features = model.feature_extractor(waveform)
+                encoder_output = model.encode(pad_or_trim(features))
+                token, probability = model.model.detect_language(encoder_output)[0][0]
+                speech_seconds = float(meta.get("duration") or len(waveform) / 16000)
+                windows.append({
+                    "language": token[2:-2],
+                    "probability": float(probability),
+                    "speech_seconds": speech_seconds,
+                    "start": offset,
+                    "end": offset + speech_seconds,
+                })
+                offset += speech_seconds
+        model_name, settings = self.check_basis()
+        return windows, {"engine": self.family, "model": model_name, "detection": settings}
 
     def prewarm(self) -> None:
         _get_whisper()
@@ -692,6 +1242,9 @@ class MlxWhisperBackend:
     faster-whisper/CTranslate2 has no Metal path. Audio is decoded via PyAV (the shared
     16 kHz whisper timebase) when faster-whisper is present, else the file path is handed
     to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
+
+    supports_per_window = False
+    family = ENGINE_MLX
 
     @staticmethod
     def _require_mlx():
@@ -722,7 +1275,7 @@ class MlxWhisperBackend:
         track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
         if multilingual:
-            raise MultilingualUnsupported("mlx-whisper")
+            raise MultilingualUnsupported(ENGINE_MLX)
         mlx_whisper = self._require_mlx()
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
@@ -731,8 +1284,9 @@ class MlxWhisperBackend:
         result = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_WHISPER_MODEL, **options)
         if report is not None:
             report.language = result.get("language")
+            report.language_mode = LANGUAGE_MODE_SINGLE
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
-        return segments, f"mlx-whisper:{MLX_WHISPER_MODEL}"
+        return segments, f"{ENGINE_MLX}:{MLX_WHISPER_MODEL}"
 
     def prewarm(self) -> None:
         import numpy as np
@@ -778,6 +1332,40 @@ def get_transcriber() -> TranscriptionBackend:
 
         return get_backend()
     return FasterWhisperBackend()
+
+
+def detect_language_windows(
+    path: str | Path, *, media_type: str | None = None, vault_root: Path | None = None, tracks: object = None
+) -> tuple[list[dict], dict]:
+    """The configured engine's per-window language detections, without decoding text.
+
+    The windows are the engine's own decoding windows over its voice-activity speech —
+    the check a `check_languages` reprocess runs. A backend that reads one language per
+    file has no windows to report and raises `MultilingualUnsupported`. Returns
+    `(windows, report)`; `report` names the engine family, the model and the settings
+    the check read, which a recorded check compares against.
+
+    `tracks` is the declaration of tracks that the decode reads (`speech_tracks.resolve`). Each track
+    that the file has is checked on its own and its windows carry the track's key; with none declared
+    the check reads the first audio stream as one mix, as the decode does.
+    """
+    backend = get_transcriber()
+    detector = getattr(backend, "detect_windows", None)
+    if detector is None:
+        raise MultilingualUnsupported(getattr(backend, "family", "configured"))
+    path = Path(path)
+    windows: list[dict] = []
+    report: dict | None = None
+    for track in speech_tracks.resolve(path, tracks).tracks:
+        try:
+            found, report = detector(path, vault_root=vault_root, track=track)
+        except speech_tracks.TrackUnavailable as missing:
+            log.warning("track %s of %s skipped in the language check: %s", track.key, path.name, missing)
+            continue
+        windows += [{**window, "track": track.key} for window in found]
+    if report is None:  # no track is declared, or the file has none of them
+        return detector(path, vault_root=vault_root)
+    return windows, report
 
 
 def log_diarization_readiness(vault_root: Path | None = None) -> None:
@@ -833,20 +1421,22 @@ def language_code(value: str | None) -> str | None:
     return (value or "").strip().lower() or None
 
 
-def _resolve_language(requested: str | None, multilingual: bool) -> tuple[str | None, str]:
-    """The language to force and where it came from; `(None, detected)` leaves it to the engine.
+def _resolve_language(requested: str | None, multilingual: bool | None) -> tuple[str | None, str, str | None]:
+    """The language to force, where it came from and the declared mode: `(code, source, mode)`.
 
     A caller's request (or the pin an earlier request left on the sidecar) beats the
-    deployment's `EVERMATTER_ASR_LANGUAGE`; with neither, the engine detects on speech. The
-    multilingual mode is a request too: it forces no language, and the engine detects per window.
+    deployment's `EVERMATTER_ASR_LANGUAGE`; with neither, the engine detects on speech. A
+    declared mode is a request too: it forces no language, so detection keeps `detected`
+    as the source; a request that names a code wins over a declared mode, though the
+    surfaces refuse `language` together with `multilingual: true` before this point.
     """
-    if multilingual:
-        return None, LANGUAGE_REQUESTED
-    if requested := language_code(requested):
-        return requested, LANGUAGE_REQUESTED
+    if code := language_code(requested):
+        return code, LANGUAGE_REQUESTED, None
+    if multilingual is not None:
+        return None, LANGUAGE_DETECTED, LANGUAGE_MODE_MULTILINGUAL if multilingual else LANGUAGE_MODE_SINGLE
     if configured := language_code(os.environ.get(ASR_LANGUAGE_ENV)):
-        return configured, LANGUAGE_CONFIGURED
-    return None, LANGUAGE_DETECTED
+        return configured, LANGUAGE_CONFIGURED, None
+    return None, LANGUAGE_DETECTED, None
 
 
 def _transcribe(
@@ -856,7 +1446,7 @@ def _transcribe(
     *,
     timestamps: bool = False,
     language: str | None = None,
-    multilingual: bool = False,
+    multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: object = None,
 ) -> ExtractResult:
@@ -865,24 +1455,33 @@ def _transcribe(
     # per-keyframe CLIP (embeddings.embed_video_frames). A video IS a sequence of images.
     if media_type == "video" and not _has_audio_stream(path):
         return ExtractResult(text="", media_type=media_type, engine="no-audio")
-    forced, source = _resolve_language(language, multilingual)
+    forced, source, mode_requested = _resolve_language(language, multilingual)
     declared = speech_tracks.resolve(path, tracks).tracks
+    backend = get_transcriber()
+    # Per window when the caller asked for it, and by default where the engine supports it
+    # and nothing names a language. `multilingual: false` means one language for the file.
+    per_window = multilingual is True or (
+        multilingual is None
+        and forced is None
+        and getattr(backend, "supports_per_window", False)
+    )
     skipped: list[str] = []
     if declared:
         result = _transcribe_tracks(
             path, media_type, declared, vault_root=vault_root, timestamps=timestamps, forced=forced,
-            source=source, multilingual=multilingual,
+            source=source, mode_requested=mode_requested, multilingual=per_window,
             diarize=_diarize_enabled() if diarize is None else diarize, skipped=skipped,
         )
         if result is not None:
             return result
         log.warning("no declared track of %s is in the file; reading its first audio stream", path.name)
     report = AsrFacts(tracks_skipped="; ".join(skipped) or None)
-    segments, engine = get_transcriber().transcribe(
-        path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report
+    segments, engine = backend.transcribe(
+        path, vault_root=vault_root, language=forced, multilingual=per_window, report=report
     )
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
-    asr = _asr_facts(report, forced, source, multilingual)
+    derive_language_facts(report, seg_list)
+    asr = _asr_facts(report, forced, source, mode_requested)
     diarize = _diarize_enabled() if diarize is None else diarize
 
     # The deterministic clustering model adds labels such as `[Speaker A]: …`.
@@ -992,12 +1591,20 @@ def _transcribe(
 
 @dataclass
 class _Heard:
-    """A transcribed segment with the track that heard it; `label_transcript` reads `track` to name the turn."""
+    """A transcribed segment with the track that heard it; `label_transcript` reads `track` to name the turn.
+    The language fields carry the segment's decoding-window tags through the dominance filter into the merged facts."""
 
     text: str
     start: float
     end: float
     track: str
+    language: str | None = None
+    language_probability: float | None = None
+    compression_ratio: float | None = None
+    #: `(track key, the engine's window id)`: each track numbers its windows from its own start,
+    #: so the track is part of a window's identity and windows of two tracks never group.
+    window: tuple[str, object] | None = None
+    window_slices: object = None
 
 
 def _diarize_track(path: Path, track: Track, sample_rate: int) -> list[tuple[float, float, str]] | None:
@@ -1026,6 +1633,7 @@ def _transcribe_tracks(
     timestamps: bool,
     forced: str | None,
     source: str,
+    mode_requested: str | None,
     multilingual: bool,
     diarize: bool,
     skipped: list[str],
@@ -1058,7 +1666,20 @@ def _transcribe_tracks(
             segments, engine = backend.transcribe(
                 path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report, track=track
             )
-            heard[track.key] = [_Heard(seg.text, float(seg.start), float(seg.end), track.name) for seg in segments]
+            heard[track.key] = [
+                _Heard(
+                    seg.text,
+                    float(seg.start),
+                    float(seg.end),
+                    track.name,
+                    language=getattr(seg, "language", None),
+                    language_probability=getattr(seg, "language_probability", None),
+                    compression_ratio=getattr(seg, "compression_ratio", None),
+                    window=None if getattr(seg, "window", None) is None else (track.key, seg.window),
+                    window_slices=getattr(seg, "window_slices", None),
+                )
+                for seg in segments
+            ]
         except speech_tracks.TrackUnavailable as missing:
             log.warning("track %s of %s skipped: %s", track.key, path.name, missing)
             skipped.append(f"{track.name}: {missing}")
@@ -1098,7 +1719,9 @@ def _transcribe_tracks(
     facts = _merged_facts(reports)
     facts.tracks_policy = data["revision"]
     facts.tracks_skipped = "; ".join(skipped) or None
-    asr = _asr_facts(facts, forced, source, multilingual)
+    # The kept segments carry their windows' languages; shares, spans and flags merge over all tracks in time order.
+    derive_language_facts(facts, merged)
+    asr = _asr_facts(facts, forced, source, mode_requested)
     engine_label = f"{engine}+tracks"
     labelled = label_transcript(
         merged, turns, timed=timestamps or _semantic_segments_enabled(), require_timed=timestamps, description=path.name
@@ -1130,21 +1753,26 @@ def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
             facts.speech_seconds = (facts.speech_seconds or 0.0) + other.speech_seconds
         if other.duration_seconds is not None:
             facts.duration_seconds = max(facts.duration_seconds or 0.0, other.duration_seconds)
+        if facts.thresholds is None:
+            facts.thresholds = other.thresholds
     return facts
 
 
 def _asr_facts(
-    report: AsrFacts, forced: str | None, source: str, multilingual: bool
+    report: AsrFacts, forced: str | None, source: str, mode_requested: str | None
 ) -> AsrFacts | None:
-    """The engine's report plus where the language came from; None when the engine reported nothing."""
+    """The engine's report plus where the language and the mode came from; None when the engine reported nothing."""
     if not report.reported:
         return None
     report.language_source = source
     report.language_requested = forced if source == LANGUAGE_REQUESTED else None
-    report.language_mode = LANGUAGE_MODE_MULTILINGUAL if multilingual else LANGUAGE_MODE_SINGLE
+    report.language_mode_requested = mode_requested
     if source != LANGUAGE_DETECTED:
         report.language_probability = None  # a language that was asked for was not measured
         report.language = report.language or forced
+        report.language_mode = LANGUAGE_MODE_SINGLE  # a forced code decodes in one language
+    else:
+        report.language_mode = report.language_mode or LANGUAGE_MODE_SINGLE
     return report
 
 

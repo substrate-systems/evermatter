@@ -1,0 +1,188 @@
+{
+  "name": "dev",
+  "description": "Development recipes: FLEURS dev split. Iterate against these.",
+  "utterance_seconds": {"min": 6, "max": 20},
+  "exclude": [{"config": "en_us", "sentence_id": 1530, "reason": "an existing test fixture"}],
+  "cases": [
+    {"id": "dev-sustained-et-en", "category": "sustained", "gap_seconds": 1.0, "seed": 1101,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 6, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 6, "language": "en"}
+     ]},
+    {"id": "dev-sustained-et-fi", "category": "sustained", "gap_seconds": 1.0, "seed": 1102,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 6, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 6, "language": "fi"}
+     ]},
+    {"id": "dev-sustained-ru-en", "category": "sustained", "gap_seconds": 1.0, "seed": 1103,
+     "parts": [
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 6, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 6, "language": "en"}
+     ]},
+    {"id": "dev-sustained-en-es", "category": "sustained", "gap_seconds": 1.0, "seed": 1104,
+     "parts": [
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 6, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 6, "language": "es"}
+     ]},
+    {"id": "dev-rapid-et-en", "category": "rapid", "gap_seconds": 0.5, "seed": 1105,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"}
+     ]},
+    {"id": "dev-rapid-fi-et", "category": "rapid", "gap_seconds": 0.5, "seed": 1106,
+     "parts": [
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 1, "language": "fi"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 1, "language": "fi"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 1, "language": "fi"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 1, "language": "fi"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 1, "language": "fi"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 1, "language": "fi"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 1, "language": "et"}
+     ]},
+    {"id": "dev-rapid-ru-en", "category": "rapid", "gap_seconds": 0.5, "seed": 1107,
+     "parts": [
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"}
+     ]},
+    {"id": "dev-rapid-en-es", "category": "rapid", "gap_seconds": 0.5, "seed": 1108,
+     "parts": [
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 1, "language": "es"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 1, "language": "es"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 1, "language": "es"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 1, "language": "es"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 1, "language": "es"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en"},
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 1, "language": "es"}
+     ]},
+    {"id": "dev-minority-et-en-1", "category": "minority", "gap_seconds": 0.8, "seed": 1109,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 5, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en", "max_seconds": 9},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 4, "language": "et"}
+     ]},
+    {"id": "dev-minority-et-en-2", "category": "minority", "gap_seconds": 0.8, "seed": 1110,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 3, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 1, "language": "en", "max_seconds": 9},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 6, "language": "et"}
+     ]},
+    {"id": "dev-minority-et-ru-3", "category": "minority", "gap_seconds": 0.8, "seed": 1111,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 6, "language": "et"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru", "max_seconds": 9},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 4, "language": "et"}
+     ]},
+    {"id": "dev-minority-et-ru-4", "category": "minority", "gap_seconds": 0.8, "seed": 1112,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 4, "language": "et"},
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 1, "language": "ru", "max_seconds": 9},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 5, "language": "et"}
+     ]},
+    {"id": "dev-mono-et", "category": "monolingual", "gap_seconds": 0.8, "seed": 1113,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 12, "language": "et"}
+     ]},
+    {"id": "dev-mono-en", "category": "monolingual", "gap_seconds": 0.8, "seed": 1114,
+     "parts": [
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 12, "language": "en"}
+     ]},
+    {"id": "dev-mono-fi", "category": "monolingual", "gap_seconds": 0.8, "seed": 1115,
+     "parts": [
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 12, "language": "fi"}
+     ]},
+    {"id": "dev-quiet-et-en", "category": "quiet_second", "gap_seconds": 1.0, "seed": 1116,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 6, "language": "et"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 6, "language": "en", "gain_db": -18}
+     ]},
+    {"id": "dev-quiet-ru-en", "category": "quiet_second", "gap_seconds": 1.0, "seed": 1117,
+     "parts": [
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 6, "language": "ru"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 6, "language": "en", "gain_db": -18}
+     ]},
+    {"id": "dev-quiet-es-en", "category": "quiet_second", "gap_seconds": 1.0, "seed": 1118,
+     "parts": [
+       {"type": "speech", "config": "es_419", "split": "dev", "utterances": 6, "language": "es"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 6, "language": "en", "gain_db": -18}
+     ]},
+    {"id": "dev-quiet-et-fi", "category": "quiet_second", "gap_seconds": 1.0, "seed": 1119,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 6, "language": "et"},
+       {"type": "speech", "config": "fi_fi", "split": "dev", "utterances": 6, "language": "fi", "gain_db": -18}
+     ]},
+    {"id": "dev-noise-white-only", "category": "noise", "gap_seconds": 0.8, "seed": 1120,
+     "parts": [
+       {"type": "noise", "kind": "white", "seconds": 110, "level_db": -30}
+     ]},
+    {"id": "dev-noise-pink-only", "category": "noise", "gap_seconds": 0.8, "seed": 1121,
+     "parts": [
+       {"type": "noise", "kind": "pink", "seconds": 110, "level_db": -26}
+     ]},
+    {"id": "dev-noise-between-et-en", "category": "noise", "gap_seconds": 0.8, "seed": 1122,
+     "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 5, "language": "et"},
+       {"type": "noise", "kind": "pink", "seconds": 25, "level_db": -30},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 5, "language": "en"}
+     ]},
+    {"id": "dev-noise-between-ru-en", "category": "noise", "gap_seconds": 0.8, "seed": 1123,
+     "parts": [
+       {"type": "speech", "config": "ru_ru", "split": "dev", "utterances": 5, "language": "ru"},
+       {"type": "noise", "kind": "white", "seconds": 25, "level_db": -35},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 5, "language": "en"}
+     ]},
+    {"id": "dev-sustained-en-hi-x2", "category": "sustained", "gap_seconds": 1.0, "seed": 1124, "parts": [
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 4, "language": "en"},
+       {"type": "speech", "config": "hi_in", "split": "dev", "utterances": 4, "language": "hi"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 4, "language": "en"},
+       {"type": "speech", "config": "hi_in", "split": "dev", "utterances": 4, "language": "hi"}
+     ]},
+    {"id": "dev-sustained-hi-en-x2", "category": "sustained", "gap_seconds": 1.0, "seed": 1125, "parts": [
+       {"type": "speech", "config": "hi_in", "split": "dev", "utterances": 4, "language": "hi"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 4, "language": "en"},
+       {"type": "speech", "config": "hi_in", "split": "dev", "utterances": 4, "language": "hi"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 4, "language": "en"}
+     ]},
+    {"id": "dev-sustained-et-ka-x2", "category": "sustained", "gap_seconds": 1.0, "seed": 1126, "parts": [
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 4, "language": "et"},
+       {"type": "speech", "config": "ka_ge", "split": "dev", "utterances": 4, "language": "ka"},
+       {"type": "speech", "config": "et_ee", "split": "dev", "utterances": 4, "language": "et"},
+       {"type": "speech", "config": "ka_ge", "split": "dev", "utterances": 4, "language": "ka"}
+     ]},
+    {"id": "dev-sustained-en-ka-x2", "category": "sustained", "gap_seconds": 1.0, "seed": 1127, "parts": [
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 4, "language": "en"},
+       {"type": "speech", "config": "ka_ge", "split": "dev", "utterances": 4, "language": "ka"},
+       {"type": "speech", "config": "en_us", "split": "dev", "utterances": 4, "language": "en"},
+       {"type": "speech", "config": "ka_ge", "split": "dev", "utterances": 4, "language": "ka"}
+     ]}
+  ]
+}
