@@ -63,6 +63,14 @@ on:
           by whole calls
         required: false
         default: ""
+      arms:
+        description: >-
+          speech-hints: space-separated term-layer arm names to decode (none, true,
+          vocabulary-scoped, true+distractors, distractors); `none` always decodes in
+          the same job. Empty decodes every arm including the automatic layers — set
+          it and the run needs no members stage or seed_runs
+        required: false
+        default: ""
       seed_runs:
         description: >-
           speech-hints, hints-dev and hints-heldout: space-separated run ids of the members-stage dispatches
@@ -227,6 +235,7 @@ jobs:
           CASE_SET: ${{ inputs.cases }}
           ENGINE: ${{ inputs.engine }}
           ONLY: ${{ inputs.only }}
+          ARMS: ${{ inputs.arms }}
           MEMBERS: ${{ inputs.members }}
           DISTRACTOR_SEEDS: ${{ inputs.distractor_seeds }}
           THREADS: ${{ inputs.threads }}

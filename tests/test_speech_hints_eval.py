@@ -337,6 +337,69 @@ def test_resume_redecodes_every_arm_of_a_case_that_is_not_complete(tmp_path: Pat
     assert not {case_id for case_id, _ in engine.decodes} & {done.case_id}, "a complete case stays decoded"
 
 
+def test_the_scoped_vocabulary_is_the_calls_names_in_a_reproducible_order(tmp_path: Path) -> None:
+    first = hints.scoped_terms(NAMES["calls"]["call-a"], 7, "call-a")
+
+    assert first == hints.scoped_terms(NAMES["calls"]["call-a"], 7, "call-a"), "a second build shuffles the same"
+    assert {e["term"] for e in first} == {"Alpha Corp", "Beta Labs"}, \
+        "the vocabulary is the call's own names, deduplicated — never another call's"
+
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    case.truth["hints"]["scoped"] = {"seed": 7, "terms": first}
+
+    arms = hints.term_arms(case.truth["hints"])
+
+    assert [t.term for t in arms["vocabulary-scoped"]] == [e["term"] for e in first]
+    assert {t.source for t in arms["vocabulary-scoped"]} == {"vocabulary_scoped"}
+
+
+def test_arms_decodes_only_the_named_arms_and_always_none(tmp_path: Path) -> None:
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    case.truth["hints"]["scoped"] = {"seed": 7, "terms": [{"term": "Alpha Corp", "category": "organisation"},
+                                                        {"term": "Beta Labs", "category": "organisation"}]}
+    member = term_case(tmp_path, "call-b", 0, None, "we met gamma works", ["Gamma Works"])
+    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
+    arm_names = hints.select_arm_names(["vocabulary-scoped"])
+
+    plans = hints.run_term_layer(engine, out, [case, member], arm_names=arm_names)
+
+    arms = plans[case.case_id]
+    assert set(arms) == {"none", "vocabulary-scoped"}, "the selection decodes no arm it did not name"
+    assert set(plans[member.case_id]) == {"none"}, "a member case never has the vocabulary arm"
+    scoped_key = arms["vocabulary-scoped"]["key"]
+    assert engine.decodes == [(case.case_id, "none"), (case.case_id, scoped_key), (member.case_id, "none")]
+    assert {e["source"] for e in arms["vocabulary-scoped"]["applied"]} == {"vocabulary_scoped"}
+
+    hints.run_term_layer(engine, hints.RunFile(tmp_path / "run.jsonl", resume=True), [case, member],
+                         arm_names=arm_names)
+    assert len(engine.decodes) == 3, "a resumed run over the same arms repeats no decode"
+
+
+def test_resume_judges_a_case_complete_over_the_selected_arms(tmp_path: Path) -> None:
+    # The file's recorded plan covers every arm but only `none` and `vocabulary-scoped` decoded; a resume that
+    # selects those two treats the case as done and does not re-decode for the unselected arms.
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    case.truth["hints"]["scoped"] = {"seed": 7, "terms": [{"term": "Beta Labs", "category": "organisation"}]}
+    engine = StandInEngine(budget=50)
+    keys = {name: hints.plan_arm(engine, terms, "terms")["key"]
+            for name, terms in hints.term_arms(case.truth["hints"]).items()}
+    path = tmp_path / "run.jsonl"
+    records = [
+        {"record": "run", **HEADER},
+        {"record": "arms", "case_id": case.case_id, "engine": "stand-in",
+         "arms": {name: {"key": key} for name, key in keys.items()}},
+        {"record": "decode", "case_id": case.case_id, "key": "none", "status": "ok", "segments": [], "right": []},
+        {"record": "decode", "case_id": case.case_id, "key": keys["vocabulary-scoped"], "status": "ok",
+         "segments": []},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    hints.run_term_layer(engine, hints.RunFile(path, resume=True), [case],
+                         arm_names=hints.select_arm_names(["vocabulary-scoped"]))
+
+    assert engine.decodes == [], "the missing `true` arm is not this run's, so nothing re-decodes"
+
+
 def test_distractor_seeds_decode_each_draw_and_the_score_averages_per_case(tmp_path: Path) -> None:
     case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
     reference = hints_score.reference_words(case.truth)

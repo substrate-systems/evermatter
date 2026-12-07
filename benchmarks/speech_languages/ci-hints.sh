@@ -14,6 +14,9 @@
 #   ONLY       space-separated case ids, call ids or kind:<kind> (term, member, language, noise); builds and
 #              decodes only those. Shard by whole calls: the catalogue layer reads a call's earlier excerpts
 #              from the same run. `kind:language kind:noise` names the bilingual and noise-only cases.
+#   ARMS       space-separated arm names (none, true, vocabulary-scoped, true+distractors, distractors);
+#              decodes only those — `none` always decodes — and the automatic layers never run, so a subset
+#              needs no members stage                                  [unset: every arm]
 #   MEMBERS    true: decode only the no-hints arm of the term and member cases — the members stage of a
 #              hints-heldout dispatch; its run files seed the held-out shards   [false]
 #   SEED_DIR   folders of members-stage run files; their decodes feed the channel priors, never a case's
@@ -45,6 +48,7 @@ WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)
 CASE_SET=${CASE_SET:?"set CASE_SET to hints-dev or hints-timing"}
 ENGINE=${ENGINE:-}
 ONLY=${ONLY:-}
+ARMS=${ARMS:-}
 MEMBERS=${MEMBERS:-false}
 DISTRACTOR_SEEDS=${DISTRACTOR_SEEDS:-1}
 THREADS=${THREADS:-4}
@@ -63,12 +67,13 @@ mkdir -p "$RUNS"
 HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
 # The dispatch inputs reach Python through the environment, never pasted into its source.
 write_suite() {
-    CASE_SET="$CASE_SET" ENGINE="$ENGINE" ONLY="$ONLY" THREADS="$THREADS" MODEL="$MODEL" HEAD="$HEAD" \
+    CASE_SET="$CASE_SET" ENGINE="$ENGINE" ONLY="$ONLY" ARMS="$ARMS" THREADS="$THREADS" MODEL="$MODEL" HEAD="$HEAD" \
         MEMBERS="$MEMBERS" DISTRACTOR_SEEDS="$DISTRACTOR_SEEDS" \
         python3 - "$RUNS/suite.json" <<'EOF'
 import json, os, sys
 env = os.environ
 json.dump({"case_set": env["CASE_SET"], "engine": env["ENGINE"] or None, "only": env["ONLY"] or None,
+           "arms": env["ARMS"] or None,
            "threads": int(env["THREADS"]), "model": env["MODEL"], "head": env["HEAD"],
            "members": env["MEMBERS"] == "true" or env["CASE_SET"] == "hints-members",
            "distractor_seeds": int(env["DISTRACTOR_SEEDS"])}, open(sys.argv[1], "w"), indent=1)
@@ -88,6 +93,7 @@ esac
 
 [ -n "$ENGINE" ] || die "set ENGINE for $CASE_SET"
 read -r -a ONLY_IDS <<< "$ONLY"
+read -r -a ARM_IDS <<< "$ARMS"
 CASES="$ROOT/cases/$CASE_SET"
 SHARD=$(echo -n "$ONLY" | sha256sum | cut -c1-8)
 MEMBER_STAGE=false
@@ -121,7 +127,7 @@ status=0
 timeout "${DECODE_MINUTES}m" "$PY" -I "$BENCH/hints.py" run --cases "$CASES" --engine "$ENGINE" --model "$MODEL" \
     --threads "$THREADS" --distractor-seeds "$DISTRACTOR_SEEDS" \
     --out "$RUNS/hints-$ENGINE-$SHARD.jsonl" ${STAGE[@]:+"${STAGE[@]}"} ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"} \
-    || status=$?
+    ${ARM_IDS[@]:+--arms "${ARM_IDS[@]}"} || status=$?
 [ "$status" -eq 0 ] || log "the decode ended early (status $status); the score below covers what ran"
 
 [ -f "$RUNS/hints-$ENGINE-$SHARD.jsonl" ] || die "no run file was written"

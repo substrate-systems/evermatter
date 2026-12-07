@@ -243,12 +243,16 @@ case, plus a manifest) with a `hints` block in each truth file.
   decode only, to teach channel priors. A call whose turns do not map is pool: its names feed the distractors,
   and its audio is never used.
 
-**Arms.** In the product's order: no hints; the true terms as the recording's own hints; the true terms then
-distractors up to the budget; distractors only. Arms whose prompts pack identically share one decode. Each
-case's `none` arm decodes in the same job as its other arms — a members-stage run file may feed a channel's
-prior but never stands in for a case's `none`, and `run` refuses a seeded decode of a case's own audio. The
-distractor-bearing arms decode once per fixed draw when `--distractor-seeds` is above 1, and each decode
-records the runner identity (name, CPU model, logical count) and whether it matches a seeded decode of the
+**Arms.** In the product's order: no hints; the true terms as the recording's own hints; the case's own call's
+names as a `match`-scoped vocabulary; the true terms then distractors up to the budget; distractors only. The
+`vocabulary-scoped` arm models a channel's vocabulary: the tagged names of every turn of the case's own call,
+most of them unspoken in the excerpt, which `build` writes into the truth as `hints.scoped` so a rerun
+reproduces it and the scorer counts its insertions over that list alone. Arms whose prompts pack identically
+share one decode. Each case's `none` arm decodes in the same job as its other arms — a members-stage run file
+may feed a channel's prior but never stands in for a case's `none`, and `run` refuses a seeded decode of a
+case's own audio. The distractor-bearing arms decode once per fixed draw when `--distractor-seeds` is above
+1, and each decode records the runner identity (name, CPU model, logical count) and whether it matches a
+seeded decode of the
 same audio. `hints.py pack` reports how many true terms survive packing, from the order and the tokenizer,
 without a decode.
 
@@ -285,8 +289,10 @@ nothing. A failed, skipped or missing decode keeps its own state in the rows and
   calls; `hints.py run` records a `skip` for a later excerpt whose earlier ones did not run.
 - A `hints-dev` or `hints-heldout` dispatch needs the members stage's run files of the same engine and model;
   they feed the channel priors only.
-- `--resume` re-decodes every arm of a case that is incomplete in any arm, `none` included, so a case's arms
-  always come from one runner.
+- `run --arms <name>...` decodes only the named term-layer arms — `none` always decodes in the same job — and
+  skips the automatic layers, so a subset never waits on a members stage or `seed_runs`. `--resume` re-decodes
+  every arm of a case that is incomplete in any selected arm, `none` included, so a case's arms always come
+  from one runner.
 - `run`, `pack` and `build` take `--only` selectors: case ids, call ids, and `kind:<kind>` for `term`,
   `member`, `language` and `noise` cases. `kind:language kind:noise` names the bilingual cases with terms in
   one language and the negative distractor cases on speech and noise.
@@ -321,6 +327,11 @@ job keeps one dispatch running and one pending, so start the next dispatch when 
 7. Pool the shards: `.venv/bin/python -I benchmarks/speech_languages/hints.py pool --scores <score files> --out pooled.json`
 
    The command prints one line per engine, kind and arm, and refuses a case that two shards both hold.
+
+A run of named arms alone needs no members stage, because `arms` decodes only those arms and skips the
+automatic layers (the language priors, each channel's catalogue and the oracle). The scoped vocabulary over
+every development term case:
+`gh workflow run heavy-media.yml --ref <branch> -f suite=speech-hints -f cases=hints-dev -f engine=faster-whisper -f only="kind:term" -f arms="vocabulary-scoped"`
 
 The held-out run follows the same steps with `cases=hints-heldout`: its members stage is that dispatch with
 `-f members=true`, its run ids feed `seed_runs`, and its artifact names end `-members`. The job builds the

@@ -39,7 +39,7 @@ import product_arm  # noqa: E402
 import run  # noqa: E402
 
 NAMES_FILE = "names.json"  # next to the cases: every call's names and turns, for distractors and the channels
-TERM_ARMS = ("none", "true", "true+distractors", "distractors")  # design decision 7, in the product's order
+TERM_ARMS = ("none", "true", "vocabulary-scoped", "true+distractors", "distractors")  # in the product's layer order
 
 
 @functools.lru_cache(maxsize=1)
@@ -147,6 +147,17 @@ def draw_distractors(case_id: str, own: list[dict], reference: list[str], candid
     return random.Random(f"{seed}:{case_id}").sample(pool, min(count, len(pool)))
 
 
+def scoped_terms(call_names: list[dict], seed: int, call: str) -> list[dict]:
+    """A call's names in a seeded order: the vocabulary a `match` would scope to this call's recordings.
+
+    `call_names` already holds every tagged name of the call's transcript, deduplicated by the terms' casefold,
+    so every case of the call shares one list — the names of its channel, most of them unspoken in the excerpt.
+    """
+    terms = list(call_names)
+    random.Random(f"{seed}:{call}").shuffle(terms)
+    return terms
+
+
 # Unicode line-break classes ID and SA (UAX #14) mark scripts written without spaces between words, such as Han
 # or Thai. There a space-split token is a clause, not a word, and a clause would make a sentence prompt.
 UNSPACED_SCRIPT = regex.compile(r"[\p{Line_Break=Ideographic}\p{Line_Break=Complex_Context}]")
@@ -200,14 +211,15 @@ def case_id_of(call: str, turn: int) -> str:
 
 def hints_block(kind: str, terms_language: str | None, terms: list[dict], mentions: list[dict], distractors: list[str],
                 call: str | None = None, turn: int | None = None, half: str | None = None,
-                draw: dict | None = None) -> dict:
-    """`draw` records the distractor draw's inputs, so `run --distractor-seeds N` can reproduce and re-draw it."""
+                draw: dict | None = None, scoped: dict | None = None) -> dict:
+    """`draw` records the distractor draw's inputs, so `run --distractor-seeds N` can reproduce and re-draw it;
+    `scoped` records the scoped vocabulary the same way."""
     return {"kind": kind, "terms_language": terms_language, "call": call, "turn": turn, "half": half,
-            "terms": terms, "mentions": mentions, "distractors": distractors, "draw": draw}
+            "terms": terms, "mentions": mentions, "distractors": distractors, "draw": draw, "scoped": scoped}
 
 
 def term_truth(excerpt: hints_corpus.Excerpt, case_id: str, kind: str, half: str | None, distractors: list[str],
-               seed: int, draw: dict | None = None) -> dict:
+               seed: int, draw: dict | None = None, scoped: dict | None = None) -> dict:
     seconds = round(excerpt.seconds, 3)
     return {
         "case_id": case_id, "category": "terms", "seed": seed, "gap_seconds": 0.0, "sample_rate": run.SAMPLE_RATE,
@@ -216,7 +228,7 @@ def term_truth(excerpt: hints_corpus.Excerpt, case_id: str, kind: str, half: str
                      "utterance_id": f"{excerpt.call}:{excerpt.turn}", "reference_text": excerpt.reference_text,
                      "start": 0.0, "end": seconds, "scored_wer": True}],
         "hints": hints_block(kind, "en", list(excerpt.terms), list(excerpt.mentions), distractors,
-                             excerpt.call, excerpt.turn, half, draw),
+                             excerpt.call, excerpt.turn, half, draw, scoped),
     }
 
 
@@ -298,11 +310,12 @@ def cmd_build(args: argparse.Namespace) -> None:
             half = None if member else "earlier" if turns.index(turn) < (len(turns) + 1) // 2 else "later"
             reference = run.normalise(excerpt.reference_text).split()
             others = [entry["term"] for other, items in names.items() if other != call for entry in items]
-            # A member's turns get only the no-hints decode, so it needs no distractors.
+            # A member's turns get only the no-hints decode, so it needs no distractors and no vocabulary.
             distractors = [] if member else draw_distractors(case, own, reference, others, seed, recipes["distractors"]["per_case"])
             draw = None if member else {"seed": seed, "count": recipes["distractors"]["per_case"], "pool": others,
                                         "excluded": sorted({e["term"].casefold() for e in own})}
-            truth = term_truth(excerpt, case, "member" if member else "term", half, distractors, seed, draw)
+            scoped = None if member else {"seed": seed, "terms": scoped_terms(names[call], seed, call)}
+            truth = term_truth(excerpt, case, "member" if member else "term", half, distractors, seed, draw, scoped)
             truth["duration_seconds"] = round(len(wave) / run.SAMPLE_RATE, 3)
             run.write_wav(out / f"{case}.wav", wave)
             _write_case(out, case, truth, manifest_cases)
@@ -371,7 +384,9 @@ def term_arms(hints: dict) -> dict[str, tuple]:
         return {"none": ()}  # a member's turns only teach the prior what a no-hints decode gets right
     true = tuple(HintTerm(entry["term"], "recording") for entry in hints["terms"])
     noise = tuple(HintTerm(term, "vocabulary_unscoped") for term in hints["distractors"])
-    arms = {"none": (), "true": true, "true+distractors": true + noise, "distractors": noise}
+    scoped = tuple(HintTerm(entry["term"], "vocabulary_scoped") for entry in (hints.get("scoped") or {}).get("terms", ()))
+    arms = {"none": (), "true": true, "vocabulary-scoped": scoped, "true+distractors": true + noise,
+            "distractors": noise}
     return {name: arms[name] for name in TERM_ARMS if arms[name] or name == "none"} if true else {n: arms[n] for n in ("none", "distractors")}
 
 
@@ -386,6 +401,21 @@ def plan_arm(engine, terms: tuple, pool: str) -> dict:
     key = hashlib.sha256(packed.text.encode()).hexdigest()[:16] if packed.applied else "none"
     return {"key": key, "applied": speech_hints.applied_as_data(packed), "dropped": len(packed.dropped),
             "total": len(terms), "pool": pool, "_terms": packed.applied}
+
+
+def select_arm_names(wanted: list[str] | None) -> frozenset | None:
+    """The term-layer arms `--arms` names, or None when every arm runs. `none` decodes whatever is asked."""
+    if not wanted:
+        return None
+    unknown = sorted(set(wanted) - set(TERM_ARMS))
+    if unknown:
+        run.fail(f"--arms {unknown}: the term-layer arms are {list(TERM_ARMS)}")
+    return frozenset(wanted) | {"none"}
+
+
+def _selected(arms: dict[str, tuple], arm_names: frozenset | None) -> dict[str, tuple]:
+    """The case's arms restricted to the `--arms` selection."""
+    return arms if arm_names is None else {name: terms for name, terms in arms.items() if name in arm_names}
 
 
 # ---------------------------------------------------------------------------- the automatic layer
@@ -555,6 +585,7 @@ class RunFile:
 
     def __init__(self, path: Path, resume: bool):
         self.path, self.decoded, self.done, self.kept, self.seeded, self.plans = path, set(), set(), {}, {}, {}
+        self.case_decodes, self.case_nones = {}, {}
         if path.exists():
             if not resume:
                 run.fail(f"{path} exists; pass --resume to continue it or choose another file")
@@ -568,6 +599,7 @@ class RunFile:
                     decodes.setdefault(record["case_id"], set()).add(record["key"])
                     if record["key"] == "none":
                         nones[record["case_id"]] = record
+            self.case_decodes, self.case_nones = decodes, nones
             # A recorded decode stands only for a case complete in its recorded plan: a resume re-decodes every
             # arm of an incomplete one, `none` included, so each case's arms come from one runner.
             for case_id, keys in self.plans.items():
@@ -579,13 +611,24 @@ class RunFile:
         self.handle = path.open("a", encoding="utf-8")
 
     def plan_grew(self, case_id: str, keys: set) -> None:
-        """A plan that names prompts the file never planned: the case's recorded decodes were made under a smaller
-        plan on an earlier dispatch, so drop them — the case re-decodes its whole arm set on this runner."""
+        """The case's recorded decodes stand when this run's plan asks only for prompts the file decoded.
+
+        A plan that names prompts the file never planned: the case's recorded decodes were made under a smaller
+        plan on an earlier dispatch, so drop them — the case re-decodes its whole arm set on this runner. A case
+        missing any selected arm re-decodes every selected arm for the same reason.
+        """
         recorded = self.plans.setdefault(case_id, set())
         if not keys <= recorded:
             self.decoded = {(case, key) for case, key in self.decoded if case != case_id}
             self.kept.pop(case_id, None)
             recorded |= keys
+        if keys <= self.case_decodes.get(case_id, set()):
+            self.decoded.update((case_id, key) for key in keys)
+            if case_id in self.case_nones:
+                self.kept[case_id] = self.case_nones[case_id]
+        else:
+            self.decoded = {(case, key) for case, key in self.decoded if case != case_id}
+            self.kept.pop(case_id, None)
 
     def write(self, record: dict) -> None:
         self.handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -690,28 +733,30 @@ def _draw_terms(hints: dict, arm: str, drawn: list[str]) -> tuple:
     return noise
 
 
-def run_term_layer(engine, out: RunFile, cases: list[run.Case], draws: int = 1, no_hints_only: bool = False) -> dict[str, dict]:
-    if draws > 1:
-        for case in cases:
-            if any(arm in term_arms(case.truth["hints"]) for arm in ("true+distractors", "distractors")) \
-                    and case.truth["hints"].get("draw") is None:
-                run.fail(f"{case.case_id}: --distractor-seeds {draws} needs the build's distractor-draw data; rebuild the cases")
+def run_term_layer(engine, out: RunFile, cases: list[run.Case], draws: int = 1, no_hints_only: bool = False,
+                   arm_names: frozenset | None = None) -> dict[str, dict]:
+    for case in cases:
+        if draws > 1 and any(a in _selected(term_arms(case.truth["hints"]), arm_names)
+                             for a in ("true+distractors", "distractors")) \
+                and case.truth["hints"].get("draw") is None:
+            run.fail(f"{case.case_id}: --distractor-seeds {draws} needs the build's distractor-draw data; rebuild the cases")
     plans = {}
     for case in cases:
-        arms = term_arms(case.truth["hints"])
+        arms = _selected(term_arms(case.truth["hints"]), arm_names)
         drawn = None if no_hints_only or not any(a in arms for a in ("true+distractors", "distractors")) \
             else seed_draws(case, draws)
         plan = {}
         for arm, terms in arms.items():
             if arm != "none" and no_hints_only:
                 continue
+            pool = "scoped" if arm == "vocabulary-scoped" else "terms"
             if drawn is not None and arm in ("true+distractors", "distractors"):
                 for i, draw in enumerate(drawn):
                     name = arm if i == 0 else f"{arm}:d{i}"
-                    plan[name] = plan_arm(engine, _draw_terms(case.truth["hints"], arm, draw), "terms")
+                    plan[name] = plan_arm(engine, _draw_terms(case.truth["hints"], arm, draw), pool)
                     plan[name]["draw"], plan[name]["draw_terms"] = i, draw
             else:
-                plan[arm] = plan_arm(engine, terms, "terms")
+                plan[arm] = plan_arm(engine, terms, pool)
         plans[case.case_id] = plan
         write_arms(engine, out, case.case_id, plan)
         for entry in plan.values():
@@ -811,6 +856,7 @@ def run_catalogue_layer(engine, out: RunFile, cases: list[run.Case], plans: dict
 def cmd_run(args: argparse.Namespace) -> None:
     all_cases, manifest_sha, names = load_dir(Path(args.cases))
     cases = select_cases(all_cases, args.only)
+    arm_names = select_arm_names(args.arms)
     if args.members:
         cases = [c for c in cases if c.truth["hints"]["kind"] in ("term", "member")]
     out = RunFile(Path(args.out), args.resume)
@@ -821,14 +867,17 @@ def cmd_run(args: argparse.Namespace) -> None:
     header = {"record": "run", "kind": "hints", "engine": engine.name, **engine.session.describe(),
               "cases_dir": args.cases, "manifest_sha256": manifest_sha, "repo_head": code["harness"], "code": code,
               "runner": runner_identity(), "distractor_seeds": args.distractor_seeds,
-              "only": args.only, "members_stage": args.members, "started_utc": datetime.now(UTC).isoformat(timespec="seconds")}
+              "only": args.only, "arms": args.arms, "members_stage": args.members,
+              "started_utc": datetime.now(UTC).isoformat(timespec="seconds")}
     header["seeds"] = [seed for directory in args.seed or [] for seed in out.seed(Path(directory), header)]
     out.write(header)
     wavs = {c.case_id: c.wav for c in all_cases}
-    if not (args.members or args.no_auto):
+    if not (args.members or args.no_auto or arm_names is not None):
         refuse_unfinished_channels(out, names, cases, wavs)
-    plans = run_term_layer(engine, out, cases, draws=args.distractor_seeds, no_hints_only=args.members)
-    if not args.members:
+    plans = run_term_layer(engine, out, cases, draws=args.distractor_seeds, no_hints_only=args.members,
+                           arm_names=arm_names)
+    # The automatic layers (language priors and the channels' catalogue) add arms nothing in `--arms` names.
+    if not args.members and arm_names is None:
         run_language_priors(engine, out, cases, plans)
         if not args.no_auto:
             run_catalogue_layer(engine, out, cases, plans, names, wavs)
@@ -957,6 +1006,8 @@ def main() -> None:
         if name == "run":
             sp.add_argument("--resume", action="store_true")
             sp.add_argument("--no-auto", action="store_true", help="skip the automatic layer (task 5.4a)")
+            sp.add_argument("--arms", nargs="+", choices=TERM_ARMS, metavar="ARM",
+                            help="decode only these term-layer arms (`none` always decodes); the automatic layers run only when unset")
             sp.add_argument("--members", action="store_true",
                             help="members stage: decode only the no-hints arm of the selected cases, for other dispatches' priors")
             sp.add_argument("--seed", nargs="+", metavar="DIR",

@@ -150,6 +150,8 @@ def case_rows(cases: list[run.Case], runs: dict) -> list[dict]:
         baseline = runs["decodes"].get((case.case_id, "none"))
         baseline = baseline if baseline and baseline["status"] == "ok" else None
         pools = {"terms": [e["term"] for e in hints["terms"]] + hints["distractors"]}
+        if hints.get("scoped"):  # the scoped-vocabulary arm counts insertions over its own term list
+            pools["scoped"] = [entry["term"] for entry in hints["scoped"]["terms"]]
         pools.update({pool: runs["vaults"][pool]["titles"] for arm in plan["arms"].values() if (pool := arm["pool"]) in runs["vaults"]})
         for arm, packed in plan["arms"].items():
             draw = packed.get("draw")  # a distractor draw beyond the first: `<arm>:d<i>` pools its own draw's names
