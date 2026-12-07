@@ -229,6 +229,14 @@ def uses_local_configuration() -> bool:
     return CONFIG_ENV not in os.environ and store_identity()["kind"] == "personal"
 
 
+#: The parsed media-store configuration by file path, invalidated by the file's own stat: the offload
+#: scan calls `configuration` per candidate, and a read and a parse per call cost the request threads
+#: the interpreter lock. One entry per config file; each write is a single atomic dict assignment.
+_CONFIG_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
+#: The vault path's resolved form, answered once per process: a placement answer, never evidence.
+_RESOLVED_VAULT: dict[Path, str] = {}
+
+
 def configuration(vault: Path) -> dict[str, object] | None:
     """Read per-vault configuration, retaining identity while disabled.
 
@@ -237,21 +245,41 @@ def configuration(vault: Path) -> dict[str, object] | None:
     """
     configured = os.environ.get(CONFIG_ENV)
     if configured:
-        raw = Path(configured).read_text(encoding="utf-8")
+        path = Path(configured)
     elif uses_local_configuration():
-        try:
-            raw = local_configuration_path(vault).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
+        path = local_configuration_path(vault)
     else:
         return None
-    return configuration_entry(vault, json.loads(raw))
+    try:
+        stat = path.stat()
+        identity = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        cached = _CONFIG_CACHE.get(str(path))
+        if cached is not None and cached[0] == identity:
+            value = cached[1]
+        else:
+            # A changed file re-reads; a read or parse error propagates and is never cached.
+            value = json.loads(path.read_text(encoding="utf-8"))
+            if len(_CONFIG_CACHE) >= 16:
+                _CONFIG_CACHE.clear()
+            _CONFIG_CACHE[str(path)] = (identity, value)
+    except FileNotFoundError:
+        if configured:
+            raise  # A missing explicit configuration errors, as its read did.
+        return None
+    return configuration_entry(vault, value)
 
 
 def configuration_entry(vault: Path, value: object) -> dict[str, object] | None:
     if not isinstance(value, dict) or not isinstance(value.get("vaults"), dict):
         raise ValueError("media store configuration requires vaults")
-    selected = value["vaults"].get(str(Path(vault).resolve()))
+    key = Path(vault)
+    resolved = _RESOLVED_VAULT.get(key)
+    if resolved is None:
+        resolved = str(key.resolve())
+        if len(_RESOLVED_VAULT) >= 16:
+            _RESOLVED_VAULT.clear()
+        _RESOLVED_VAULT[key] = resolved
+    selected = value["vaults"].get(resolved)
     if selected is None:
         return None
     if not isinstance(selected, dict) or not isinstance(selected.get("store"), str) or not selected["store"]:
