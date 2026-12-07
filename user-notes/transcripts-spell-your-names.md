@@ -1,4 +1,4 @@
 ---
-title: Transcripts spell the names you know
+title: Transcripts spell the names you give
 ---
-Recordings come out with names from your notes spelled right, and you can tell your assistant any name a transcript keeps getting wrong, though the lighter built-in transcriber cannot use names yet.
+You can tell your assistant names a recording should spell right, for one recording or as a list it keeps for later recordings, though the lighter built-in transcriber cannot use names yet.

@@ -269,7 +269,7 @@ def test_an_unscoped_vocabulary_layer_switched_off_feeds_no_terms_and_the_sideca
     _vocabulary(vault, "Rental names", "Jarn", match={"tags": ["rental"]})
     binary = _recording(vault, "call.mp3", hints=["Vantor"])
     _publish(vault)
-    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False, channel=True)
 
     facts = _transcribed(vault, binary)
 
@@ -288,7 +288,7 @@ def test_a_scoped_vocabulary_layer_switched_off_feeds_no_terms_and_the_sidecar_s
     _vocabulary(vault, "Every recording", "Kestrel")
     binary = _recording(vault, "call.mp3", hints=["Vantor"])
     _publish(vault)
-    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False, channel=True)
 
     facts = _transcribed(vault, binary)
 
@@ -306,7 +306,7 @@ def test_the_recording_layer_switched_off_drops_only_the_declared_terms(
     _vocabulary(vault, "Every recording", "Kestrel")
     binary = _recording(vault, "call.mp3", hints=["Vantor"])
     _publish(vault)
-    _switch_layers(monkeypatch, request, recording=False)
+    _switch_layers(monkeypatch, request, recording=False, channel=True)
 
     facts = _transcribed(vault, binary)
 

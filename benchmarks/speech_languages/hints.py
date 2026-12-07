@@ -408,6 +408,22 @@ def channel_members(names: dict, call: str) -> list[str]:
     return channel_order(call, others, names["channels"]["seed"])[: max(names["channels"]["sizes"])]
 
 
+def _every_layer_on():
+    """The hints policy with every candidate layer on: the evaluation measures the channel prior, which ships off."""
+    from exomem import speech_hints
+
+    restore = product_arm._policy_patch(
+        {"layers": {layer: True for layer in speech_hints.HINT_LAYERS}}, section=("hints",)
+    )
+    speech_hints.hints_policy.cache_clear()
+
+    def restore_policy() -> None:
+        restore()
+        speech_hints.hints_policy.cache_clear()
+
+    return restore_policy
+
+
 def prior_for_call(tmp: Path, order: list[str], right: dict[str, set[str]], names: dict[str, list[dict]],
                    sizes: list[int], pages: int) -> dict:
     """The product's catalogue prior for one test call, from a synthetic vault of up to `pages` Entity pages.
@@ -437,12 +453,16 @@ def prior_for_call(tmp: Path, order: list[str], right: dict[str, set[str]], name
             if links:
                 hints_vault.write_note(vault, f"note-{member}", source, links, index)
         hints_vault.rebuild_graph(vault)
-        doc = catalogue.build(vault)
-        key = catalogue.disclosure_key(vault, f"Knowledge Base/Sources/call-{call}.md")
-        resolved = {
-            size: catalogue.resolve(doc, {"type": "source", "tags": [f"ch{size}"]}, key).terms for size in sizes
-        }
-        titles = sorted(e["title"] for e in doc["entities"])
+        restore_policy = _every_layer_on()
+        try:
+            doc = catalogue.build(vault)
+            key = catalogue.disclosure_key(vault, f"Knowledge Base/Sources/call-{call}.md")
+            resolved = {
+                size: catalogue.resolve(doc, {"type": "source", "tags": [f"ch{size}"]}, key).terms for size in sizes
+            }
+            titles = sorted(e["title"] for e in doc["entities"])
+        finally:
+            restore_policy()
     return {"terms": resolved, "members": {size: min(size, len(order)) for size in sizes}, "titles": titles,
             "pages": len(pages_written)}
 
@@ -458,10 +478,14 @@ def language_prior(tmp: Path, language: str, groups: list[list[dict]]) -> dict:
         for index, group in enumerate(groups):
             hints_vault.write_note(vault, f"note-{index}", source, [targets[e["term"]] for e in group], index)
         hints_vault.rebuild_graph(vault)
-        doc = catalogue.build(vault)
-        key = catalogue.disclosure_key(vault, f"Knowledge Base/Sources/words-{language}.md")
-        terms = catalogue.resolve(doc, {"type": "source", "tags": ["lang"]}, key).terms
-        titles = sorted(e["title"] for e in doc["entities"])
+        restore_policy = _every_layer_on()
+        try:
+            doc = catalogue.build(vault)
+            key = catalogue.disclosure_key(vault, f"Knowledge Base/Sources/words-{language}.md")
+            terms = catalogue.resolve(doc, {"type": "source", "tags": ["lang"]}, key).terms
+            titles = sorted(e["title"] for e in doc["entities"])
+        finally:
+            restore_policy()
     return {"terms": terms, "titles": titles, "pages": len(unique)}
 
 

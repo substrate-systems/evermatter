@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, shares media to keep, or asks to correct a transcript or a misheard name or word in a recording.'
 metadata:
-  skill_contract: 22980c5db064993a364a6681d34770d5bb5f5e5f55dac9eb5551355b324a7a92
+  skill_contract: 2ce930ce1467c0b689bdbedac03dec72a1930a8de3a73ec7982bafc6c0cf78fe
   version: "0.2.0"
 ---
 
@@ -41,10 +41,10 @@ Read the sidecar's `asr_languages` (each detected language's share of the speech
 
 A transcript made under the one-language rule, which detects one language for the whole recording, may hold silent translation. `inspect_memory(operation="maintenance.audit", arguments={"categories": ["single_language_transcript"]})` lists these transcripts; the default audit leaves the family out, so name it. Fix one with `manage_memory(operation="media.reprocess", arguments={"path": ..., "check_languages": true})`. The check detects each window's language, keeps the transcript and records the check when no other language holds enough speech, and otherwise decodes each window in its own language. Notes compiled from a replaced transcript show up as outdated on the Source's `unprocessed_source` finding: revise each in place with a governed edit, and never write a new note for it.
 ## Misheard names
-Evermatter gives the speech engine names it already knows, so the user never lists them: the terms of each vocabulary whose `match` fits the recording, and the names that notes compiled from earlier recordings of the same family tag or project link to. Read the sidecar's `asr_hints` for the terms a decode used and where each came from. `asr_hints_withheld` counts names left out because their page, vocabulary row or linking note has other readers than the recording.
+Evermatter gives the speech engine names it already knows, so the user never lists them: the terms of each vocabulary — one whose `match` fits the recording, or one that applies to every recording — and, when the channel prior is switched on, the names that notes compiled from earlier recordings of the same family tag or project link to. A vocabulary is how a name reaches later recordings. Read the sidecar's `asr_hints` for the terms a decode used and where each came from. `asr_hints_withheld` counts names left out because their page, vocabulary row or linking note has other readers than the recording.
 
 When the user corrects a misheard name, or you find one while compiling:
-1. Write the right name in the note and link its Entity page. Later recordings of the same family tag or project then get it without a vocabulary.
+1. Write the right name in the note and link its Entity page, so the knowledge stays right.
 2. Find a vocabulary with `inspect_memory(operation="records.inspect")`, which shows each collection's `speech_hints` declaration and its `match`. Add the name as a row: `add_record(collection=<title>, item={<term field>: <name>}, why=...)`.
 3. With no fitting vocabulary, create one with its first row: `add_record(collection=<title>, item={"term": <name>}, new_collection={"natural_key": ["term"], "speech_hints": {"term": "term", "match": {"tags": [<family tag>]}}}, why=...)`. Give `match` when the names belong to one family of recordings, and leave it out for names that fit every recording. Add many names at once with `manage_memory(operation="records.bulk_upsert", ...)`.
 4. For one recording only, give its own terms: `manage_memory(operation="media.reprocess", arguments={"path": ..., "hints": [<name>, ...]})`. A file handle for `save_source` or `save_evidence` takes the same `hints`. Reprocess with `"hints": []` to clear them.

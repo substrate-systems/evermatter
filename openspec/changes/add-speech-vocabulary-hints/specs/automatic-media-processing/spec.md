@@ -78,11 +78,11 @@ The sidecar's `speech_hints` declaration SHALL survive a reprocess and new bytes
 
 ### Requirement: The Vault's Names Are Hints By Default
 
-With no request and no list, the speech stage SHALL take candidate terms from a name catalogue: vocabulary terms and a channel prior of the Entities that notes compiled from earlier Sources of the same family tag or project link. The catalogue SHALL leave out an Entity marked `name_mentions: skip`. The channel prior SHALL come after matching vocabularies and before vocabularies without `match`. An Entity SHALL reach a prompt only through the channel prior.
+With no request and no list, the speech stage SHALL take candidate terms from a name catalogue: vocabulary terms and a channel prior of the Entities that notes compiled from earlier Sources of the same family tag or project link. The catalogue SHALL leave out an Entity marked `name_mentions: skip`. While `speech.hints.layers.channel` is on, the prior SHALL rank after matching vocabularies and before vocabularies without `match`. An Entity SHALL reach a prompt only through the channel prior.
 
 #### Scenario: A name learned while compiling one recording
 
-- **WHEN** a note compiled from a recording of one channel links a new Entity
+- **WHEN** `speech.hints.layers.channel` is on and a note compiled from a recording of one channel links a new Entity
 - **THEN** the next recording of that channel decodes with that Entity's title as a candidate term
 
 ### Requirement: Names Other People Read Stay Out Of The Prompt
@@ -111,7 +111,7 @@ The speech stage SHALL withhold from every prompt a catalogue name whose page, v
 
 ### Requirement: Each Candidate Layer Switches Off Alone
 
-The hints policy SHALL carry one on/off value per candidate layer under `speech.hints.layers` (`recording`, `vocabulary_scoped`, `channel`, `vocabulary_unscoped`), each on by default; the two vocabulary layers split on `match` presence so one kind's failure switches it off alone. Claim-time resolution and the name catalogue SHALL skip a layer that is off: none of its terms reaches a prompt and none of its names counts as withheld.
+The hints policy SHALL carry one on/off value per candidate layer under `speech.hints.layers` (`recording`, `vocabulary_scoped`, `channel`, `vocabulary_unscoped`), each on by default except `channel` (ships off pending a recurring-names evaluation); the vocabulary layers split on `match` presence so one kind's failure switches it off alone. Claim-time resolution and the name catalogue SHALL skip a layer that is off: none of its terms reaches a prompt and none of its names counts as withheld.
 
 #### Scenario: A recording's own terms off
 

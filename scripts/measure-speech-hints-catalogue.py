@@ -247,8 +247,14 @@ def counting_rebuilds(catalogue):
 
 def measure(args: argparse.Namespace) -> dict:
     import hints_vault
+    import product_arm
 
+    from exomem import speech_hints
     from exomem import speech_hints_catalogue as catalogue
+
+    # The run measures the catalogue at the load target with every layer on, including the shipped-off channel prior.
+    product_arm._policy_patch({"layers": {layer: True for layer in speech_hints.HINT_LAYERS}}, section=("hints",))
+    speech_hints.hints_policy.cache_clear()
 
     keep = bool(args.work_dir)
     root = Path(args.work_dir) if args.work_dir else Path(tempfile.mkdtemp(prefix="hints-catalogue-"))

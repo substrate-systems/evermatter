@@ -268,7 +268,10 @@ def test_a_vocabulary_whose_match_fails_contributes_nothing() -> None:
     assert resolved.strings == ("Kestrel",)
 
 
-def test_the_channel_prior_ranks_after_matched_vocabularies_and_before_unscoped_ones() -> None:
+def test_the_channel_prior_ranks_after_matched_vocabularies_and_before_unscoped_ones(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     doc = _doc(
         vocabularies=[("matched", {"tags": ["field"]}, [("Matched", "k")]),
                       ("open", None, [("Open", "k")])],
@@ -283,7 +286,10 @@ def test_the_channel_prior_ranks_after_matched_vocabularies_and_before_unscoped_
     ]
 
 
-def test_a_candidate_under_other_readers_is_withheld_and_counted_never_named() -> None:
+def test_a_candidate_under_other_readers_is_withheld_and_counted_never_named(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     doc = _doc(
         vocabularies=[("open", None, [("Shown", "k"), ("Hidden", "other")])],
         entities=[_entity_entry("e", "Secret", "other", [("n", "k", {"tags": ["field"]})])],
@@ -294,7 +300,10 @@ def test_a_candidate_under_other_readers_is_withheld_and_counted_never_named() -
     assert resolved.strings == ("Shown",) and resolved.withheld == 2
 
 
-def test_a_linking_note_under_other_readers_withholds_the_entity_name() -> None:
+def test_a_linking_note_under_other_readers_withholds_the_entity_name(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     doc = _doc(
         entities=[
             _entity_entry("e", "Secret", "k", [("n", "other", {"tags": ["field"]})]),
@@ -332,7 +341,7 @@ def test_a_zero_hint_budget_in_the_engine_policy_marks_the_engine_as_disabled(
 def test_an_off_scoped_vocabulary_layer_contributes_no_terms_and_withholds_none(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False, channel=True)
     doc = _doc(
         vocabularies=[("matched", {"tags": ["field"]}, [("Jarn", "k"), ("Hidden", "other")]),
                       ("open", None, [("Kestrel", "k"), ("Kept", "other")])],
@@ -352,7 +361,7 @@ def test_an_off_scoped_vocabulary_layer_contributes_no_terms_and_withholds_none(
 def test_an_off_unscoped_vocabulary_layer_contributes_no_terms_and_withholds_none(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False, channel=True)
     doc = _doc(
         vocabularies=[("matched", {"tags": ["field"]}, [("Jarn", "k"), ("Hidden", "other")]),
                       ("open", None, [("Kestrel", "k"), ("Kept", "other")])],
@@ -390,7 +399,7 @@ def test_an_off_channel_prior_contributes_no_terms(
 def test_an_off_recording_layer_drops_the_declared_terms(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    _switch_layers(monkeypatch, request, recording=False)
+    _switch_layers(monkeypatch, request, recording=False, channel=True)
     doc = _doc(vocabularies=[("open", None, [("Kestrel", "k")])])
 
     resolved = _resolved(doc, {"type": "source", "tags": [], "speech_hints": ["Vantor"]})
@@ -434,7 +443,7 @@ def test_the_catalogue_build_keeps_the_vocabulary_kind_still_on(
 ) -> None:
     _vocabulary(vault)
     _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
-    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False, channel=True)
 
     doc = speech_hints_catalogue.build(vault)
 
@@ -447,7 +456,7 @@ def test_the_catalogue_build_drops_the_unscoped_kind_and_keeps_the_scoped(
 ) -> None:
     _vocabulary(vault)
     _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
-    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False, channel=True)
 
     doc = speech_hints_catalogue.build(vault)
 
@@ -463,13 +472,13 @@ def test_an_update_empties_a_layer_switched_off_and_refills_one_switched_on(
     speech_hints_catalogue.rebuild(vault)
     assert [row["term"] for row in speech_hints_catalogue.load(vault)["vocabularies"][0]["terms"]] == ["Vantor"]
 
-    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False, channel=True)
     speech_hints_catalogue.update(vault)
     doc = speech_hints_catalogue.load(vault)
 
     assert doc["vocabularies"] == [] and doc["layers_off"] == ["vocabulary_unscoped"]
 
-    _switch_layers(monkeypatch, request, vocabulary_unscoped=True)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=True, channel=True)
     speech_hints_catalogue.update(vault)
     doc = speech_hints_catalogue.load(vault)
 
@@ -488,14 +497,14 @@ def test_an_update_keeps_the_vocabulary_kind_still_on(
         "Lexicon", "Field names"
     }
 
-    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False, channel=True)
     speech_hints_catalogue.update(vault)
     doc = speech_hints_catalogue.load(vault)
 
     assert [entry["title"] for entry in doc["vocabularies"]] == ["Lexicon"]
     assert doc["layers_off"] == ["vocabulary_scoped"]
 
-    _switch_layers(monkeypatch, request, vocabulary_scoped=True)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=True, channel=True)
     speech_hints_catalogue.update(vault)
     doc = speech_hints_catalogue.load(vault)
 
@@ -584,7 +593,10 @@ def _resolve_for(vault: Path, sidecar_rel: str) -> speech_hints_catalogue.Resolv
     return speech_hints_catalogue.resolve(doc, frontmatter, key)
 
 
-def test_a_name_an_earlier_source_of_the_family_mentions_joins_the_channel_prior(vault: Path) -> None:
+def test_a_name_an_earlier_source_of_the_family_mentions_joins_the_channel_prior(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     entity_rel = _entity(vault, "Vantor")
     _note(vault, _preserved(vault, "first.mp3"), entity_rel)
     EpistemicGraphIndex(vault).rebuild_all()
@@ -596,7 +608,10 @@ def test_a_name_an_earlier_source_of_the_family_mentions_joins_the_channel_prior
     assert resolved.withheld == 0
 
 
-def test_an_entity_marked_name_mentions_skip_never_enters_the_catalogue(vault: Path) -> None:
+def test_an_entity_marked_name_mentions_skip_never_enters_the_catalogue(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     entity_rel = _entity(vault, "Vantor", **{"name_mentions": "skip"})
     _note(vault, _preserved(vault, "first.mp3"), entity_rel)
     EpistemicGraphIndex(vault).rebuild_all()
@@ -662,7 +677,10 @@ def _changed(vault: Path, *paths: Path) -> None:
     freshness.on_files_changed(vault, changed=paths)
 
 
-def test_a_page_in_another_governance_scope_than_the_recording_is_withheld_and_counted(vault: Path) -> None:
+def test_a_page_in_another_governance_scope_than_the_recording_is_withheld_and_counted(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     _entity_rel, second = _family(vault)
     _scope(vault, "restricted", "**/Entities/People/Vantor.md")  # after the pages: a scope also guards writes
 
@@ -672,8 +690,9 @@ def test_a_page_in_another_governance_scope_than_the_recording_is_withheld_and_c
 
 
 def test_a_page_that_moves_into_a_restricted_scope_is_withheld_on_the_next_resolve_after_the_update(
-    vault: Path, live_vault
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     _entity_rel, second = _family(vault)
     live_vault()
     EpistemicGraphIndex(vault).rebuild_all()  # the graph's own freshness is the live feed's, as in the serving process
@@ -687,7 +706,10 @@ def test_a_page_that_moves_into_a_restricted_scope_is_withheld_on_the_next_resol
     assert resolved.terms == () and resolved.withheld == 1
 
 
-def test_a_page_the_access_policy_excludes_is_never_offered(vault: Path, live_vault) -> None:
+def test_a_page_the_access_policy_excludes_is_never_offered(
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     _entity_rel, second = _family(vault)
     live_vault()
     EpistemicGraphIndex(vault).rebuild_all()
@@ -702,7 +724,10 @@ def test_a_page_the_access_policy_excludes_is_never_offered(vault: Path, live_va
     assert resolved.terms == () and "Vantor" not in repr(resolved)
 
 
-def test_a_read_write_entity_page_and_an_append_only_recording_in_the_same_scope_match(vault: Path) -> None:
+def test_a_read_write_entity_page_and_an_append_only_recording_in_the_same_scope_match(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     _entity_rel, second = _family(vault)
     _scope(vault, "family", "**/Entities/People/Vantor.md", "**/Notes/compiled.md", "**/Evidence/Rental/**")
 
@@ -757,8 +782,9 @@ def test_an_update_after_a_change_the_catalogue_cannot_reach_keeps_the_published
 
 
 def test_a_catalogue_built_before_the_graph_exists_says_so_and_recovers_on_the_next_update(
-    vault: Path, live_vault
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     entity_rel = _entity(vault, "Vantor")
     _note(vault, _preserved(vault, "first.mp3"), entity_rel)
     live_vault()
@@ -774,8 +800,9 @@ def test_a_catalogue_built_before_the_graph_exists_says_so_and_recovers_on_the_n
 
 
 def test_a_graph_that_cannot_be_read_during_an_update_keeps_the_names_already_published(
-    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     entity_rel, _second = _family(vault)
     live_vault()
     EpistemicGraphIndex(vault).rebuild_all()
@@ -955,8 +982,9 @@ def test_a_refused_store_vocabulary_read_keeps_the_published_terms_and_marks_the
 
 
 def test_a_note_change_updates_the_entity_it_links_and_leaves_every_other_entity_as_published(
-    vault: Path, live_vault
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
+    _switch_layers(monkeypatch, request, channel=True)
     vantor = _entity(vault, "Vantor")
     kestrel = _entity(vault, "Kestrel")
     source = _preserved(vault, "first.mp3")
