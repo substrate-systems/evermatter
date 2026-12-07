@@ -524,7 +524,19 @@ def test_term_error_counts_only_mentions_and_other_error_leaves_them_out() -> No
 
     outcome = hints_score.term_outcomes(reference, "call quill feather labs about martha today".split(), mentions)
 
-    assert outcome == {"mentions": 2, "missed": 2, "other_words": 3, "other_edits": 0}
+    # The misspelling writes `quill` before the mention's first word — outside its span — so it counts.
+    assert outcome == {"mentions": 2, "missed": 2, "other_words": 3, "other_edits": 0, "other_inserts": 1}
+
+
+def test_an_inserted_word_inside_a_mention_is_no_ordinary_error_but_one_outside_is() -> None:
+    reference = "call quillfeather labs about marta today".split()
+    mentions = [{"term": "Quillfeather Labs", "first": 1, "stop": 3}, {"term": "Marta", "first": 4, "stop": 5}]
+
+    outcome = hints_score.term_outcomes(
+        reference, "call quillfeather anne labs about marta today anyway".split(), mentions)
+
+    # `anne` lands between the mention's own words; `anyway` sits after the last reference word.
+    assert outcome == {"mentions": 2, "missed": 0, "other_words": 3, "other_edits": 0, "other_inserts": 1}
 
 
 def test_insertions_count_pool_terms_beyond_what_the_reference_speaks() -> None:
@@ -532,6 +544,37 @@ def test_insertions_count_pool_terms_beyond_what_the_reference_speaks() -> None:
     hypothesis = "we met quillfeather labs once quillfeather labs and marta".split()
 
     assert hints_score.insertions(reference, hypothesis, ["Quillfeather Labs", "Marta", "Unused Name"]) == 2
+
+
+def test_net_cost_and_ordinary_error_pair_each_arm_against_none(tmp_path: Path) -> None:
+    case_a = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp today", ["Alpha Corp"])
+    case_b = term_case(tmp_path, "call-b", 0, "earlier", "call beta labs now", ["Beta Labs"])
+
+    def decode(case_id: str, key: str, text: str) -> dict:
+        segment = {"start": 0.0, "end": 5.0, "text": text, "language": "en"}
+        return {"record": "decode", "case_id": case_id, "key": key, "status": "ok", "segments": [segment],
+                "windows": []}
+
+    def plan(key: str) -> dict:
+        return {"key": key, "applied": [], "dropped": 0, "total": 1, "pool": "terms"}
+
+    runs = {"headers": [], "vaults": {}, "skips": {},
+            "arms": {c.case_id: {"engine": "e", "arms": {"none": plan("none"), "true": plan("k1")}}
+                     for c in (case_a, case_b)},
+            "decodes": {
+                (case_a.case_id, "none"): decode(case_a.case_id, "none", "we met alpha corporation today"),
+                (case_a.case_id, "k1"): decode(case_a.case_id, "k1", "we met alpha corp today"),
+                (case_b.case_id, "none"): decode(case_b.case_id, "none", "call beta labs now"),
+                (case_b.case_id, "k1"): decode(case_b.case_id, "k1", "call the beta labs now")}}
+
+    rows = hints_score.case_rows([case_a, case_b], runs)
+    summary = hints_score.summarise(rows)["e"]["term"]["true"]
+
+    # Case a fixes its name at no ordinary-word cost (-5); case b adds one inserted word (+1).
+    assert summary["net_cost_vs_none"]["mean"] == pytest.approx(-2.0)
+    assert summary["net_cost_vs_none"]["clustered"]["mean"] == pytest.approx(-2.0)
+    # Case b's inserted word over its two outside-mention words is a 0.5 ordinary-error rate; case a's is 0.
+    assert summary["ordinary_error_vs_none"]["mean"] == pytest.approx(0.25)
 
 
 def test_scoring_pairs_each_arm_with_no_hints_and_keeps_a_failed_decode_visible(tmp_path: Path) -> None:
@@ -569,7 +612,7 @@ def test_scoring_pairs_each_arm_with_no_hints_and_keeps_a_failed_decode_visible(
 
 def test_pooling_shards_counts_each_case_once_and_refuses_a_case_in_two_shards(tmp_path: Path) -> None:
     def shard(name: str, case_id: str) -> Path:
-        terms = {"mentions": 2, "missed": 1, "other_words": 10, "other_edits": 1}
+        terms = {"mentions": 2, "missed": 1, "other_words": 10, "other_edits": 1, "other_inserts": 0}
         row = {"case_id": case_id, "engine": "e", "kind": "term", "arm": "none", "pool": "terms", "status": "ok", "terms": terms,
                "insertions": {"terms": 0}, "generation": {}, "windows": None,
                "regions": {"wrong_language_share": None, "cross_language_cer": None},

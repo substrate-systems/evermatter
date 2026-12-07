@@ -15,6 +15,7 @@ import run
 from scipy import stats
 
 BASELINE = "none"  # the arm every other arm is paired against
+NET_COST_NAME_WEIGHT = 5  # protocol section 5: a name fixed is worth five ordinary-word errors
 _NO_TWIN = object()
 
 
@@ -37,14 +38,23 @@ def term_outcomes(reference: list[str], hypothesis: list[str], mentions: list[di
     """Hinted-term occurrences the transcript got wrong, and the error on every other reference word.
 
     A mention counts as right when each of its reference words aligns as an exact match. The other words'
-    error is substitutions and deletions on the words outside every mention.
+    error is substitutions and deletions on the words outside every mention, plus the hypothesis words
+    inserted outside every mention. An insertion step carries no reference index, so it is placed before
+    the next reference index still to come and falls inside a mention only strictly inside its span.
     """
     steps = run.align(reference, hypothesis)
     exact = {ref for op, ref, _ in steps if op == "="}
     inside = {i for m in mentions for i in range(m["first"], m["stop"])}
     missed = sum(1 for m in mentions if not all(i in exact for i in range(m["first"], m["stop"])))
     edits = sum(1 for op, ref, _ in steps if op in ("S", "D") and ref not in inside)
-    return {"mentions": len(mentions), "missed": missed, "other_words": len(reference) - len(inside), "other_edits": edits}
+    inserts, consumed = 0, 0
+    for op, ref, _ in steps:
+        if op == "I":
+            inserts += int(not any(m["first"] < consumed < m["stop"] for m in mentions))
+        else:
+            consumed = ref + 1
+    return {"mentions": len(mentions), "missed": missed, "other_words": len(reference) - len(inside),
+            "other_edits": edits, "other_inserts": inserts}
 
 
 def mentions_right(reference: list[str], hypothesis: list[str], mentions: list[dict]) -> set[str]:
@@ -264,6 +274,13 @@ def _gap(measure):
     return difference
 
 
+def _net_cost(row: dict, base: dict) -> float:
+    """The paired net cost in words: ordinary-word errors plus each missed mention at NET_COST_NAME_WEIGHT."""
+    mine, theirs = row["terms"], base["terms"]
+    return (mine["other_edits"] + mine["other_inserts"] - theirs["other_edits"] - theirs["other_inserts"]
+            + NET_COST_NAME_WEIGHT * (mine["missed"] - theirs["missed"]))
+
+
 def summarise(rows: list[dict]) -> dict:
     """Per engine, kind and arm: counts, pooled proportions with Wilson intervals, and paired differences.
 
@@ -299,6 +316,9 @@ def summarise(rows: list[dict]) -> dict:
             "other_error": run.wilson_interval(terms["other_edits"], terms["other_words"]),
             "term_error_vs_none": _paired(by_case, base, _gap(lambda r: _rate(r["terms"]["missed"], r["terms"]["mentions"]))),
             "other_error_vs_none": _paired(by_case, base, _gap(lambda r: _rate(r["terms"]["other_edits"], r["terms"]["other_words"]))),
+            "ordinary_error_vs_none": _paired(by_case, base, _gap(
+                lambda r: _rate(r["terms"]["other_edits"] + r["terms"]["other_inserts"], r["terms"]["other_words"]))),
+            "net_cost_vs_none": _paired(by_case, base, _net_cost),
             # Each row counts over its own pool (a vault's catalogue differs per case); its no-hints twin counts over the same one.
             "insertions": {
                 "total": sum(sum(r["insertions"][r["pool"]] for r in instances) / len(instances)

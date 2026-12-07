@@ -272,7 +272,11 @@ right, so a requested page count above that is capped, and the run file records 
 **Measures.** Error rate on hinted-term occurrences; error rate on other words; insertions of unspoken terms
 over each vault's whole catalogue; windows that reach the generation limit, per language; per-region character
 error rate where the region's language differs from the terms'; wrong-language share; main-window languages
-(these must not change); continuation-window language changes (reported). `score` writes per-case rows and
+(these must not change); continuation-window language changes (reported). The ordinary-word error rate adds
+the words a decode inserts outside every mention to the other words' substitutions and deletions, over the
+same outside-mention reference words. The net cost is, per case, the paired difference in those ordinary-word
+errors plus five times the paired difference in missed mentions — the protocol's trade of five ordinary-word
+errors per name fixed. `score` writes per-case rows and
 per-arm summaries with Wilson intervals and paired differences against the no-hints arm. Where a check's
 cases cluster by call, a call-clustered interval sits beside the case-level one: the mean over cases with a
 cluster-robust (CR1) standard error and Student-t on calls - 1 degrees of freedom. With more than
