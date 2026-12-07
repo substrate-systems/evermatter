@@ -151,6 +151,12 @@ def write(binding: Binding, value: str) -> None:
     _atomic_write(binding.path, ("\n".join(kept) + "\n").encode())
 
 
+def restore(binding: Binding, original: bytes) -> None:
+    """Write `original` back over the binding — the rollback half of a failed all-or-nothing pin change."""
+    binding.path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(binding.path, original)
+
+
 def main(argv: list[str]) -> None:
     unit, platform, preferred, mode = Path(argv[0]), argv[1], argv[2].strip(), argv[3]
     try:

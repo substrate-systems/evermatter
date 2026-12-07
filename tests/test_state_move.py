@@ -485,6 +485,7 @@ def test_the_windows_move_stops_repins_and_starts_the_service(
         f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}\nEVERMATTER_STATE_ROOT={old_home / 'state'}\n",
         encoding="utf-8",
     )
+    monkeypatch.setattr(state_move, "_windows_service_names", lambda: ["exomem"])
     monkeypatch.setattr(
         state_move,
         "_windows_service_parameters",
@@ -691,6 +692,142 @@ def test_a_failed_pin_rewrite_rolls_the_move_back(
     assert not os.path.lexists(machine.state_home_base / "evermatter")
     assert not os.path.lexists(machine.home / ".evermatter")
     assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n'
+
+
+def test_a_failed_second_pin_write_restores_the_first(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pins change all together: a half-written set would strand a unit on a store that rolled back."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_one, env_two = tmp_path / "one.env", tmp_path / "two.env"
+    env_one.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    env_two.write_text(f'EXOMEM_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    # `exomem2` sorts after `exomem.service`, so the first pin is already rewritten when the second fails.
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_one}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    (unit_dir / "exomem2.service").write_text(
+        f"[Service]\nEnvironmentFile={env_two}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    shim = tmp_path / "systemctl"
+    shim.write_text('#!/bin/bash\nprintf "ActiveState=inactive\\nMainPID=0\\n"\n', encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    real_write = service_state_binding.write
+
+    def fail_second(binding: service_state_binding.Binding, value: str) -> None:
+        if binding.path == env_two:
+            raise OSError(13, "Permission denied")
+        real_write(binding, value)
+
+    monkeypatch.setattr(service_state_binding, "write", fail_second)
+
+    assert cli.main(["move-state", "--service-stopped"]) == 1
+    report = capsys.readouterr().err
+    assert report.startswith("Rolled back, nothing is moved:")
+    assert "could not set the exomem2 service's state root" in report
+    assert "state root setting back on" in report  # the first pin's original bytes are put back
+    assert _readers() == machine.old()
+    assert env_one.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n'
+    assert env_two.read_text(encoding="utf-8") == f'EXOMEM_STATE_ROOT="{machine.old()["state"]}"\n'
+    for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
+        assert name.is_dir() and not name.is_symlink()
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
+    assert not os.path.lexists(machine.home / ".evermatter")
+
+
+def test_a_unit_that_is_not_the_product_and_pins_nothing_is_left_alone(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A backup-style unit that wears the name but launches no product holds no pin: listed, never stopped."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    (unit_dir / "exomem-snapshots.service").write_text(
+        "[Service]\nExecStart=/usr/bin/env bash /usr/local/bin/nightly-snapshot.sh\n", encoding="utf-8"
+    )
+    worker_pid = _spawn_worker()
+    (tmp_path / "worker-exomem.pid").write_text(str(worker_pid), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    restarted = 0
+    try:
+        assert cli.main(["move-state"]) == 0
+        out = capsys.readouterr().out
+        calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()
+        restarted = int((tmp_path / "worker-exomem.pid").read_text(encoding="utf-8"))
+    finally:
+        for pid in {worker_pid, restarted} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    assert all("exomem-snapshots" not in call for call in calls)  # its state is never even queried
+    assert "service: exomem-snapshots is left alone" in out
+    verbs = {verb: next(i for i, c in enumerate(calls) if c.split() == ["--user", verb, "exomem"]) for verb in ("stop", "start")}
+    assert verbs["stop"] < verbs["start"]
+    assert restarted not in (0, worker_pid)
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+
+
+def test_the_windows_move_finds_a_service_by_what_it_runs_not_its_name(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A service called anything is found through the registry enumeration — the product check is on its arguments."""
+    local = machine.state_home_base
+    programdata = tmp_path / "ProgramData"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+    old_home, new_home = local / "exomem", local / "evermatter"
+    (old_home / "state").mkdir(parents=True)
+    (old_home / "state" / "marker").write_text("index data", encoding="utf-8")
+    for folder in machine_paths.JOURNAL_FOLDERS:
+        (old_home / "exomem" / folder).mkdir(parents=True)
+    app_dir = tmp_path / "svc-app"
+    app_dir.mkdir()
+    env_file = app_dir / ".env"
+    env_file.write_text(f"EVERMATTER_STATE_ROOT={old_home / 'state'}\n", encoding="utf-8")
+    params = {
+        "my-helper-svc": {
+            "Application": str(tmp_path / "venv" / "bin" / "python.exe"),
+            "AppParameters": "-m exomem --transport streamable-http",
+            "AppDirectory": str(app_dir),
+        },
+        "print-thing": {
+            "Application": "notepad.exe",
+            "AppParameters": "--flag",
+            "AppDirectory": str(tmp_path / "other-app"),
+        },
+        "plain-svc": None,
+    }
+    monkeypatch.setattr(state_move, "_windows_service_names", lambda: list(params))
+    monkeypatch.setattr(state_move, "_windows_service_parameters", params.get)
+    (tmp_path / "sc-my-helper-svc.state").write_text("RUNNING", encoding="utf-8")
+    sc, log = _fake_service_manager(tmp_path, tmp_path / "sc.log"), tmp_path / "sc.log"
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("sc.exe") == str(sc) and shutil.which("cmd") is not None  # the shims, never the real tools
+
+    assert cli.main(["move-state"]) == 0
+    out = capsys.readouterr().out
+
+    assert (new_home / "state" / "marker").read_text(encoding="utf-8") == "index data"
+    assert f"EVERMATTER_STATE_ROOT={new_home / 'state'}\n" in env_file.read_text(encoding="utf-8")
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls.index("stop my-helper-svc") < calls.index("start my-helper-svc")
+    assert all("print-thing" not in call and "plain-svc" not in call for call in calls)
+    assert "service: print-thing is left alone" in out
+    assert "service: my-helper-svc state root setting now" in out
 
 
 def test_undo_leaves_a_link_at_each_new_path_and_the_name_stays_old(
