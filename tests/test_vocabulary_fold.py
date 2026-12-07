@@ -1,6 +1,6 @@
 import pytest
 
-from exomem.vocabulary_fold import EXCEPTIONS, fold_term
+from evermatter.vocabulary_fold import EXCEPTIONS, fold_term
 
 #: Pairs of different words that a fold must keep apart. Each merge would
 #: silently join two concepts in retrieval, claims and tag maintenance.

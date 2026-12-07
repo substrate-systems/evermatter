@@ -11,15 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     mutation_lock,
     sidecar_store,
     state_migration,
     state_paths,
     writer_lease,
 )
-from exomem.__main__ import main as exomem_main
-from exomem.governance import (
+from evermatter.__main__ import main as exomem_main
+from evermatter.governance import (
     authorization_custody,
     legacy_v3_placement,
     policy,
@@ -147,7 +147,7 @@ def _custody_paths(
         str(external / "authorization-serving-membership.json"),
     )
     monkeypatch.setenv(authorization_custody.REPLICA_ID_ENV, "standalone")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(lease_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(lease_state))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()

@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Restart the exomem service properly: wait for STOP_PENDING to finish
 # before starting. No UAC needed (sdset granted RPWPCR to your user).
 #
@@ -76,7 +77,7 @@ function Get-DotenvValue {
 function Invoke-DoctorGate {
     param([string]$Profile)
     $args = @("-m", "exomem", "doctor", "--profile", $Profile)
-    $vault = Get-DotenvValue "EXOMEM_VAULT_PATH"
+    $vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
     if ($vault) { $args += @("--vault", $vault) }
     Write-Host "Preflight: evermatter doctor --profile $Profile..."
     & $VenvPy @args

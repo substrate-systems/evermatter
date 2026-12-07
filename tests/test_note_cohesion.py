@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import (
+from evermatter import audit as audit_module
+from evermatter import (
     capabilities,
     commands,
     due_state,
@@ -25,8 +25,8 @@ from exomem import (
     review_state,
     writer_lease,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import request_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import request_scope
 from tests.page_opens import pages_opened
 from tests.test_episode_memory_command import _audience, _withhold_notes_from
 

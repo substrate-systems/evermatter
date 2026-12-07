@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     call_spans,
     commands,
     foreground_priority,
@@ -28,7 +28,7 @@ from exomem import (
     reserved_paths,
     writer_lease,
 )
-from exomem.cli_ops import OpError
+from evermatter.cli_ops import OpError
 
 CALLERS = 8
 
@@ -253,7 +253,7 @@ def test_cold_read_handles_a_name_retired_during_identity_enumeration(
 ) -> None:
     """Owner churn recovers; unproved scan failures and private aliases refuse."""
 
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
@@ -839,7 +839,7 @@ def test_promotion_retries_a_failed_walk_without_releasing_publication(
         classmethod(failing_from_vault),
     )
 
-    with caplog.at_level("WARNING", logger="exomem.reserved_paths"):
+    with caplog.at_level("WARNING", logger="evermatter.reserved_paths"):
         reserved_paths.schedule_identity_catalogue_warm(vault_root, defer_projections=True)
         thread = _warm_thread()
         assert thread is not None
@@ -1104,7 +1104,7 @@ def test_f1b_a_refused_coordination_scope_refuses_the_inventory_instead_of_raisi
     had already taken the writer lease, exactly as an unreadable token would.
     """
 
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     vault_root = _vault(tmp_path)
     _manager(tmp_path, monkeypatch)
@@ -1142,7 +1142,7 @@ def test_r1_revalidation_imports_nothing_at_call_time(
     reserved_paths._baseline_identity_catalogue(vault_root)
 
     # Anything this function still imports at call time now fails to resolve.
-    monkeypatch.setitem(sys.modules, "exomem.cli_ops", None)
+    monkeypatch.setitem(sys.modules, "evermatter.cli_ops", None)
 
     assert reserved_paths.revalidate_identity_catalogue_generation(vault_root) is True
     assert reserved_paths.identity_catalogue_ready(vault_root) is True

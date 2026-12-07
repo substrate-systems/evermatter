@@ -1,5 +1,6 @@
 """Fast CLI provenance and managed service/CLI release-parity contracts."""
 
+# Release boundary: every module string here stays `exomem`; its stubs and assertions name the modules that the operator scripts keep as `exomem`; the D5 removal review flips it.
 from __future__ import annotations
 
 import json
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import install_info
+from evermatter import install_info
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,7 +55,7 @@ def test_version_json_is_cheap_and_reports_managed_release_mismatch() -> None:
     result = _run_version(
         "--version",
         "--json",
-        env={"EXOMEM_MANAGED_INSTALL_MANIFEST": str(manifest)},
+        env={"EVERMATTER_MANAGED_INSTALL_MANIFEST": str(manifest)},
     )
 
     assert result.returncode == 0, result.stderr
@@ -99,7 +100,7 @@ def test_version_json_rejects_service_target_url_credentials(tmp_path: Path) -> 
     result = _run_version(
         "--version",
         "--json",
-        env={"EXOMEM_MANAGED_INSTALL_MANIFEST": str(manifest)},
+        env={"EVERMATTER_MANAGED_INSTALL_MANIFEST": str(manifest)},
     )
 
     assert result.returncode == 0, result.stderr
@@ -115,7 +116,7 @@ def test_plain_version_is_a_single_stable_line() -> None:
     result = _run_version(
         "--version",
         env={
-            "EXOMEM_MANAGED_INSTALL_MANIFEST": str(
+            "EVERMATTER_MANAGED_INSTALL_MANIFEST": str(
                 ROOT / "tests" / "install_fixtures" / "absent-managed-install.json"
             )
         },
@@ -356,7 +357,7 @@ def test_persisted_local_profile_merges_valid_managed_manifest(
         json.dumps({"schema_version": 1, "service_profile": "media", "future": "keep"}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
 
     install_info.persist_local_profile("hybrid")
 
@@ -376,7 +377,7 @@ def test_persisted_local_profile_preserves_manifest_permissions(
     manifest.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
     os.chmod(manifest, 0o600)
     original_mode = stat.S_IMODE(manifest.stat().st_mode)
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
 
     install_info.persist_local_profile("hybrid")
 
@@ -389,7 +390,7 @@ def test_persisted_local_profile_refuses_to_overwrite_unknown_manifest_state(
 ) -> None:
     manifest = tmp_path / "managed-install.json"
     manifest.write_text(content, encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
 
     with pytest.raises(ValueError):
         install_info.persist_local_profile("hybrid")

@@ -12,9 +12,9 @@ import pytest
 import test_adoption_consume as consume
 from test_adoption_series import _window
 
-from exomem import import_stage, page_fields
-from exomem.vault import parse_frontmatter
-from exomem.vocabulary import registry
+from evermatter import import_stage, page_fields
+from evermatter.vault import parse_frontmatter
+from evermatter.vocabulary import registry
 
 MODIFIED = 1_700_000_000  # 2023-11-14T22:13:20Z
 ORIGIN = {"label": "Phone photos", "device_family": "phone", "browser_family": "safari"}

@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
-from exomem import call_ledger, doctor, server
+from evermatter import call_ledger, doctor, server
 
 LEGACY_VERSION = "2025-11-25"
 MODERN_VERSION = "2026-07-28"
@@ -29,11 +29,11 @@ TASKS = "io.modelcontextprotocol/tasks"
 @pytest.fixture
 def ledger_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(directory))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(directory))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     # Content-private logging reduces what a row may carry; a test opts in to it explicitly.
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     call_ledger.reset_chain_cache()
     yield directory
     call_ledger.reset_chain_cache()
@@ -237,7 +237,7 @@ def test_a_long_extension_list_is_cut_after_the_official_ids_not_before_them(led
 def test_content_private_logging_keeps_a_protocol_revision_only_in_the_shape_of_a_date(
     ledger_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     def revision_of(value: str) -> str | None:
         return call_ledger.build_row(
@@ -333,7 +333,7 @@ async def test_a_census_that_fails_never_costs_the_call_its_row(
     def broken() -> dict[str, Any]:
         raise ValueError("the census could not read this request")
 
-    monkeypatch.setattr("exomem.command_surface.mcp_protocol_features", broken)
+    monkeypatch.setattr("evermatter.command_surface.mcp_protocol_features", broken)
     async with _client(stateless=True) as client:
         await _call_legacy(client, user_agent="codex/0.5")
 
@@ -347,7 +347,7 @@ async def test_content_private_logging_keeps_only_the_official_extension_ids_and
     ledger_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Rows are hash-chained and cannot be scrubbed later, so a client-chosen id must never reach one.
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     async with _client(stateless=True) as client:
         await _call_modern(
             client,
@@ -471,7 +471,7 @@ def test_a_cloud_cell_doctor_reports_a_complete_day_for_calls_older_than_its_own
     ledger_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The doctor is a new process on every run. Its own start is not a gap in the ledger.
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     _write_rows(ledger_dir / "ledger.jsonl", [
         _ledger_row(1, age=dt.timedelta(hours=30), client="before-the-window"),
         *[
@@ -492,7 +492,7 @@ async def test_content_private_logging_counts_an_id_under_the_specifications_pre
     ledger_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A client can write free text after the prefix, and a chained row cannot be scrubbed.
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     async with _client(stateless=True) as client:
         await _call_modern(
             client,

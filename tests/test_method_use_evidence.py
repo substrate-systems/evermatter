@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_refs, method_use, served_context, sidecar_store
-from exomem.governance import principal
+from evermatter import memory_refs, method_use, served_context, sidecar_store
+from evermatter.governance import principal
 
 SKILL = "Knowledge Base/Skills/signal-triage/SKILL.md"
 MANIFEST = "Knowledge Base/Records/Engineering/Signals/_collection.md"
@@ -58,7 +58,7 @@ def _log(directory: Path, name: str, field: str, events: list[tuple[float, str]]
 def logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory = tmp_path / "logs"
     directory.mkdir()
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(directory))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(directory))
     return directory
 
 
@@ -139,8 +139,8 @@ def test_a_committed_bulk_upsert_reaches_the_write_log_under_its_manifest(
     tmp_path: Path, logs: Path, monkeypatch: pytest.MonkeyPatch, shape: dict, logged: bool
 ) -> None:
     """A bulk upsert once never reached the write log, because only `outcome: committed` counted as a commit."""
-    from exomem import commands, query_log, structured_collections
-    from exomem import record_memory as record_memory_module
+    from evermatter import commands, query_log, structured_collections
+    from evermatter import record_memory as record_memory_module
 
     monkeypatch.setattr(query_log, "_disabled", lambda: False)  # the suite turns local logging off
     monkeypatch.setattr(record_memory_module, "record_memory", lambda *_args, **_kwargs: dict(shape))
@@ -340,7 +340,7 @@ def test_the_links_of_many_read_skills_cost_one_catalogue_query(
     """The catalogue was queried once per read skill, so the readout slowed with every skill the owner had read."""
     from test_context_catalogue import _built
 
-    from exomem import context_catalogue
+    from evermatter import context_catalogue
 
     paths = [f"Knowledge Base/Skills/chain-{index:02d}/SKILL.md" for index in range(12)]
     for index, path in enumerate(paths):

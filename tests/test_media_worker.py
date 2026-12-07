@@ -16,7 +16,7 @@ import yaml
 from _identity_pdf import make_pdf
 from test_media_processing import _handle_stat
 
-from exomem import (
+from evermatter import (
     asr_runtime,
     cuda_containment,
     deferred_index,
@@ -38,15 +38,15 @@ from exomem import (
     runtime_resources,
     server_runtime,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.asr_facts import AsrFacts
-from exomem.vault import content_hash
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.asr_facts import AsrFacts
+from evermatter.vault import content_hash
 
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_state(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
 
 
 class _RecordingMutationManager:
@@ -140,7 +140,7 @@ def _sharing_violation(sidecar, *, winerror: int = 5) -> PermissionError:
 
 
 def test_preserve_media_writes_pending_stub(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault)
     assert result.sidecar_path is not None
     body = (vault / result.sidecar_path).read_text(encoding="utf-8")
@@ -152,7 +152,7 @@ def test_preserve_media_writes_pending_stub(vault, monkeypatch: pytest.MonkeyPat
 def test_preserve_media_writes_actionable_stub_when_extraction_disabled(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     result = _preserve_media_stub(vault, filename="rec2.mp3")
     assert result.sidecar_path is not None
     body = (vault / result.sidecar_path).read_text(encoding="utf-8")
@@ -161,7 +161,7 @@ def test_preserve_media_writes_actionable_stub_when_extraction_disabled(
 
 
 def test_worker_fills_pending_sidecar(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="call.mp3")
     sidecar = vault / result.sidecar_path
     monkeypatch.setattr(
@@ -188,7 +188,7 @@ def test_a_page_stored_pending_records_the_worker_verified_hints_when_completed(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No completed page keeps null hints, so the file watcher's reconcile has nothing to repair."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     stored = _preserve_media_pending(vault, "inline.mp3")
     binary, sidecar = vault / stored.path, vault / stored.sidecar_path
     assert _parsed_frontmatter(sidecar)["binary_mtime_ns"] is None
@@ -243,7 +243,7 @@ def test_a_page_stored_pending_records_the_open_handle_hints_when_path_stat_disa
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On Windows `Path.stat` reports another ctime than the open handle, which reconcile compares."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     stored = _preserve_media_pending(vault, "windows-like.mp3")
     binary, sidecar = vault / stored.path, vault / stored.sidecar_path
     resolved = binary.resolve(strict=True)
@@ -842,7 +842,7 @@ def test_parent_terminalizes_ambiguous_preserved_notes_handoff(
 def test_extraction_compute_stays_outside_guard_and_sidecar_commit_is_inside(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="guarded.mp3")
     sidecar = vault / result.sidecar_path
     manager = _RecordingMutationManager(vault)
@@ -1796,7 +1796,7 @@ def test_post_checkpoint_fanout_failure_keeps_committed_media_and_exact_receipt(
 def test_sidecar_edit_during_extraction_makes_result_stale(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="edited-during-extraction.mp3")
     sidecar = vault / result.sidecar_path
     manager = _RecordingMutationManager(vault)
@@ -1832,7 +1832,7 @@ def test_sidecar_edit_during_extraction_makes_result_stale(
 def test_parent_media_change_during_extraction_skips_stale_sidecar_commit(
     vault, monkeypatch: pytest.MonkeyPatch, extraction_fails: bool
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename=f"binary-stale-{extraction_fails}.mp3")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -1868,7 +1868,7 @@ def test_parent_media_change_during_extraction_skips_stale_sidecar_commit(
 def test_changed_media_identity_is_automatically_reconciled_without_retry(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_processing
+    from evermatter import media_processing
 
     result = _preserve_media_stub(vault, filename="durable-stale.m4a")
     binary = vault / result.path
@@ -2111,7 +2111,7 @@ def test_pending_state_cas_updates_unchanged_crlf_sidecar(vault) -> None:
 def test_clip_compute_stays_outside_guard_and_index_commit_is_inside(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     result = preserve.preserve_bytes(
         vault,
         scope="Rental",
@@ -2156,9 +2156,9 @@ def test_an_image_clip_commit_leaves_the_commit_generation_alone(
 ) -> None:
     """A CLIP image commit writes only the CLIP index, so it must not stale the
     validity stamp of a semantic write that is waiting to commit."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     result = preserve.preserve_bytes(
         vault, scope="Rental", category="photos", filename="gen.jpg",
         data=b"\xff\xd8\xff", text="beach",
@@ -2187,8 +2187,8 @@ def test_an_image_clip_commit_leaves_the_commit_generation_alone(
 
 def _stub_text_encoder(monkeypatch: pytest.MonkeyPatch, *, on_encode) -> None:
     """Real embedding store and publication path, with a stub model whose every encode calls `on_encode`."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
 
@@ -2268,8 +2268,8 @@ def test_scene_frames_are_findable_after_commit_and_index_with_no_boundary_held(
 ) -> None:
     from test_scene_frames import _FakeImg, _scene
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.setenv("EXOMEM_VIDEO_SCENE_FRAMES", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     result = preserve.preserve_bytes(
         vault, scope="Rental", category="video", filename="scenes.mp4", data=b"video", text="scene"
     )
@@ -2311,7 +2311,7 @@ def test_scene_frames_are_findable_after_commit_and_index_with_no_boundary_held(
 def test_parent_media_change_during_clip_compute_skips_stale_index_and_scenes(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     result = preserve.preserve_bytes(
         vault,
         scope="Rental",
@@ -2363,9 +2363,9 @@ def test_parent_media_change_during_clip_compute_skips_stale_index_and_scenes(
 def test_media_commit_exception_releases_mutation_guard(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="commit-fails.mp3")
     manager = LeaseManager(LeaseConfig(state_dir=vault.parent / "exception-state"))
     monkeypatch.setattr(media_worker, "get_manager", lambda: manager, raising=False)
@@ -2399,7 +2399,7 @@ def test_media_commit_exception_releases_mutation_guard(
 def test_worker_writes_speaker_labels_and_field(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # Opt-in diarization output round-trips: labeled turns into the sidecar text AND
     # the distinct speaker labels into a `speakers:` frontmatter list.
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="meeting2.mp3")
     sidecar = vault / result.sidecar_path
     monkeypatch.setattr(
@@ -2428,7 +2428,7 @@ def test_worker_writes_speaker_labels_and_field(vault, monkeypatch: pytest.Monke
 
 
 def test_worker_marks_failed_on_extraction_error(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="bad.mp3")
     sidecar = vault / result.sidecar_path
 
@@ -2487,7 +2487,7 @@ def test_start_logs_diarization_readiness(vault, monkeypatch: pytest.MonkeyPatch
 def test_run_extraction_passes_vault_root(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # Named attribution matches against the worker's vault profile store — the vault
     # must flow through extract_text, not be re-resolved from env.
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="vaulted.mp3")
     seen: dict = {}
 
@@ -2518,7 +2518,7 @@ def test_automatic_audio_and_video_jobs_explicitly_require_timestamps(
     do_clip: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
     result = _preserve_media_stub(vault, filename=filename)
     calls: list[tuple[str, bool]] = []
     clip_calls: list[str] = []
@@ -2658,8 +2658,8 @@ def test_the_tracks_an_owner_declared_on_a_sidecar_reach_the_engine_and_outlive_
 
 @pytest.mark.parametrize("awaiting_dependency", [False, True])
 def test_a_disabled_speech_engine_retains_the_accepted_choice(vault, monkeypatch, awaiting_dependency) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "speech")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "speech")
     saved = _preserve_media_stub(vault, filename="recording.wav")
     binary = vault / saved.path
     media_processing.process_declared_media(vault, binary, diarize=False)
@@ -2671,7 +2671,7 @@ def test_a_disabled_speech_engine_retains_the_accepted_choice(vault, monkeypatch
             claimed, media_jobs.BLOCKED, "speech dependency unavailable",
             blocked_reason=media_jobs.ENGINE_UNAVAILABLE, blocked_context="faster_whisper",
         )
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr")
     monkeypatch.setattr(extract, "get_transcriber", lambda: pytest.fail("speech is disabled"))
 
     if awaiting_dependency:
@@ -2684,7 +2684,7 @@ def test_a_disabled_speech_engine_retains_the_accepted_choice(vault, monkeypatch
     expected_reason = media_jobs.ENGINE_UNAVAILABLE if awaiting_dependency else media_jobs.ENGINE_DISABLED
     assert waiting.blocked_reason == expected_reason
     assert waiting.diarize is False
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "speech")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "speech")
     monkeypatch.setattr(media_worker, "_module_findable", lambda _: True)
     monkeypatch.setattr(media_worker.media_engines, "stage_available", lambda _: True)
     worker._converge_engines([waiting])
@@ -2731,7 +2731,7 @@ def test_worker_does_not_downgrade_human_verified_speaker_state(
 
 
 def test_worker_unavailable_leaves_pending(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="later.mp3")
     sidecar = vault / result.sidecar_path
 
@@ -2749,7 +2749,7 @@ def test_worker_unavailable_leaves_pending(vault, monkeypatch: pytest.MonkeyPatc
 
 
 def test_scan_pending_reenqueues(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     _reconciled_pending_media(vault, filename="one.mp3")
     _reconciled_pending_media(vault, filename="two.wav")
     w = media_worker.MediaWorker(vault)
@@ -2802,7 +2802,7 @@ def test_scan_pending_ignores_non_canonical_sidecar_copies(
     queued it as work of its own — the binary was then extracted twice, into two
     different files, both of which got embedded.
     """
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     stub = _reconciled_pending_media(vault, filename="conflicted.mp3")
     sidecar = Path(stub.sidecar_path)
     if not sidecar.is_absolute():
@@ -2825,7 +2825,7 @@ def test_upload_during_startup_finishes_its_ocr_instead_of_failing_stale(
     """Restart recovery queued a preserve stub that the upload had not reconciled
     yet. The upload's reconcile then rendered it, and the parent failed the fresh
     transcript as stale, asking the owner to review changes nobody made."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     monkeypatch.setattr(
@@ -2854,8 +2854,8 @@ def test_reconcile_after_ocr_keeps_the_queued_clip_stage(
     """OCR and CLIP run as separate claims. A reconcile that found the image's
     sidecar completed in between deleted the whole job, so the image never
     reached visual search."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(
         extract,
         "extract_text",
@@ -2887,8 +2887,8 @@ def test_failed_ocr_whose_transcript_completes_elsewhere_still_gets_clip(
     """A reconcile turned a failed OCR row whose result still waited for the parent
     into a pending CLIP row. The parent could then never settle that result, and
     the supervisor launched no child for any media in the vault again."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_image", lambda _path: np.ones(embeddings.CLIP_DIM, dtype=np.float32)
     )
@@ -2933,8 +2933,8 @@ def test_failed_ocr_whose_transcript_completes_elsewhere_still_gets_clip(
 
 
 def test_worker_clip_embeds_image(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     res = preserve.preserve_bytes(
         vault,
         scope="Rental",
@@ -2963,10 +2963,10 @@ def test_an_image_processed_with_faces_off_acquires_and_loads_no_face_model(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Faces off must not download or load a biometric model, nor create the face store."""
-    from exomem import embedding_backend, face_models, face_store, media_models
+    from evermatter import embedding_backend, face_models, face_store, media_models
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="photos", filename="picnic.jpg", data=b"\xff\xd8\xff", text="picnic"
     )
@@ -3001,7 +3001,7 @@ def test_an_image_processed_with_faces_off_acquires_and_loads_no_face_model(
 def test_a_clip_job_queued_before_clip_was_disabled_skips_clip(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # A durable job outlives the switch: on the Cloud image every one of them
     # tried CLIP and warned, and with a CLIP stack it would still embed.
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     res = preserve.preserve_bytes(
         vault,
         scope="Rental",
@@ -3016,7 +3016,7 @@ def test_a_clip_job_queued_before_clip_was_disabled_skips_clip(vault, monkeypatc
         "embed_image",
         lambda p: attempts.append(p) or np.ones(embeddings.CLIP_DIM, dtype=np.float32),
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     media_worker.MediaWorker(vault)._process(
         media_worker._Job(
             binary_path=vault / res.path,
@@ -3031,8 +3031,8 @@ def test_a_clip_job_queued_before_clip_was_disabled_skips_clip(vault, monkeypatc
 
 
 def test_scan_unindexed_images_enqueues(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     preserve.preserve_bytes(
         vault, scope="Rental", category="photos", filename="x.jpg", data=b"\xff\xd8\xff", text="t"
     )
@@ -3044,7 +3044,7 @@ def test_scan_unindexed_images_enqueues(vault, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_process_worker_drains_and_exits_after_idle(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="lifecycle.mp3")
     w = media_worker.MediaWorker(vault, execution_mode="process", idle_seconds=0.15)
     w.start()
@@ -3057,7 +3057,7 @@ def test_process_worker_drains_and_exits_after_idle(vault, monkeypatch: pytest.M
         )
         w.join(timeout=10)
         deadline = time.monotonic() + 10
-        from exomem import media_jobs
+        from evermatter import media_jobs
 
         while time.monotonic() < deadline and media_jobs.status(vault)["worker_active"]:
             time.sleep(0.02)
@@ -3106,7 +3106,7 @@ def test_child_defers_transient_writer_failure_without_poisoning_job(
 def test_child_defers_model_admission_refusal_without_sidecar_failure(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     result = _preserve_media_stub(vault, filename="model-busy.mp3")
@@ -3423,7 +3423,7 @@ def test_supervisor_backs_off_while_children_find_no_writer_authority(
 
 
 def test_child_marks_unavailable_engine_blocked(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     result = _preserve_media_stub(vault, filename="blocked.mp3")
 
@@ -3431,7 +3431,7 @@ def test_child_marks_unavailable_engine_blocked(vault, monkeypatch: pytest.Monke
         raise extract.ExtractionUnavailable("engine absent")
 
     monkeypatch.setattr(extract, "extract_text", _unavailable)
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     store = media_jobs.MediaJobStore(vault)
     store.enqueue(
@@ -3508,7 +3508,7 @@ def _gpu_with_free_vram(monkeypatch: pytest.MonkeyPatch, free_mib: int, *, cuda_
     )
     monkeypatch.setitem(sys.modules, "ctranslate2", fake_ctranslate2)
     monkeypatch.setattr(asr_runtime, "_nvidia_headroom", lambda: ((8, 9), vram["free"], 24576))
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
 
@@ -3751,7 +3751,7 @@ def test_a_gpu_that_fills_up_while_automatic_mode_loads_the_speech_model_runs_it
     import types
 
     _gpu_with_free_vram(monkeypatch, free_mib=8192)
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "auto")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "auto")
     devices: list[str] = []
 
     class _Model:
@@ -4593,7 +4593,7 @@ def test_external_completed_transcript_survives_asr_failure_commit_race(
 def test_transcript_index_refresh_failure_is_durable_and_retryable_without_asr(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import deferred_index, index_sync
+    from evermatter import deferred_index, index_sync
 
     result = _preserve_media_stub(vault, filename="index-retry.m4a")
     binary = vault / result.path
@@ -4647,7 +4647,7 @@ def test_transcript_index_refresh_failure_is_durable_and_retryable_without_asr(
 def test_process_worker_restart_preserves_blocked_job_until_explicit_retry(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="restart-blocked.mp3")
     store = media_jobs.MediaJobStore(vault)
     job_id = store.enqueue(
@@ -4678,7 +4678,7 @@ def test_process_worker_restart_preserves_blocked_job_until_explicit_retry(
 def test_media_runtime_failure_does_not_deny_core_service(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
 
     class _BrokenWorker:
         def __init__(self, _vault):
@@ -4691,7 +4691,7 @@ def test_media_runtime_failure_does_not_deny_core_service(
 def test_supervisor_recovers_jobs_owned_by_crashed_child(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     result = _preserve_media_stub(vault, filename="crash.mp3")
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     assert worker._store is not None
@@ -4728,7 +4728,7 @@ def test_supervisor_recovers_jobs_owned_by_crashed_child(
 
 
 def test_find_surfaces_media_fields(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     # Provide text so the sidecar is populated + keyword-findable; media frontmatter is set either way.
     preserve.preserve_bytes(
         vault,
@@ -4786,7 +4786,7 @@ def test_a_missing_lease_contract_still_leaves_work_queued(monkeypatch) -> None:
     the cadence changes.
     """
 
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     class Refusing:
         def ensure_writer(self, *, cause: str = "mutation"):
@@ -4853,7 +4853,7 @@ def test_process_child_receives_wheel_owned_cuda_environment(tmp_path, monkeypat
 
 def _count_reserved_identity_holds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record every mutation-boundary acquisition, by operation label."""
-    from exomem import mutation_lock as mutation_lock_module
+    from evermatter import mutation_lock as mutation_lock_module
 
     taken: list[str] = []
     original = mutation_lock_module.VaultMutationCoordinator.hold
@@ -5711,7 +5711,7 @@ def test_an_in_process_enqueue_after_a_long_idle_still_starts_promptly(
 def test_child_exits_after_each_hard_limit_failure_until_the_file_is_over_budget(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_brakes
+    from evermatter import media_brakes
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
@@ -5769,7 +5769,7 @@ def test_pressure_stop_kills_the_child_and_its_tools_and_requeues_the_job(
     import subprocess
     import sys
 
-    from exomem import media_brakes
+    from evermatter import media_brakes
 
     pressure = {"avg10": 0.0}
     monkeypatch.setattr(media_brakes, "enabled", lambda env=None: True)
@@ -6052,7 +6052,7 @@ def test_a_speech_job_parked_with_no_backend_returns_once_the_onnx_backend_is_fo
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
-    monkeypatch.delenv("EXOMEM_ASR_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_ASR_BACKEND", raising=False)
     monkeypatch.setattr(extract, "_mlx_available", lambda: False)
 
     def _unavailable(*_args, **_kwargs):
@@ -6105,7 +6105,7 @@ def test_a_speech_job_parked_with_no_backend_returns_once_the_onnx_backend_is_fo
 def test_supervisor_start_drops_work_whose_engine_is_switched_off(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr")
     result = _preserve_media_stub(vault, filename="minutes.pdf")
     store = media_jobs.MediaJobStore(vault)
     store.enqueue(
@@ -6161,7 +6161,7 @@ def test_a_sidecar_blocked_by_the_previous_release_shows_pending_once_its_engine
     with connection:
         connection.execute("ALTER TABLE jobs DROP COLUMN blocked_reason")
     connection.close()
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "")
 
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     worker.start()
@@ -6177,7 +6177,7 @@ def test_a_sidecar_blocked_by_the_previous_release_shows_pending_once_its_engine
 
 def _cloud_brakes(monkeypatch: pytest.MonkeyPatch, cell: dict[str, object]) -> None:
     """Brakes on, reading `cell` (anon, pressure) as the cell's cgroup; 3 GiB limit."""
-    from exomem import media_brakes
+    from evermatter import media_brakes
 
     monkeypatch.setattr(media_brakes, "enabled", lambda env=None: True)
     monkeypatch.setattr(
@@ -6227,7 +6227,7 @@ def test_a_job_that_always_outruns_the_watchdog_ends_over_budget_and_the_queue_m
     # stop memory pressure, the job would cycle through memory-blocked recovery for
     # good and, as the lowest id, win every claim over the file queued behind it.
     _cloud_brakes(monkeypatch, {"anon": 1 << 30, "pressure": 0.0})
-    monkeypatch.setenv("EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS", "1")
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
     monkeypatch.setattr(media_worker, "_SUPERVISE_POLL_SECONDS", 0.05)
     monkeypatch.setattr(media_worker, "_MEMORY_WAIT_SECONDS", 0.2)
@@ -6287,13 +6287,13 @@ def test_a_watchdog_stop_that_meets_a_held_job_ledger_counts_once_the_ledger_is_
     import subprocess
     import sys
 
-    from exomem import media_brakes
+    from evermatter import media_brakes
 
     # With a stop limit of one, the first stop that counts puts the file over budget. A stop the
     # exit returned uncounted would run the file, and stop it, a second time.
     _cloud_brakes(monkeypatch, {"anon": 1 << 30, "pressure": 0.0})
     monkeypatch.setenv(media_brakes.STOP_LIMIT_ENV, "1")
-    monkeypatch.setenv("EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS", "1")
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
     monkeypatch.setattr(media_worker, "_SUPERVISE_POLL_SECONDS", 0.05)
     monkeypatch.setattr(media_worker, "_MEMORY_WAIT_SECONDS", 0.2)
@@ -6388,7 +6388,7 @@ def test_memory_blocked_work_returns_soon_after_pressure_clears(vault, monkeypat
             media_type="audio",
         )
     )
-    from exomem import media_brakes, media_engines
+    from evermatter import media_brakes, media_engines
 
     reading = media_brakes.read_cell()
     config = media_brakes.settings(cell=reading)
@@ -6419,7 +6419,7 @@ def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(
     vault, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("pypdfium2")
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents")
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     monkeypatch.setattr(media_worker, "_writer_authority_available", lambda: True)
@@ -6443,7 +6443,7 @@ def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(
     assert _parsed_frontmatter(sidecar)["processing_state"] == media_jobs.PENDING
     assert "(no text detected)" not in sidecar.read_text(encoding="utf-8")
 
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents,ocr")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents,ocr")
     monkeypatch.setattr(media_worker.MediaWorker, "_launch_child", lambda self: None)
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     worker.start()
@@ -6457,7 +6457,7 @@ def test_a_pdf_whose_scanned_page_cannot_be_rendered_fails_and_is_not_stored_wit
     vault, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pdfium = pytest.importorskip("pypdfium2")
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents,ocr")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents,ocr")
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     monkeypatch.setattr(media_worker, "_writer_authority_available", lambda: True)

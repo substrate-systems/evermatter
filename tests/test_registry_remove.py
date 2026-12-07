@@ -15,8 +15,8 @@ import yaml
 from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _VENUE, _served
 
-from exomem import commands, graph_sync, relation_registry, working_set_currency
-from exomem.vocabulary import registry as vocabulary_registry
+from evermatter import commands, graph_sync, relation_registry, working_set_currency
+from evermatter.vocabulary import registry as vocabulary_registry
 
 
 def _save(call, subject: str, proposal: dict, why: str, *, detail: str = "full") -> dict:
@@ -158,7 +158,7 @@ def test_a_used_key_is_deprecated_and_its_pages_are_listed(
 
 
 def _author_edge(vault: Path, subject: str, bullet: str) -> None:
-    from exomem.vault import content_hash, parse_frontmatter
+    from evermatter.vault import content_hash, parse_frontmatter
 
     _meta, body, _text = parse_frontmatter((vault / subject).read_text(encoding="utf-8"))
     commands.op_edit_memory(
@@ -290,8 +290,8 @@ def test_save_relations_keeps_a_reverted_root_relation_but_adds_none(
 ) -> None:
     """Catches the reviewed-delta route deprecating a root relation with no replacement, which
     only a revert may do, and a fix that then refuses every later save after a revert."""
-    from exomem.governance.principal import library_scope
-    from exomem.vocabulary import usage
+    from evermatter.governance.principal import library_scope
+    from evermatter.vocabulary import usage
 
     vault, call = _served(tmp_path, monkeypatch)
     _save(
@@ -332,7 +332,7 @@ def test_save_relations_keeps_a_reverted_root_relation_but_adds_none(
 def test_a_full_category_save_keeps_a_reverted_category_but_adds_none(tmp_path: Path) -> None:
     """Catches the categories document route deprecating a category with no replacement, which
     only a revert may do, and a fix that refuses a document keeping a reverted one."""
-    from exomem import semantic_language_registry as slr
+    from evermatter import semantic_language_registry as slr
 
     def document(**categories: dict) -> dict:
         return {"schema_version": 1, "categories": categories, "kinds": {}}
@@ -366,7 +366,7 @@ def test_a_used_category_is_deprecated_with_no_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches the stored-registry validator refusing a deprecated category that names no replacement."""
-    from exomem.vocabulary import usage
+    from evermatter.vocabulary import usage
 
     _vault, call = _served(tmp_path, monkeypatch)
     _save(
@@ -388,8 +388,8 @@ def test_a_used_category_is_deprecated_with_no_replacement(
 def test_a_saved_kind_deprecated_with_no_replacement_loads_clean(tmp_path: Path) -> None:
     """Catches the stored-registry validator reporting a reverted kind as an error, so a read of
     the saved file would refuse it."""
-    from exomem import semantic_language_registry as slr
-    from exomem.vocabulary import registry as vocabulary_registry
+    from evermatter import semantic_language_registry as slr
+    from evermatter.vocabulary import registry as vocabulary_registry
 
     overlay = slr.registry_path(tmp_path)
     overlay.parent.mkdir(parents=True)
@@ -414,7 +414,7 @@ def _venue_page_pair(call, vault: Path) -> tuple[str, str]:
 def test_a_promoted_status_reverts_to_its_classs_shipped_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.lifecycle_statuses import pack_status_for_class
+    from evermatter.lifecycle_statuses import pack_status_for_class
 
     _vault, call = _served(tmp_path, monkeypatch)
     _save(
@@ -450,7 +450,7 @@ def test_a_reverted_document_form_is_deprecated_with_no_dependants_listed(
 
 def test_every_registry_offers_remove_in_the_save_contract_an_agent_reads() -> None:
     """Catches a save contract that hides `remove` from a registry whose revert runs through it."""
-    from exomem.vocabulary import contract, registry_specs
+    from evermatter.vocabulary import contract, registry_specs
 
     hidden = [
         name for name, spec in registry_specs().items()
@@ -474,7 +474,7 @@ def test_a_key_that_ships_with_exomem_cannot_be_removed(
 def test_removal_waits_for_usage_counts_instead_of_treating_unknown_as_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.vocabulary import usage
+    from evermatter.vocabulary import usage
 
     vault, call = _served(tmp_path, monkeypatch)
     _save(call, "entity-types", {"upsert": {"venue": _VENUE}}, "promote a place type")

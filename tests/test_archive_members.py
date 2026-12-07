@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import archive_members, originals
-from exomem.cli_ops import OpError
+from evermatter import archive_members, originals
+from evermatter.cli_ops import OpError
 
 
 def _zip(entries: list[tuple[zipfile.ZipInfo | str, bytes]]) -> bytes:
@@ -193,7 +193,7 @@ def test_an_expansion_needs_room_only_for_the_blobs_it_writes(vault: Path, monke
         return sum(path.stat().st_size for path in family.rglob("*") if path.is_file())
 
     # A served cell with no owner floor checks the free bytes against each blob, which this test is about.
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     # 45,000 bytes free after the first export, which each later write uses up: room for
     # one 30,000-byte day beside the re-export's manifest and page, not for two.
     room, real = 45_000 + stored(), shutil.disk_usage
@@ -215,7 +215,7 @@ def test_an_expansion_needs_room_only_for_the_blobs_it_writes(vault: Path, monke
 def test_archive_floor_counts_gzip_framing_and_rolls_back_only_new_blobs(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     family = vault / "Knowledge Base" / "Evidence" / "Device" / "Exports"
     reused = random.Random(0).randbytes(4096)
@@ -285,7 +285,7 @@ def test_an_archive_whose_manifest_the_importer_would_refuse_is_never_recorded(
 @pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege on Windows")
 def test_an_archive_through_a_linked_destination_folder_writes_nothing(vault: Path, tmp_path: Path) -> None:
     """A linked folder carried the blobs to where it points before the manifest commit refused it."""
-    from exomem.preserve import PreserveError
+    from evermatter.preserve import PreserveError
 
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()

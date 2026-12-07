@@ -17,7 +17,7 @@ from test_media_store import selected_store as selected_store
 from test_original_fixity import _stored
 from test_upload_sessions import _client
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     disk_report,
     held_fs,
@@ -34,12 +34,12 @@ from exomem import (
     upload_sessions,
     upload_stage,
 )
-from exomem import (
+from evermatter import (
     vault as vault_files,
 )
-from exomem.__main__ import _media_replicas_main
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
+from evermatter.__main__ import _media_replicas_main
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def local_store(vault, selected_store, monkeypatch):
 @pytest.fixture
 def worker_here(vault):
     """A supervisor in this process takes the eviction requests that a refusal makes, as the service's does."""
-    from exomem import media_worker
+    from evermatter import media_worker
 
     media_worker._EVICTION_REQUESTS.clear()
     with media_worker._supervising(vault):
@@ -68,7 +68,7 @@ def worker_here(vault):
 
 def test_personal_store_configuration_uses_state_and_honors_the_environment(vault, tmp_path, monkeypatch):
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     assert originals.configuration(vault) is None
 
     local = state_paths.ensure_vault_state_dir(vault) / "media-store.json"
@@ -85,7 +85,7 @@ def test_cloud_without_explicit_store_does_not_read_personal_configuration(vault
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
     local = state_paths.ensure_vault_state_dir(vault) / "media-store.json"
     local.write_text(json.dumps({"vaults": {str(vault): {"store": "local"}}}), encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert originals.configuration(vault) is None
 
@@ -119,7 +119,7 @@ def test_offload_carries_the_admitted_filesystem_route_through_publication(vault
 
 @pytest.mark.skipif(os.name != "posix", reason="inject a POSIX directory flush failure")
 def test_original_stays_local_until_the_store_root_can_make_the_path_durable(vault, selected_store, monkeypatch):
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     values, _ = selected_store
     folder = Path(values["root"]).stat()
@@ -148,7 +148,7 @@ def test_original_stays_local_until_the_store_root_can_make_the_path_durable(vau
 
 @pytest.mark.skipif(os.name != "posix", reason="inject a POSIX directory flush failure")
 def test_declaration_flushes_an_existing_marker_before_adopting_it(vault, selected_store, tmp_path, monkeypatch):
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     values, _ = selected_store
     name = values["store"]
@@ -379,7 +379,7 @@ def test_an_upload_short_of_room_evicts_idle_cached_copies_before_it_is_refused(
 
     A served cell verifies each copy with a HEAD check, which a request can afford; a personal install cannot.
     """
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
 
     media_capacity.require_room(vault, 10)
@@ -391,7 +391,7 @@ def test_an_upload_that_eviction_cannot_make_room_for_is_refused_with_what_was_e
     vault, selected_store, monkeypatch,
 ):
     """Catches a refusal that hides the eviction it tried, or one that drops because the copy was too small."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=600)
 
     with pytest.raises(OpError) as refused:
@@ -449,7 +449,7 @@ def test_a_refusal_for_a_caller_who_is_not_the_owner_keeps_the_outcome_and_drops
     vault, selected_store, monkeypatch, worker_here,
 ):
     """Catches free bytes, recorded originals and evictable bytes in a refusal that an uploader other than the owner reads."""
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
     guest = principal.RequestPrincipal(audience_id="guest", surface="mcp")
@@ -503,7 +503,7 @@ def test_the_woken_pass_frees_a_refused_uploads_shortfall_on_an_install_that_is_
 
 def test_a_served_cells_woken_pass_frees_the_requested_shortfall_below_its_target(vault, selected_store, monkeypatch):
     """Catches the same missed wake on a served cell, whose pass answers to its target and import demands only."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     _configure(selected_store, vault, minimum_idle_seconds=0, eviction_settle_seconds=0)
     large = _cached(vault, "large", 20_000)
     small = _cached(vault, "small", 6_000)
@@ -775,7 +775,7 @@ def test_a_refusal_with_no_worker_in_this_process_does_not_say_that_eviction_is_
     vault, selected_store, monkeypatch,
 ):
     """Catches "freeing space now" from a process whose request no worker takes: a media child or a runtime that is off."""
-    from exomem import media_worker
+    from evermatter import media_worker
 
     cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
     media_worker._EVICTION_REQUESTS.clear()
@@ -807,7 +807,7 @@ def test_single_request_upload_reports_vault_pressure(vault, selected_store, mon
 
 
 def test_a_resumable_floor_refusal_keeps_the_earlier_accepted_bytes(vault, selected_store, monkeypatch):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     block = media_capacity._allocation_unit(vault)
@@ -834,7 +834,7 @@ def test_a_resumable_floor_refusal_keeps_the_earlier_accepted_bytes(vault, selec
 
 
 def test_resumable_commit_retries_space_pressure_without_another_upload_request(vault, selected_store, monkeypatch):
-    from exomem import media_capacity, server_transfer
+    from evermatter import media_capacity, server_transfer
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
@@ -867,7 +867,7 @@ def test_resumable_commit_retries_space_pressure_without_another_upload_request(
 
 @pytest.mark.parametrize("code", ["MEDIA_SPACE_BUSY", "SOURCE_DESTINATION_CHANGED"])
 def test_an_expired_parked_commit_releases_space_without_another_upload(vault, selected_store, monkeypatch, code):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
@@ -901,7 +901,7 @@ def test_an_expired_parked_commit_releases_space_without_another_upload(vault, s
 
 
 def test_a_reattempt_that_meets_expiry_between_its_clock_reads_still_releases_the_park(vault, selected_store, monkeypatch):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
@@ -978,7 +978,7 @@ def test_a_commit_that_becomes_retryable_does_not_wait_for_its_expiry(vault, mon
 
 
 def test_a_new_owner_floor_applies_to_the_next_chunk_of_an_open_stage(vault, local_store, monkeypatch):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _store, path = local_store
     floor = 1024**2
@@ -1033,7 +1033,7 @@ def test_an_old_policy_inventory_failure_keeps_the_current_measurement(vault, lo
 
 @pytest.mark.parametrize("pooled", [False, True])
 def test_a_complete_upload_keeps_its_commit_room_when_an_original_hydrates(vault, selected_store, monkeypatch, pooled):
-    from exomem import media_capacity, server_transfer
+    from evermatter import media_capacity, server_transfer
 
     if pooled:
         monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))

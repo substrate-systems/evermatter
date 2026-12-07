@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     derived_receipts,
     find_corpus,
@@ -35,11 +35,11 @@ from exomem import (
     readiness,
     recall_policy,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.derived_receipts import DerivedBatchPath, DerivedComponent
-from exomem.find_types import FindTimings
-from exomem.governance.principal import library_scope
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.derived_receipts import DerivedBatchPath, DerivedComponent
+from evermatter.find_types import FindTimings
+from evermatter.governance.principal import library_scope
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -61,7 +61,7 @@ _REQUIRED = frozenset({DerivedComponent.LEXSTORE, DerivedComponent.MEMORY_REFS})
 def _pending_module():
     """Lane 2's overlay module, or None on the pristine Lane 1 base."""
     try:
-        return importlib.import_module("exomem.pending_recall")
+        return importlib.import_module("evermatter.pending_recall")
     except ModuleNotFoundError:
         return None
 
@@ -284,7 +284,7 @@ def test_pending_edit_survives_catalog_demotion_without_rewalking(
         generation="generation-demotion-pending",
         changes=((rel, before, after, None),),
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault.resolve()))
     monkeypatch.setattr(lexstore, "_schedule_repair", lambda *_args, **_kwargs: None)
     readiness.manage_runtime()
     readiness.begin_warm()
@@ -372,8 +372,8 @@ def _resolve_ref(vault: Path, identity: str) -> str:
 
 @pytest.fixture(autouse=True)
 def _lane2_state(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     find_module.clear_cache()
     find_module.reset_degradation_counts()
     lexstore.reset_memo()
@@ -1185,7 +1185,7 @@ def test_pending_projection_reauthorizes_current_request_before_scoring(
     marker, withheld_rel, allowed_rel = _withheld_corpus(vault)
     _publish_withheld(vault, marker, withheld_rel, allowed_rel)
 
-    from exomem import access
+    from evermatter import access
 
     # The request's own policy decides release; custody says nothing about it.
     assert access.is_indexable(vault, withheld_rel) is False
@@ -1218,8 +1218,8 @@ def test_pending_withheld_and_l0_rows_are_absent_before_caps(tmp_path: Path) -> 
 
 
 def test_pending_raw_pages_do_not_displace_managed_guest_recall(tmp_path: Path, monkeypatch, managed_runtime) -> None:
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     _seed_corpus(tmp_path)
     visible = "Knowledge Base/Notes/visible.md"
@@ -1247,8 +1247,8 @@ def test_pending_raw_pages_do_not_displace_managed_guest_recall(tmp_path: Path, 
 def test_managed_guest_scene_admission_uses_pending_parent_changes(
     tmp_path: Path, monkeypatch, managed_runtime, change: str,
 ) -> None:
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     _seed_corpus(tmp_path)
     parent = "Knowledge Base/Notes/video.mp4.md"
@@ -2164,8 +2164,8 @@ def test_optional_prompt_keeps_material_when_pending_identity_is_unprovable(
     from test_derived_identifier_egress import _govern
     from test_governance_postfilter import _as_external_connector_client, _seed_adoption_run
 
-    from exomem import server
-    from exomem.governance import egress
+    from evermatter import server
+    from evermatter.governance import egress
 
     visible, absent = memory_refs.new_id(), memory_refs.new_id()
     _write(tmp_path, "Knowledge Base/Notes/open.md", _page(
@@ -2206,9 +2206,9 @@ def test_hidden_pending_withdrawal_preserves_redaction_with_equal_canonical_byte
 
     from test_derived_identifier_egress import _govern
 
-    from exomem import working_set
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter import working_set
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     pending, settled = tmp_path / "pending", tmp_path / "settled"
     identity, absent = memory_refs.new_id(), memory_refs.new_id()
@@ -2258,8 +2258,8 @@ def test_new_hidden_pending_identity_does_not_change_an_absent_optional_referenc
     """A hidden unreadable new page cannot reveal custody through blanket omission."""
     from test_derived_identifier_egress import _govern
 
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     if protection == "governance":
         _govern(tmp_path, "external")
@@ -2290,8 +2290,8 @@ def test_optional_references_preserve_unknown_custody_and_error_input_exemptions
     """Citation omission cannot hide damaged custody or reveal an echoed input's membership."""
     from test_derived_identifier_egress import _govern
 
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _govern(tmp_path, "external")
     ref = memory_refs.memory_ref(memory_refs.new_id())
@@ -2321,7 +2321,7 @@ def test_reference_read_reports_which_pending_proof_refused_it(
     tmp_path: Path, damaged_custody: bool,
 ) -> None:
     """Identical retryable errors must identify the failed proof without logging records."""
-    from exomem import call_spans, commands
+    from evermatter import call_spans, commands
 
     identity = memory_refs.new_id()
     ref = memory_refs.memory_ref(identity)
@@ -2366,11 +2366,11 @@ def test_optional_reference_uses_the_proven_destination_of_a_pending_move(
     """An admitted old owner must not mask the withheld destination as a duplicate."""
     from test_derived_identifier_egress import _govern
 
-    from exomem import semantic_contract
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter import semantic_contract
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     identity = memory_refs.new_id()
     ref = memory_refs.memory_ref(identity)
     old = "Knowledge Base/Notes/open.md"
@@ -2403,7 +2403,7 @@ def test_activation_keeps_admitted_material_when_a_budget_pointer_origin_is_unce
     from conftest import initialize_vault_state_offline
     from test_derived_identifier_egress import _govern
 
-    from exomem import (
+    from evermatter import (
         commands,
         epistemic_graph,
         read_next_action,
@@ -2412,8 +2412,8 @@ def test_activation_keeps_admitted_material_when_a_budget_pointer_origin_is_unce
         working_set_runtime,
         writer_lease,
     )
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     initialize_vault_state_offline(tmp_path, source="isolated optional origin fixture")
     titles = ("Amber Observatory", "Cedar Warehouse", "Quince Laboratory")
@@ -2498,9 +2498,9 @@ def test_optional_origin_coverage_does_not_reveal_pointer_membership(
     """An empty batch and known, absent, hidden, or duplicate origins share one coverage result."""
     from test_derived_identifier_egress import _govern
 
-    from exomem import working_set
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter import working_set
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal
 
     identities = [memory_refs.new_id() for _ in range(4)]
     paths = (
@@ -2561,7 +2561,7 @@ def test_optional_origin_coverage_does_not_reveal_pointer_membership(
 
     with monkeypatch.context() as empty:
         empty.setattr(memory_refs, "_scan_pages", forbid_census)
-        empty.setattr("exomem.semantic_contract.current_reference_identity_snapshot", forbid_census)
+        empty.setattr("evermatter.semantic_contract.current_reference_identity_snapshot", forbid_census)
         egress.guard_working_set(tmp_path, packets[0], release, principal=who)
     with sqlite3.connect(deferred_index.store_path(tmp_path)) as connection:
         connection.execute("UPDATE pending_recall_rows SET canonical_generation = 'invalid'")

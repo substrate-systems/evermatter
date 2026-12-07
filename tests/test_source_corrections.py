@@ -11,7 +11,7 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     add,
     artifact_recovery,
     client_artifacts,
@@ -24,8 +24,8 @@ from exomem import (
     source_corrections,
     vault_portability,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def test_correction_preserves_history_and_selects_current_consumers(vault, source_schema, monkeypatch):
@@ -286,7 +286,7 @@ def test_legacy_custody_skips_an_unrelated_occupied_companion_name(vault, source
 
 
 def test_utf16_markdown_capture_keeps_bytes_outside_page_indexes_and_extracts_its_text(vault, source_schema, tmp_path):
-    from exomem import epistemic_graph, extract
+    from evermatter import epistemic_graph, extract
 
     original = "---\ntype: source\n---\n# Original Ω\r\n".encode("utf-16")
     staged = tmp_path / "original.md"
@@ -319,7 +319,7 @@ def test_original_content_type_keeps_recovery_header_bounds(vault, source_schema
 
 
 def test_a_page_of_corrected_sources_builds_one_release_filter(vault, source_schema, monkeypatch):
-    from exomem import record_governance
+    from evermatter import record_governance
 
     predecessors = {}
     for name in ("first", "second"):

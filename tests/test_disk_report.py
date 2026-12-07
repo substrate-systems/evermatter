@@ -10,7 +10,7 @@ import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 
-from exomem import disk_report, doctor, media_store, originals, state_paths
+from evermatter import disk_report, doctor, media_store, originals, state_paths
 
 GiB = 1024**3
 UPLOAD_FLOOR = 50 * GiB
@@ -111,7 +111,7 @@ def backup_configuration(vault, monkeypatch, repository: str) -> None:  # noqa: 
     config = vault.parent / "backup.json"
     config.write_text(json.dumps({"vaults": {str(vault.resolve()): {
         "repository": repository, "password_file": str(password)}}}))
-    monkeypatch.setenv("EXOMEM_VAULT_BACKUP_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_VAULT_BACKUP_CONFIG", str(config))
 
 
 def test_backups_are_the_local_repository_that_the_backup_configuration_names(vault, monkeypatch):  # noqa: F811
@@ -141,7 +141,7 @@ def test_backups_that_use_none_of_this_disk_are_unknown_with_a_reason_and_leave_
 ):
     """Catches a backups figure of 0 for a repository that was never measured, or taken from a remote store."""
     if repository is None:
-        monkeypatch.delenv("EXOMEM_VAULT_BACKUP_CONFIG", raising=False)
+        monkeypatch.delenv("EVERMATTER_VAULT_BACKUP_CONFIG", raising=False)
     else:
         backup_configuration(vault, monkeypatch, repository)
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
@@ -197,7 +197,7 @@ def queue_open_saves(vault, *, ages_seconds):  # noqa: F811
     """Leave one queued save per age, oldest first, in the vault's real intake store."""
     import time
 
-    from exomem import write_intake
+    from evermatter import write_intake
 
     now = time.time()
     with write_intake._write(vault, create=True) as database:
@@ -211,7 +211,7 @@ def queue_open_saves(vault, *, ages_seconds):  # noqa: F811
 
 def test_the_warning_reads_the_oldest_open_save_without_counting_the_queue(vault, monkeypatch):  # noqa: F811
     """Catches a warning that pays for the queue's full status on every recall: it must read the oldest save only."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
     queue_open_saves(vault, ages_seconds=[900, 40, 10])
@@ -222,7 +222,7 @@ def test_the_warning_reads_the_oldest_open_save_without_counting_the_queue(vault
 
 def test_the_oldest_open_save_is_found_by_two_index_seeks_whatever_the_queue_length(vault):  # noqa: F811
     """Catches a rewrite of the queue-age read into a scan that grows with the queue."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     queue_open_saves(vault, ages_seconds=[30, 20])
     with write_intake._store(vault, mode="read") as conn:
@@ -234,7 +234,7 @@ def test_the_oldest_open_save_is_found_by_two_index_seeks_whatever_the_queue_len
 
 def test_a_queue_that_cannot_be_read_raises_no_alarm(vault, monkeypatch):  # noqa: F811
     """Catches an alarm built on an unreadable queue: an unknown reading must stay silent, not read as 0 or old."""
-    from exomem import write_intake
+    from evermatter import write_intake
 
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
     monkeypatch.setattr(write_intake, "_store", lambda *a, **k: (_ for _ in ()).throw(OSError("unreadable")))
@@ -259,7 +259,7 @@ def test_evicted_originals_are_said_to_stay_away_while_space_is_below_the_upload
 
 def test_media_status_carries_the_disk_figures_with_unknown_kept_null(vault, monkeypatch):  # noqa: F811
     """Catches an owner who can read the job counts but not where the disk went, or a null shown as 0."""
-    from exomem import commands
+    from evermatter import commands
 
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
 

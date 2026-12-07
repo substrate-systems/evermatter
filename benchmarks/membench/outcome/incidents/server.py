@@ -49,7 +49,7 @@ def lay_exomem_command(root: Path, arm: Path, arm_env: Mapping[str, str] | None 
     )
     for name in ("evermatter", "exomem"):
         command = directory / name
-        command.write_text(f'#!/bin/sh\nexec env {pins} {shlex.quote(sys.executable)} -m exomem "$@"\n')
+        command.write_text(f'#!/bin/sh\nexec env {pins} {shlex.quote(sys.executable)} -m evermatter "$@"\n')
         command.chmod(0o755)
     return directory
 
@@ -107,7 +107,7 @@ def loopback_mcp(
     vault's owner, as the personal service's setup wizard configures it; otherwise the sign-in is a separate
     principal, and the arm withholds the task context (declared methods and leads) from it. ``instructionless``
     starts the server through the skills-client launcher, which removes its initialize instructions;
-    ``surface`` sets the ``EXOMEM_SURFACE`` it serves. ``fault`` starts it with the hooks of ``save_fault.py``,
+    ``surface`` sets the ``EVERMATTER_SURFACE`` it serves. ``fault`` starts it with the hooks of ``save_fault.py``,
     which stay idle until the runner arms them.
     """
     port = free_port()
@@ -119,18 +119,18 @@ def loopback_mcp(
     login, user_id = "incident-owner", 1
     env = {
         **child_env(root, arm, arm_env),
-        **({"EXOMEM_SURFACE": surface} if surface else {}),
+        **({"EVERMATTER_SURFACE": surface} if surface else {}),
         "FASTMCP_HOME": str(home),
-        "EXOMEM_BASE_URL": base_url,
+        "EVERMATTER_BASE_URL": base_url,
         "GITHUB_CLIENT_ID": "incident-loopback",
         "GITHUB_CLIENT_SECRET": secrets.token_hex(16),
-        "EXOMEM_GITHUB_USERNAME": login,
-        "EXOMEM_GITHUB_USER_ID": str(user_id),
-        "EXOMEM_JWT_SIGNING_KEY": signing_root,
+        "EVERMATTER_GITHUB_USERNAME": login,
+        "EVERMATTER_GITHUB_USER_ID": str(user_id),
+        "EVERMATTER_JWT_SIGNING_KEY": signing_root,
         # The production upload configuration, on a fresh token per unit: `transfer_artifact`
         # must not answer UPLOAD_DISABLED. The value never enters the run record.
-        "EXOMEM_UPLOAD_TOKEN": secrets.token_urlsafe(32),
-        **({"EXOMEM_OWNER_OAUTH_SUBJECT": f"github:{user_id}"} if remote_owner else {}),
+        "EVERMATTER_UPLOAD_TOKEN": secrets.token_urlsafe(32),
+        **({"EVERMATTER_OWNER_OAUTH_SUBJECT": f"github:{user_id}"} if remote_owner else {}),
     }
     token = mint(
         {
@@ -149,7 +149,7 @@ def loopback_mcp(
                 *(
                     server_args()
                     if instructionless
-                    else save_fault.server_args() if fault else ["-m", "exomem"]
+                    else save_fault.server_args() if fault else ["-m", "evermatter"]
                 ),
                 "--transport",
                 "http",

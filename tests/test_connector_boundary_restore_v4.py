@@ -14,10 +14,10 @@ from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_schema_migration_plan import _stage_reviewed_migration
 from test_vault_portability import _context
 
-from exomem import init as init_module
-from exomem import state_migration
-from exomem import vault_portability as portability
-from exomem.governance import (
+from evermatter import init as init_module
+from evermatter import state_migration
+from evermatter import vault_portability as portability
+from evermatter.governance import (
     authorization_custody,
     policy,
     principal,

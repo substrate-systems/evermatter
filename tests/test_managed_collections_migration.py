@@ -47,8 +47,8 @@ from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service
 from test_collection_store_writer import CID, KEY, OTHER
 from test_service_manager import _Ingress, _release_of
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     managed_stop,
     record_formats,
     records,
@@ -58,11 +58,11 @@ from exomem import (
     state_migration,
     writer_lease,
 )
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import authority, capability, chain, connection, custody, legacy_import
-from exomem.governance.principal import library_scope
-from exomem.lease_coordinator import create_app
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority, capability, chain, connection, custody, legacy_import
+from evermatter.governance.principal import library_scope
+from evermatter.lease_coordinator import create_app
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Managed lifecycle is Linux-only")
 
@@ -97,16 +97,16 @@ def coordinator_url(tmp_path):
 @pytest.fixture
 def service(tmp_path, monkeypatch, coordinator_url):
     """A managed service's environment: its vault, state root and writer lease, and no operator credential."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for name, value in {
-        "EXOMEM_VAULT_PATH": str(tmp_path / "vault"), "EXOMEM_WRITER_LEASE_URL": coordinator_url,
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "managed", "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease", "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
-        "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+        "EVERMATTER_VAULT_PATH": str(tmp_path / "vault"), "EVERMATTER_WRITER_LEASE_URL": coordinator_url,
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "managed", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
     }.items():
         monkeypatch.setenv(name, value)
     # This process stands in for the standby, which runs the candidate release.
@@ -115,7 +115,7 @@ def service(tmp_path, monkeypatch, coordinator_url):
     monkeypatch.setattr(service_manager, "MIGRATION_SECONDS", 300.0)
     config = tmp_path / "config"
     config.mkdir()
-    (config / "service.env").write_text("EXOMEM_PRELOAD_MODELS=0\n")
+    (config / "service.env").write_text("EVERMATTER_PRELOAD_MODELS=0\n")
     with library_scope():
         root = legacy_vault(tmp_path / "vault")
         state_migration.require_vault_state_ready(root)
@@ -140,7 +140,7 @@ def candidate(tmp_path, released, fault="", name=""):
     prelude = (
         "import runpy, sys\n"
         f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1] / 'src')!r})\n"
-        "import exomem.collection_store.capability as capability\n"
+        "import evermatter.collection_store.capability as capability\n"
         "from pathlib import Path\n"
         f"assert Path(capability.__file__).resolve().is_relative_to({str(Path(__file__).resolve().parents[1] / 'src')!r})\n"
         f"capability.RELEASED = frozenset({sorted(released)!r})\n"
@@ -358,7 +358,7 @@ def test_a_standby_whose_pre_import_failed_still_reaches_cutover_readiness(servi
         assert service_standby.cutover_components()["collections_migration"] == "waiting"
         monkeypatch.setenv(service_manager.STANDBY_COLLECTIONS_ENV, "1")
         # Nothing listens there: the coordinator is down while the standby warms.
-        monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:9")
+        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
         service_standby.prepare_collections_migration(service)
         assert service_standby.cutover_components()["collections_migration"] == "ready"
         assert staging_directories(service) == []
@@ -414,7 +414,7 @@ def test_a_file_changed_after_the_refresh_under_lease_abandons_before_seal(servi
     operator_file(tmp_path)
     fault = (
         "from pathlib import Path\n"
-        "from exomem.collection_store import migration\n"
+        "from evermatter.collection_store import migration\n"
         "stage = migration._stage\n"
         "def refresh_then_edit(root, *args, **kwargs):\n"
         "    result = stage(root, *args, **kwargs)\n"
@@ -663,7 +663,7 @@ def test_a_slow_comparison_with_the_staging_abandons_inside_the_budget(service, 
     # Every capture takes 3.5 s and checks its deadline as a real one does, before and after.
     slow = candidate(tmp_path, MIGRATE, name="-slow-capture", fault=(
         "import time\n"
-        "from exomem.collection_store import legacy_import\n"
+        "from evermatter.collection_store import legacy_import\n"
         "captured = legacy_import.capture_legacy_collection\n"
         "def capture(root, path, *, audit, **options):\n"
         "    audit._check()\n"
@@ -687,8 +687,8 @@ def test_a_lease_handback_that_raises_after_admission_reports_the_migration(serv
     root = service
     operator_file(tmp_path)
     handback = candidate(tmp_path, MIGRATE, name="-failed-handback", fault=(
-        "from exomem import writer_lease\n"
-        "from exomem.cli_ops import OpError\n"
+        "from evermatter import writer_lease\n"
+        "from evermatter.cli_ops import OpError\n"
         "closed = writer_lease.LeaseManager.close\n"
         "def close(self, **options):\n"
         "    closed(self, **options)\n"
@@ -712,7 +712,7 @@ def test_a_swap_failure_keeps_a_safe_store_serving_or_stops_the_handoff(s1, tmp_
     if boundary == "before_aside":
         fault = (
             "import os, types\n"
-            "from exomem.collection_store import takeover\n"
+            "from evermatter.collection_store import takeover\n"
             "replaced = takeover.replace_live\n"
             "def failing(descriptor):\n"
             "    raise OSError(5, 'an I/O error before moving the live store')\n"
@@ -725,7 +725,7 @@ def test_a_swap_failure_keeps_a_safe_store_serving_or_stops_the_handoff(s1, tmp_
             "takeover.replace_live = replace_live\n")
     else:
         fault = (
-            "from exomem.collection_store import takeover\n"
+            "from evermatter.collection_store import takeover\n"
             "replaced = takeover.replace_live\n"
             "def replace_live(session, *arguments, **options):\n"
             "    filesystem = session.state_fs\n"
@@ -767,9 +767,9 @@ def test_a_failure_after_publication_that_persists_serves_the_vault_and_the_next
     root = service
     operator_file(tmp_path)
     # Short, so the lease the failed migrator keeps expires within the test.
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
     failing = candidate(tmp_path, MIGRATE, name="-failed-marker", fault=(
-        "from exomem.collection_store import admission\n"
+        "from evermatter.collection_store import admission\n"
         "def install_marker(*arguments, **options):\n"
         "    raise OSError(5, 'an I/O error before the marker was written')\n"
         "admission._install_marker = install_marker\n"))
@@ -820,11 +820,11 @@ def test_a_failure_after_publication_that_a_rerun_clears_finishes_in_the_same_ha
     root = service
     operator_file(tmp_path)
     # Short, so the lease the failed migrator keeps expires within the test.
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
     fired = tmp_path / "fault-fired"
     transient = candidate(tmp_path, MIGRATE, name="-failed-marker-once", fault=(
         "import pathlib\n"
-        "from exomem.collection_store import admission\n"
+        "from evermatter.collection_store import admission\n"
         "installed = admission._install_marker\n"
         "def install_marker(*arguments, **options):\n"
         f"    fired = pathlib.Path({str(fired)!r})\n"
@@ -860,7 +860,7 @@ def test_a_migrator_the_supervisor_stopped_before_it_published_completes_in_file
     handler_ready = tmp_path / "handler-ready"
     hung = candidate(tmp_path, MIGRATE, name="-hung", fault=(
         "import pathlib, signal, time\n"
-        "from exomem.collection_store import migration\n"
+        "from evermatter.collection_store import migration\n"
         "def stopped(number, frame):\n"
         "    print('the migrator stopped mid-step', flush=True)\n"
         "    raise SystemExit(1)\n"
@@ -899,12 +899,12 @@ def serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch):
     """
     operator_file(tmp_path)
     # Short, so the lease each stopped migrator keeps expires within the test.
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
     marker_install_ready = tmp_path / "marker-install-ready"
     # Every finish outlasts the wait: the marker install never returns before the stop.
     slow = candidate(tmp_path, MIGRATE, name="-slow-finish", fault=(
         "import pathlib, time\n"
-        "from exomem.collection_store import admission\n"
+        "from evermatter.collection_store import admission\n"
         "def install_marker(*arguments, **options):\n"
         f"    pathlib.Path({str(marker_install_ready)!r}).touch()\n"
         "    time.sleep(60)\n"

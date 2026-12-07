@@ -18,10 +18,10 @@ from test_personal_store_upload_floor import derive_again, queued
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_write_path import served, stored, writer  # noqa: F401
 
-from exomem import media_capacity, originals, preserve
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
-from exomem.vault_store import derivation, read, relationships, write
+from evermatter import media_capacity, originals, preserve
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import derivation, read, relationships, write
 
 MiB = 1024**2
 GiB = 1024**3
@@ -75,7 +75,7 @@ def test_an_original_below_the_hard_floor_is_refused_with_the_figures_that_decid
 
 def test_a_refusal_with_nothing_to_evict_does_not_ask_the_eviction_worker(vault, monkeypatch):  # noqa: F811
     """Catches a refusal that wakes a pass for room that no eviction can free, which only thins the cache."""
-    from exomem import media_worker
+    from evermatter import media_worker
 
     personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR - GiB)
     media_worker._EVICTION_REQUESTS.clear()
@@ -89,7 +89,7 @@ def test_a_refusal_with_nothing_to_evict_does_not_ask_the_eviction_worker(vault,
 
 def test_requests_for_one_vault_keep_the_largest_target_and_the_first_expiry(vault, monkeypatch):  # noqa: F811
     """Catches a later small refusal that lowers the room an earlier large one needs, and a stale target that lingers."""
-    from exomem import media_worker
+    from evermatter import media_worker
 
     media_worker._EVICTION_REQUESTS.clear()
     now = [1_000.0]
@@ -252,7 +252,7 @@ def configure_floor(served, tmp_path, monkeypatch, *, free):  # noqa: F811
     """Give a served store vault the upload floor; the returned list holds the free bytes it reports."""
     config = tmp_path / "media.json"
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": UPLOAD_FLOOR}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     reported = [free]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
                         lambda _path: SimpleNamespace(free=reported[0], total=VOLUME, used=VOLUME - reported[0]))

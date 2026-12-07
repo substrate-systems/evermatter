@@ -20,9 +20,9 @@ from test_authorization_session_wire_reconnect import (
     _reset_writer_state,  # noqa: F401  (autouse fixture)
 )
 
-from exomem import writer_lease
-from exomem.collection_store import connection
-from exomem.collection_store import runtime as store_runtime
+from evermatter import writer_lease
+from evermatter.collection_store import connection
+from evermatter.collection_store import runtime as store_runtime
 
 _SESSION = {"operation": "session", "ttl_seconds": 600}
 
@@ -35,12 +35,12 @@ def _issued_bearer(terminal: dict) -> str:
 @pytest.fixture
 def custody(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _configure_v4_authority(vault, tmp_path / "custody", monkeypatch)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "issuance-upload-secret")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://exomem.example")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "issuance-upload-secret")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://exomem.example")
     # A manager reads its acquire timeout when built, and the server is built before the hold.
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "0.1")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.1")
     # The holder and the server must share one lock directory to contend.
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state"))
 
 
 @pytest.mark.usefixtures("custody")

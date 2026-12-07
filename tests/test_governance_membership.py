@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import find_corpus
-from exomem.governance import membership, policy
+from evermatter import find_corpus
+from evermatter.governance import membership, policy
 
 
 def _write_scope(vault: Path, name: str, text: str) -> Path:
@@ -243,16 +243,16 @@ def test_metadata_refs_follow_directory_and_selector_changes_without_clearing(mo
     )
     pol = policy.Policy(fingerprint="fixture", scopes={scope.id: scope})
     expected = frozenset({scope.id})
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Knowledge Base")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Knowledge Base")
     assert membership.evaluate_metadata(subject, pol) == (expected if excluded else frozenset())
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Notebook")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Notebook")
     assert membership.evaluate_metadata(subject, pol) == (frozenset() if excluded else expected)
     changed = ("Notebook/Notes/other.md",)
     edited = replace(scope, **{"exclude_refs" if excluded else "refs": changed})
     assert membership.evaluate_metadata(subject, replace(pol, scopes={scope.id: edited})) == (
         expected if excluded else frozenset()
     )
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Knowledge Base")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Knowledge Base")
     assert membership.evaluate_metadata(subject, pol) == (expected if excluded else frozenset())
 
 
@@ -362,7 +362,7 @@ def test_unresolvable_membership_makes_the_decision_fail_closed(
 ) -> None:
     """The caller contract: `_decide_path` must translate "unresolvable" into
     `None` — its established fail-closed signal — not into a level."""
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write_scope(
         vault,
@@ -1332,7 +1332,7 @@ def test_frame_inherits_from_parent_with_canonical_filename(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On case-insensitive filesystems a parent reference can differ from the scoped spelling."""
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     _video_with_a_frame(vault)
     canonical = Path(_VIDEO).with_name("Clip.mp4.md").as_posix()

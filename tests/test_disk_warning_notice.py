@@ -8,13 +8,13 @@ from _public_call import public_call
 from test_cloud_service_notice import call, run_cell  # noqa: F401
 from test_disk_report import GiB, personal_vault_with_floor
 
-from exomem import server
+from evermatter import server
 
 
 def owner_reply(monkeypatch, name, arguments) -> dict:
     """What the owner's own assistant reads back: an in-process call, which is the owner's like a stdio client's."""
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     mcp = server.build_server(require_auth=False)
     return asyncio.run(mcp.call_tool(*public_call(name, arguments), run_middleware=True)).structured_content
 

@@ -15,13 +15,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem.embeddings import VECTOR_DIM, EmbeddingIndex
+from evermatter.embeddings import VECTOR_DIM, EmbeddingIndex
 
 
 @pytest.fixture(autouse=True)
 def _numpy_backend(monkeypatch: pytest.MonkeyPatch):
     """Force the numpy rung — the vec0 shadow path is out of scope here."""
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
 
 
 def _unit_rows(rng: np.random.Generator, n: int) -> np.ndarray:

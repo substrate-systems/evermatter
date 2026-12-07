@@ -191,7 +191,7 @@ lineage:
     leave: "Nothing."
   exomem-dimensions:
     work: "The epistemic dimensions that Exomem ships"
-    address: src/exomem/vocabulary/packs/core/dimensions.yaml
+    address: src/evermatter/vocabulary/packs/core/dimensions.yaml
     checked: in-repo
     adopt: "Twelve family groupings. Eleven families use a shipped dimension's key, and the family propagation covers the dimension dependency."
     leave: "Every Exomem kind, relation and display behaviour. A family that carries this lineage is shaped by the home product, and a report says so."

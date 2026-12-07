@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from test_planning_mutation import _manifest
 
-from exomem import context_refs
-from exomem.cli_ops import OpError
+from evermatter import context_refs
+from evermatter.cli_ops import OpError
 
 
 def test_plan_memory_is_registered_as_a_product_command() -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     names = {command.name for command in product_commands_for("mcp")}
 
@@ -20,7 +20,7 @@ def test_plan_memory_is_registered_as_a_product_command() -> None:
 
 def test_planning_write_selectors_and_guards_have_public_parameter_help() -> None:
     """An unfamiliar caller must be able to identify the values a guarded write needs."""
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     command = next(c for c in product_commands_for("mcp") if c.name == "plan_memory")
     parameters = {parameter.name: parameter for parameter in command.params}
@@ -37,7 +37,7 @@ def test_planning_write_selectors_and_guards_have_public_parameter_help() -> Non
 
 def test_public_planning_read_guards_support_update_triage_and_reject_stale(tmp_path) -> None:
     """Use public read results, rather than mutation receipts or private adapters."""
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base/log.md").write_text("# Log\n", encoding="utf-8")
@@ -96,7 +96,7 @@ def test_public_planning_read_guards_support_update_triage_and_reject_stale(tmp_
 
 
 def test_plan_memory_exposes_exactly_the_ten_planning_actions() -> None:
-    from exomem.plan_memory import ACTIONS
+    from evermatter.plan_memory import ACTIONS
 
     assert ACTIONS == frozenset(
         {
@@ -115,7 +115,7 @@ def test_plan_memory_exposes_exactly_the_ten_planning_actions() -> None:
 
 
 def test_plan_memory_create_uses_shared_preflight_for_planning(tmp_path: Path) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -133,8 +133,8 @@ def test_plan_memory_create_uses_shared_preflight_for_planning(tmp_path: Path) -
 
 def test_a_planning_manifest_without_an_id_creates_with_an_assigned_id(tmp_path: Path) -> None:
     """A client with no shell cannot mint a UUID, so create assigns the Planning collection's id."""
-    from exomem import memory_refs, vault
-    from exomem.plan_memory import plan_memory
+    from evermatter import memory_refs, vault
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -166,8 +166,8 @@ def test_a_planning_manifest_without_an_id_creates_with_an_assigned_id(tmp_path:
 def test_plan_memory_add_exposes_bounded_planning_self_correction_guidance(
     tmp_path: Path, item: dict[str, str], expected_message: str
 ) -> None:
-    from exomem import planning
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -190,8 +190,8 @@ def test_plan_memory_add_exposes_bounded_planning_self_correction_guidance(
 def test_plan_memory_validate_supports_exact_create_and_revision_forms(
     tmp_path: Path,
 ) -> None:
-    from exomem import planning
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -237,7 +237,7 @@ def test_plan_memory_validate_supports_exact_create_and_revision_forms(
 def test_plan_memory_validate_refuses_missing_or_mixed_selectors(
     tmp_path: Path, arguments: dict[str, object]
 ) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     with pytest.raises(OpError) as raised:
         plan_memory(tmp_path, "validate", **arguments)
@@ -248,9 +248,9 @@ def test_plan_memory_validate_refuses_missing_or_mixed_selectors(
 def test_plan_memory_revise_uses_exact_guards_and_a_terminal_planning_receipt(
     tmp_path: Path,
 ) -> None:
-    from exomem import planning
-    from exomem.mutation_terminal import valid_collection_receipt
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.mutation_terminal import valid_collection_receipt
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -281,7 +281,7 @@ def test_plan_memory_revise_uses_exact_guards_and_a_terminal_planning_receipt(
 
 
 def test_plan_memory_read_and_mutation_actions_have_exact_lease_classification() -> None:
-    from exomem.commands import invocation_is_read_only, product_commands_for
+    from evermatter.commands import invocation_is_read_only, product_commands_for
 
     command = next(
         command for command in product_commands_for("mcp") if command.name == "plan_memory"
@@ -294,8 +294,8 @@ def test_plan_memory_read_and_mutation_actions_have_exact_lease_classification()
 
 
 def test_plan_memory_saved_view_composes_with_hierarchy_controls(tmp_path: Path) -> None:
-    from exomem import planning
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -322,8 +322,8 @@ def test_plan_memory_saved_view_composes_with_hierarchy_controls(tmp_path: Path)
 def test_plan_memory_mutation_text_surrogates_are_bounded_planning_errors(
     tmp_path: Path, field: str, value: str
 ) -> None:
-    from exomem import planning
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -341,7 +341,7 @@ def test_plan_memory_mutation_text_surrogates_are_bounded_planning_errors(
 
 
 def test_plan_inspect_without_a_selector_reports_an_empty_inventory(tmp_path: Path) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     result = plan_memory(tmp_path, "inspect")
 
@@ -351,8 +351,8 @@ def test_plan_inspect_without_a_selector_reports_an_empty_inventory(tmp_path: Pa
 
 
 def test_planning_discovery_supplies_exact_selectors_and_relationship_refs(tmp_path: Path) -> None:
-    from exomem.commands import op_record_memory
-    from exomem.plan_memory import plan_memory as public_plan_memory
+    from evermatter.commands import op_record_memory
+    from evermatter.plan_memory import plan_memory as public_plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base/log.md").write_text("# Log\n", encoding="utf-8")
@@ -407,7 +407,7 @@ def test_planning_discovery_supplies_exact_selectors_and_relationship_refs(tmp_p
 def test_collection_dependent_actions_reject_a_missing_selector(
     tmp_path: Path, action: str
 ) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -436,7 +436,7 @@ def test_collection_dependent_actions_reject_a_missing_selector(
 
 
 def test_plan_memory_update_names_the_unexpected_argument(tmp_path: Path) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     with pytest.raises(OpError) as raised:
         plan_memory(
@@ -459,7 +459,7 @@ def test_plan_memory_update_names_the_unexpected_argument(tmp_path: Path) -> Non
 
 def test_plan_memory_argument_refusal_stays_within_the_message_cap(tmp_path: Path) -> None:
     """The worst case sends every argument that the action does not accept."""
-    from exomem import plan_memory as planning_command
+    from evermatter import plan_memory as planning_command
 
     # `item_id` is bound before the action's argument check and has its own refusal.
     names = set(inspect.signature(planning_command.plan_memory).parameters) - {"vault_root", "action", "item_id"}
@@ -474,7 +474,7 @@ def test_plan_memory_argument_refusal_stays_within_the_message_cap(tmp_path: Pat
 
 
 def test_plan_memory_update_names_the_missing_argument(tmp_path: Path) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     with pytest.raises(OpError) as raised:
         plan_memory(
@@ -493,7 +493,7 @@ def test_plan_memory_update_names_the_missing_argument(tmp_path: Path) -> None:
 
 
 def test_plan_memory_query_view_names_the_excluded_shaping_field(tmp_path: Path) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     with pytest.raises(OpError) as raised:
         plan_memory(
@@ -515,9 +515,9 @@ def test_plan_memory_add_commits_a_multi_line_string_field(tmp_path: Path) -> No
     The rule lives in the validator both profiles share, so a Markdown-item
     Planning collection accepts a line break with no Planning argument change.
     """
-    from exomem import planning, record_formats
-    from exomem import structured_collections as collections
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning, record_formats
+    from evermatter import structured_collections as collections
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -550,9 +550,9 @@ def test_a_refused_planning_add_writes_no_held_file(tmp_path: Path) -> None:
     from its refusals and reports no coverage, so a held file it could neither
     disclose, list nor remove would be an undisclosed vault write.
     """
-    from exomem import planning
-    from exomem import structured_collections as collections
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter import structured_collections as collections
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -577,10 +577,10 @@ def test_a_parent_the_caller_cannot_read_is_refused_without_the_kind_rule(tmp_pa
     """The kind rule rides only on a visible graph; a withheld parent reads as the collection it hides."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import planning
-    from exomem import structured_collections as collections
-    from exomem.governance.principal import request_scope
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter import structured_collections as collections
+    from evermatter.governance.principal import request_scope
+    from evermatter.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")

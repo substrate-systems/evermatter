@@ -31,7 +31,7 @@ from test_vault_store_write_path import (
     tree,
 )
 
-from exomem import (
+from evermatter import (
     delete_file,
     extraction_parts,
     preserve,
@@ -40,16 +40,16 @@ from exomem import (
     reserved_paths,
     semantic_writes,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview
-from exomem.governance import catalog_publication, membership, policy
-from exomem.governance.principal import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.governance import catalog_publication, membership, policy
+from evermatter.governance.principal import (
     library_scope,
     most_restrictive_principal,
     request_scope,
 )
-from exomem.vault_store import (
+from evermatter.vault_store import (
     availability,
     batch,
     importer,

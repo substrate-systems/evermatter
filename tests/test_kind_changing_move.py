@@ -17,7 +17,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relation_endpoints import _entity, _save_extension, _served
 from test_vault_store_migration import vault  # noqa: F401  (the store-mode vault)
 
-from exomem import (
+from evermatter import (
     init,
     kbdir,
     layout,
@@ -27,9 +27,9 @@ from exomem import (
     page_lineage,
     pointer_write,
 )
-from exomem import vault as vault_module
-from exomem.init import init_vault
-from exomem.vault_store import read
+from evermatter import vault as vault_module
+from evermatter.init import init_vault
+from evermatter.vault_store import read
 
 # The store-mode fixtures, re-exported by assignment as the store suites do.
 stored, writer, served = read_write.stored, read_write.writer, write_path.served

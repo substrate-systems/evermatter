@@ -28,7 +28,7 @@ def _run(out: Path, run_id: str, provider: str = "hybrid-rag-control"):
     from lme.reader import StubReader
     from lme.runner import RunConfig, execute_run
 
-    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EXOMEM_DISABLE_EMBEDDINGS": "1"}):
+    with mock.patch.dict(os.environ, {"PROTOCOL_FIXTURE_EMBEDDER": "1", "EVERMATTER_DISABLE_EMBEDDINGS": "1"}):
         return execute_run(
             RunConfig(dataset=FIXTURE, out=out, reader_name="stub", run_id=run_id, provider=provider),
             reader=StubReader(),

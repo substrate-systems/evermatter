@@ -22,15 +22,15 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import context_refs, semantic_contract, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, export, preview, runtime
-from exomem.collection_store import governance as store_governance
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import egress, lifecycle
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.vault_store import write
+from evermatter import context_refs, semantic_contract, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, export, preview, runtime
+from evermatter.collection_store import governance as store_governance
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress, lifecycle
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.vault_store import write
 
 OPEN = "Knowledge Base/Notes/Open.md"
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
@@ -56,7 +56,7 @@ def bound(root):
 
 def decided_paths(monkeypatch):
     """The paths that each kept admission had to decide, one set per admission."""
-    from exomem.governance import admission_memo
+    from evermatter.governance import admission_memo
 
     calls = []
     decide = admission_memo.decide

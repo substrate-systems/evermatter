@@ -9,16 +9,16 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import resource_status
+from evermatter import resource_status
 
 
 def _forbid_torch_import(monkeypatch):
     monkeypatch.delitem(sys.modules, "torch", raising=False)
     for module in (
-        "exomem.embeddings",
-        "exomem.bm25",
-        "exomem.find",
-        "exomem.index_sync",
+        "evermatter.embeddings",
+        "evermatter.bm25",
+        "evermatter.find",
+        "evermatter.index_sync",
     ):
         monkeypatch.delitem(sys.modules, module, raising=False)
     real_import = builtins.__import__
@@ -33,7 +33,7 @@ def _forbid_torch_import(monkeypatch):
 
 def test_collect_does_not_import_torch_or_probe_cuda(monkeypatch, tmp_path: Path) -> None:
     _forbid_torch_import(monkeypatch)
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
 
     status = resource_status.collect(tmp_path)
 
@@ -70,9 +70,9 @@ def test_collect_does_not_import_torch_or_probe_cuda(monkeypatch, tmp_path: Path
 
 def test_service_status_reports_unloaded_core_without_creating_state(monkeypatch, tmp_path):
     _forbid_torch_import(monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    from exomem import state_paths
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    from evermatter import state_paths
 
     state = state_paths.vault_state_dir(tmp_path)
     before = state.exists()
@@ -88,7 +88,7 @@ def test_service_status_reports_unloaded_core_without_creating_state(monkeypatch
 
 
 def test_semantic_debt_retry_preserves_age_and_unreadable_is_unknown(monkeypatch, tmp_path):
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     monkeypatch.setattr(deferred_index.time, "time", lambda: 100.0)
     deferred_index.add(tmp_path, ["Knowledge Base/Notes/x.md"])
@@ -138,10 +138,10 @@ def test_collect_reports_already_loaded_modules_without_loading_missing_ones(
             "hot_results": {"entries": 1, "hits": 3},
         }
     )
-    monkeypatch.setitem(sys.modules, "exomem.embeddings", fake_embeddings)
-    monkeypatch.setitem(sys.modules, "exomem.bm25", fake_bm25)
-    monkeypatch.setitem(sys.modules, "exomem.find", fake_find)
-    from exomem import deferred_index
+    monkeypatch.setitem(sys.modules, "evermatter.embeddings", fake_embeddings)
+    monkeypatch.setitem(sys.modules, "evermatter.bm25", fake_bm25)
+    monkeypatch.setitem(sys.modules, "evermatter.find", fake_find)
+    from evermatter import deferred_index
 
     deferred_index.add(tmp_path, ["Knowledge Base/Notes/x.md"])
 
@@ -157,7 +157,7 @@ def test_collect_reports_already_loaded_modules_without_loading_missing_ones(
 
 
 def test_asr_status_discloses_invalid_raw_device_without_probe(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "wat")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "wat")
     status = resource_status.collect()
     assert status["asr"]["device_request_raw"] == "wat"
     assert status["asr"]["device_request"] == "invalid"
@@ -174,11 +174,11 @@ def test_asr_status_discloses_invalid_raw_device_without_probe(monkeypatch) -> N
     ],
 )
 def test_asr_status_resolves_policy_without_runtime_probe(monkeypatch, mode_value, device, compute, expected) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", mode_value)
+    monkeypatch.setenv("EVERMATTER_MODE", mode_value)
     if device is not None:
-        monkeypatch.setenv("EXOMEM_ASR_DEVICE", device)
+        monkeypatch.setenv("EVERMATTER_ASR_DEVICE", device)
     if compute is not None:
-        monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", compute)
+        monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", compute)
     assert expected in resource_status.asr_runtime_status()["effective_policy"]
 
 
@@ -199,20 +199,20 @@ def test_asr_status_resolves_policy_without_runtime_probe(monkeypatch, mode_valu
 def test_asr_status_discloses_effective_override_policy_exactly(
     monkeypatch, mode_value, device, compute, expected
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", mode_value)
+    monkeypatch.setenv("EVERMATTER_MODE", mode_value)
     if device is not None:
-        monkeypatch.setenv("EXOMEM_ASR_DEVICE", device)
+        monkeypatch.setenv("EVERMATTER_ASR_DEVICE", device)
     if compute is not None:
-        monkeypatch.setenv("EXOMEM_ASR_COMPUTE_TYPE", compute)
+        monkeypatch.setenv("EVERMATTER_ASR_COMPUTE_TYPE", compute)
     assert resource_status.asr_runtime_status()["effective_policy"] == expected
 
 
 def test_status_cli_json_is_resource_status(monkeypatch, capsys, tmp_path: Path) -> None:
     _forbid_torch_import(monkeypatch)
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     initialize_vault_state_offline(tmp_path, source="resource status CLI fixture")
 
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     assert main(["status", "--resources", "--json", "--vault", str(tmp_path)]) == 0
     data = json.loads(capsys.readouterr().out)
@@ -279,7 +279,7 @@ def test_gpu_headroom_is_unknown_when_no_probe_exists(monkeypatch) -> None:
 def test_status_reports_the_dreamer_without_allocation(monkeypatch, tmp_path: Path) -> None:
     import threading
 
-    from exomem import dreamer, dreamer_store
+    from evermatter import dreamer, dreamer_store
 
     _forbid_torch_import(monkeypatch)
     status = resource_status.collect(tmp_path)

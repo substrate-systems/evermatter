@@ -698,7 +698,7 @@ def test_a_corpus_size_that_could_not_be_derived_is_refused_by_name() -> None:
     """ "Unverified" and "too small" are different answers and must read differently.
 
     `ServedTransport` used to count `.md` files under the gate process's own
-    `EXOMEM_VAULT_PATH` while the series ran against a cell over HTTP, so the
+    `EVERMATTER_VAULT_PATH` while the series ran against a cell over HTTP, so the
     8,000-page premise could be certified from vault A while every latency came
     from cell B. It now asks the measured cell, and says so when it cannot.
     """
@@ -1046,7 +1046,7 @@ def test_unknown_live_runqueue_is_visible_and_cannot_claim_uncontended() -> None
 
 
 def test_hydration_tail_and_unbudgeted_work_reach_the_stage_report() -> None:
-    from exomem.recall_timing import Interval, Trace
+    from evermatter.recall_timing import Interval, Trace
 
     trace = Trace(known_serial=True)
     trace.started, trace.ended = 0, 44_000_000
@@ -1237,7 +1237,7 @@ def test_worker_sample_includes_bound_command_logging(tmp_path: Path, monkeypatc
 
     from synth_vault import gen_dense_vault
 
-    from exomem import command_surface, commands
+    from evermatter import command_surface, commands
 
     gen_dense_vault(tmp_path, 3)
     warm_managed_cell(tmp_path)
@@ -1264,8 +1264,8 @@ def test_reference_admitted_principal_receives_the_owners_released_hits(
     """A withheld-only admitted series times notices and empty unit results."""
     from synth_vault import gen_reference_vault, reference_source
 
-    from exomem import command_surface, commands
-    from exomem.governance import principal
+    from evermatter import command_surface, commands
+    from evermatter.governance import principal
 
     profile = {**json.loads((gate.BENCHMARK / "profile.json").read_text()), "pages": 40}
     words, _digest = reference_source(profile, gate.BENCHMARK)
@@ -1300,7 +1300,7 @@ def test_worker_prepares_persisted_advisory_before_managed_admission(
     import numpy as np
     import synth_vault
 
-    from exomem import due_state, embedding_backend, embeddings, recall_space
+    from evermatter import due_state, embedding_backend, embeddings, recall_space
 
     (tmp_path / "Knowledge Base").mkdir()
     identity = recall_space.SpaceIdentity(recall_space.LEGACY_MODEL, "reference-space", 2)
@@ -1378,7 +1378,7 @@ def test_actual_worker_bootstrap_reports_failures_before_model_preparation(tmp_p
     import subprocess
 
     environment = {key: gate.os.environ[key] for key in ("PATH", "HOME") if key in gate.os.environ}
-    environment.update(EXOMEM_STATE_ROOT=str(tmp_path / "state"), EXOMEM_VAULT_PATH=str(tmp_path / "vault"))
+    environment.update(EVERMATTER_STATE_ROOT=str(tmp_path / "state"), EVERMATTER_VAULT_PATH=str(tmp_path / "vault"))
     result = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "recall_latency_gate.py"), "--worker-source", str(ROOT),
          "--worker-cpus", "{" if invalid_cpus else json.dumps(
@@ -1451,13 +1451,13 @@ def test_a_paused_arm_cannot_hold_the_other_arms_governance_guard(tmp_path: Path
     (tmp_path / "home").mkdir()
     (tmp_path / "vault").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "0.2")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.2")
     script = tmp_path / "worker.py"
     script.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
         f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
-        "from exomem.writer_lease import LeaseConfig, LeaseManager, OpError\n"
+        "from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError\n"
         "json.loads(sys.stdin.readline())\n"
         "root = Path(sys.argv[sys.argv.index('--worker-vault') + 1])\n"
         "try:\n"
@@ -1473,7 +1473,7 @@ def test_a_paused_arm_cannot_hold_the_other_arms_governance_guard(tmp_path: Path
         "'reason': error.code}), flush=True)\n"
     )
     monkeypatch.setattr(gate, "__file__", str(script))
-    profile = {"worker_environment": ["PATH", "HOME", "EXOMEM_MUTATION_TIMEOUT"]}
+    profile = {"worker_environment": ["PATH", "HOME", "EVERMATTER_MUTATION_TIMEOUT"]}
     workers = []
     try:
         for arm in ("base", "head"):
