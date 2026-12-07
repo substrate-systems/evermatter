@@ -174,3 +174,45 @@ def test_a_state_read_the_deadline_cut_is_not_cached_as_no_state(vault: Path, mo
         "the cut read was cached as 'no state': the unbudgeted activation served it again"
     )
 
+
+def test_a_manifest_read_the_deadline_cut_abstains_the_compile_for_the_budget(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same cut inside the packet compile is this request's clock, not a compile fault: the packet
+    abstains carrying the `request_budget` block, and nothing logs a WARNING traceback for it."""
+    import inspect
+    import logging
+
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    _world(vault, with_w=True)
+    _seed_structure(vault)
+    _built(vault).close()
+    working_set_index.reset_collection_manifests_for_tests()
+    budget = request_budget.RequestBudget(seconds=50)
+    records_manifests = working_set_index.records_manifests
+
+    def expires_at_the_compile_routing_read(*args, **kwargs):
+        # The compile reaches the manifests through `working_set._routing_targets` alone; expiring the
+        # deadline there lets `collection_manifests` raise the real cut, as the store read pays it.
+        caller = inspect.currentframe().f_back
+        routed_by = caller.f_back if caller is not None else None
+        if (
+            caller is not None and caller.f_code.co_name == "_routing_targets_or_none"
+            and routed_by is not None and routed_by.f_code.co_name == "_routing_targets"
+        ):
+            working_set_index.reset_collection_manifests_for_tests()
+            budget.deadline = time.monotonic()
+        return records_manifests(*args, **kwargs)
+
+    monkeypatch.setattr(working_set_index, "records_manifests", expires_at_the_compile_routing_read)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(vault, turn="Where can I query depot stock observations?", max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    assert packet.get("abstained") is True
+    assert "working_set.collection_manifests" in budget.truncated
+    assert packet["request_budget"]["truncated"] == ["working_set.collection_manifests"]
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+

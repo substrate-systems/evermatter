@@ -1092,7 +1092,7 @@ def compile_context(
             root, caller, sources, _allocation_order(block, selected, candidates, methods_by_source, declared_by_lead),
         )
         return block
-    except (TaskDeadline, working_set.BudgetExhausted):
+    except (TaskDeadline, working_set.BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
         # A deadline that escaped discovery says nothing of the held methods, so it resets none. The reach names the
         # budget, which positions report as such, and not a lane failure.
         if reach is not None:
