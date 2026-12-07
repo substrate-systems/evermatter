@@ -458,6 +458,9 @@ def stored_artifact(
             stored_sha256 = _pooled_sha256(vault_root, artifact)
         try:
             body = store_read.owned_bytes(vault_root, sidecar.relative_to(vault_root).as_posix())
+        except FileNotFoundError:
+            # The store serves this path and holds no page for it: the page is absent, not on disk.
+            return None
         except (OSError, sqlite3.Error, store_connection.CollectionStoreError):
             body = None
         ref = memory_refs.ref_from_markdown(

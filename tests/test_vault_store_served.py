@@ -4792,6 +4792,33 @@ def test_a_stored_artifact_is_read_from_the_store_right_after_its_commit(stored,
     assert isinstance(found.ref, str) and found.ref
 
 
+def test_a_stored_artifact_absent_from_the_store_is_not_found_on_disk(stored, monkeypatch):
+    """When the store serves the page's path but holds no page for it, the artifact is absent:
+    a divergent file on disk must not stand in for a page the store never committed."""
+    from evermatter import preserve as preserve_module
+
+    worker_writes(monkeypatch)
+    content = b"Invented label NW7-2611-0042 bytes.\n"
+    sha256 = hashlib.sha256(content).hexdigest()
+    with store_thread(stored):
+        artifact, protected = preserve_module.evidence_artifact(
+            stored, scope="northwind-hp7", category="warranty", filename="diverged.bin",
+        )
+        sidecar = preserve_module._sidecar_path(artifact, protected=protected)
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(content)
+        sidecar.write_text(
+            "---\nevermatter_id: 11111111-2222-3333-4444-555555555555\n"
+            "title: Diverged\n---\n# Diverged\n",
+            encoding="utf-8",
+        )
+        found = preserve_module.stored_artifact(
+            stored, scope="northwind-hp7", category="warranty", filename="diverged.bin", sha256=sha256,
+        )
+
+    assert found is None
+
+
 def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
     stored, tmp_path, monkeypatch
 ):
