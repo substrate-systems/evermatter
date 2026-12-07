@@ -11,6 +11,7 @@
 - [ ] 2.3 The worker re-reads the snapshot before a claim when its digest changed, and resolves and ranks the terms from the sidecar declaration and the snapshot, evaluating each `match` against the sidecar frontmatter
 - [ ] 2.4 The `process_media` and upload replies say when the configured speech engine applies no hints (budget 0 or unsupported)
 - [ ] 2.5 The snapshot becomes a name catalogue: vocabulary terms, Entity titles and aliases, and the channel prior (Entities linked by notes compiled from earlier Sources of the same family tag or project), each passing the disclosure rule against the recording (withheld names counted in `asr_hints_withheld`); `name_mentions: skip` left out; incremental rebuild on collection, Entity page or alias, note link and disclosure policy changes, full rebuild at start; whole-file publication with a digest so a worker keeps the previous catalogue until the new one is complete; build and update times measured at 5,000 Entities and 100,000 rows on a GitHub-hosted runner
+- [x] 2.6 One on/off value per candidate layer in `speech.hints.layers` (recording terms, vocabularies, channel prior), each on by default; claim-time resolution and the catalogue skip an off layer so packing never sees its terms and none of its names counts as withheld; `asr_hints_layers_off` records the layers a decode ran without; a reply to a call that used an off layer notes the written value is kept and which route still works; the media skill says how to read that note
 
 ## 3. Engines
 

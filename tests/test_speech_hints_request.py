@@ -15,7 +15,16 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from exomem import call_ledger, commands, extract, media_jobs, preserve, speech_hints, writer_lease
+from exomem import (
+    call_ledger,
+    commands,
+    extract,
+    media_jobs,
+    media_models,
+    preserve,
+    speech_hints,
+    writer_lease,
+)
 from exomem import server as server_module
 from exomem.cli_ops import OpError
 
@@ -175,3 +184,32 @@ def test_the_reply_says_when_the_configured_engine_applies_no_hints(
     warnings = " ".join(reply.get("warnings", []))
     assert (says in warnings) if says else ("Hint terms are off" not in warnings)
     assert pinned(sidecar) == ["Vantor"]  # the recording keeps its declaration whatever the engine
+
+
+def test_the_reply_says_when_the_recording_terms_layer_is_switched_off(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """`speech.hints.layers.recording: false` — the declaration lands and the reply names the off layer."""
+    monkeypatch.setattr(
+        extract, "get_transcriber",
+        lambda: types.SimpleNamespace(supports_hints=True, hints_budget=220, family="stand-in"),
+    )
+    shipped = media_models.model_spec
+
+    def patched(kind: str) -> dict:
+        spec = shipped(kind)
+        if kind == "speech":
+            layers = {**spec["hints"].get("layers", {}), "recording": False}
+            spec = {**spec, "hints": {**spec["hints"], "layers": layers}}
+        return spec
+
+    monkeypatch.setattr(media_models, "model_spec", patched)
+    speech_hints.hints_policy.cache_clear()  # the policy is read once per process
+    request.addfinalizer(speech_hints.hints_policy.cache_clear)
+    relative, sidecar = recording(vault, "call.mp3")
+
+    reply = commands.op_process_media(vault, path=relative, operation="process", hints=["Vantor"])
+
+    warnings = " ".join(reply.get("warnings", []))
+    assert "does not use a recording's own terms yet" in warnings
+    assert pinned(sidecar) == ["Vantor"]  # the recording keeps its declaration whatever the layer

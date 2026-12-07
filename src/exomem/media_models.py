@@ -61,6 +61,17 @@ def _check_hints(spec: dict[str, Any]) -> None:
                 f"speech: {name}.hints.max_tokens {budget} leaves {context - prompt - budget} tokens to generate, "
                 f"fewer than the {generation} the decoding policy allows"
             )
+    layers = shared.get("layers")
+    if layers is not None:
+        from . import speech_hints
+
+        if not isinstance(layers, dict) or any(
+            name not in speech_hints.HINT_LAYERS or type(on) is not bool for name, on in layers.items()
+        ):
+            raise ValueError(
+                "speech: hints.layers maps each candidate layer "
+                f"({', '.join(speech_hints.HINT_LAYERS)}) to a boolean"
+            )
 
 
 def _count(value: object) -> bool:

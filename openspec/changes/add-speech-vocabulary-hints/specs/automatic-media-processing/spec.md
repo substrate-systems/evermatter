@@ -108,3 +108,39 @@ The speech stage SHALL withhold from every prompt a catalogue name whose page, v
 - **WHEN** a catalogue name's Entity page has other readers than the recording
 - **THEN** the name enters no prompt for that recording
 - **AND** the sidecar counts it in `asr_hints_withheld`
+
+### Requirement: Each Candidate Layer Switches Off Alone
+
+The hints policy SHALL carry one on/off value per candidate layer (`speech.hints.layers.recording`, `speech.hints.layers.vocabulary`, `speech.hints.layers.channel`), each on by default. Claim-time resolution and the name catalogue SHALL skip a layer that is off: none of its terms reaches a prompt and none of its names counts as withheld.
+
+#### Scenario: A recording's own terms off
+
+- **WHEN** `speech.hints.layers.recording` is off and a recording declares `speech_hints`
+- **THEN** the sidecar keeps the declaration
+- **AND** the decode receives none of the declared terms
+
+#### Scenario: Vocabularies off
+
+- **WHEN** `speech.hints.layers.vocabulary` is off and a vocabulary declares `speech_hints`
+- **THEN** the decode receives none of the vocabulary's terms
+- **AND** no name of that vocabulary counts as withheld
+
+#### Scenario: The channel prior off
+
+- **WHEN** `speech.hints.layers.channel` is off and a note of the recording's channel links an Entity
+- **THEN** the decode receives no Entity title from the prior
+
+### Requirement: An Off Layer Is Recorded And Its Reply Says So
+
+The sidecar SHALL record the layers a decode ran without in `asr_hints_layers_off`. A reply to a call that used an off layer SHALL say the written value is kept and which route still works.
+
+#### Scenario: The decode records the off layers
+
+- **WHEN** a decode runs with `speech.hints.layers.vocabulary` and `speech.hints.layers.channel` off
+- **THEN** the sidecar records `asr_hints_layers_off: [vocabulary, channel]`
+
+#### Scenario: A write into a vocabulary while vocabularies are off
+
+- **WHEN** `speech.hints.layers.vocabulary` is off and an agent adds a name to a declared vocabulary
+- **THEN** the vocabulary keeps the name
+- **AND** the reply says the speech engine does not use vocabularies yet

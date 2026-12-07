@@ -74,7 +74,8 @@ Extraction facts, which move to the prior page with the old text on a reprocess:
 - `asr_hints_dropped`: how many candidates did not fit;
 - `asr_hints_withheld`: how many catalogue names were withheld because other people read their pages (decision 8);
 - `asr_hints_state`: `applied`, `none` (no term applies to this recording), `disabled` (budget 0), `unsupported` (engine or artifact) or `vocabulary_unreadable` (the snapshot could not be read; decoding went on with the recording's own terms);
-- `asr_hints_vocabulary`: a digest of the vocabulary versions read.
+- `asr_hints_vocabulary`: a digest of the vocabulary versions read;
+- `asr_hints_layers_off`: the candidate layers the hints policy had switched off for the decode (decision 8).
 
 A snapshot that cannot be read does not stop transcription: the transcript is still worth having, and the state names the fault.
 
@@ -99,7 +100,7 @@ A `workflow_dispatch` input of `.github/workflows/heavy-media.yml` runs the eval
   - distractors only, up to the budget (the harm).
   How many true terms survive packing follows from the order and the tokenizer, without a decode.
 - **Measures:** error rate on hinted-term occurrences, error rate on other words, insertions of unspoken terms, windows that reach the generation limit per language, per-region CER on regions whose language differs from the terms, wrong-language share, main-window languages (must not change) and continuation-window language changes (reported).
-- **Engines:** faster-whisper at the product's CPU configuration and the ONNX engine, each gated on its own. An engine that fails ships with a budget of 0. The product's GPU configuration gets one confirmation run on a local GPU, admitted and at idle priority.
+- **Engines:** faster-whisper at the product's CPU configuration and the ONNX engine, each gated on its own. An engine that fails ships with a budget of 0. A candidate layer that fails its gate ships with `speech.hints.layers.<layer>: false` — that layer alone, the others stay on (decision 8). The product's GPU configuration gets one confirmation run on a local GPU, admitted and at idle priority.
 - **Draws:** one per arm. The batched path decodes at the first temperature only, and the ONNX engine seeds its sampler from the window position, so both are deterministic.
 - **The automatic layer:** synthetic vaults of 100, 1,000 and 5,000 Entity pages built from the Earnings-21 name tags of the calls whose speaker turns map. Calls are grouped into channels of 1, 5 and 20 calls, so the prior must rank names from other calls of the same channel within the budget; a channel holds only calls whose turns can be decoded, so the largest holds all of them. The channel prior comes from notes that link only the names a no-hints decode spelled right, as a compiling agent would: for the call under test, its earlier excerpts; for every other call of the channel, its own name-holding turns, never its true names. The call's later excerpts are the test cases. Bilingual cases from `benchmarks/speech_languages` get a channel prior in one of their languages. Arms: no hints, catalogue prior, and the oracle. Insertions are counted over the whole catalogue. The run also reports how many true names the prior missed, which decides whether the deferred second decode (decision 9) is worth building. The prior is on by default on an engine only when its insertion and language gates pass.
 - **Sets:** development and held-out sets of about one hour of audio each. A protocol fixes the gates from development results before any held-out case is built.
@@ -116,6 +117,8 @@ Each name carries its page's disclosure class, and an Entity marked `name_mentio
 
 Candidate order for the first decode becomes: the recording's own terms, matching vocabularies, the channel prior, vocabularies without `match`. An Entity reaches the prompt only through the channel prior, as its title: a vault's Entities outnumber the budget many times over, and a name that no note of the channel links has no signal that it belongs to this recording, so adding it is the distractor arm of decision 7. Aliases stay in the catalogue for `name_mentions`, which finds a name the transcript already spells. A recurring name therefore reaches the first decode at no extra cost, and an Entity created while compiling one recording reaches the next recording of that channel once a note links it.
 
+Each layer ships one on/off value in the hints policy (`speech.hints.layers.<layer>`), all on, because the evaluation decides each layer separately and a layer that fails must go off alone. Claim-time resolution and the catalogue skip a layer that is off, so packing never sees its terms and none of its names counts as withheld. The sidecar records the layers a decode ran without in `asr_hints_layers_off`, and a reply to a call that used an off layer says the written value is kept and which route still works, through the same reply-note mechanism as the engine's own hints-off note.
+
 ### 9. Deferred: a targeted second decode
 
 A second decode of the windows where a catalogue name looks missing is the route past what the first decode's prompt holds. It is not part of this change. It ships later, as its own change behind its own gate, and only when this change's evaluation shows names that the prior misses. That change must meet four constraints that this design found:
@@ -131,7 +134,7 @@ A second decode of the windows where a catalogue name looks missing is the route
 
 ### 11. Revert safety
 
-`speech.hints.max_tokens: 0` turns hints off on an engine with a policy-data release and no code change; the sidecar then records `disabled`. Removing a vocabulary row takes effect at the next claim; a reprocess applies it to an existing transcript.
+`speech.hints.max_tokens: 0` turns hints off on an engine with a policy-data release and no code change; the sidecar then records `disabled`. Each candidate layer also switches off alone (`speech.hints.layers.<layer>: false`), so a layer that fails its evaluation gate ships off without a code change. Removing a vocabulary row takes effect at the next claim; a reprocess applies it to an existing transcript.
 
 ## Risks / Trade-offs
 

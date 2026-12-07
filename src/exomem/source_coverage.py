@@ -433,7 +433,7 @@ def _speech_facts(frontmatter: Mapping[str, Any]) -> dict[str, Any]:
     family's warning with its action. A Source without the fields carries none of them.
     """
     out: dict[str, Any] = {}
-    for key in ("asr_languages", "asr_language_mode", "asr_hints_state", "asr_hints_dropped", "asr_hints_withheld"):
+    for key in ("asr_languages", "asr_language_mode", "asr_hints_state", "asr_hints_dropped", "asr_hints_withheld", "asr_hints_layers_off"):
         if frontmatter.get(key) is not None:
             out[key] = frontmatter[key]
     for key, bound in (

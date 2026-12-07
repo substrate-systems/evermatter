@@ -39,6 +39,24 @@ from exomem.vault import parse_frontmatter
 WHY = "testing speech hints"
 
 
+def _switch_layers(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, **switches: bool
+) -> None:
+    """Set `speech.hints.layers` in the shipped hints policy as the evaluation writes it."""
+    shipped = media_models.model_spec
+
+    def patched(kind: str) -> dict:
+        spec = shipped(kind)
+        if kind == "speech":
+            layers = {**spec["hints"].get("layers", {}), **switches}
+            spec = {**spec, "hints": {**spec["hints"], "layers": layers}}
+        return spec
+
+    monkeypatch.setattr(media_models, "model_spec", patched)
+    speech_hints.hints_policy.cache_clear()  # the policy is read once per process
+    request.addfinalizer(speech_hints.hints_policy.cache_clear)
+
+
 # --- vocabulary collections --------------------------------------------------------------------------------------
 
 
@@ -303,6 +321,118 @@ def test_a_zero_hint_budget_in_the_engine_policy_marks_the_engine_as_disabled(
 
     assert speech_hints.engine_hints_state() == "disabled"
     assert speech_hints.hints_off_note() is not None
+
+
+# --- the per-layer switches --------------------------------------------------------------------------------------
+
+
+def test_an_off_vocabulary_layer_contributes_no_terms_and_withholds_none(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, vocabulary=False)
+    doc = _doc(
+        vocabularies=[("matched", {"tags": ["field"]}, [("Jarn", "k"), ("Hidden", "other")]),
+                      ("open", None, [("Kestrel", "k"), ("Kept", "other")])],
+        entities=[_entity_entry("e", "Prior", "k", [("n", "k", {"tags": ["field"]})])],
+    )
+
+    resolved = _resolved(doc, {"type": "source", "tags": ["field"], "speech_hints": ["Own"]})
+
+    assert [(term.term, term.source) for term in resolved.terms] == [
+        ("Own", "recording"), ("Prior", "channel"),
+    ]
+    # The off layer's rows are not candidates, so its two unreadable rows withhold nothing.
+    assert resolved.withheld == 0
+    assert resolved.layers_off == ("vocabulary",)
+
+
+def test_an_off_channel_prior_contributes_no_terms(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, channel=False)
+    doc = _doc(
+        vocabularies=[("open", None, [("Open", "k")])],
+        entities=[_entity_entry("e", "Prior", "k", [("n", "k", {"tags": ["field"]})]),
+                  _entity_entry("s", "Secret", "other", [("n", "k", {"tags": ["field"]})])],
+    )
+
+    resolved = _resolved(doc, {"type": "source", "tags": ["field"], "speech_hints": ["Own"]})
+
+    assert [(term.term, term.source) for term in resolved.terms] == [
+        ("Own", "recording"), ("Open", "vocabulary"),
+    ]
+    assert resolved.withheld == 0
+    assert resolved.layers_off == ("channel",)
+
+
+def test_an_off_recording_layer_drops_the_declared_terms(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, recording=False)
+    doc = _doc(vocabularies=[("open", None, [("Kestrel", "k")])])
+
+    resolved = _resolved(doc, {"type": "source", "tags": [], "speech_hints": ["Vantor"]})
+
+    assert [(term.term, term.source) for term in resolved.terms] == [("Kestrel", "vocabulary")]
+    assert resolved.layers_off == ("recording",)
+
+
+def test_an_unreadable_snapshot_with_every_catalogue_layer_off_is_not_a_fault(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, vocabulary=False, channel=False)
+
+    resolved = _resolved(None, {"speech_hints": ["Vantor"], "tags": []})
+
+    assert resolved.strings == ("Vantor",) and resolved.state == "ok"
+    assert resolved.layers_off == ("vocabulary", "channel")
+
+
+def test_the_catalogue_build_leaves_out_the_layers_the_policy_switches_off(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault)
+    _family(vault)
+    _switch_layers(monkeypatch, request, vocabulary=False, channel=False)
+
+    doc = speech_hints_catalogue.build(vault)
+
+    assert doc["vocabularies"] == [] and doc["entities"] == []
+    assert doc["layers_off"] == ["vocabulary", "channel"]
+
+
+def test_an_update_empties_a_layer_switched_off_and_refills_one_switched_on(
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault)
+    live_vault()
+    speech_hints_catalogue.rebuild(vault)
+    assert [row["term"] for row in speech_hints_catalogue.load(vault)["vocabularies"][0]["terms"]] == ["Vantor"]
+
+    _switch_layers(monkeypatch, request, vocabulary=False)
+    speech_hints_catalogue.update(vault)
+    doc = speech_hints_catalogue.load(vault)
+
+    assert doc["vocabularies"] == [] and doc["layers_off"] == ["vocabulary"]
+
+    _switch_layers(monkeypatch, request, vocabulary=True)
+    speech_hints_catalogue.update(vault)
+    doc = speech_hints_catalogue.load(vault)
+
+    assert [row["term"] for row in doc["vocabularies"][0]["terms"]] == ["Vantor"]
+    assert "layers_off" not in doc
+
+
+def test_a_vocabulary_write_while_its_layer_is_off_says_the_name_is_kept_not_used(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault)
+    _switch_layers(monkeypatch, request, vocabulary=False)
+
+    reply = commands.op_record_memory(vault, "append", collection="Lexicon", item={"term": "Kestrel"}, why=WHY)
+
+    assert any("does not use vocabularies yet" in str(warning) for warning in reply.get("warnings", ()))
+    assert len(_item_files(vault)) == 3  # the row lands: the vocabulary keeps the name
 
 
 # --- the channel prior over the real graph ------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, shares media to keep, or asks to correct a transcript or a misheard name or word in a recording.'
 metadata:
-  skill_contract: 0d4b7dc3bcfef409b5c0cef270fd3ef1efdf270805b47598d0ed30ab9199d205
+  skill_contract: 3199c3edd14ee3975b67a535eea80936984f0c2115214d10cef49f2820b3b41d
   version: "0.2.0"
 ---
 
@@ -50,7 +50,7 @@ When the user corrects a misheard name, or you find one while compiling:
 4. For one recording only, give its own terms: `manage_memory(operation="media.reprocess", arguments={"path": ..., "hints": [<name>, ...]})`. A file handle for `save_source` or `save_evidence` takes the same `hints`. Reprocess with `"hints": []` to clear them.
 5. Find other transcripts that hold the misheard form with `search_memory(query=<misheard form>, options={"mode": "keyword"})`, and reprocess each with `media.reprocess`. Revise each note compiled from a replaced transcript in place.
 
-When a reply says that hint terms are off on the configured speech engine, tell the user: the vocabulary keeps the name, and the engine decodes without it.
+When a reply says that hint terms are off on the configured speech engine, tell the user: the vocabulary keeps the name, and the engine decodes without it. When a reply says one hint layer is off — the speech engine does not use vocabularies, a recording's own terms, or the channel prior yet — tell the user the name is kept and which route still works, for example a recording's own `hints` when vocabularies are off.
 
 ## Speech results from the owner's machine
 An owner's agent that transcribed or diarised a recording on its own machine attaches the result with `manage_memory(operation="media.attach_speech", arguments={"path": ..., "binary_sha256": ..., "binary_size": ..., "segments": [...], "turns": [...], "engine": ...})`. The call binds to the original by SHA-256 and size, fills a pending or failed Source, and replaces an unlabelled result while it keeps the old one on a linked prior page. A labelled or named result is replaced only with `"replace_labelled": true`, which the person asks for. A repeat writes nothing. Rename the labels afterwards with `manage_memory(operation="media.rename_speakers", arguments={"path": ..., "renames": {"Speaker A": ...}})`; it enrols no voice, which is the owner's `enroll-speaker` action. Process a page whose turns are merged, with no timestamps, again with speaker labels before an attach, because names carry only by timed lines.

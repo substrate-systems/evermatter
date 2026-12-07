@@ -1700,6 +1700,7 @@ def _record_hints(asr: AsrFacts | None, hints: ResolvedHints | None, backend) ->
     asr.hints_state = state
     asr.hints_withheld = hints.withheld
     asr.hints_vocabulary = hints.digest
+    asr.hints_layers_off = list(hints.layers_off) or None
 
 
 def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:

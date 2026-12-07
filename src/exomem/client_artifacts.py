@@ -1563,12 +1563,12 @@ def _stored_outcome(
 
 
 def _note_hints_off(outcome: dict[str, object], artifact: StagedArtifact) -> None:
-    """Add the reply line that says the configured speech engine applies no hint terms, when the file declared some."""
+    """Add the reply line that says the declared terms will not reach a decode, when the file declared some."""
     if artifact.hints is None:
         return
     from . import speech_hints
 
-    if (note := speech_hints.hints_off_note()) is not None:
+    if (note := speech_hints.used_layer_note(speech_hints.LAYER_RECORDING)) is not None:
         outcome.setdefault("warnings", []).append(note)
 
 

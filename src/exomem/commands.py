@@ -11649,7 +11649,7 @@ def _process_media(
     if hints is not None:
         from . import speech_hints
 
-        if (note := speech_hints.hints_off_note()) is not None:
+        if (note := speech_hints.used_layer_note(speech_hints.LAYER_RECORDING)) is not None:
             payload.setdefault("warnings", []).append(note)
     payload["index_refreshed"] = 0
     payload["index_refresh_remaining"] = _index_refresh_remaining()

@@ -26,9 +26,30 @@ from exomem import (
     speech_hints,
     speech_hints_catalogue,
 )
+from exomem.epistemic_graph import EpistemicGraphIndex
 from exomem.vault import parse_frontmatter
 
 WHY = "testing speech hints"
+
+
+def _switch_layers(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, **switches: bool
+) -> None:
+    """Set `speech.hints.layers` in the shipped hints policy as the evaluation writes it."""
+    from exomem import media_models
+
+    shipped = media_models.model_spec
+
+    def patched(kind: str) -> dict:
+        spec = shipped(kind)
+        if kind == "speech":
+            layers = {**spec["hints"].get("layers", {}), **switches}
+            spec = {**spec, "hints": {**spec["hints"], "layers": layers}}
+        return spec
+
+    monkeypatch.setattr(media_models, "model_spec", patched)
+    speech_hints.hints_policy.cache_clear()  # the policy is read once per process
+    request.addfinalizer(speech_hints.hints_policy.cache_clear)
 
 
 @pytest.fixture
@@ -209,6 +230,87 @@ def test_the_terms_that_fit_reach_the_decode_and_the_sidecar_records_them_with_t
     assert facts["asr_hints_dropped"] == 1
     assert "asr_hints_withheld" not in facts
     assert facts["asr_hints_vocabulary"]
+
+
+# --- the per-layer switches: an off layer feeds no terms and the sidecar records it --------------------------------
+
+
+def _entity(vault: Path, name: str) -> str:
+    page = vault / "Knowledge Base" / "Entities" / "People" / f"{name}.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(f"---\ntype: entity\nentity_type: person\n---\n\n# {name}\n", encoding="utf-8")
+    return page.relative_to(vault).as_posix()
+
+
+def _note(vault: Path, source_rel: str, entity_rel: str) -> None:
+    page = vault / "Knowledge Base" / "Notes" / "compiled.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(
+        "---\ntype: research-note\nstatus: active\ncreated: 2026-11-20\nupdated: 2026-11-20\n"
+        f'sources:\n  - "[[{source_rel.removesuffix(".md")}]]"\n---\n\n# Compiled\n\n'
+        f"Mentions [[{entity_rel.removesuffix('.md')}]].\n",
+        encoding="utf-8",
+    )
+
+
+def _preserved(vault: Path, name: str) -> str:
+    held = preserve.preserve_bytes(
+        vault, scope="Rental", category="audio", filename=name, data=b"stand-in recording bytes"
+    )
+    assert held.sidecar_path is not None
+    return held.sidecar_path
+
+
+def test_a_vocabulary_layer_switched_off_feeds_no_terms_and_the_sidecar_says_so(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 30)
+    _vocabulary(vault, "Every recording", "Kestrel")
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    _publish(vault)
+    _switch_layers(monkeypatch, request, vocabulary=False)
+
+    facts = _transcribed(vault, binary)
+
+    assert whisper[0][2]["hotwords"] == "Vantor"
+    assert facts["asr_hints"] == [{"term": "Vantor", "source": "recording"}]
+    assert facts["asr_hints_layers_off"] == ["vocabulary"]
+
+
+def test_the_recording_layer_switched_off_drops_only_the_declared_terms(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 30)
+    _vocabulary(vault, "Every recording", "Kestrel")
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    _publish(vault)
+    _switch_layers(monkeypatch, request, recording=False)
+
+    facts = _transcribed(vault, binary)
+
+    assert whisper[0][2]["hotwords"] == "Kestrel"
+    assert [(term["term"], term["source"]) for term in facts["asr_hints"]] == [("Kestrel", "vocabulary")]
+    assert facts["asr_hints_layers_off"] == ["recording"]
+    sidecar = binary.with_name(binary.name + ".md")
+    assert preserve.speech_hints_pin(sidecar.read_text(encoding="utf-8")) == ["Vantor"]  # declaration kept
+
+
+def test_the_channel_prior_switched_off_feeds_no_prior_names(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 30)
+    entity_rel = _entity(vault, "Vantor Halden")
+    _note(vault, _preserved(vault, "first.mp3"), entity_rel)
+    EpistemicGraphIndex(vault).rebuild_all()
+    binary = _recording(vault, "second.mp3", hints=["Vantor"])
+    _publish(vault)
+    _switch_layers(monkeypatch, request, channel=False)
+
+    facts = _transcribed(vault, binary)
+
+    assert whisper[0][2]["hotwords"] == "Vantor"
+    assert facts["asr_hints_layers_off"] == ["channel"]
+    assert "asr_hints_withheld" not in facts  # the off layer's names are out, not withheld
 
 
 def test_a_budget_of_zero_decodes_without_terms_and_records_disabled(

@@ -473,7 +473,7 @@ def record_memory(
                 append_kwargs["body"] = body
             if delivery is not None:
                 append_kwargs["delivery"] = delivery
-            return records.append_record(vault_root, manifest, **append_kwargs)
+            return _vocabulary_layer_note(manifest, records.append_record(vault_root, manifest, **append_kwargs))
         if action == "bulk_upsert":
             assert collection is not None
             assert why is not None
@@ -482,7 +482,7 @@ def record_memory(
             manifest = record_governance.require_records_profile(
                 record_governance.resolve_collection_for_mutation(vault_root, collection), action
             )
-            return _name_unapplied_rows(records.bulk_upsert_records(
+            return _vocabulary_layer_note(manifest, _name_unapplied_rows(records.bulk_upsert_records(
                 vault_root,
                 manifest,
                 rows=rows,
@@ -490,7 +490,7 @@ def record_memory(
                 expected_container_hash=expected_container_hash,
                 source=source,
                 on_reject="abort" if on_reject is None else on_reject,
-            ))
+            )))
         if action == "discard":
             assert collection is not None
             assert held is not None
@@ -536,7 +536,7 @@ def record_memory(
         manifest = record_governance.require_records_profile(
             record_governance.resolve_collection_for_mutation(vault_root, collection), action
         )
-        return records.update_record(
+        return _vocabulary_layer_note(manifest, records.update_record(
             vault_root,
             manifest,
             item_key=item_key,
@@ -547,7 +547,7 @@ def record_memory(
             refresh_presentation=refresh_presentation is True,
             held=held,
             hold=True if hold is None else hold,
-        )
+        ))
     except (CollectionError, query_data.QueryDataError) as error:
         details = _json_safe_details(getattr(error, "details", None))
         remediation = collection_remediation(error) if isinstance(error, CollectionError) else None
@@ -579,6 +579,21 @@ def _name_unapplied_rows(result: Any) -> Any:
         and (row.get("outcome") == "rejected" or (not committed and row.get("outcome") != "unchanged"))
     ])
     return result if unapplied is None else {**result, "unapplied": unapplied}
+
+
+def _vocabulary_layer_note(manifest: Any, result: Any) -> Any:
+    """The reply note a write to a declared speech vocabulary carries while its hint layer is off.
+
+    The write keeps landing either way; while `speech.hints.layers.vocabulary` is off the reply says
+    the name is kept but the speech engine does not route vocabularies yet.
+    """
+    if getattr(manifest, "speech_hints", None) is None or not isinstance(result, dict):
+        return result
+    from . import speech_hints
+
+    if (note := speech_hints.used_layer_note(speech_hints.LAYER_VOCABULARY)) is None:
+        return result
+    return {**result, "warnings": [*(result.get("warnings") or ()), note]}
 
 
 def _query_output_format(output_format: str | None) -> str | None:

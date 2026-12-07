@@ -17,6 +17,15 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .speech_hints_catalogue import HintTerm
 
+#: The layers a candidate term can come from, in the product's candidate order (design decision 8):
+#: the recording's own declaration, the vocabularies and the channel prior. A closed set: the spec
+#: fixes it, and `HintTerm.source` names each term's layer. `speech.hints.layers` switches each on
+#: or off alone, for the hints evaluation's per-layer gate.
+LAYER_RECORDING = "recording"
+LAYER_VOCABULARY = "vocabulary"
+LAYER_CHANNEL = "channel"
+HINT_LAYERS = (LAYER_RECORDING, LAYER_VOCABULARY, LAYER_CHANNEL)
+
 
 class HintDeclarationError(ValueError):
     """A `speech_hints` value that no surface accepts; the message names what to change."""
@@ -38,6 +47,8 @@ class HintsPolicy:
     max_terms: int
     #: The newest rows the name catalogue reads from one vocabulary; older rows never reach a prompt.
     vocabulary_rows: int
+    #: The candidate layers `speech.hints.layers` switches off; an absent layer is on.
+    layers_off: frozenset[str]
 
 
 @cache
@@ -47,6 +58,7 @@ def hints_policy() -> HintsPolicy:
 
     spec = media_models.model_spec("speech")
     hints = spec.get("hints") or {}
+    layers = hints.get("layers") or {}
     return HintsPolicy(
         context_tokens=int(hints.get("context_tokens", 0)),
         prompt_tokens=int(hints.get("prompt_tokens", 0)),
@@ -54,7 +66,13 @@ def hints_policy() -> HintsPolicy:
         term_max_characters=int(hints.get("term_max_characters", 0)),
         max_terms=int(hints.get("max_terms", 0)),
         vocabulary_rows=int(hints.get("vocabulary_rows", 0)),
+        layers_off=frozenset(layer for layer in HINT_LAYERS if layers.get(layer) is False),
     )
+
+
+def layers_off() -> frozenset[str]:
+    """The candidate layers the hints policy switches off; claim resolution and the catalogue skip each."""
+    return hints_policy().layers_off
 
 
 def engine_budget(block: str) -> int:
@@ -131,6 +149,37 @@ def hints_off_note() -> str | None:
         f"Hint terms are off on the configured speech engine ({family}). "
         "The recording keeps the declaration but decodes without it."
     )
+
+
+#: The reply line a call that used an off layer carries: what was written stays written, and the
+#: speech engine does not route that layer's terms yet. One note per layer, as `hints_off_note` is
+#: one note per engine.
+_LAYER_OFF_NOTES = {
+    LAYER_RECORDING: (
+        "The recording keeps the declaration; "
+        "the speech engine does not use a recording's own terms yet."
+    ),
+    LAYER_VOCABULARY: (
+        "The vocabulary keeps the name; the speech engine does not use vocabularies yet."
+    ),
+    LAYER_CHANNEL: (
+        "The note keeps the link; the speech engine does not use the channel prior yet."
+    ),
+}
+
+
+def layer_off_note(layer: str) -> str | None:
+    """The reply line that says the layer a call used is off in the hints policy; None when it is on."""
+    return _LAYER_OFF_NOTES.get(layer) if layer in layers_off() else None
+
+
+def used_layer_note(layer: str) -> str | None:
+    """The note a reply carries after a call that used `layer`.
+
+    The engine's own off-note wins when the configured engine applies no terms at all: the layer
+    note's "yet" would promise routing that no decode can run.
+    """
+    return hints_off_note() or layer_off_note(layer)
 
 
 def declaration(value: object) -> tuple[str, ...]:

@@ -106,6 +106,8 @@ class AsrFacts:
     hints_state: str | None = None
     #: The digest of the vocabulary catalogue the terms were resolved from.
     hints_vocabulary: str | None = None
+    #: The candidate layers the hints policy had switched off for the decode, in candidate order.
+    hints_layers_off: list[str] | None = None
 
     @property
     def reported(self) -> bool:
@@ -162,6 +164,11 @@ class AsrFacts:
                 raise ValueError(f"ASR fact {key!r} must be a count")
         if value.get("hints_state") not in (None, *HINTS_STATES):
             raise ValueError("ASR fact 'hints_state' is not a known state")
+        if value.get("hints_layers_off") is not None and (
+            not isinstance(value["hints_layers_off"], list)
+            or any(not isinstance(layer, str) for layer in value["hints_layers_off"])
+        ):
+            raise ValueError("ASR fact 'hints_layers_off' must be a list of layers")
         for key in ("language_spans_truncated", "flags_truncated"):
             if value.get(key) is not None and not isinstance(value[key], bool):
                 raise ValueError(f"ASR fact {key!r} must be true or absent")
