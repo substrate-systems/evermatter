@@ -192,6 +192,89 @@ def test_install_hook_migrates_old_kb_entry(tmp_path: Path) -> None:
     assert sum("evermatter-retrieve-nudge" in c for c in ups) == 1
 
 
+def test_install_hook_removes_the_superseded_exomem_layout(tmp_path: Path) -> None:
+    # A machine installed before the rename holds `exomem_*` script copies and
+    # wires them. Re-running install-hook must remove the copies it deployed
+    # (the closed _DEPLOYED_NAMES list) and leave the settings pointing only at
+    # the `evermatter_*` names — while an unrelated file in the same directory
+    # is never touched.
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    hd.mkdir()
+    superseded = (
+        "exomem_capture_nudge.py",
+        "exomem-capture-nudge.sh",
+        "exomem_retrieve_nudge.py",
+        "exomem-retrieve-nudge.sh",
+        "exomem_continuation_checkpoint.py",
+        "exomem-continuation-checkpoint.sh",
+        "exomem_local_credentials.py",
+        "exomem_refresh_metadata.v1.json",
+    )
+    for name in superseded:
+        (hd / name).write_text("old deployed copy", encoding="utf-8")
+    (hd / "my-own-hook.sh").write_text("user hook", encoding="utf-8")
+    sp.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "bash ~/.claude/hooks/exomem-capture-nudge.sh",
+                                }
+                            ]
+                        }
+                    ],
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "bash ~/.claude/hooks/exomem-retrieve-nudge.sh",
+                                }
+                            ]
+                        }
+                    ],
+                    "PreCompact": [
+                        {
+                            "matcher": "manual|auto",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": (
+                                        "bash ~/.claude/hooks/exomem-continuation-checkpoint.sh"
+                                        " --client claude --hook-home ~/.claude"
+                                    ),
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    for name in superseded:
+        assert not (hd / name).exists(), name
+    assert (hd / "my-own-hook.sh").read_text(encoding="utf-8") == "user hook"
+    data = json.loads(sp.read_text(encoding="utf-8"))
+    commands = [
+        hook["command"]
+        for groups in data["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    assert commands
+    assert not any("exomem" in command for command in commands)
+    assert sum("evermatter-capture-nudge" in c for c in _stop_cmds(data)) == 1
+    assert sum("evermatter-retrieve-nudge" in c for c in _ups_cmds(data)) == 1
+
+
 def test_install_hook_codex_migrates_old_kb_entries_and_preserves_other_hooks(
     tmp_path: Path,
 ) -> None:

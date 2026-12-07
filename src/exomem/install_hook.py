@@ -2054,11 +2054,17 @@ def install_hook(
         installed.append(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
+    superseded: list[dict] = []
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_WRAPPER, hook_dir / _CONTINUATION_WRAPPER)
         installed.extend(_continuation_items(hook_dir, client, home, activation_mode))
+        # Upgrade cleanup: copies deployed under the pre-rename names would
+        # otherwise stay live beside the new ones.
+        superseded = _remove_deployed_scripts(
+            hook_dir, names=_SUPERSEDED_DEPLOYED_NAMES
+        )
 
     if metadata is not None:
         safe.write_nudge_file(
@@ -2106,6 +2112,7 @@ def install_hook(
         "config_changed": False,
         "backup": None,
         "alternates": [],
+        "superseded": superseded,
     }
     if wire:
         sp = (
@@ -2528,17 +2535,22 @@ def read_last_upgrade_refresh(home: Path | None = None) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-# Every file name install-hook has ever deployed, current and legacy. Uninstall
-# has to know the legacy names too: a machine installed before the kb -> exomem
-# rename still has those scripts on disk and those entries in its config, and an
-# uninstall that leaves them behind has not uninstalled anything the user can see.
-_DEPLOYED_NAMES = (
+# The file names this build deploys under `specs is _HOOK_SPECS`.
+_CURRENT_DEPLOYED_NAMES = (
     *(name for py_name, sh_name, _event in _HOOK_SPECS for name in (py_name, sh_name)),
     _CONTINUATION_SCRIPT,
     _CONTINUATION_WRAPPER,
     _LOCAL_CREDENTIAL_SCRIPT,
     "evermatter_refresh_metadata.v1.json",
     STAMP_NAME,
+)
+
+# Every file name install-hook has ever deployed, current and legacy. Uninstall
+# has to know the legacy names too: a machine installed before the kb -> exomem
+# rename still has those scripts on disk and those entries in its config, and an
+# uninstall that leaves them behind has not uninstalled anything the user can see.
+_DEPLOYED_NAMES = (
+    *_CURRENT_DEPLOYED_NAMES,
     *_CONTINUATION_LEGACY,
     *_CONTINUATION_PREVIOUS,
     "exomem_capture_nudge.py",
@@ -2551,6 +2563,13 @@ _DEPLOYED_NAMES = (
     "kb-capture-nudge.sh",
     "kb_retrieve_nudge.py",
     "kb-retrieve-nudge.sh",
+)
+
+# Names this build no longer deploys. An upgrade leaves the old copies on disk
+# beside the new ones unless the install removes them; the list is closed, so
+# only copies this installer itself can have written are unlinked.
+_SUPERSEDED_DEPLOYED_NAMES = tuple(
+    name for name in _DEPLOYED_NAMES if name not in _CURRENT_DEPLOYED_NAMES
 )
 
 
@@ -2724,7 +2743,9 @@ def _prune_one_config(path: Path) -> dict:
     return report
 
 
-def _remove_deployed_scripts(hook_dir: Path) -> list[dict]:
+def _remove_deployed_scripts(
+    hook_dir: Path, names: tuple[str, ...] = _DEPLOYED_NAMES
+) -> list[dict]:
     """Remove the scripts we deployed, one name at a time, never the directory.
 
     The hook directory is shared with every other hook the user runs, so this
@@ -2737,7 +2758,7 @@ def _remove_deployed_scripts(hook_dir: Path) -> list[dict]:
     removed: list[dict] = []
     try:
         with safe._open_secure_directory(hook_dir, create=False) as directory:
-            for name in _DEPLOYED_NAMES:
+            for name in names:
                 if safe._existing_kind(directory, name) is None:
                     continue
                 entry: dict = {
