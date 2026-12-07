@@ -12,6 +12,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -466,27 +467,103 @@ def test_a_malformed_upload_declaration_names_the_field_it_needs(upload_env, sou
         _save_source(upload_env, source_schema, upload={"filename": " folder/x.bin "})
 
 
+@needs_shell
 def test_a_refused_save_on_arrival_leaves_the_held_file_redeemable(
         upload_env, tmp_path, source_schema, monkeypatch):  # noqa: F811
-    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin", "size_bytes": 4})
-    payload = tmp_path / "x.bin"
-    payload.write_bytes(b"data")
-    from exomem import writer_lease
+    """A capture leaf's OpError reaches the line as 'Not saved', and the hold stays redeemable."""
+    from exomem import client_artifacts
+    from exomem.cli_ops import OpError
 
-    original = writer_lease.invoke_command
-    monkeypatch.setattr(writer_lease, "invoke_command",
-                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("a refused save")))
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
 
-    sent = _send_once(upload_env, reply, payload)
-    body = sent.json()
-    assert body["outcome"].startswith("Not kept"), body
+        def refused(*_args, **_kwargs):
+            # A refusal that wrote a held candidate leaves the intake keeping nothing.
+            raise OpError("SOURCE_STORE_REFUSED", "the leaf refused this file",
+                          details={"held": {"held_id": "candidate-1"}})
+
+        original = client_artifacts.capture_source_artifacts
+        monkeypatch.setattr(client_artifacts, "capture_source_artifacts", refused)
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    monkeypatch.setattr(client_artifacts, "capture_source_artifacts", original)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    body = json.loads(output.splitlines()[0])
+    assert body["outcome"].startswith("Not saved:"), output
+    assert "the leaf refused this file" in body["outcome"], output
     handle = body["diagnostics"]["file"]
 
-    # The send's refusal kept nothing of the save, so the same call with the held handle keeps it.
-    monkeypatch.setattr(writer_lease, "invoke_command", original)
+    # The refusal kept nothing of the save, so the held handle redeems through the same call.
     redeemed = _save_source(upload_env, source_schema, files=[handle])
     assert redeemed["files"][0]["outcome"] == "stored", redeemed
     assert redeemed["files"][0]["hash"] == hashlib.sha256(b"data").hexdigest()
+
+
+def _send_ticket(upload_env, ticket, path):  # noqa: F811
+    """POST the file against a bare `upload_files` ticket (its token sits at the top level)."""
+    async def send():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer " + ticket["token"]},
+                files={"file": (path.name, path.read_bytes(), "application/octet-stream")},
+                data={"hold": "1", "lane": "evidence"},
+            )
+    return asyncio.run(send())
+
+
+def _same_named_evidence_sends(upload_env, tmp_path, payloads, prepare):  # noqa: F811
+    """Send each payload as `image.jpg` through `prepare`; return the receipt of each arrival save."""
+    receipts = []
+    for index, payload in enumerate(payloads):
+        file = tmp_path / str(index) / "image.jpg"
+        file.parent.mkdir()
+        file.write_bytes(payload)
+        receipt = prepare(len(payload), file)
+        assert receipt["hash"] == hashlib.sha256(payload).hexdigest(), receipt
+        receipts.append(receipt)
+    return receipts
+
+
+def test_two_same_named_evidence_uploads_keep_both_files(upload_env, tmp_path):  # noqa: F811
+    """A second same-name arrival save stores under the renamed file, not a failed or replaced one."""
+    payloads = [b"first image bytes\n", b"second image bytes\n"]
+
+    def prepare(size, file):
+        reply = _save_evidence(upload_env, upload={"filename": "image.jpg", "size_bytes": size})
+        sent = _send_once(upload_env, reply, file)
+        assert sent.status_code == 201, sent.text
+        return sent.json()["diagnostics"]["receipt"]
+
+    first, second = _same_named_evidence_sends(upload_env, tmp_path, payloads, prepare)
+    assert first["stored_path"].endswith("image.jpg"), first
+    assert "image-" in Path(second["stored_path"]).name and second["stored_path"].endswith(".jpg"), second
+
+
+def test_two_same_named_scope_ticket_uploads_keep_both_files(upload_env, tmp_path):  # noqa: F811
+    """The same through an `upload_files` scope ticket's destination save on arrival."""
+    payloads = [b"first image bytes\n", b"second image bytes\n"]
+
+    def prepare(size, file):
+        vault, who, *_ = upload_env
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                vault, operation="upload", lane="evidence", scope="Test", category="Audio",
+                filename="image.jpg", size_bytes=size)
+        sent = _send_ticket(upload_env, ticket, file)
+        assert sent.status_code == 201, sent.text
+        return sent.json()
+
+    first, second = _same_named_evidence_sends(upload_env, tmp_path, payloads, prepare)
+    assert first["stored_path"].endswith("image.jpg"), first
+    assert "image-" in Path(second["stored_path"]).name and second["stored_path"].endswith(".jpg"), second
 
 
 def test_claims_share_the_live_handoff_cap_and_the_exchange_is_admitted_at_it(

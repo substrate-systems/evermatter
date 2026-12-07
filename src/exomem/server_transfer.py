@@ -716,10 +716,9 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         return handle
     try:
         if "save" in target:
-            saved = _save_bound_on_arrival(
-                vault_root, handle, target["save"], status, idempotency_key=status)
+            saved = _save_bound_on_arrival(vault_root, handle, target["save"], status)
         else:
-            saved = _save_on_arrival(vault_root, handle, target["destination"], idempotency_key=status)
+            saved = _save_on_arrival(vault_root, handle, target["destination"])
     except BaseException:
         # The save may have committed before the break, so its status is unknown, as for a one-shot send.
         upload_handoff.update_status(vault_root, status, state="unknown", code="UPLOAD_SEND_FAILED")
@@ -1230,12 +1229,10 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest())
                 if "destination" in ticket:
                     return 201, await run_in_threadpool(
-                        _save_on_arrival, vault_root, held, ticket["destination"],
-                        idempotency_key=name), False
+                        _save_on_arrival, vault_root, held, ticket["destination"]), False
                 if "save" in ticket:
                     return 201, await run_in_threadpool(
-                        _save_bound_on_arrival, vault_root, held, ticket["save"], name,
-                        idempotency_key=name), False
+                        _save_bound_on_arrival, vault_root, held, ticket["save"], name), False
         return 201, held, False
     except (MultiPartException, HTTPException, ClientDisconnect):
         return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit or is malformed"}, True
@@ -1323,13 +1320,13 @@ def _save_failure(exc: Exception) -> dict:
         if isinstance(kept, dict) and kept.get("ref"):
             # The save's kept row holds the file now, as a pinned file: its hold is gone.
             return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
-                    "kept_as": kept["ref"]}
+                    "kept_as": kept["ref"], "redeem": kept.get("redeem")}
         state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
         return {"state": state, "code": exc.code, "reason": exc.message[:300]}
     return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
 
 
-def _save_on_arrival(vault_root: Path, held: dict, destination: dict, *, idempotency_key: str) -> dict:
+def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """Save a just-held evidence upload where its ticket says, with the same command `save_evidence` runs.
 
     Runs under the ticket's principal, which owns the hold, through the command entry `save_evidence`
@@ -1343,9 +1340,9 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict, *, idempot
 
     def preserve(**arguments: Any) -> dict:
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
-        # The status name keys the write: a restored ticket's resend replays the one save.
-        return invoke_command(command, vault_root, response_detail="full",
-                              idempotency_key=idempotency_key, public_idempotency_key=None, **arguments)
+        # No idempotency key: the ticket spends once and is restored only when nothing was kept, so no
+        # replay needs it, and a key would refuse the same-name rename retry below as a reused key.
+        return invoke_command(command, vault_root, response_detail="full", **arguments)
 
     def save(handle: dict) -> dict:
         try:
@@ -1388,9 +1385,9 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict, *, idempot
     if row.get("state") == "kept":
         return {
             "lane": held["lane"],
-            "save": {key: row.get(key) for key in ("state", "code", "reason", "kept_as")},
-            "next": f"the file is kept with {row['kept_as']}: "
-                    "send it with manage_memory operation review.redeem_save",
+            "save": {key: row.get(key) for key in ("state", "code", "reason", "kept_as", "redeem")},
+            "next": f"the save's input is kept as {row['kept_as']}: "
+                    "redeem it with manage_memory operation review.redeem_save",
         }
     if row.get("state") not in ("stored", "already_stored"):
         return {**held, "save": {key: row.get(key) for key in ("state", "code", "reason")},
@@ -1399,7 +1396,7 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict, *, idempot
     return {**row, "lane": held["lane"]}
 
 
-def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict, *, idempotency_key: str) -> dict:
+def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> dict:
     """Save a just-held Source upload with the exact arguments its bound `save_source` call validated.
 
     Runs under the ticket's principal, which owns the hold, through the same command entry `save_source`
@@ -1413,9 +1410,8 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict, *, id
 
     def capture(**kwargs: Any) -> dict:
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "capture_source")
-        # The status name keys the write: a restored ticket's resend replays the one save.
+        # No idempotency key, as for the evidence save above: the ticket spends once, so no replay needs it.
         return invoke_command(command, vault_root, response_detail="full",
-                              idempotency_key=idempotency_key, public_idempotency_key=None,
                               source_schema=schema.load_source_schema(vault_root), **kwargs)
 
     try:
@@ -1435,22 +1431,29 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict, *, id
         return {**held, "save": _save_failure(exc)}
 
 
-def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, idempotency_key: str) -> dict:
+def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
     if save["command"] == "preserve_artifacts":
-        row = _save_on_arrival(vault_root, held, save["arguments"], idempotency_key=idempotency_key)
+        row = _save_on_arrival(vault_root, held, save["arguments"])
     else:
-        row = _save_source_on_arrival(vault_root, held, save["arguments"], idempotency_key=idempotency_key)
+        row = _save_source_on_arrival(vault_root, held, save["arguments"])
     # The sentence the agent repeats names the save by the title the call gave it, never a path or ref.
     label = save["arguments"].get("title") or row.get("title") or held["file"]["file_name"]
     refusal = row.get("save")
     if refusal is not None:
+        reason = str(refusal.get("reason") or "the save refused it").rstrip(".")
         if refusal.get("state") == "kept":
-            outcome = f"The file is kept with {label}."
+            redeem = refusal.get("redeem")
+            operation = ((redeem.get("arguments") or {}).get("operation")
+                         if isinstance(redeem, dict) else None)
+            step = (f"The input is kept as {refusal.get('kept_as')}: redeem it with "
+                    f"{redeem['tool']} operation {operation}." if isinstance(redeem, dict) and redeem.get("tool") and operation
+                    else "The input is kept: redeem it with manage_memory operation review.redeem_save.")
+            outcome = f"Not saved: {reason}. {step}"
         elif refusal.get("state") == "unknown":
             outcome = "Whether it was saved is not known yet."
         else:
-            outcome = (f"Not kept: {refusal.get('reason') or 'the save refused it'} "
+            outcome = (f"Not saved: {reason}. "
                        "The file is still held for a while: ask for the save again to keep it.")
         return {"outcome": upload_handoff.outcome_sentence(outcome),
                 "diagnostics": {"save": refusal, "status": name,

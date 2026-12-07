@@ -434,7 +434,8 @@ def _bound_line(
         f'-H "Authorization: Bearer $T" -F lane={shlex.quote(lane)} -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
         '${h:+-F sha256=$h} -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
-        + '; case "${c%% *}" in 2*) cat "$D/r"; rm -rf "$D";; '
+        + '; case "${c%% *}" in 2*) cat "$D/r"; '
+        'o=$(sed -n \'s/^{"outcome":"Saved /p\' "$D/r" 2>/dev/null); rm -rf "$D"; [ -n "$o" ];; '
         f'401) {{ echo {shlex.quote(_SENT_SPENT)}; echo \'diagnostics: status={status}\'; exit 1; }};; '
         '4*) { m=$(sed -n \'s/^{"outcome":"//p\' "$D/r" | cut -d\'"\' -f1 | head -n1); '
         'if [ -n "$m" ]; then printf \'%s\\n\' "$m"; '
@@ -525,7 +526,9 @@ def _parts_send(base: str, filename: str, status: str) -> str:
         'case "$st" in committed|failed|retryable) printf \'%s\\n\' "$(cat "$D/g" 2>/dev/null)";; '
         f'*) echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; '
         'echo "diagnostics: $(cat "$D/g" 2>/dev/null)";; esac; '
-        'case "$st" in committed|failed) rm -rf "$D";; esac; [ "$st" = committed ]'
+        # A committed session whose outcome is not "Saved" — a refused or unknown save — exits non-zero.
+        'o=$(sed -n \'s/^{"outcome":"Saved /p\' "$D/g" 2>/dev/null); '
+        'case "$st" in committed|failed) rm -rf "$D";; esac; [ "$st" = committed ] && [ -n "$o" ]'
     )
 
 
