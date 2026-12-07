@@ -659,7 +659,7 @@ def _resolved(writer, row: Mapping[str, Any], manifest, request: _Request) -> _R
 class Source:
     ref: str
     path: Path
-    guard: vault.PathGuard | _BoundGuard | _FencedGuard
+    guard: vault.PathGuard | _BoundGuard | _FencedGuard | _StoredGuard
     members: tuple[_Member, ...] = ()
     canonical_ref: str | None = None
 
@@ -702,6 +702,12 @@ class _FencedGuard:
     size: int
 
     def read(self) -> bytes:
+        stored = _StoredGuard.capture(self.root, self.ref)
+        if stored is not None:
+            original = _fenced_original(stored.read()) if stored.size <= _fenced_page_bytes() else None
+            if original is None or (hashlib.sha256(original).hexdigest(), len(original)) != (self.sha256, self.size):
+                raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
+            return original
         try:
             path, relative = vault.resolve_under_vault(self.root, self.ref, must_exist=True, must_be_file=True)
             info = os.lstat(path)
@@ -720,6 +726,46 @@ class _FencedGuard:
 
     def recheck(self, root: Path) -> None:
         self.read()
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredGuard:
+    """A page that the vault store serves, bound by its stored digest and size.
+
+    A filesystem stat cannot witness a stored page, and its disk copy can be absent or older, so each read takes the
+    page's bytes from the store and refuses them unless they still have the bound digest.
+    """
+
+    root: Path
+    ref: str
+    sha256: str
+    size: int
+
+    @classmethod
+    def capture(cls, root: Path, ref: str) -> _StoredGuard | None:
+        """The stored page at ``ref``, or None where the disk holds the file."""
+        from ..vault_store import read as stored_pages
+
+        try:
+            meta = stored_pages.owned_meta(root, ref)
+        except FileNotFoundError as error:
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
+        return None if meta is None else cls(root, ref, meta.sha256, meta.size)
+
+    def read(self) -> bytes:
+        from ..vault_store import read as stored_pages
+
+        try:
+            page = stored_pages.owned_page(self.root, self.ref)
+        except FileNotFoundError as error:
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
+        if page is None or (page.meta.sha256, page.meta.size) != (self.sha256, self.size):
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
+        return page.body
+
+    def recheck(self, root: Path) -> None:
+        if type(self).capture(root, self.ref) != self:
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
 
 
 def _content_proof(bound: Mapping[str, Any]) -> str | None:
@@ -823,18 +869,23 @@ def resolve_source(
     """
     found: list[tuple[Source, str, int]] = []
 
-    def released(relative: str, path: Path) -> bool:
+    def guarded(relative: str, path: Path) -> Source | None:
+        stored = _StoredGuard.capture(root, relative)
+        if stored is not None:
+            return Source(relative, path, stored)
         try:
             generation = vault.stat_generation(os.lstat(path))
         except FileNotFoundError:
             # A shared archive's filing, which `records.resolve_preserved_source` resolved without a file.
             bound = _BoundGuard.capture(root, relative)
-            if bound is None:
-                return False
-            source = Source(relative, path, bound)
-        else:
-            guard = vault.PathGuard.capture(root, relative, leaf_policy="generation", expected_generation=generation)
-            source = Source(relative, path, guard)
+            return None if bound is None else Source(relative, path, bound)
+        guard = vault.PathGuard.capture(root, relative, leaf_policy="generation", expected_generation=generation)
+        return Source(relative, path, guard)
+
+    def released(relative: str, path: Path) -> bool:
+        source = guarded(relative, path)
+        if source is None:
+            return False
         proved: list[tuple[str, int]] = []
 
         def prove() -> str:
@@ -887,7 +938,7 @@ def _released_original(root: Path, source: Source, digest: str, size: int) -> by
 
 
 def _open_source(source: Source):
-    if isinstance(source.guard, _FencedGuard):
+    if isinstance(source.guard, _FencedGuard | _StoredGuard):
         return io.BytesIO(source.guard.read())
     if isinstance(source.guard, _BoundGuard):
         return _BoundStream(source.guard)

@@ -23,7 +23,8 @@ from urllib.parse import quote, unquote
 
 from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
 from .collection_profiles import RECORDS_PROFILE, profile_for
-from .kbdir import managed_join, managed_root_label, managed_split, managed_split_parts
+from .kbdir import Layout, managed_join, managed_root_label, managed_split, managed_split_parts
+from .kbdir import bound as bound_managed_root
 from .planning_values import PlanningValues, Unavailable
 
 if TYPE_CHECKING:
@@ -3351,7 +3352,7 @@ def _parse_storage(root: Path, manifest_rel: str, value: object) -> StorageSpec:
                 "example": f"format_version: {STORAGE_FORMAT_VERSION}",
             },
         )
-    source = _vault_relative_path(root, manifest_rel, storage.get("source"), "storage.source")
+    source = _vault_relative_path(root, manifest_rel, storage.get("source"), "storage.source", in_layer=True)
     descriptor = {
         key: value
         for key, value in storage.items()
@@ -4575,11 +4576,22 @@ def _safe_candidate_rel(root: Path, candidate: Path) -> tuple[Path, str] | None:
     return candidate, rel
 
 
-def _vault_relative_path(root: Path, manifest_rel: str, value: object, name: str) -> str:
+def _vault_relative_path(
+    root: Path, manifest_rel: str, value: object, name: str, *, in_layer: bool = False
+) -> str:
+    """The vault path of ``value``: a vault path as it is, else a path relative to the manifest's folder.
+
+    ``in_layer`` says the path must stay in the manifest's own layer, as ``storage.source`` must.
+    """
     if type(value) is not str or not value or len(value.encode("utf-8")) > _MAX_PATH_BYTES:
         raise CollectionError("INVALID_COLLECTION_PATH", f"{name} must be a bounded relative path")
     raw = value.replace("\\", "/")
-    if managed_split(raw) is not None:
+    vault_path = managed_split(raw) is not None
+    if vault_path and in_layer and bound_managed_root().layout is Layout.ROOT:
+        # A root vault has no prefix that marks a vault path, so a bare "Items" would read as the vault's top folder:
+        # there only a path that starts with the manifest's layer is a vault path, and "Items" stays beside it.
+        vault_path = raw.partition("/")[0] == manifest_rel.partition("/")[0]
+    if vault_path:
         rel = raw
     else:
         rel = (Path(manifest_rel).parent / raw).as_posix()
