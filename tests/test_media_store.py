@@ -573,8 +573,12 @@ def test_an_offload_scan_reads_the_store_configuration_once(
     from exomem import media_store
 
     values, config = selected_store
+    # Filing queues an original's offload when a store is bound; file before this
+    # store's selection is visible, so the scan's three candidates are unqueued.
+    monkeypatch.delenv(originals.CONFIG_ENV)
     for category in ("first", "second", "third"):
         _preserved(vault, category=category)
+    monkeypatch.setenv(originals.CONFIG_ENV, str(config))
     reads: list[Path] = []
     read_text = Path.read_text
 
