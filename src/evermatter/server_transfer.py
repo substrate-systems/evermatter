@@ -688,7 +688,7 @@ def commit_session(vault_root: Path, part: Path, record: dict) -> dict:
                     # reserves again, so the parked session holds no room meanwhile.
                     try:
                         media_capacity.release_commit_credit(vault_root, record["id"])
-                    except Exception:  # Expiry retires the credit again; the unknown outcome must still surface.
+                    except Exception:  # noqa: BLE001 - expiry retires the credit again; the unknown outcome must still surface.
                         log.warning("upload session credit cleanup will retry at expiry", exc_info=True)
                     raise _source_outcome_unknown() from error
                 raise upload_sessions.CommitFailed(error.code, error.message, retryable=True) from error
