@@ -186,8 +186,8 @@ def test_verification_observes_both_fleet_pages_and_needs_the_exact_job_uid() ->
     missing = _verification_job(other_namespace, "missing-pod", condition="Complete")
     unrelated = _verification_pod(missing, owner_uid="previous-attempt")
     client = ClusterClient.__new__(ClusterClient)
-    jobs = Mock(side_effect=[_paged([current], "jobs-2"), _paged([missing])])
-    pods = Mock(side_effect=[_paged([unrelated], "pods-2"), _paged([_verification_pod(current)])])
+    jobs = Mock(side_effect=[_paged([current], "jobs-2"), _paged([missing]), _paged([])])
+    pods = Mock(side_effect=[_paged([unrelated], "pods-2"), _paged([_verification_pod(current)]), _paged([])])
     client._batch = NS(list_job_for_all_namespaces=jobs)
     client._core = NS(api_client=k8s.ApiClient(), list_pod_for_all_namespaces=pods)
 
@@ -200,10 +200,13 @@ def test_verification_observes_both_fleet_pages_and_needs_the_exact_job_uid() ->
     assert complete.finished_at == datetime.fromisoformat(CURRENT_HOLD)
     unknown, = observed[other_namespace]
     assert unknown.outcome == "unknown" and not unknown.active
-    selector = f"{JOB_KIND_LABEL}={manifests.JOB_KIND_RESTIC_VERIFY}"
+    # A label selector cannot OR the two key spellings: the census lists each.
+    selectors = [f"{JOB_KIND_LABEL}={manifests.JOB_KIND_RESTIC_VERIFY}",
+                 f"evermatter.ai/cell-job={manifests.JOB_KIND_RESTIC_VERIFY}"]
     for listing, token in ((jobs, "jobs-2"), (pods, "pods-2")):
         assert [(call.kwargs["label_selector"], call.kwargs["limit"], call.kwargs["_continue"])
-                for call in listing.call_args_list] == [(selector, 64, None), (selector, 64, token)]
+                for call in listing.call_args_list] == [(selectors[0], 64, None), (selectors[0], 64, token),
+                                                        (selectors[1], 64, None)]
 
 
 def test_old_unscheduled_or_terminating_verifier_pods_hold_the_slot_until_terminal() -> None:
@@ -900,7 +903,8 @@ def test_list_cell_namespaces_selects_by_the_cell_label() -> None:
     client = ClusterClient.__new__(ClusterClient)
     client._core = _ListingCore()
     assert client.list_cell_namespaces() == {f"exo-cell-{CELL_ID}": CELL_ID}
-    assert selectors == [CELL_LABEL]
+    # A label selector cannot OR the two key spellings: the census lists each.
+    assert selectors == [CELL_LABEL, "evermatter.ai/cloud-cell"]
 
 
 class _Admission:
@@ -1314,6 +1318,26 @@ def test_partial_namespace_metadata_cannot_authorize_a_secret_delete():
     client = ClusterClient.__new__(ClusterClient)
     client._core = Mock()
     client._core.read_namespace.return_value = NS(metadata=NS(labels={CELL_LABEL: CELL_ID}))
+    assert client.delete_secret(NAMESPACE, "cell-credentials", cell_id=CELL_ID) is False
+    client._core.delete_namespaced_secret.assert_not_called()
+
+
+def test_secret_deletion_accepts_a_namespace_labelled_only_with_the_new_key():
+    """D7 readers step: the owner check reads the evermatter.ai spelling too."""
+    client = ClusterClient.__new__(ClusterClient)
+    client._core = Mock()
+    client._core.read_namespace.return_value = NS(
+        metadata=NS(name=NAMESPACE, labels={"evermatter.ai/cloud-cell": CELL_ID}))
+    assert client.delete_secret(NAMESPACE, "cell-credentials", cell_id=CELL_ID) is True
+    client._core.delete_namespaced_secret.assert_called_once()
+
+
+def test_secret_deletion_is_refused_when_the_key_spellings_conflict():
+    """Both spellings with different values is the most restricted case, not the freer."""
+    client = ClusterClient.__new__(ClusterClient)
+    client._core = Mock()
+    client._core.read_namespace.return_value = NS(
+        metadata=NS(name=NAMESPACE, labels={CELL_LABEL: CELL_ID, "evermatter.ai/cloud-cell": "bbbbbbbbbbbbbbbb"}))
     assert client.delete_secret(NAMESPACE, "cell-credentials", cell_id=CELL_ID) is False
     client._core.delete_namespaced_secret.assert_not_called()
 

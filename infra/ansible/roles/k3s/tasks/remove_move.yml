@@ -47,6 +47,7 @@
       {%- set status = statefulset.status | default({}) -%}
       {{ statefulset | length > 0
          and 'exomem.io/hold' not in k3s_remove_move_annotations
+         and 'evermatter.ai/hold' not in k3s_remove_move_annotations
          and (claim.status | default({})).phase | default('') == 'Bound'
          and (claim.spec | default({})).volumeName | default('') not in ['', k3s_remove_move_pv_name]
          and status.observedGeneration | default(-1) == (statefulset.metadata | default({})).generation | default(-2)
@@ -56,12 +57,15 @@
     k3s_remove_move_failure: >-
       {%- set failed_restores = [] -%}
       {%- for job in k3s_remove_move_items if job.kind == 'Job'
-          and ((job.metadata | default({})).labels | default({})).get('exomem.io/cell-job') == 'restore'
+          and (((job.metadata | default({})).labels | default({})).get('exomem.io/cell-job') == 'restore'
+               or ((job.metadata | default({})).labels | default({})).get('evermatter.ai/cell-job') == 'restore')
           and ((job.status | default({})).failed | default(0) | int) > 0 -%}
         {%- set _ = failed_restores.append(job.metadata.name) -%}
       {%- endfor -%}
-      {%- if k3s_remove_move_annotations.get('exomem.io/hold') == 'move'
-            and k3s_remove_move_annotations.get('exomem.io/backup-outcome') == 'failed' -%}
+      {%- if (k3s_remove_move_annotations.get('exomem.io/hold') == 'move'
+             or k3s_remove_move_annotations.get('evermatter.ai/hold') == 'move')
+            and (k3s_remove_move_annotations.get('exomem.io/backup-outcome') == 'failed'
+             or k3s_remove_move_annotations.get('evermatter.ai/backup-outcome') == 'failed') -%}
         backup
       {%- elif failed_restores | length > 0 -%}
         restore

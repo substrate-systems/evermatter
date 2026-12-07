@@ -46,6 +46,7 @@ from .capacity import (
     quantity,
 )
 from .cell_readiness import CELL_HEALTH_PORT, CELL_READINESS_PATH, CELL_TRAFFIC_HISTORY_PATH
+from .label_keys import has_key, key_selectors, read_key, renamed_key
 from .manifests import (
     BACKUP_FAMILY_ANNOTATION,
     BACKUP_JOB_NAME,
@@ -307,8 +308,12 @@ class ClusterClient:
                 return True
             raise
         metadata = getattr(owner, "metadata", None)
-        if (metadata is None or getattr(metadata, "name", None) != namespace
-                or (getattr(metadata, "labels", None) or {}).get(CELL_LABEL) != cell_id):
+        try:
+            owner_cell = read_key(getattr(metadata, "labels", None) or {}, CELL_LABEL)
+        except ValueError:
+            # Both spellings, different values: refuse like a malformed label.
+            owner_cell = None
+        if (metadata is None or getattr(metadata, "name", None) != namespace or owner_cell != cell_id):
             return False
         try:
             self._core.delete_namespaced_secret(name, namespace)
@@ -603,9 +608,10 @@ class ClusterClient:
             JOB_KIND_CATALOGUE_BUILD,
         )
 
-        selector = f"{JOB_KIND_LABEL}={JOB_KIND_CATALOGUE_BUILD}"
-        jobs = _list_labelled_pages(self._batch.list_job_for_all_namespaces, selector)
-        pods = _list_labelled_pages(self._core.list_pod_for_all_namespaces, selector)
+        jobs = _job_kind_pages(_list_labelled_pages, self._batch.list_job_for_all_namespaces,
+                               JOB_KIND_CATALOGUE_BUILD)
+        pods = _job_kind_pages(_list_labelled_pages, self._core.list_pod_for_all_namespaces,
+                               JOB_KIND_CATALOGUE_BUILD)
         grouped = {}
         for job in jobs:
             if not CATALOGUE_BUILD_NAME_RE.fullmatch(job.metadata.name):
@@ -639,16 +645,17 @@ class ClusterClient:
 
     def observe_restic_verifications(self) -> dict[str, tuple[ResticVerificationJob, ...]]:
         """Read only verifier Jobs and Pods across the fleet. A failed list is unknown."""
-        selector = f"{JOB_KIND_LABEL}={JOB_KIND_RESTIC_VERIFY}"
         deadline = time.monotonic() + VERIFICATION_CENSUS_SECONDS
         jobs = {
             (job.metadata.namespace, job.metadata.name): job
-            for job in _verification_pages(self._batch.list_job_for_all_namespaces, selector, deadline)
+            for job in _job_kind_pages(_verification_pages, self._batch.list_job_for_all_namespaces,
+                                       JOB_KIND_RESTIC_VERIFY, deadline)
             if cell_id_from_namespace(job.metadata.namespace)
             and RESTIC_VERIFICATION_JOB_NAME_RE.fullmatch(job.metadata.name)
         }
         pods_by_job: dict[tuple[str, str], list] = {}
-        for pod in _verification_pages(self._core.list_pod_for_all_namespaces, selector, deadline):
+        for pod in _job_kind_pages(_verification_pages, self._core.list_pod_for_all_namespaces,
+                                   JOB_KIND_RESTIC_VERIFY, deadline):
             name = (pod.metadata.labels or {}).get("batch.kubernetes.io/job-name", "")
             namespace = pod.metadata.namespace
             if cell_id_from_namespace(namespace) and RESTIC_VERIFICATION_JOB_NAME_RE.fullmatch(name):
@@ -739,16 +746,24 @@ class ClusterClient:
         refuses a binding of the role without the label, so one without it exists only while that policy is
         absent, and this list does not show it."""
 
-        found = []
-        for binding in _list_labelled_pages(self._rbac.list_role_binding_for_all_namespaces, ttl_label):
-            if binding.role_ref.name == role:
-                found.append(OpeningBinding(
-                    namespace=binding.metadata.namespace,
-                    name=binding.metadata.name,
-                    created_at=binding.metadata.creation_timestamp,
-                    ttl=(binding.metadata.labels or {}).get(ttl_label),
-                ))
-        return found
+        # A label selector cannot OR the two key spellings, so each lists separately and
+        # the results merge by name. Conflicting spellings report no TTL, which ttl_of
+        # expires at once -- the same refusal a malformed label gets.
+        found: dict[tuple[str, str], OpeningBinding] = {}
+        for spelling in key_selectors(ttl_label):
+            for binding in _list_labelled_pages(self._rbac.list_role_binding_for_all_namespaces, spelling):
+                if binding.role_ref.name == role:
+                    try:
+                        ttl = read_key(binding.metadata.labels or {}, ttl_label)
+                    except ValueError:
+                        ttl = None
+                    found[(binding.metadata.namespace, binding.metadata.name)] = OpeningBinding(
+                        namespace=binding.metadata.namespace,
+                        name=binding.metadata.name,
+                        created_at=binding.metadata.creation_timestamp,
+                        ttl=ttl,
+                    )
+        return list(found.values())
 
     def delete_pods_in_namespace(self, namespace: str) -> None:
         """One call that deletes every pod in `namespace`. Their controllers recreate those that have one."""
@@ -823,8 +838,20 @@ class ClusterClient:
         """D4 orphan check: every namespace carrying the cell label, mapped
         to the cell id it names."""
 
-        namespaces = self._core.list_namespace(label_selector=CELL_LABEL).items
-        return {ns.metadata.name: (ns.metadata.labels or {}).get(CELL_LABEL, "") for ns in namespaces}
+        # A selector cannot OR the two spellings, so each lists separately. Conflicting
+        # spellings report no cell id: the namespace is then unidentifiable and the
+        # orphan checks flag it rather than attribute it.
+        namespaces = {}
+        for spelling in key_selectors(CELL_LABEL):
+            for namespace in self._core.list_namespace(label_selector=spelling).items:
+                namespaces[namespace.metadata.name] = namespace
+        result = {}
+        for name, namespace in namespaces.items():
+            try:
+                result[name] = read_key(namespace.metadata.labels or {}, CELL_LABEL) or ""
+            except ValueError:
+                result[name] = ""
+        return result
 
     # -- observation (D4: pods/events/namespaces get+list only) --
 
@@ -889,8 +916,11 @@ class ClusterClient:
         # holding the RWO volume, labelled or not: an operator's owner-restore
         # pod (docs/runbooks/cloud-operator-import.md) carries no cell label.
         pods: dict[str, list] = {}
+        # The ! selector sees only the old spelling; drop new-spelling Job pods too so a
+        # Job pod is never mistaken for the StatefulSet's replica under either key.
         for pod in self._core.list_pod_for_all_namespaces(label_selector=f"!{JOB_KIND_LABEL}").items:
-            pods.setdefault(pod.metadata.namespace, []).append(pod)
+            if not has_key(pod.metadata.labels or {}, JOB_KIND_LABEL):
+                pods.setdefault(pod.metadata.namespace, []).append(pod)
         # One node list serves every cell this pass. D4: lost nodes, only
         # read once local storage is configured, since only a local volume
         # is relocated: those the operator confirmed stopped, and any a
@@ -911,7 +941,7 @@ class ClusterClient:
         node_custody = {node.metadata.name: _node_custody(node) for node in nodes}
 
         family_secret_references: frozenset[tuple[str, str]] | None = frozenset()
-        if any((sts.metadata.annotations or {}).get(BACKUP_FAMILY_ANNOTATION) for sts in statefulsets.values()):
+        if any(has_key(sts.metadata.annotations or {}, BACKUP_FAMILY_ANNOTATION) for sts in statefulsets.values()):
             try:
                 contents = self._custom.list_cluster_custom_object(SNAPSHOT_GROUP, "v1", "volumesnapshotcontents")
                 if (not isinstance(contents.get("items"), list)
@@ -955,10 +985,10 @@ class ClusterClient:
         node_custody: dict[str, NodeCustody] | None = None,
     ) -> ClusterObservation:
         namespace_labels = namespace_obj.metadata.labels or {}
-        namespace_cell_label = namespace_labels.get(CELL_LABEL)
+        namespace_cell_label = read_key(namespace_labels, CELL_LABEL)
         namespace_annotations = getattr(namespace_obj.metadata, "annotations", None) or {}
-        namespace_volume_lost = namespace_annotations.get(VOLUME_LOST_ANNOTATION)
-        namespace_move_volume = namespace_annotations.get(MOVE_VOLUME_ANNOTATION)
+        namespace_volume_lost = read_key(namespace_annotations, VOLUME_LOST_ANNOTATION)
+        namespace_move_volume = read_key(namespace_annotations, MOVE_VOLUME_ANNOTATION)
 
         pvc_bound = bool(pvc and pvc.status and pvc.status.phase == "Bound")
         pvc_uid = pvc.metadata.uid if pvc and pvc.metadata else None
@@ -1024,35 +1054,37 @@ class ClusterClient:
             generation = getattr(statefulset.metadata, "generation", None)
             if status is not None and getattr(status, "observed_generation", None) == generation:
                 update_revision = status.update_revision
+            # Each annotation reads the new spelling first, then the old; conflicting
+            # spellings raise and this cell's observation becomes the error instead.
             annotations = statefulset.metadata.annotations or {}
-            hold_kind = annotations.get(HOLD_ANNOTATION) or None
-            backup_family_request = annotations.get(BACKUP_FAMILY_ANNOTATION) or None
-            restic_verification = annotations.get(RESTIC_VERIFICATION_ANNOTATION) or None
-            started_raw = annotations.get(HOLD_STARTED_ANNOTATION)
+            hold_kind = read_key(annotations, HOLD_ANNOTATION) or None
+            backup_family_request = read_key(annotations, BACKUP_FAMILY_ANNOTATION) or None
+            restic_verification = read_key(annotations, RESTIC_VERIFICATION_ANNOTATION) or None
+            started_raw = read_key(annotations, HOLD_STARTED_ANNOTATION)
             hold_started_at = _parse_timestamp(started_raw) if started_raw else None
-            previous_image = annotations.get(PREVIOUS_IMAGE_ANNOTATION) or None
-            pre_upgrade_snapshot = annotations.get(PRE_UPGRADE_SNAPSHOT_ANNOTATION) or None
+            previous_image = read_key(annotations, PREVIOUS_IMAGE_ANNOTATION) or None
+            pre_upgrade_snapshot = read_key(annotations, PRE_UPGRADE_SNAPSHOT_ANNOTATION) or None
             pre_upgrade_volume_snapshot = (
-                annotations.get(PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION) or None
+                read_key(annotations, PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION) or None
             )
-            target_applied_at = _parse_timestamp(annotations.get(TARGET_APPLIED_ANNOTATION))
-            restored_snapshot = annotations.get(RESTORED_SNAPSHOT_ANNOTATION) or None
-            backup_outcome = annotations.get(BACKUP_OUTCOME_ANNOTATION) or None
-            relocation_volume = annotations.get(RELOCATION_ANNOTATION) or None
-            grow_raw = annotations.get(GROW_STORAGE_ANNOTATION) or ""
+            target_applied_at = _parse_timestamp(read_key(annotations, TARGET_APPLIED_ANNOTATION))
+            restored_snapshot = read_key(annotations, RESTORED_SNAPSHOT_ANNOTATION) or None
+            backup_outcome = read_key(annotations, BACKUP_OUTCOME_ANNOTATION) or None
+            relocation_volume = read_key(annotations, RELOCATION_ANNOTATION) or None
+            grow_raw = read_key(annotations, GROW_STORAGE_ANNOTATION) or ""
             grow_storage_gib = int(grow_raw) if grow_raw.isdecimal() else None
-            backup_retry_after = _parse_timestamp(annotations.get(BACKUP_RETRY_AFTER_ANNOTATION))
-            retry_minutes_raw = annotations.get(BACKUP_RETRY_MINUTES_ANNOTATION)
+            backup_retry_after = _parse_timestamp(read_key(annotations, BACKUP_RETRY_AFTER_ANNOTATION))
+            retry_minutes_raw = read_key(annotations, BACKUP_RETRY_MINUTES_ANNOTATION)
             backup_retry_minutes = int(retry_minutes_raw) if retry_minutes_raw else None
-            render_digest = annotations.get(RENDER_DIGEST_ANNOTATION) or None
-            render_digest_applied_at = _parse_timestamp(annotations.get(RENDER_DIGEST_APPLIED_AT_ANNOTATION))
-            row_generation_raw = annotations.get(ROW_GENERATION_ANNOTATION)
+            render_digest = read_key(annotations, RENDER_DIGEST_ANNOTATION) or None
+            render_digest_applied_at = _parse_timestamp(read_key(annotations, RENDER_DIGEST_APPLIED_AT_ANNOTATION))
+            row_generation_raw = read_key(annotations, ROW_GENERATION_ANNOTATION)
             row_generation = int(row_generation_raw) if row_generation_raw and row_generation_raw.isdigit() else None
-            upgrade_target = annotations.get(UPGRADE_TARGET_ANNOTATION) or None
-            upgrade_phase = annotations.get(UPGRADE_PHASE_ANNOTATION) or None
-            upgrade_window = annotations.get(UPGRADE_WINDOW_ANNOTATION) or None
-            upgrade_window_at = annotations.get(UPGRADE_WINDOW_AT_ANNOTATION) or None
-            candidate_since = _parse_timestamp(annotations.get(CANDIDATE_SINCE_ANNOTATION))
+            upgrade_target = read_key(annotations, UPGRADE_TARGET_ANNOTATION) or None
+            upgrade_phase = read_key(annotations, UPGRADE_PHASE_ANNOTATION) or None
+            upgrade_window = read_key(annotations, UPGRADE_WINDOW_ANNOTATION) or None
+            upgrade_window_at = read_key(annotations, UPGRADE_WINDOW_AT_ANNOTATION) or None
+            candidate_since = _parse_timestamp(read_key(annotations, CANDIDATE_SINCE_ANNOTATION))
             patched_hold = _patch_owned_annotations(statefulset.metadata) & UPGRADE_START_ANNOTATION_KEYS
 
         pod_exists = len(pods) > 0
@@ -1123,13 +1155,13 @@ class ClusterClient:
             secret_referenced = (None if family_secret_references is None or local is None else
                                  (local.reservation_namespace, name) in family_secret_references)
         return ClusterObservation(
-            catalogue_build_job=(statefulset.metadata.annotations or {}).get(CATALOGUE_BUILD_JOB_ANNOTATION) if statefulset else None,
-            catalogue_build_outcome=(statefulset.metadata.annotations or {}).get(CATALOGUE_BUILD_OUTCOME_ANNOTATION) if statefulset else None,
-            catalogue_build_cancelled=(statefulset.metadata.annotations or {}).get(CATALOGUE_BUILD_CANCELLED_ANNOTATION) if statefulset else None,
+            catalogue_build_job=read_key(statefulset.metadata.annotations or {}, CATALOGUE_BUILD_JOB_ANNOTATION) if statefulset else None,
+            catalogue_build_outcome=read_key(statefulset.metadata.annotations or {}, CATALOGUE_BUILD_OUTCOME_ANNOTATION) if statefulset else None,
+            catalogue_build_cancelled=read_key(statefulset.metadata.annotations or {}, CATALOGUE_BUILD_CANCELLED_ANNOTATION) if statefulset else None,
             namespace_exists=True,
             namespace_cell_label=namespace_cell_label,
-            namespace_import_registration=namespace_labels.get(IMPORT_REGISTRATION_LABEL) == "true",
-            namespace_media_edge_access=namespace_labels.get(MEDIA_EDGE_ACCESS_LABEL) == "true",
+            namespace_import_registration=read_key(namespace_labels, IMPORT_REGISTRATION_LABEL) == "true",
+            namespace_media_edge_access=read_key(namespace_labels, MEDIA_EDGE_ACCESS_LABEL) == "true",
             pvc_bound=pvc_bound,
             pvc_volume_id=pvc_volume_id,
             pvc_uid=pvc_uid,
@@ -1149,8 +1181,8 @@ class ClusterClient:
             pv_node_absent=pv_node is not None and node_presence is not None and pv_node not in node_presence[0],
             namespace_volume_lost=namespace_volume_lost,
             namespace_move_volume=namespace_move_volume,
-            namespace_move_storage_class=namespace_annotations.get("exomem.io/move-storage-class"),
-            namespace_move_accepted_volume=namespace_annotations.get("exomem.io/move-accepted-volume"),
+            namespace_move_storage_class=read_key(namespace_annotations, "exomem.io/move-storage-class"),
+            namespace_move_accepted_volume=read_key(namespace_annotations, "exomem.io/move-accepted-volume"),
             statefulset_exists=statefulset_exists,
             statefulset_uid=getattr(statefulset.metadata, "uid", None) if statefulset_exists else None,
             statefulset_image=statefulset_image,
@@ -1373,7 +1405,8 @@ class ClusterClient:
                     schedulable=not node.spec.unschedulable,
                     pressure=any(conditions.get(name) != "False" for name in ("MemoryPressure", "DiskPressure", "PIDPressure")),
                     taints=tuple((taint.key, taint.value or "", taint.effect) for taint in node.spec.taints or []))
-            workers = [node for node in nodes if (node.metadata.labels or {}).get("exomem.io/shared-profile") == shared_policy.profile]
+            workers = [node for node in nodes
+                       if _labelled(node.metadata.labels or {}, "exomem.io/shared-profile") == shared_policy.profile]
             for pv in pvs:
                 cell_id = cell_id_from_namespace(pv_namespace.get(pv.metadata.name))
                 if not cell_id or not shared_policy.selects(cell_id):
@@ -1585,9 +1618,10 @@ def _general_node(node) -> bool:
     """Open to general cells: no dedicated reservation, schedulable, untainted, Ready."""
 
     taints = node.spec.taints or []
+    dedicated_taints = {"exomem.io/dedicated-cell", renamed_key("exomem.io/dedicated-cell")}
     return (
-        "exomem.io/dedicated-cell" not in (node.metadata.labels or {})
-        and not any(taint.key == "exomem.io/dedicated-cell" for taint in taints)
+        not has_key(node.metadata.labels or {}, "exomem.io/dedicated-cell")
+        and not any(taint.key in dedicated_taints for taint in taints)
         and not node.spec.unschedulable
         and not any(taint.effect in {"NoSchedule", "NoExecute"} for taint in taints)
         and node.status is not None
@@ -1618,10 +1652,26 @@ def _pv_matches_node(pv, node) -> bool:
     return _node_selector_matches_node(affinity.required, node)
 
 
+def _labelled(labels: dict, key: str) -> str | None:
+    """The label's value under either spelling; None when the two disagree, which
+    treats the ambiguous key as absent rather than as its more permissive value."""
+
+    try:
+        return read_key(labels, key)
+    except ValueError:
+        return None
+
+
 def _pod_matches_node(pod, node) -> bool:
     labels = node.metadata.labels or {}
-    if any(labels.get(key) != value for key, value in (pod.spec.node_selector or {}).items()):
-        return False
+    # A pod's selector may name the old spelling while the node carries the new one.
+    # Conflicting spellings cannot disprove the selector, so the demand counts.
+    for key, value in (pod.spec.node_selector or {}).items():
+        try:
+            if _selector_label(labels, key) != value:
+                return False
+        except ValueError:
+            continue
     affinity = pod.spec.affinity.node_affinity if pod.spec.affinity else None
     required = affinity.required_during_scheduling_ignored_during_execution if affinity else None
     if required and not _node_selector_matches_node(required, node, unknown_matches=True):
@@ -1629,17 +1679,37 @@ def _pod_matches_node(pod, node) -> bool:
     # Unmodelled constraints/operators cannot prove incompatibility. Bound
     # Pods bypass this filter, since their demand is already on the node.
     return all(any((not item.effect or item.effect == taint.effect)
-                   and (not item.key or item.key == taint.key)
+                   and (not item.key or _same_key(item.key, taint.key))
                    and ((item.operator or "Equal") != "Equal" or (item.value or "") == (taint.value or ""))
                    for item in pod.spec.tolerations or [])
                for taint in node.spec.taints or [] if taint.effect in {"NoSchedule", "NoExecute"})
+
+
+def _same_key(a: str, b: str) -> bool:
+    """Two key strings name the same label when one renames to the other."""
+
+    return a == b or (a.startswith("exomem.io/") and renamed_key(a) == b) \
+        or (b.startswith("exomem.io/") and renamed_key(b) == a)
+
+
+def _selector_label(labels: dict, key: str) -> str | None:
+    """What a selector that names `key` sees on `labels`; a conflicting pair is
+    ambiguous and raises, leaving each caller its own restricted answer."""
+
+    return read_key(labels, key) if key.startswith("exomem.io/") else labels.get(key)
 
 
 def _node_selector_matches_node(selector, node, *, unknown_matches: bool = False) -> bool:
     labels = node.metadata.labels or {}
 
     def matches(expression, values) -> bool:
-        value = values.get(expression.key)
+        # Under the rename, an expression's exomem.io key reads both spellings of the
+        # node's label. Conflicting spellings are provable only for Exists: the key is
+        # present, while every value test stays unproven and fails -- the restricted case.
+        try:
+            value = _selector_label(values, expression.key)
+        except ValueError:
+            return expression.operator == "Exists"
         options = expression.values or []
         if expression.operator == "In":
             return value is not None and value in options
@@ -1820,6 +1890,25 @@ def _list_labelled_pages(list_resources, selector: str):
         continuation = response.metadata._continue if response.metadata else None
         if not continuation:
             return
+
+
+def _job_kind_pages(pages, list_resources, kind: str, *args):
+    """Jobs or Pods of cell-job kind `kind`, found under either key spelling.
+
+    A label selector cannot OR the two spellings, so each lists separately and the
+    results merge by (namespace, name). Any object the server returns for a
+    spelling's `key=kind` query claims that kind under it, so an object with
+    conflicting spellings still counts as the kind in each group it claims --
+    reconcile never treats an ambiguous Job or Pod as though the kind it hides
+    did not exist.
+    """
+
+    found: dict[tuple[str, str], object] = {}
+    for spelling in key_selectors(JOB_KIND_LABEL):
+        for item in pages(list_resources, f"{spelling}={kind}", *args):
+            found[(item.metadata.namespace,
+                   getattr(item.metadata, "name", None) or getattr(item.metadata, "uid", id(item)))] = item
+    return list(found.values())
 
 
 def _verification_pages(list_resources, selector: str, deadline: float):

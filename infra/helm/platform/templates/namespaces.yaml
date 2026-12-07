@@ -86,15 +86,18 @@ spec:
 # the server node's own address on 6443 (`kubectl get endpoints kubernetes`),
 # never the kubernetes Service IP; a rule naming the Service IP was proven
 # not to match on K3s.
+# A podSelector cannot OR the two key spellings: a sibling policy selects the
+# evermatter.ai marker with the same rules; a dual-labelled pod matches both.
+{{- range $ingressKey := list "exomem.io/ingress" "evermatter.ai/ingress" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: traefik
-  namespace: {{ .Values.traefik.namespaceOverride }}
+  name: traefik{{ if eq $ingressKey "evermatter.ai/ingress" }}-evermatter{{ end }}
+  namespace: {{ $.Values.traefik.namespaceOverride }}
 spec:
   podSelector:
     matchLabels:
-      exomem.io/ingress: traefik
+      {{ $ingressKey }}: traefik
   policyTypes: [Ingress, Egress]
   ingress:
     - ports:
@@ -104,7 +107,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Values.cellctl.namespace }}
+              kubernetes.io/metadata.name: {{ $.Values.cellctl.namespace }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-cloud-gateway
@@ -131,3 +134,5 @@ spec:
       ports:
         - port: 6443
           protocol: TCP
+---
+{{- end }}

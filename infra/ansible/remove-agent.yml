@@ -60,7 +60,14 @@
           tags: [preflight]
           ansible.builtin.assert:
             that:
-              - (k3s_remove_node_doc.metadata.labels | default({}))['exomem.io/node-pool'] | default('') == 'agent'
+              # The pool label counts under either spelling, new first; a
+              # conflicting pair fails the check and the removal is refused.
+              - (k3s_remove_node_doc.metadata.labels | default({})).get('evermatter.ai/node-pool',
+                   (k3s_remove_node_doc.metadata.labels | default({})).get('exomem.io/node-pool')) | default('') == 'agent'
+              - (k3s_remove_node_doc.metadata.labels | default({})).get('exomem.io/node-pool',
+                   (k3s_remove_node_doc.metadata.labels | default({})).get('evermatter.ai/node-pool'))
+                  == (k3s_remove_node_doc.metadata.labels | default({})).get('evermatter.ai/node-pool',
+                   (k3s_remove_node_doc.metadata.labels | default({})).get('exomem.io/node-pool'))
               - "'node-role.kubernetes.io/control-plane' not in (k3s_remove_node_doc.metadata.labels | default({}))"
             fail_msg: "{{ k3s_remove_node }} is not labelled as an agent, or is a control-plane node."
 

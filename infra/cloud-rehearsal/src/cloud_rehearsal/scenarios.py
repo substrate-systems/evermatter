@@ -358,7 +358,9 @@ class Context:
         return json.loads(self.kubectl(*args, "--output=json").stdout)
 
     def runtime_pod(self, cell_id: str) -> dict[str, Any] | None:
-        pods = self.kube_json("get", "pods", "--namespace", namespace_name(cell_id), "--selector=!exomem.io/cell-job")["items"]
+        # The serving pod is the one carrying no cell-job marker under either spelling.
+        pods = self.kube_json("get", "pods", "--namespace", namespace_name(cell_id),
+                            "--selector=!exomem.io/cell-job,!evermatter.ai/cell-job")["items"]
         live = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
         return live[0] if live else None
 
@@ -1154,6 +1156,7 @@ def restore_into_scratch(ctx: Context, cell_id: str, snapshot: str, scratch: str
             document["metadata"]["name"] = scratch
             document["metadata"].setdefault("labels", {})["exomem.io/scratch-of"] = cell_id
             document["metadata"]["labels"].pop("exomem.io/cloud-cell", None)
+            document["metadata"]["labels"].pop("evermatter.ai/cloud-cell", None)
         else:
             document["metadata"]["namespace"] = scratch
     ctx.report.overlays.append(

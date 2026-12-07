@@ -49,6 +49,7 @@ from cellctl.backup_window import (  # noqa: E402
     parse_backup_window,
     within_backup_window,
 )
+from cellctl.label_keys import read_key  # noqa: E402
 
 # The two private security-context helpers are cellctl's own, so the helper
 # pods match what Pod Security and cell admission already admit for its Jobs.
@@ -210,7 +211,8 @@ def scratch_documents(
         if document["kind"] == "Namespace":
             document["metadata"]["name"] = scratch
             labels = document["metadata"]["labels"]
-            labels.pop("exomem.io/cloud-cell")
+            labels.pop("exomem.io/cloud-cell", None)
+            labels.pop("evermatter.ai/cloud-cell", None)
             labels["exomem.io/scratch-of"] = cell_id
             documents.append(document)
             continue
@@ -344,7 +346,8 @@ def platform_settings(deployment: dict) -> PlatformSettings:
 def _read_cell_namespace(kubeconfig: str, cell_id: str) -> tuple[str, dict]:
     source = namespace_name(cell_id)
     metadata = _get(kubeconfig, "namespace", source)["metadata"]
-    if metadata["labels"].get("exomem.io/cloud-cell") != cell_id:
+    # The new spelling reads first; conflicting spellings refuse like a wrong value.
+    if read_key(metadata["labels"], "exomem.io/cloud-cell") != cell_id:
         raise ValueError(f"{source} is not the namespace of cell {cell_id}")
     return source, metadata
 

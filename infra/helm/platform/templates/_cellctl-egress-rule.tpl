@@ -18,6 +18,21 @@ size(variables.np.egress[{{ .index }}].to) == 1 &&
               !has(variables.np.egress[{{ .index }}].ports[0].endPort)
 {{- end }}
 
+{{- /*
+D7 stored-identifier readers: the exomem.io -> evermatter.ai rename. Writers still
+emit the exomem.io spellings; every CEL label read accepts the evermatter.ai
+spelling too. `exomem.celDualValue` emits the new-spelling-first read of `key` on
+the labels-map CEL expression `labels` (empty when both spellings are absent);
+`exomem.celNoConflict` emits the refusal clause: both spellings present must
+agree, the way a malformed label is refused.
+*/ -}}
+{{- define "exomem.celDualValue" -}}
+{{ .labels }}[?'{{ .key | replace "exomem.io/" "evermatter.ai/" }}'].orValue({{ .labels }}[?'{{ .key }}'].orValue(''))
+{{- end -}}
+{{- define "exomem.celNoConflict" -}}
+!('{{ .key }}' in {{ .labels }} && '{{ .key | replace "exomem.io/" "evermatter.ai/" }}' in {{ .labels }} && {{ .labels }}['{{ .key }}'] != {{ .labels }}['{{ .key | replace "exomem.io/" "evermatter.ai/" }}'])
+{{- end -}}
+
 {{- /* A workload can resolve an internal service through the cluster DNS pods. */ -}}
 {{- define "exomem.cellctl.dnsEgressRule" -}}
 {{- $rule := printf "variables.np.egress[%d]" .index -}}

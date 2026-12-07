@@ -363,7 +363,9 @@ def _apply_and_wait(
         not isinstance(uid, str)
         or not uid
         or not isinstance(labels, dict)
-        or labels.get("exomem.io/network-probe-run") != run_id
+        # The probe's own run label reads under either spelling; conflicting values
+        # cannot prove the job is this run's, so it fails the freshness check.
+        or {labels.get("exomem.io/network-probe-run"), labels.get("evermatter.ai/network-probe-run")} - {None, run_id}
     ):
         raise NetworkProbeError(f"network probe has no fresh identity: {job_name}")
     waited = _run(
@@ -395,28 +397,29 @@ def _apply_and_wait(
 
 
 def _delete_and_confirm(kubectl: str) -> None:
-    selector = "exomem.io/network-probe"
-    deleted = _run(
-        kubectl,
-        [
-            "delete",
-            "jobs",
-            "-n",
-            "exomem-platform",
-            f"--selector={selector}",
-            "--ignore-not-found",
-            "--wait=true",
-            "--timeout=30s",
-        ],
-    )
-    if deleted.returncode != 0:
-        raise NetworkProbeError("network probe cleanup failed")
-    remaining = _get_json(
-        kubectl,
-        ["jobs", "-n", "exomem-platform", f"--selector={selector}"],
-    )
-    if remaining.get("items") != []:
-        raise NetworkProbeError("stale network probe jobs remain")
+    # A selector cannot OR the two key spellings, so cleanup runs once per spelling.
+    for selector in ("exomem.io/network-probe", "evermatter.ai/network-probe"):
+        deleted = _run(
+            kubectl,
+            [
+                "delete",
+                "jobs",
+                "-n",
+                "exomem-platform",
+                f"--selector={selector}",
+                "--ignore-not-found",
+                "--wait=true",
+                "--timeout=30s",
+            ],
+        )
+        if deleted.returncode != 0:
+            raise NetworkProbeError("network probe cleanup failed")
+        remaining = _get_json(
+            kubectl,
+            ["jobs", "-n", "exomem-platform", f"--selector={selector}"],
+        )
+        if remaining.get("items") != []:
+            raise NetworkProbeError("stale network probe jobs remain")
 
 
 def _execute_from_existing_cell(probe: Probe, kubectl: str, cell_service: str) -> None:

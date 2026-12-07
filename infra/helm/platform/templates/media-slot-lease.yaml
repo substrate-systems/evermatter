@@ -113,10 +113,12 @@ spec:
   ingress:
     - from:
         # Every cell runtime, including cells created later; never a backup
-        # or restore Job. The listed cells are a subset and add no peer here.
+        # or restore Job under either key spelling. The listed cells are a
+        # subset and add no peer here.
+        {{- range $cellKey := list "exomem.io/cloud-cell" "evermatter.ai/cloud-cell" }}
         - namespaceSelector:
             matchExpressions:
-              - key: exomem.io/cloud-cell
+              - key: {{ $cellKey }}
                 operator: Exists
           podSelector:
             matchLabels:
@@ -124,24 +126,54 @@ spec:
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+              - key: evermatter.ai/cell-job
+                operator: DoesNotExist
+        {{- end }}
       ports:
         - protocol: TCP
           port: 8768
   {{- else if .Values.mediaSlotLease.cellIds }}
   ingress:
     - from:
-        {{- range .Values.mediaSlotLease.cellIds }}
+        {{- range $cellId := .Values.mediaSlotLease.cellIds }}
+        {{- /* Old-only, consistent-dual and new-only each get a peer; a
+             conflicting spelling pair admits under none. */}}
+        {{- range $ns := list
+              (dict "labels" (dict "exomem.io/cloud-cell" $cellId) "expr" (dict "key" "evermatter.ai/cloud-cell" "op" "DoesNotExist"))
+              (dict "labels" (dict "exomem.io/cloud-cell" $cellId "evermatter.ai/cloud-cell" $cellId) "expr" dict)
+              (dict "labels" (dict "evermatter.ai/cloud-cell" $cellId) "expr" (dict "key" "exomem.io/cloud-cell" "op" "DoesNotExist")) }}
+        {{- range $pod := list
+              (dict "labels" (dict "exomem.io/cell" $cellId) "exclude" "evermatter.ai/cell")
+              (dict "labels" (dict "exomem.io/cell" $cellId "evermatter.ai/cell" $cellId) "exclude" "")
+              (dict "labels" (dict "evermatter.ai/cell" $cellId) "exclude" "exomem.io/cell") }}
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ printf "exo-cell-%s" . }}
-              exomem.io/cloud-cell: {{ . }}
+              kubernetes.io/metadata.name: {{ printf "exo-cell-%s" $cellId }}
+              {{- range $k, $v := $ns.labels }}
+              {{ $k }}: {{ $v }}
+              {{- end }}
+            {{- if $ns.expr }}
+            matchExpressions:
+              - key: {{ $ns.expr.key }}
+                operator: {{ $ns.expr.op }}
+            {{- end }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-cell
-              exomem.io/cell: {{ . }}
+              {{- range $k, $v := $pod.labels }}
+              {{ $k }}: {{ $v }}
+              {{- end }}
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+              - key: evermatter.ai/cell-job
+                operator: DoesNotExist
+              {{- if $pod.exclude }}
+              - key: {{ $pod.exclude }}
+                operator: DoesNotExist
+              {{- end }}
+        {{- end }}
+        {{- end }}
         {{- end }}
       ports:
         - protocol: TCP

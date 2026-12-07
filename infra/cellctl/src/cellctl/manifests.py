@@ -54,6 +54,7 @@ from .export_layout import (
     staging_claim_name,
     verification_secret_name,
 )
+from .label_keys import renamed_key
 from .setting_alias import canonical_name
 from .storage.topolvm import FamilyRequest
 from .storage_config import GROWTH_THRESHOLD_PERCENT, LEGACY_CLASS
@@ -63,7 +64,7 @@ logger = logging.getLogger("cellctl")
 # D4: part of every cell's render digest. Bump it whenever the manifests this
 # module renders change, so a new cellctl release reaches cells that have
 # already converged.
-RENDER_VERSION = 4
+RENDER_VERSION = 5
 
 GATEWAY_NAMESPACE = "exomem-cloud"
 # The protected executor serves the import registration from its own namespace, which the chart passes in
@@ -127,6 +128,10 @@ MEDIA_COLLECTOR_FILE = "collector-credential"
 MEDIA_COLLECTOR_CREDENTIAL_ENV = "EXOMEM_MEDIA_EDGE_COLLECTOR_CREDENTIAL_FILE"
 RUNTIME_UID = 10001
 RUNTIME_GID = 10001
+# Rename transition (stored identifiers, D7): every exomem.io label and annotation
+# key below gains an evermatter.ai spelling that readers accept through
+# cellctl.label_keys; writers keep emitting only these exomem.io keys until a
+# later release flips them.
 JOB_KIND_LABEL = "exomem.io/cell-job"
 # add-cloud-media-store D8: the export's three steps. The upload and the
 # verification keep the plain export kind and its egress.
@@ -509,6 +514,16 @@ def _selector_labels(spec: CellManifestSpec) -> dict[str, str]:
     }
 
 
+def _renamed_selector_labels(spec: CellManifestSpec) -> dict[str, str]:
+    """The selector labels under the evermatter.ai spellings, for the sibling
+    NetworkPolicies that cover pods carrying only the new keys (D7 readers)."""
+
+    return {
+        "app.kubernetes.io/name": "exomem-cell",
+        "evermatter.ai/cell": spec.cell_id,
+    }
+
+
 def render_namespace(spec: CellManifestSpec) -> dict:
     return render_cell_namespace(spec.cell_id, media_edge_access=bool(spec.media_edge_url))
 
@@ -674,6 +689,14 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
                 }],
                 "ports": [{"protocol": "TCP", "port": port}],
             })
+    # A NetworkPolicy's podSelector cannot OR the two key spellings, so the sibling
+    # below grants exactly what runtime-ingress grants, to pods carrying only
+    # evermatter.ai keys -- nothing more.
+    runtime_ingress_evermatter = {
+        **runtime_ingress,
+        "metadata": {**runtime_ingress["metadata"], "name": "runtime-ingress-evermatter"},
+        "spec": {**runtime_ingress["spec"], "podSelector": {"matchLabels": _renamed_selector_labels(spec)}},
+    }
     # L4: a bare `ports: [443]` rule with no `to:` reaches any in-cluster
     # listener and the node's hostPort on 443, not just object storage. An
     # ipBlock of 0.0.0.0/0 that excepts the cluster/private/CGNAT/link-local
@@ -689,43 +712,67 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
         }],
         "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
     }
-    job_egress = {
-        "apiVersion": "networking.k8s.io/v1",
-        "kind": "NetworkPolicy",
-        "metadata": {
-            "name": JOB_EGRESS_POLICY,
-            "namespace": spec.namespace,
-            "labels": _labels(spec),
-        },
-        "spec": {
-            # add-cloud-media-store D8: the export's pause and its pack, which holds
-            # the media key, get no public egress. Like every cell pod, they reach
-            # only the peers runtime-ingress names, the media edge among them.
-            "podSelector": {"matchExpressions": [
-                {"key": JOB_KIND_LABEL, "operator": "Exists"},
-                {"key": JOB_KIND_LABEL, "operator": "NotIn", "values": [*NO_PUBLIC_EGRESS_JOB_KINDS, *([JOB_KIND_CATALOGUE_BUILD] if spec.catalogue_build_resources else [])]},
-            ]},
-            "policyTypes": ["Egress"],
-            "egress": [
-                {"to": egress_443_to, "ports": [{"protocol": "TCP", "port": 443}]},
-                dns_egress,
-            ],
-        },
-    }
+    # Both selectors exclude the no-egress kinds under the other spelling too, so a
+    # pod claiming a denied kind under either spelling gets no public egress --
+    # the conflicting dual-labelled pod is the most restricted case, not the freer.
+    job_kind_excludes = [*NO_PUBLIC_EGRESS_JOB_KINDS, *([JOB_KIND_CATALOGUE_BUILD] if spec.catalogue_build_resources else [])]
+    job_egress_rules = [
+        {"to": egress_443_to, "ports": [{"protocol": "TCP", "port": 443}]},
+        dns_egress,
+    ]
     if spec.media_collector_url:
         # collect-released-media D3: the policy selects every Job, and the edge's own ingress admits only the
         # backup Job's pods, which alone mount the collector credential.
-        job_egress["spec"]["egress"].append({
+        job_egress_rules.append({
             "to": [{
                 "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": GATEWAY_NAMESPACE}},
                 "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: MEDIA_EDGE_POD_LABEL_VALUE}},
             }],
             "ports": [{"protocol": "TCP", "port": MEDIA_EDGE_PORT}],
         })
-    policies = [default_deny, runtime_ingress, job_egress]
+
+    def _job_egress(name: str, own_key: str, other_key: str) -> dict:
+        return {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {
+                "name": name,
+                "namespace": spec.namespace,
+                "labels": _labels(spec),
+            },
+            "spec": {
+                # add-cloud-media-store D8: the export's pause and its pack, which holds
+                # the media key, get no public egress. Like every cell pod, they reach
+                # only the peers runtime-ingress names, the media edge among them.
+                # A podSelector cannot OR the spellings, so the -evermatter sibling
+                # covers pods carrying only the new key.
+                "podSelector": {"matchExpressions": [
+                    {"key": own_key, "operator": "Exists"},
+                    {"key": own_key, "operator": "NotIn", "values": job_kind_excludes},
+                    {"key": other_key, "operator": "NotIn", "values": job_kind_excludes},
+                ]},
+                "policyTypes": ["Egress"],
+                "egress": job_egress_rules,
+            },
+        }
+
+    job_egress = _job_egress(JOB_EGRESS_POLICY, JOB_KIND_LABEL, renamed_key(JOB_KIND_LABEL))
+    job_egress_evermatter = _job_egress(f"{JOB_EGRESS_POLICY}-evermatter", renamed_key(JOB_KIND_LABEL), JOB_KIND_LABEL)
+    policies = [default_deny, runtime_ingress, runtime_ingress_evermatter, job_egress, job_egress_evermatter]
     if spec.import_registration_url:
         if not spec.protected_executor_namespace:
             raise ValueError("import registration requires the protected executor namespace")
+        # Job pods are excluded under both spellings: a pod claiming a Job kind under
+        # either never gets executor egress -- the conflicting pod stays restricted.
+        import_egress = [
+            {"to": [{
+                "namespaceSelector": {"matchLabels": {
+                    "kubernetes.io/metadata.name": spec.protected_executor_namespace,
+                }},
+                "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
+            }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
+            dns_egress,
+        ]
         policies.append({
             "apiVersion": "networking.k8s.io/v1",
             "kind": "NetworkPolicy",
@@ -733,18 +780,29 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
             "spec": {
                 "podSelector": {
                     "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
-                    "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
+                    "matchExpressions": [
+                        {"key": JOB_KIND_LABEL, "operator": "DoesNotExist"},
+                        {"key": renamed_key(JOB_KIND_LABEL), "operator": "DoesNotExist"},
+                    ],
                 },
                 "policyTypes": ["Egress"],
-                "egress": [
-                    {"to": [{
-                        "namespaceSelector": {"matchLabels": {
-                            "kubernetes.io/metadata.name": spec.protected_executor_namespace,
-                        }},
-                        "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
-                    }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
-                    dns_egress,
-                ],
+                "egress": import_egress,
+            },
+        })
+        policies.append({
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "import-registration-evermatter", "namespace": spec.namespace, "labels": _labels(spec)},
+            "spec": {
+                "podSelector": {
+                    "matchLabels": {**_renamed_selector_labels(spec), renamed_key(IMPORT_REGISTRATION_LABEL): "true"},
+                    "matchExpressions": [
+                        {"key": JOB_KIND_LABEL, "operator": "DoesNotExist"},
+                        {"key": renamed_key(JOB_KIND_LABEL), "operator": "DoesNotExist"},
+                    ],
+                },
+                "policyTypes": ["Egress"],
+                "egress": import_egress,
             },
         })
     return policies

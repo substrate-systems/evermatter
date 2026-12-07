@@ -142,7 +142,9 @@
       - >-
         {{ {'metadata': {'resourceVersion': k3s_agent_node.metadata.resourceVersion,
                          'labels': {'exomem.io/dedicated-cell': k3s_agent_dedicated_cell or none,
-                                    'exomem.io/shared-profile': k3s_agent_shared_profile or none}},
+                                    'exomem.io/shared-profile': k3s_agent_shared_profile or none,
+                                    'evermatter.ai/dedicated-cell': none,
+                                    'evermatter.ai/shared-profile': none}},
             'spec': {'taints': k3s_agent_reserved_taints}} | to_json }}
   delegate_to: "{{ k3s_server_host }}"
   changed_when: true
@@ -151,6 +153,8 @@
       != (k3s_agent_dedicated_cell or none)
     or (k3s_agent_node.metadata.labels | default({})).get('exomem.io/shared-profile')
       != (k3s_agent_shared_profile or none)
+    or 'evermatter.ai/dedicated-cell' in (k3s_agent_node.metadata.labels | default({}))
+    or 'evermatter.ai/shared-profile' in (k3s_agent_node.metadata.labels | default({}))
     or (k3s_agent_node.spec.taints | default([])) != k3s_agent_reserved_taints
 
 # A --limit or partial run can leave a peer without this node's rules, which

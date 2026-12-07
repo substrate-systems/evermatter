@@ -9,7 +9,11 @@ template's labels only to a Job that has none of its own. */}}
 {{- $cellctlProducer := printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:cellctl" .Values.cellctl.namespace | toJson) }}
 {{- $deployProducer := printf "has(request.userInfo.groups) && %s in request.userInfo.groups" ($deploy.group | toJson) }}
 {{- $jobProducers := printf "%s || (%s)" $cellctlProducer $deployProducer }}
-{{- $jobLabelled := printf "has(object.metadata.labels) && %s in object.metadata.labels && object.metadata.labels[%s] == %s" ($check.label | toJson) ($check.label | toJson) ($check.value | toJson) }}
+{{- /* The release label is read under both key spellings, new first; a
+   conflicting pair is not exempt and goes through the strict image check. */}}
+{{- $checkLabelAlt := $check.label | replace "exomem.io/" "evermatter.ai/" }}
+{{- $jobLabelled := printf "has(object.metadata.labels) && !(%s in object.metadata.labels && %s in object.metadata.labels && object.metadata.labels[%s] != object.metadata.labels[%s]) && object.metadata.labels[?%s].orValue(object.metadata.labels[?%s].orValue('')) == %s" ($check.label | toJson) ($checkLabelAlt | toJson) ($check.label | toJson) ($checkLabelAlt | toJson) ($checkLabelAlt | toJson) ($check.label | toJson) ($check.value | toJson) }}
+{{- $cellNamespaceCond := "has(namespaceObject.metadata.labels) && ('exomem.io/cloud-cell' in namespaceObject.metadata.labels || 'evermatter.ai/cloud-cell' in namespaceObject.metadata.labels)" }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -102,10 +106,6 @@ spec:
     apiVersion: apps/v1
     kind: StatefulSet
   matchConstraints:
-    namespaceSelector:
-      matchExpressions:
-        - key: exomem.io/cloud-cell
-          operator: Exists
     resourceRules:
       - apiGroups: [batch]
         apiVersions: [v1]
@@ -114,6 +114,10 @@ spec:
   matchConditions:
     - name: confined-producer
       expression: {{ $jobProducers | quote }}
+    # A namespaceSelector cannot OR the two key spellings, so the cell
+    # namespace check runs as a match condition instead.
+    - name: cell-namespace
+      expression: {{ $cellNamespaceCond | quote }}
   validations:
     - expression: >-
         ({{ $jobLabelled }}) || (
@@ -148,7 +152,10 @@ a release built before the repository moved, from the old pair; a workload runs 
 The cell entry also checks the Jobs that carry the release label; its Job target is CREATE only, as a Job's pod template is immutable. */}}
 {{- $targets := list (dict "suffix" "" "apiGroup" "apps" "resource" $policy.resource "operations" "[CREATE, UPDATE]") }}
 {{- if eq $policy.kind "StatefulSet" }}
-{{- $targets = append $targets (dict "suffix" "-job" "apiGroup" "batch" "resource" "jobs" "operations" "[CREATE]" "labelled" true) }}
+{{- /* An objectSelector cannot OR the two label spellings, so a sibling
+     policy renders per spelling with the same verification. */}}
+{{- $targets = append $targets (dict "suffix" "-job" "apiGroup" "batch" "resource" "jobs" "operations" "[CREATE]" "label" $check.label) }}
+{{- $targets = append $targets (dict "suffix" "-job-evermatter" "apiGroup" "batch" "resource" "jobs" "operations" "[CREATE]" "label" $checkLabelAlt) }}
 {{- end }}
 {{- $inRepository := list }}
 {{- $signed := list }}
@@ -179,17 +186,11 @@ spec:
     podControllers:
       controllers: []
   matchConstraints:
-    {{- if eq $policy.kind "StatefulSet" }}
-    namespaceSelector:
-      matchExpressions:
-        - key: exomem.io/cloud-cell
-          operator: Exists
-    {{- end }}
-    {{- if $target.labelled }}
+    {{- if $target.label }}
     # Kyverno's webhook never sees a Job without the label.
     objectSelector:
       matchLabels:
-        {{ $check.label | quote }}: {{ $check.value | quote }}
+        {{ $target.label | quote }}: {{ $check.value | quote }}
     {{- end }}
     resourceRules:
       - apiGroups: [{{ $target.apiGroup }}]
@@ -199,7 +200,7 @@ spec:
   matchConditions:
     - name: expected-producer
       expression: >-
-        {{- if $target.labelled }}
+        {{- if $target.label }}
         {{ $jobProducers }}
         {{- else if eq $policy.kind "StatefulSet" }}
         {{ $cellctlProducer }}
@@ -207,6 +208,12 @@ spec:
         request.namespace == {{ $policy.namespace | toJson }} && object.metadata.name == {{ $policy.name | toJson }} &&
         {{ $deployProducer }}
         {{- end }}
+    {{- if eq $policy.kind "StatefulSet" }}
+    # A namespaceSelector cannot OR the two key spellings, so the cell
+    # namespace check runs as a match condition instead.
+    - name: cell-namespace
+      expression: {{ $cellNamespaceCond | quote }}
+    {{- end }}
     - name: new-or-changed-image
       # Kyverno hands a CREATE an empty oldObject, not null, so reading oldObject.spec there is an evaluation
       # error that denies every create. An object without a spec is a create.

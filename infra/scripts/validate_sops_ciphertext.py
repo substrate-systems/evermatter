@@ -136,11 +136,16 @@ def _validate_shape(document: dict[str, Any], destination: Destination) -> None:
         metadata = _require_exact_keys(
             payload["metadata"], {"name", "namespace", "labels"}, "Secret metadata"
         )
-        _require_exact_keys(
-            metadata["labels"],
-            {"app.kubernetes.io/managed-by", "exomem.io/secret-version"},
-            "Secret labels",
-        )
+        # The version label's key accepts either spelling while writers still emit exomem.io.
+        labels = metadata["labels"]
+        if (
+            not isinstance(labels, dict)
+            or set(labels) not in (
+                {"app.kubernetes.io/managed-by", "exomem.io/secret-version"},
+                {"app.kubernetes.io/managed-by", "evermatter.ai/secret-version"},
+            )
+        ):
+            raise RuntimeError("tracked SOPS artifact has an invalid Secret labels shape")
         string_data = payload["stringData"]
         if destination.key_sets:
             if not isinstance(string_data, dict) or set(string_data) not in destination.key_sets:

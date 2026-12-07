@@ -32,6 +32,9 @@ _TOPOLVM_DRIVER = "topolvm.io"
 _HETZNER_DRIVER = "csi.hetzner.cloud"
 # The platform labels a cell's namespace with its cell ID; the same label the operator's restore preview checks.
 _CELL_LABEL = "exomem.io/cloud-cell"
+# The stored-identifier rename gives the cell label an evermatter.ai spelling;
+# writers emit only the exomem.io one until a later release flips them.
+_CELL_LABEL_RENAMED = "evermatter.ai/cloud-cell"
 # The longest snapshot and clone chain that a binding names, as the executor's journal bounds it too.
 MAX_ORIGINS = 8
 # The two patterns below check the shape of a provider identifier, never its meaning. `lvs -o lv_uuid` prints 32
@@ -169,7 +172,12 @@ async def read_cell_volume(api: httpx.AsyncClient, cell_id: str, *, namespace: s
     cell_namespace = await kubernetes_object(
         api, f"/api/v1/namespaces/{quote(namespace, safe='')}", absent="Kubernetes holds no namespace for the cell",
     )
-    if field(cell_namespace, "metadata", "labels", _CELL_LABEL) != cell_id:
+    labels = field(cell_namespace, "metadata", "labels")
+    label_old = labels.get(_CELL_LABEL) if isinstance(labels, dict) else None
+    label_new = labels.get(_CELL_LABEL_RENAMED) if isinstance(labels, dict) else None
+    conflict = label_old is not None and label_new is not None and label_old != label_new
+    # Conflicting spellings refuse like a wrong value: never the permissive cell id.
+    if conflict or (label_new if label_new is not None else label_old) != cell_id:
         raise PermissionRefused("the namespace is not the cell's namespace")
     claim = await kubernetes_object(
         api, f"/api/v1/namespaces/{quote(namespace, safe='')}/persistentvolumeclaims/{quote(claim_name, safe='')}",

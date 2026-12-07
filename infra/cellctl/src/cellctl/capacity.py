@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from kubernetes.utils.quantity import parse_quantity
 
+from .label_keys import has_key, read_key, renamed_key
 from .manifests import JOB_CPU_REQUEST, JOB_MEMORY_REQUEST, ResourceSettings
 from .storage.topolvm import protocol_integer
 from .storage_config import GIB, LocalStorage
@@ -240,6 +241,7 @@ class SharedWorkerPolicy:
             raise ValueError("shared worker profile must be a DNS label")
         if (not re.fullmatch(r"(?:[a-z0-9.-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", self.topology_key)
                 or self.topology_key.startswith("exomem.io/")
+                or self.topology_key.startswith("evermatter.ai/")
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", self.topology_value)):
             raise ValueError("shared worker topology must be one explicit CSI label and value")
         if (not isinstance(self.cell_ids, tuple) or len(self.cell_ids) > 1024
@@ -270,6 +272,16 @@ def quantity(value: str) -> Decimal:
     if not result.is_finite() or result < 0:
         raise ValueError("resource quantities must be finite and non-negative")
     return result
+
+
+def _labelled(labels: dict[str, str], key: str) -> str | None:
+    """The label's value under either spelling; None when the two disagree, which
+    treats the ambiguous key as absent rather than as its more permissive value."""
+
+    try:
+        return read_key(labels, key)
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -372,17 +384,23 @@ def compute_shared_capacity(
     present = set(observation.nodes) | set(observation.allocatable) | set(observation.attachments_used)
     result = {name: NodeCapacity(0, observation.attachments_used.get(name, 0), True) for name in present}
     workers = [node for node in observation.nodes.values()
-               if node.labels.get("exomem.io/shared-profile") == policy.profile]
+               if _labelled(node.labels, "exomem.io/shared-profile") == policy.profile]
     # A scalar ceiling cannot force balanced packing on a second worker.
     if len(workers) != 1 or observation.incompatible_cells & committed:
         return result
     node = workers[0]
-    allowed_taint = ("exomem.io/shared-profile", policy.profile, "NoSchedule")
-    if (not node.ready or not node.schedulable or node.pressure or allowed_taint not in node.taints
-            or "exomem.io/dedicated-cell" in node.labels
+    # A reservation stands under either key spelling, so the old taint is no
+    # longer the only allowed one and a new-spelling key still reserves.
+    allowed_taints = {
+        ("exomem.io/shared-profile", policy.profile, "NoSchedule"),
+        (renamed_key("exomem.io/shared-profile"), policy.profile, "NoSchedule"),
+    }
+    dedicated_keys = {"exomem.io/dedicated-cell", renamed_key("exomem.io/dedicated-cell")}
+    if (not node.ready or not node.schedulable or node.pressure or not (set(node.taints) & allowed_taints)
+            or has_key(node.labels, "exomem.io/dedicated-cell")
             or node.labels.get(policy.topology_key) != policy.topology_value
-            or any(taint[0] == "exomem.io/dedicated-cell" or
-                   (taint[2] in {"NoSchedule", "NoExecute"} and taint != allowed_taint) for taint in node.taints)):
+            or any(taint[0] in dedicated_keys or
+                   (taint[2] in {"NoSchedule", "NoExecute"} and taint not in allowed_taints) for taint in node.taints)):
         return result
     storage = storage_slots.get(node.name) if storage_slots is not None else None
     if storage_slots is not None and (storage is None or not storage.limit_known):

@@ -900,6 +900,8 @@ spec:
     # health-only port alone. cellctl derives every cell bearer, so the cell
     # port, which carries MCP, stays the gateway's. Selected as the gateway
     # selects cells (cloud-gateway.yaml): runtime pods, never Job pods.
+    # The peer list is disjunctive, so the evermatter.ai spelling gets its own
+    # peer granting nothing more; a Job claim under either spelling excludes.
     - to:
         - namespaceSelector:
             matchExpressions:
@@ -910,6 +912,20 @@ spec:
               app.kubernetes.io/name: exomem-cell
             matchExpressions:
               - key: exomem.io/cell-job
+                operator: DoesNotExist
+              - key: evermatter.ai/cell-job
+                operator: DoesNotExist
+        - namespaceSelector:
+            matchExpressions:
+              - key: evermatter.ai/cloud-cell
+                operator: Exists
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: exomem-cell
+            matchExpressions:
+              - key: exomem.io/cell-job
+                operator: DoesNotExist
+              - key: evermatter.ai/cell-job
                 operator: DoesNotExist
       ports:
         - port: 8766
@@ -1009,7 +1025,8 @@ spec:
       expression: >-
         {{ if $allowImportRegistration -}}
         namespaceObject != null &&
-          namespaceObject.metadata.?labels.orValue({})[?'exomem.io/import-registration'].orValue('') == 'true'
+          {{ include "exomem.celDualValue" (dict "labels" "namespaceObject.metadata.?labels.orValue({})" "key" "exomem.io/import-registration") }} == 'true' &&
+          {{ include "exomem.celNoConflict" (dict "labels" "namespaceObject.metadata.?labels.orValue({})" "key" "exomem.io/import-registration") }}
         {{- else }}false{{ end }}
     - name: importRegistration
       expression: >-
@@ -1029,7 +1046,8 @@ spec:
     - name: isExportUpload
       expression: >-
         request.resource.resource == 'jobs' &&
-          'exomem.io/cell-job' in variables.podLabels && variables.podLabels['exomem.io/cell-job'] == 'export' &&
+          {{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} == 'export' &&
+          {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} &&
           variables.target.metadata.name.matches('^export-[a-f0-9]{32}-upload$') &&
           has(variables.podSpec.volumes) && variables.podSpec.volumes.exists(v, v.name == 'data' &&
             has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName ==
@@ -1224,10 +1242,13 @@ spec:
     - name: mediaKeysAllowed
       expression: >-
         request.resource.resource == 'statefulsets'
-          ? (!('exomem.io/cell-job' in variables.podLabels) ? variables.runtimeMediaKeys : [])
-          : 'exomem.io/cell-job' in variables.podLabels && variables.podLabels['exomem.io/cell-job'] == 'export-pack'
+          ? (!('exomem.io/cell-job' in variables.podLabels) &&
+             !('evermatter.ai/cell-job' in variables.podLabels) ? variables.runtimeMediaKeys : [])
+          : {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} &&
+            {{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} == 'export-pack'
             ? variables.packMediaKeys
-            : 'exomem.io/cell-job' in variables.podLabels && variables.podLabels['exomem.io/cell-job'] == 'backup'
+            : {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} &&
+              {{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} == 'backup'
               ? variables.backupMediaKeys
               : []
   validations:
@@ -1263,29 +1284,39 @@ spec:
     # Pod Security labels at the platform's pinned version (v1.35, as every
     # other platform namespace and cellctl's own renderer use), so cellctl can
     # never relabel a cell namespace to an older, weaker Pod Security version.
-    # It must also carry exomem.io/cloud-cell naming its own cell, which is
-    # what puts it inside the isolation policy's namespaceSelector.
+    # It must also carry exomem.io/cloud-cell (or its evermatter.ai spelling)
+    # naming its own cell, which is what puts it inside the isolation policy's
+    # namespace selector. Conflicting spellings refuse like a missing label.
     - expression: >-
         request.resource.resource != 'namespaces' || request.operation == 'DELETE' ||
-        (variables.labels['exomem.io/cloud-cell'] == variables.namespaceName.substring(9) &&
+        ({{ include "exomem.celDualValue" (dict "labels" "variables.labels" "key" "exomem.io/cloud-cell") }} == variables.namespaceName.substring(9) &&
+          {{ include "exomem.celNoConflict" (dict "labels" "variables.labels" "key" "exomem.io/cloud-cell") }} &&
           variables.labels['pod-security.kubernetes.io/enforce'] == 'restricted' &&
           variables.labels['pod-security.kubernetes.io/audit'] == 'restricted' &&
           variables.labels['pod-security.kubernetes.io/warn'] == 'restricted' &&
           variables.labels['pod-security.kubernetes.io/enforce-version'] == 'v1.35')
       message: cellctl may create or update a namespace only with its exomem.io/cloud-cell label and the restricted Pod Security labels at enforce-version v1.35.
-    # Only the platform may select a namespace for serving registration.
+    # Only the platform may select a namespace for serving registration: neither
+    # spelling of the label may appear on create or change on update.
     - expression: >-
         request.resource.resource != 'namespaces' || request.operation == 'DELETE' ||
         (request.operation == 'UPDATE'
-          ? variables.labels[?'exomem.io/import-registration'] ==
-            dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/import-registration']
-          : !('exomem.io/import-registration' in variables.labels))
+          ? ({{ include "exomem.celDualValue" (dict "labels" "variables.labels" "key" "exomem.io/import-registration") }} ==
+             {{ include "exomem.celDualValue" (dict "labels" "dyn(oldObject).metadata.?labels.orValue({})" "key" "exomem.io/import-registration") }}) &&
+            {{ include "exomem.celNoConflict" (dict "labels" "variables.labels" "key" "exomem.io/import-registration") }} &&
+            {{ include "exomem.celNoConflict" (dict "labels" "dyn(oldObject).metadata.?labels.orValue({})" "key" "exomem.io/import-registration") }}
+          : !('exomem.io/import-registration' in variables.labels) &&
+            !('evermatter.ai/import-registration' in variables.labels))
       message: Only the platform may set or remove a namespace's import registration label.
-    # A retained egress policy still selects this label after chart rollback.
+    # A retained egress policy still selects this label after chart rollback;
+    # either spelling marks the pod, and conflicting spellings fail the check.
     - expression: >-
         !variables.checksPodTemplate ||
-        (('exomem.io/import-registration' in variables.podLabels) == variables.importRegistration &&
-          (!variables.importRegistration || variables.podLabels['exomem.io/import-registration'] == 'true'))
+        ((('exomem.io/import-registration' in variables.podLabels) ||
+          ('evermatter.ai/import-registration' in variables.podLabels)) == variables.importRegistration &&
+          (!variables.importRegistration ||
+            ({{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/import-registration") }} == 'true' &&
+             {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/import-registration") }})))
       message: Only the protected serving Pod may carry the import registration egress label.
     # 3. Every container and init container image cellctl runs must be
     # digest-pinned from one of the configured cell repositories, each matched
@@ -1317,11 +1348,13 @@ spec:
     - expression: >-
         !variables.checksPodTemplate ||
         (request.resource.resource == 'statefulsets'
-          ? !('exomem.io/cell-job' in variables.podLabels)
+          ? !('exomem.io/cell-job' in variables.podLabels) &&
+            !('evermatter.ai/cell-job' in variables.podLabels)
           : variables.servingContainer.name in {{ include "exomem.celNames" $pinnedRoles }} &&
-            'exomem.io/cell-job' in variables.labels && 'exomem.io/cell-job' in variables.podLabels &&
-            variables.labels['exomem.io/cell-job'] == variables.servingContainer.name &&
-            variables.podLabels['exomem.io/cell-job'] == variables.servingContainer.name)
+            {{ include "exomem.celDualValue" (dict "labels" "variables.labels" "key" "exomem.io/cell-job") }} == variables.servingContainer.name &&
+            {{ include "exomem.celNoConflict" (dict "labels" "variables.labels" "key" "exomem.io/cell-job") }} &&
+            {{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} == variables.servingContainer.name &&
+            {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }})
       message: A cell Job and its pod must name the same operation as their container.
     - expression: >-
         !variables.checksPodTemplate ||
@@ -1717,8 +1750,8 @@ spec:
     - expression: >-
         !(request.resource.resource in ['statefulsets', 'jobs']) || request.operation == 'DELETE' ||
         (namespaceObject != null && has(namespaceObject.metadata.labels) &&
-          'exomem.io/cloud-cell' in namespaceObject.metadata.labels &&
-          namespaceObject.metadata.labels['exomem.io/cloud-cell'] == variables.namespaceName.substring(9))
+          {{ include "exomem.celDualValue" (dict "labels" "namespaceObject.metadata.labels" "key" "exomem.io/cloud-cell") }} == variables.namespaceName.substring(9) &&
+          {{ include "exomem.celNoConflict" (dict "labels" "namespaceObject.metadata.labels" "key" "exomem.io/cloud-cell") }})
       message: cellctl may run a StatefulSet or Job only in a namespace whose exomem.io/cloud-cell label names its own cell.
     # 4e. add-cloud-media-store D8: a pod template names a media key of the cell Secret only
     # where mediaKeysAllowed lets it, as a listed item or one env key, never the whole Secret.
@@ -1755,8 +1788,8 @@ spec:
         (request.resource.resource == 'jobs' &&
           variables.target.metadata.name.matches('^cell-prepare-[0-9a-f]{16}$') &&
           has(variables.target.spec.template.metadata.labels) &&
-          'exomem.io/cell-job' in variables.target.spec.template.metadata.labels &&
-          variables.target.spec.template.metadata.labels['exomem.io/cell-job'] == 'prepare' &&
+          {{ include "exomem.celDualValue" (dict "labels" "variables.target.spec.template.metadata.labels" "key" "exomem.io/cell-job") }} == 'prepare' &&
+          {{ include "exomem.celNoConflict" (dict "labels" "variables.target.spec.template.metadata.labels" "key" "exomem.io/cell-job") }} &&
           (!has(variables.podSpec.volumes) || size(variables.podSpec.volumes) == 0) &&
           (!has(variables.podSpec.initContainers) || size(variables.podSpec.initContainers) == 0) &&
           {{- /* A compromised cellctl must not make a chosen node's kubelet fetch a cell secret. */}}
@@ -1782,13 +1815,16 @@ spec:
               variables.podSpec.tolerations[0].?effect.orValue('') == 'NoSchedule' &&
               !has(variables.podSpec.tolerations[0].tolerationSeconds)) ||
             {{- end }}
+            {{- /* The size-1 map cannot carry both spellings, so each form admits its own key only. */}}
             (variables.namespaceName.substring(9) in {{ .Values.cellctl.dedicatedCellIds | toJson }} &&
               has(variables.podSpec.nodeSelector) && variables.podSpec.nodeSelector.size() == 1 &&
-              'exomem.io/dedicated-cell' in variables.podSpec.nodeSelector &&
-              variables.podSpec.nodeSelector['exomem.io/dedicated-cell'] == variables.namespaceName.substring(9) &&
+              (variables.podSpec.nodeSelector[?'exomem.io/dedicated-cell'].orValue('') ==
+                 variables.namespaceName.substring(9) ||
+               variables.podSpec.nodeSelector[?'evermatter.ai/dedicated-cell'].orValue('') ==
+                 variables.namespaceName.substring(9)) &&
               has(variables.podSpec.tolerations) && variables.podSpec.tolerations.size() == 1 &&
               has(variables.podSpec.tolerations[0].key) &&
-              variables.podSpec.tolerations[0].key == 'exomem.io/dedicated-cell' &&
+              variables.podSpec.tolerations[0].key in ['exomem.io/dedicated-cell', 'evermatter.ai/dedicated-cell'] &&
               variables.podSpec.tolerations[0].operator == 'Equal' &&
               has(variables.podSpec.tolerations[0].value) &&
               variables.podSpec.tolerations[0].value == variables.namespaceName.substring(9) &&
@@ -1798,13 +1834,13 @@ spec:
             ||
             ({{ if eq $shared.mode "all-shared" }}!(variables.namespaceName.substring(9) in {{ .Values.cellctl.dedicatedCellIds | toJson }}){{ else }}variables.namespaceName.substring(9) in {{ $shared.cell_ids | toJson }}{{ end }} &&
               has(variables.podSpec.nodeSelector) && variables.podSpec.nodeSelector.size() == 2 &&
-              'exomem.io/shared-profile' in variables.podSpec.nodeSelector &&
-              variables.podSpec.nodeSelector['exomem.io/shared-profile'] == {{ $shared.profile | toJson }} &&
+              (variables.podSpec.nodeSelector[?'exomem.io/shared-profile'].orValue('') == {{ $shared.profile | toJson }} ||
+               variables.podSpec.nodeSelector[?'evermatter.ai/shared-profile'].orValue('') == {{ $shared.profile | toJson }}) &&
               {{ $shared.topology_key | toJson }} in variables.podSpec.nodeSelector &&
               variables.podSpec.nodeSelector[{{ $shared.topology_key | toJson }}] == {{ $shared.topology_value | toJson }} &&
               has(variables.podSpec.tolerations) && variables.podSpec.tolerations.size() == 1 &&
               has(variables.podSpec.tolerations[0].key) &&
-              variables.podSpec.tolerations[0].key == 'exomem.io/shared-profile' &&
+              variables.podSpec.tolerations[0].key in ['exomem.io/shared-profile', 'evermatter.ai/shared-profile'] &&
               variables.podSpec.tolerations[0].operator == 'Equal' &&
               has(variables.podSpec.tolerations[0].value) &&
               variables.podSpec.tolerations[0].value == {{ $shared.profile | toJson }} &&
@@ -1841,13 +1877,19 @@ spec:
     # warm-cell-catalogue: only the narrow builder may share a serving claim with this affinity and no egress.
     - expression: >-
         request.resource.resource != 'jobs' || request.operation == 'DELETE' ||
+        {{- /* A catalogue-build claim under either spelling counts; a conflict takes the positive branch, whose consistency checks then refuse it. */}}
         (!(variables.target.metadata.name.startsWith('catalogue-build-')) &&
-          (!('exomem.io/cell-job' in variables.podLabels) || variables.podLabels['exomem.io/cell-job'] != 'catalogue-build') &&
-          (!('exomem.io/cell-job' in variables.labels) || variables.labels['exomem.io/cell-job'] != 'catalogue-build')) ||
+          variables.podLabels[?'exomem.io/cell-job'].orValue('') != 'catalogue-build' &&
+          variables.podLabels[?'evermatter.ai/cell-job'].orValue('') != 'catalogue-build' &&
+          variables.labels[?'exomem.io/cell-job'].orValue('') != 'catalogue-build' &&
+          variables.labels[?'evermatter.ai/cell-job'].orValue('') != 'catalogue-build') ||
         (variables.target.metadata.name.matches('^catalogue-build-[0-9a-f]{16}$') &&
-          'exomem.io/cell-job' in variables.podLabels && variables.podLabels['exomem.io/cell-job'] == 'catalogue-build' &&
-          'exomem.io/cell-job' in variables.labels && variables.labels['exomem.io/cell-job'] == 'catalogue-build' &&
-          'exomem.io/cell' in variables.podLabels && variables.podLabels['exomem.io/cell'] == variables.namespaceName.substring(9) &&
+          {{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} == 'catalogue-build' &&
+          {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/cell-job") }} &&
+          {{ include "exomem.celDualValue" (dict "labels" "variables.labels" "key" "exomem.io/cell-job") }} == 'catalogue-build' &&
+          {{ include "exomem.celNoConflict" (dict "labels" "variables.labels" "key" "exomem.io/cell-job") }} &&
+          {{ include "exomem.celDualValue" (dict "labels" "variables.podLabels" "key" "exomem.io/cell") }} == variables.namespaceName.substring(9) &&
+          {{ include "exomem.celNoConflict" (dict "labels" "variables.podLabels" "key" "exomem.io/cell") }} &&
           'app.kubernetes.io/name' in variables.podLabels && variables.podLabels['app.kubernetes.io/name'] == 'exomem-catalogue-build' &&
           has(variables.podSpec.affinity) &&
           (!has(variables.podSpec.initContainers) || size(variables.podSpec.initContainers) == 0) &&
@@ -1975,19 +2017,26 @@ spec:
     # Each serving selector carries the same cell ID as the namespace.
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress'{{ if $allowImportRegistration }}, 'import-registration'{{ end }}]
+        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress',
+          'runtime-ingress-evermatter', 'job-egress-evermatter'{{ if $allowImportRegistration }}, 'import-registration',
+          'import-registration-evermatter'{{ end }}]
       message: cellctl may write only the NetworkPolicies defined by the platform.
     {{- if $allowImportRegistration }}
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name != 'import-registration' ||
+        (variables.target.metadata.name != 'import-registration' &&
+          variables.target.metadata.name != 'import-registration-evermatter') ||
         (variables.importRegistrationNamespace &&
           variables.np.policyTypes == ['Egress'] &&
-          variables.np.podSelector.matchLabels ==
+          (variables.np.podSelector.matchLabels ==
             {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9),
-             'exomem.io/import-registration': 'true'} &&
+             'exomem.io/import-registration': 'true'} ||
+           variables.np.podSelector.matchLabels ==
+            {'app.kubernetes.io/name': 'exomem-cell', 'evermatter.ai/cell': variables.namespaceName.substring(9),
+             'evermatter.ai/import-registration': 'true'}) &&
           variables.np.podSelector.?matchExpressions.orValue([]) ==
-            [{'key': 'exomem.io/cell-job', 'operator': 'DoesNotExist'}] &&
+            [{'key': 'exomem.io/cell-job', 'operator': 'DoesNotExist'},
+             {'key': 'evermatter.ai/cell-job', 'operator': 'DoesNotExist'}] &&
           !has(variables.np.ingress) && size(variables.np.egress) == 2 &&
           {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.protectedExecutor.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
           {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
@@ -2003,10 +2052,13 @@ spec:
       message: cellctl may write default-deny only as a deny-all policy for every pod.
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name != 'runtime-ingress' ||
+        (variables.target.metadata.name != 'runtime-ingress' &&
+          variables.target.metadata.name != 'runtime-ingress-evermatter') ||
         (variables.np.policyTypes == ['Ingress', 'Egress'] &&
-          variables.np.podSelector.matchLabels ==
-            {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9)} &&
+          (variables.np.podSelector.matchLabels ==
+            {'app.kubernetes.io/name': 'exomem-cell', 'exomem.io/cell': variables.namespaceName.substring(9)} ||
+           variables.np.podSelector.matchLabels ==
+            {'app.kubernetes.io/name': 'exomem-cell', 'evermatter.ai/cell': variables.namespaceName.substring(9)}) &&
           !has(variables.np.podSelector.matchExpressions) &&
           ((!has(variables.np.egress) || size(variables.np.egress) == 0)
           {{- if .Values.mediaEdge.enabled }}
@@ -2016,7 +2068,7 @@ spec:
           {{- $peers = append $peers (dict "name" "exomem-artifact-broker" "port" 8767 "selected" (ternary "true" (printf "variables.namespaceName.substring(9) in %s" (toJson .Values.artifactBroker.cellIds)) .Values.artifactBroker.allCells)) }}
           {{- end }}
           {{- /* D12, decided by the operator on 2026-10-31: the edge peer follows the namespace label cellctl keeps while a store is served or draining. */}}
-          {{- $peers = append $peers (dict "name" "exomem-media-edge" "port" 8769 "selected" "(namespaceObject != null && has(namespaceObject.metadata.labels) &&\n          'exomem.io/media-edge-access' in namespaceObject.metadata.labels &&\n          namespaceObject.metadata.labels['exomem.io/media-edge-access'] == 'true')") }}
+          {{- $peers = append $peers (dict "name" "exomem-media-edge" "port" 8769 "selected" "(namespaceObject != null && has(namespaceObject.metadata.labels) &&\n          namespaceObject.metadata.labels[?'evermatter.ai/media-edge-access'].orValue(\n            namespaceObject.metadata.labels[?'exomem.io/media-edge-access'].orValue('')) == 'true' &&\n          !('exomem.io/media-edge-access' in namespaceObject.metadata.labels &&\n            'evermatter.ai/media-edge-access' in namespaceObject.metadata.labels &&\n            namespaceObject.metadata.labels['exomem.io/media-edge-access'] !=\n              namespaceObject.metadata.labels['evermatter.ai/media-edge-access']))") }}
           {{- if .Values.mediaSlotLease.enabled }}
           {{- $peers = append $peers (dict "name" "exomem-media-slot-lease" "port" 8768 "selected" (ternary "true" (printf "variables.namespaceName.substring(9) in %s" (toJson .Values.mediaSlotLease.cellIds)) .Values.mediaSlotLease.allCells)) }}
           {{- end }}
@@ -2079,17 +2131,25 @@ spec:
       message: cellctl may write runtime-ingress only as gateway-to-cell ingress on TCP 8765, cellctl-to-cell ingress on TCP 8766 and configured selected-cell broker egress on TCP 8767{{ if .Values.mediaEdge.enabled }} and media edge egress on TCP 8769{{ end }}{{ if .Values.mediaSlotLease.enabled }} and media slot egress on TCP 8768{{ end }}.
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name != 'job-egress' ||
+        (variables.target.metadata.name != 'job-egress' &&
+          variables.target.metadata.name != 'job-egress-evermatter') ||
         (variables.np.policyTypes == ['Egress'] &&
           !has(variables.np.podSelector.matchLabels) &&
-          {{- /* add-cloud-media-store D8: the export's pause and pack, which holds the media key, never get public egress. */}}
-          size(variables.np.podSelector.matchExpressions) == 2 &&
-          variables.np.podSelector.matchExpressions[0].key == 'exomem.io/cell-job' &&
+          {{- /* add-cloud-media-store D8: the export's pause and pack, which holds the media key, never get public egress.
+               Each spelling's sibling selects its own key and excludes the denied kinds under both. */}}
+          size(variables.np.podSelector.matchExpressions) == 3 &&
+          (variables.np.podSelector.matchExpressions[0].key == 'exomem.io/cell-job'
+            ? (variables.np.podSelector.matchExpressions[1].key == 'exomem.io/cell-job' &&
+               variables.np.podSelector.matchExpressions[2].key == 'evermatter.ai/cell-job')
+            : (variables.np.podSelector.matchExpressions[0].key == 'evermatter.ai/cell-job' &&
+               variables.np.podSelector.matchExpressions[1].key == 'evermatter.ai/cell-job' &&
+               variables.np.podSelector.matchExpressions[2].key == 'exomem.io/cell-job')) &&
           variables.np.podSelector.matchExpressions[0].operator == 'Exists' &&
-          variables.np.podSelector.matchExpressions[1].key == 'exomem.io/cell-job' &&
           variables.np.podSelector.matchExpressions[1].operator == 'NotIn' &&
+          variables.np.podSelector.matchExpressions[2].operator == 'NotIn' &&
           {{- /* automate-cloud-releases D9: the pull-only prepare Job needs no egress either; the kubelet pulls its image. */}}
           size(variables.np.podSelector.matchExpressions[1].values) == {{ if .Values.cellctl.cataloguePrewarm }}4{{ else }}3{{ end }} &&
+          variables.np.podSelector.matchExpressions[2].values == variables.np.podSelector.matchExpressions[1].values &&
           {{- if .Values.cellctl.cataloguePrewarm }}
           'catalogue-build' in variables.np.podSelector.matchExpressions[1].values &&
           {{- end }}
@@ -2179,15 +2239,6 @@ spec:
     apiVersion: networking.k8s.io/v1
     kind: NetworkPolicy
   matchConstraints:
-    # The binding's param is resolved before matchConditions run, so without
-    # this every other controller's Job or StatefulSet in a namespace with no
-    # default-deny would be denied too. The scope policy requires every
-    # namespace cellctl creates or updates to carry this label, so a cell
-    # namespace can never fall outside it.
-    namespaceSelector:
-      matchExpressions:
-        - key: exomem.io/cloud-cell
-          operator: Exists
     resourceRules:
       - apiGroups: ["apps", "batch"]
         apiVersions: ["*"]
@@ -2195,10 +2246,21 @@ spec:
         resources: ["statefulsets", "jobs"]
         scope: "Namespaced"
   matchConditions:
+    # The binding's param is resolved before matchConditions run, so without
+    # this every other controller's Job or StatefulSet in a namespace with no
+    # default-deny would be denied too. The scope policy requires every
+    # namespace cellctl creates or updates to carry this label, so a cell
+    # namespace can never fall outside it. A namespaceSelector cannot OR the
+    # two key spellings, so the label check runs here instead.
     - name: cellctl-service-account
       expression: >-
         request.userInfo.username ==
         'system:serviceaccount:{{ .Values.cellctl.namespace }}:cellctl'
+    - name: cell-namespace
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        ('exomem.io/cloud-cell' in namespaceObject.metadata.labels ||
+          'evermatter.ai/cloud-cell' in namespaceObject.metadata.labels)
   validations:
     - expression: >-
         params != null &&
@@ -2235,12 +2297,6 @@ spec:
     apiVersion: v1
     kind: PersistentVolume
   matchConstraints:
-    # Params are resolved before matchConditions, so keep the PV listing to
-    # claim deletes in cell namespaces.
-    namespaceSelector:
-      matchExpressions:
-        - key: exomem.io/cloud-cell
-          operator: Exists
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
@@ -2248,10 +2304,18 @@ spec:
         resources: ["persistentvolumeclaims"]
         scope: "Namespaced"
   matchConditions:
+    # Params are resolved before matchConditions, so keep the PV listing to
+    # claim deletes in cell namespaces. A namespaceSelector cannot OR the two
+    # key spellings, so the label check runs here instead.
     - name: cellctl-service-account
       expression: >-
         request.userInfo.username ==
         'system:serviceaccount:{{ .Values.cellctl.namespace }}:cellctl'
+    - name: cell-namespace
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        ('exomem.io/cloud-cell' in namespaceObject.metadata.labels ||
+          'evermatter.ai/cloud-cell' in namespaceObject.metadata.labels)
     - name: cell-claim
       expression: request.name == 'cell-data'
   validations:

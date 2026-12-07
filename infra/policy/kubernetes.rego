@@ -208,7 +208,9 @@ deny contains message if {
 
 deny contains message if {
   input.kind == "Namespace"
-  object.get(input.metadata.labels, "exomem.io/tenant-cell", "") == "true"
+  # Either spelling marks a tenant namespace; a conflicting pair still counts.
+  object.get(input.metadata.labels, "exomem.io/tenant-cell", "") == "true" or
+    object.get(input.metadata.labels, "evermatter.ai/tenant-cell", "") == "true"
   object.get(input.metadata.labels, "pod-security.kubernetes.io/enforce", "") != "restricted"
   message := sprintf("Namespace/%s is not restricted", [input.metadata.name])
 }

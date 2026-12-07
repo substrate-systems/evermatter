@@ -62,9 +62,14 @@
       {%- set holds = [] -%}
       {%- for workload in k3s_remove_statefulsets_doc['items'] -%}
         {%- set annotations = workload.metadata.annotations | default({}) -%}
-        {%- if 'exomem.io/hold' in annotations and (workload.metadata.namespace in live
+        {#- The hold annotation counts under either spelling, new first; a
+            conflicting pair still counts as a hold (the safe direction). -#}
+        {%- set hold = annotations.get('evermatter.ai/hold', annotations.get('exomem.io/hold')) -%}
+        {%- set hold_conflict = annotations.get('exomem.io/hold', hold) != hold -%}
+        {%- if (hold is not none or hold_conflict) and (hold_conflict
+            or workload.metadata.namespace in live
             or (workload.metadata.namespace in retained
-                and annotations['exomem.io/hold'] != k3s_snapshot_backup_hold)) -%}
+                and hold != k3s_snapshot_backup_hold)) -%}
           {%- set _ = holds.append(workload.metadata.namespace) -%}
         {%- endif -%}
       {%- endfor -%}
@@ -112,22 +117,24 @@
       {%- set target = k3s_remove_nodes_doc['items']
             | selectattr('metadata.name', 'equalto', k3s_remove_node) | first | default({}) -%}
       {%- set labels = (target.metadata | default({})).labels | default({}) -%}
-      {%- set reservations = [labels.get('exomem.io/dedicated-cell')]
+      {#- A reservation counts under either spelling; the union is the
+          restrictive direction for removal safety checks. -#}
+      {%- set reservations = [labels.get('exomem.io/dedicated-cell'), labels.get('evermatter.ai/dedicated-cell')]
             + ((target.spec | default({})).taints | default([])
-               | selectattr('key', 'equalto', 'exomem.io/dedicated-cell')
+               | selectattr('key', 'in', ['exomem.io/dedicated-cell', 'evermatter.ai/dedicated-cell'])
                | map(attribute='value', default='') | list) -%}
-      {%- set shared_profiles = [labels.get('exomem.io/shared-profile')]
+      {%- set shared_profiles = [labels.get('exomem.io/shared-profile'), labels.get('evermatter.ai/shared-profile')]
             + ((target.spec | default({})).taints | default([])
-               | selectattr('key', 'equalto', 'exomem.io/shared-profile')
+               | selectattr('key', 'in', ['exomem.io/shared-profile', 'evermatter.ai/shared-profile'])
                | map(attribute='value', default='') | list) -%}
       {%- set cells = [] -%}
       {%- for workload in k3s_remove_statefulsets_doc['items']
           if workload.metadata.namespace.startswith(k3s_cell_namespace_prefix) -%}
         {%- set selector = workload.spec.template.spec.nodeSelector | default({}) -%}
-        {%- if ('exomem.io/dedicated-cell' in selector
-            and selector['exomem.io/dedicated-cell'] in reservations)
-            or ('exomem.io/shared-profile' in selector
-            and selector['exomem.io/shared-profile'] in shared_profiles) -%}
+        {%- if selector.get('exomem.io/dedicated-cell') in reservations
+            or selector.get('evermatter.ai/dedicated-cell') in reservations
+            or selector.get('exomem.io/shared-profile') in shared_profiles
+            or selector.get('evermatter.ai/shared-profile') in shared_profiles -%}
           {%- set _ = cells.append(workload.metadata.namespace) -%}
         {%- endif -%}
       {%- endfor -%}
@@ -181,11 +188,13 @@
       {%- set total = namespace(slots=0) -%}
       {%- for node in k3s_remove_nodes_doc['items'] if node.metadata.name != k3s_remove_node
           and 'exomem.io/dedicated-cell' not in (node.metadata.labels | default({}))
+          and 'evermatter.ai/dedicated-cell' not in (node.metadata.labels | default({}))
           and 'exomem.io/shared-profile' not in (node.metadata.labels | default({}))
+          and 'evermatter.ai/shared-profile' not in (node.metadata.labels | default({}))
           and not (node.spec.taints | default([])
-                   | selectattr('key', 'equalto', 'exomem.io/dedicated-cell') | list)
+                   | selectattr('key', 'in', ['exomem.io/dedicated-cell', 'evermatter.ai/dedicated-cell']) | list)
           and not (node.spec.taints | default([])
-                   | selectattr('key', 'equalto', 'exomem.io/shared-profile') | list)
+                   | selectattr('key', 'in', ['exomem.io/shared-profile', 'evermatter.ai/shared-profile']) | list)
           and not (node.spec.unschedulable | default(false))
           and (node.status.conditions | default([]) | selectattr('type', 'equalto', 'Ready')
                | map(attribute='status') | first | default('False')) == 'True' -%}
@@ -292,8 +301,9 @@
           {%- set rooms = {} -%}
           {%- for node in k3s_remove_nodes_doc['items'] if node.metadata.name != k3s_remove_node
               and 'exomem.io/dedicated-cell' not in (node.metadata.labels | default({}))
+              and 'evermatter.ai/dedicated-cell' not in (node.metadata.labels | default({}))
               and not (node.spec.taints | default([])
-                       | selectattr('key', 'equalto', 'exomem.io/dedicated-cell') | list)
+                       | selectattr('key', 'in', ['exomem.io/dedicated-cell', 'evermatter.ai/dedicated-cell']) | list)
               and not (node.spec.taints | default([])
                        | selectattr('effect', 'in', ['NoSchedule', 'NoExecute']) | list)
               and not (node.spec.unschedulable | default(false))

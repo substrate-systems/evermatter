@@ -167,9 +167,19 @@ spec:
     - name: labels
       expression: >-
         has(variables.binding.metadata.labels) ? variables.binding.metadata.labels : {}
+    # The TTL label is read under both key spellings, new first; a conflicting
+    # pair is not a valid TTL, so the binding is refused like a malformed one.
+    - name: ttlLabelAlt
+      expression: >-
+        '{{ .Values.breakGlass.ttlLabel | replace "exomem.io/" "evermatter.ai/" }}'
     - name: ttl
       expression: >-
-        '{{ .Values.breakGlass.ttlLabel }}' in variables.labels ? variables.labels['{{ .Values.breakGlass.ttlLabel }}'] : ''
+        ('{{ .Values.breakGlass.ttlLabel }}' in variables.labels &&
+         variables.ttlLabelAlt in variables.labels &&
+         variables.labels['{{ .Values.breakGlass.ttlLabel }}'] != variables.labels[variables.ttlLabelAlt])
+          ? '' :
+          (variables.ttlLabelAlt in variables.labels ? variables.labels[variables.ttlLabelAlt] :
+           ('{{ .Values.breakGlass.ttlLabel }}' in variables.labels ? variables.labels['{{ .Values.breakGlass.ttlLabel }}'] : ''))
     - name: ttlFormatOk
       expression: >-
         variables.ttl.matches('{{ include "exomem.breakGlass.ttlPattern" . }}')
@@ -178,7 +188,12 @@ spec:
         has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}
     - name: oldTtl
       expression: >-
-        '{{ .Values.breakGlass.ttlLabel }}' in variables.oldLabels ? variables.oldLabels['{{ .Values.breakGlass.ttlLabel }}'] : ''
+        ('{{ .Values.breakGlass.ttlLabel }}' in variables.oldLabels &&
+         variables.ttlLabelAlt in variables.oldLabels &&
+         variables.oldLabels['{{ .Values.breakGlass.ttlLabel }}'] != variables.oldLabels[variables.ttlLabelAlt])
+          ? '' :
+          (variables.ttlLabelAlt in variables.oldLabels ? variables.oldLabels[variables.ttlLabelAlt] :
+           ('{{ .Values.breakGlass.ttlLabel }}' in variables.oldLabels ? variables.oldLabels['{{ .Values.breakGlass.ttlLabel }}'] : ''))
     - name: oldTtlFormatOk
       expression: >-
         variables.oldTtl.matches('{{ include "exomem.breakGlass.ttlPattern" . }}')
@@ -194,7 +209,7 @@ spec:
         (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
           (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
         size(variables.labels) == size(variables.oldLabels) &&
-        variables.oldLabels.all(k, k == '{{ .Values.breakGlass.ttlLabel }}' || (k in variables.labels && variables.labels[k] == variables.oldLabels[k]))
+        variables.oldLabels.all(k, k == '{{ .Values.breakGlass.ttlLabel }}' || k == variables.ttlLabelAlt || (k in variables.labels && variables.labels[k] == variables.oldLabels[k]))
   validations:
     - expression: >-
         request.operation != 'DELETE' || !variables.isOpening ||

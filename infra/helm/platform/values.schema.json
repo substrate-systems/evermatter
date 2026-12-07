@@ -184,7 +184,7 @@
               "type": "string",
               "pattern": "^(?:[a-z0-9.-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$",
               "not": {
-                "pattern": "^exomem.io/"
+                "pattern": "^(exomem\\.io|evermatter\\.ai)/"
               }
             },
             "topology_value": {

@@ -98,16 +98,31 @@ spec:
           protocol: TCP
     # These labels are cellctl's runtime protocol; the namespace selects only the configured synthetic cell.
     - to:
+        {{- /* Old-only, consistent-dual and new-only each get a peer; a
+             conflicting spelling pair admits under none. */}}
+        {{- range $pod := list
+              (dict "labels" (dict "exomem.io/cell" $health.cellId) "exclude" "evermatter.ai/cell")
+              (dict "labels" (dict "exomem.io/cell" $health.cellId "evermatter.ai/cell" $health.cellId) "exclude" "")
+              (dict "labels" (dict "evermatter.ai/cell" $health.cellId) "exclude" "exomem.io/cell") }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ $syntheticNamespace }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-cell
-              exomem.io/cell: {{ $health.cellId | quote }}
+              {{- range $k, $v := $pod.labels }}
+              {{ $k }}: {{ $v | quote }}
+              {{- end }}
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+              - key: evermatter.ai/cell-job
+                operator: DoesNotExist
+              {{- if $pod.exclude }}
+              - key: {{ $pod.exclude }}
+                operator: DoesNotExist
+              {{- end }}
+        {{- end }}
       ports:
         - port: 8765
           protocol: TCP
@@ -121,29 +136,37 @@ spec:
           protocol: TCP
 ---
 # This one chart-owned policy requires a pre-existing, dedicated synthetic namespace.
+# A podSelector cannot OR the two cell-label spellings, so a sibling policy
+# selects the new spelling with the same rule. A dual-labelled pod matches both
+# and gets the same union of rules.
+{{- range $cellKey := list "exomem.io/cell" "evermatter.ai/cell" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: exomem-memory-health-ingress
+  name: exomem-memory-health-ingress{{ if eq $cellKey "evermatter.ai/cell" }}-evermatter{{ end }}
   namespace: {{ $syntheticNamespace }}
 spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: exomem-cell
-      exomem.io/cell: {{ $health.cellId | quote }}
+      {{ $cellKey }}: {{ $health.cellId | quote }}
     matchExpressions:
       - key: exomem.io/cell-job
+        operator: DoesNotExist
+      - key: evermatter.ai/cell-job
         operator: DoesNotExist
   policyTypes: [Ingress]
   ingress:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-memory-health-runner
       ports:
         - port: 8765
           protocol: TCP
+---
+{{- end }}
 {{- end }}

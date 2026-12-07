@@ -394,8 +394,13 @@ cleanup_scratch() {
     return 1
   fi
   if [ -n "$ns" ]; then
-    label=$(admin get namespace "$SCRATCH" -o jsonpath='{.metadata.labels.exomem\.io/scratch-of}') || label=""
-    owner=$(admin get namespace "$SCRATCH" -o jsonpath='{.metadata.labels.exomem\.io/cloud-cell}') || owner="?"
+    # The scratch marker and the cell label are read under both key spellings,
+    # new first; a conflicting pair does not match and the cleanup is refused.
+    label=$(admin get namespace "$SCRATCH" -o jsonpath='{.metadata.labels.evermatter\.ai/scratch-of}') || label=""
+    label_old=$(admin get namespace "$SCRATCH" -o jsonpath='{.metadata.labels.exomem\.io/scratch-of}') || label_old=""
+    [ -n "$label" ] || label=$label_old
+    [ -z "$label_old" ] || [ "$label_old" = "$label" ] || label=conflicting-keys
+    owner=$(admin get namespace "$SCRATCH" -o jsonpath='{.metadata.labels.exomem\.io/cloud-cell}{.metadata.labels.evermatter\.ai/cloud-cell}') || owner="?"
     if [ -z "$SCRATCH_PV" ]; then
       SCRATCH_PV=$(admin -n "$SCRATCH" get pvc cell-data -o jsonpath='{.spec.volumeName}' 2>/dev/null) || SCRATCH_PV=""
     fi

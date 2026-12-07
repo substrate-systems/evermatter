@@ -239,25 +239,44 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
+        {{- /* The ingress marker admits a pod labelled old-only, consistent-dual
+             or new-only; a conflicting pair admits under neither spelling. */}}
+        {{- range $pod := list
+              (dict "key" "exomem.io/ingress" "exclude" "evermatter.ai/ingress")
+              (dict "dual" true)
+              (dict "key" "evermatter.ai/ingress" "exclude" "exomem.io/ingress") }}
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ required "traefik.namespaceOverride names the edge namespace" .Values.traefik.namespaceOverride }}
+              kubernetes.io/metadata.name: {{ required "traefik.namespaceOverride names the edge namespace" $.Values.traefik.namespaceOverride }}
           podSelector:
             matchLabels:
+              {{- if $pod.dual }}
               exomem.io/ingress: traefik
+              evermatter.ai/ingress: traefik
+              {{- else }}
+              {{ $pod.key }}: traefik
+              {{- end }}
+            {{- if $pod.exclude }}
+            matchExpressions:
+              - key: {{ $pod.exclude }}
+                operator: DoesNotExist
+            {{- end }}
+        {{- end }}
       ports:
         - port: 8080
           protocol: TCP
   egress:
     # D5: the gateway may egress on 8765 only to cell pods. Cells come and go
     # continuously, so this selects by the labels cellctl renders
-    # (manifests.py): every cell namespace carries exomem.io/cloud-cell, and
-    # the runtime pod app.kubernetes.io/name=exomem-cell. Backup and restore
-    # Job pods share that name label but also carry exomem.io/cell-job.
+    # (manifests.py): every cell namespace carries exomem.io/cloud-cell or its
+    # evermatter.ai spelling, and the runtime pod
+    # app.kubernetes.io/name=exomem-cell. Backup and restore Job pods share
+    # that name label but also carry the cell-job label under either spelling.
     - to:
+        {{- range $cellKey := list "exomem.io/cloud-cell" "evermatter.ai/cloud-cell" }}
         - namespaceSelector:
             matchExpressions:
-              - key: exomem.io/cloud-cell
+              - key: {{ $cellKey }}
                 operator: Exists
           podSelector:
             matchLabels:
@@ -265,6 +284,9 @@ spec:
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+              - key: evermatter.ai/cell-job
+                operator: DoesNotExist
+        {{- end }}
       ports:
         - port: 8765
           protocol: TCP

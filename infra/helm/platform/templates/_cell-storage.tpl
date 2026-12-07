@@ -65,14 +65,24 @@ are this chart's own: templates/cell-array-exporter.yaml renders them.
 {{- $storage | toJson -}}
 {{- end -}}
 
-{{/* One fixed capability shape for the dedicated namespace and cellctl's scope exception. */}}
+{{/* One fixed capability shape for the dedicated namespace and cellctl's scope exception.
+   Either key spelling may carry the cell and request ids; a mixed or dual-labelled
+   Secret matches neither shape and is refused. */}}
 {{- define "exomem.familySecretShape" -}}
 variables.target.type == 'Opaque' && variables.target.?immutable.orValue(false) &&
 variables.target.metadata.?labels.orValue({}).size() == 2 &&
-variables.target.metadata.labels['exomem.io/cell'].matches('^[a-z2-7]{16}$') &&
-variables.target.metadata.labels['exomem.io/backup-family-request'].matches('^[0-9a-f]{32}$') &&
-variables.target.metadata.name == 'cell-snapshot-' + variables.target.metadata.labels['exomem.io/cell'] + '-' +
-  variables.target.metadata.labels['exomem.io/backup-family-request'] &&
+(('exomem.io/cell' in variables.target.metadata.labels &&
+  'exomem.io/backup-family-request' in variables.target.metadata.labels &&
+  variables.target.metadata.labels['exomem.io/cell'].matches('^[a-z2-7]{16}$') &&
+  variables.target.metadata.labels['exomem.io/backup-family-request'].matches('^[0-9a-f]{32}$') &&
+  variables.target.metadata.name == 'cell-snapshot-' + variables.target.metadata.labels['exomem.io/cell'] + '-' +
+    variables.target.metadata.labels['exomem.io/backup-family-request']) ||
+ ('evermatter.ai/cell' in variables.target.metadata.labels &&
+  'evermatter.ai/backup-family-request' in variables.target.metadata.labels &&
+  variables.target.metadata.labels['evermatter.ai/cell'].matches('^[a-z2-7]{16}$') &&
+  variables.target.metadata.labels['evermatter.ai/backup-family-request'].matches('^[0-9a-f]{32}$') &&
+  variables.target.metadata.name == 'cell-snapshot-' + variables.target.metadata.labels['evermatter.ai/cell'] + '-' +
+    variables.target.metadata.labels['evermatter.ai/backup-family-request'])) &&
 variables.target.metadata.?ownerReferences.orValue([]).size() == 0 &&
 variables.target.data.size() == 2 &&
 variables.target.data['backup-family-token'].size() > 0 &&

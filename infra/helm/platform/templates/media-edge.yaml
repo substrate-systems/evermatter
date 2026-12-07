@@ -256,42 +256,96 @@ spec:
               app.kubernetes.io/name: cellctl
         # D12, decided by the operator on 2026-10-31: the runtime of every cell namespace that cellctl
         # labels while the cell's store is served or draining. mediaEdge.cellIds only chooses the served
-        # cells, so a cell taken off that list keeps its access until it drains.
+        # cells, so a cell taken off that list keeps its access until it drains. Each label admits
+        # old-only, consistent-dual or new-only; a conflicting spelling pair admits under none.
+        {{- $accessNamespaces := list }}
+        {{- range $mea := list
+              (dict "labels" (dict "exomem.io/media-edge-access" "true") "exclude" "evermatter.ai/media-edge-access")
+              (dict "labels" (dict "exomem.io/media-edge-access" "true" "evermatter.ai/media-edge-access" "true") "exclude" "")
+              (dict "labels" (dict "evermatter.ai/media-edge-access" "true") "exclude" "exomem.io/media-edge-access") }}
+        {{- range $cc := list "exomem.io/cloud-cell" "evermatter.ai/cloud-cell" }}
+        {{- $accessNamespaces = append $accessNamespaces (dict "labels" $mea.labels "exclude" $mea.exclude "cc" $cc) }}
+        {{- end }}
+        {{- end }}
+        {{- range $ns := $accessNamespaces }}
         - namespaceSelector:
             matchLabels:
-              exomem.io/media-edge-access: "true"
+              {{- range $k, $v := $ns.labels }}
+              {{ $k }}: {{ $v | quote }}
+              {{- end }}
             matchExpressions:
-              - key: exomem.io/cloud-cell
+              - key: {{ $ns.cc }}
                 operator: Exists
+              {{- if $ns.exclude }}
+              - key: {{ $ns.exclude }}
+                operator: DoesNotExist
+              {{- end }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-cell
             matchExpressions:
               - key: exomem.io/cell-job
                 operator: DoesNotExist
+              - key: evermatter.ai/cell-job
+                operator: DoesNotExist
+        {{- end }}
         # add-cloud-media-store D8: the export pack of a cell namespace with the same label. It reads the
         # cell's evicted originals with the runtime's edge credential; job-egress gives it no public egress.
+        {{- range $ns := $accessNamespaces }}
+        {{- range $pod := list
+              (dict "labels" (dict "exomem.io/cell-job" "export-pack") "exclude" "evermatter.ai/cell-job")
+              (dict "labels" (dict "exomem.io/cell-job" "export-pack" "evermatter.ai/cell-job" "export-pack") "exclude" "")
+              (dict "labels" (dict "evermatter.ai/cell-job" "export-pack") "exclude" "exomem.io/cell-job") }}
         - namespaceSelector:
             matchLabels:
-              exomem.io/media-edge-access: "true"
+              {{- range $k, $v := $ns.labels }}
+              {{ $k }}: {{ $v | quote }}
+              {{- end }}
             matchExpressions:
-              - key: exomem.io/cloud-cell
+              - key: {{ $ns.cc }}
                 operator: Exists
+              {{- if $ns.exclude }}
+              - key: {{ $ns.exclude }}
+                operator: DoesNotExist
+              {{- end }}
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-cell
-              exomem.io/cell-job: export-pack
+              {{- range $k, $v := $pod.labels }}
+              {{ $k }}: {{ $v }}
+              {{- end }}
+            {{- if $pod.exclude }}
+            matchExpressions:
+              - key: {{ $pod.exclude }}
+                operator: DoesNotExist
+            {{- end }}
+        {{- end }}
+        {{- end }}
         # collect-released-media D3: the backup Job of every cell namespace. A retained cell's namespace has no
         # access label, and its backups still condemn its released names. The edge admits a collector
         # credential only for a cell that its active set lists, and only to condemn.
+        {{- range $cc := list "exomem.io/cloud-cell" "evermatter.ai/cloud-cell" }}
+        {{- range $pod := list
+              (dict "labels" (dict "exomem.io/cell-job" "backup") "exclude" "evermatter.ai/cell-job")
+              (dict "labels" (dict "exomem.io/cell-job" "backup" "evermatter.ai/cell-job" "backup") "exclude" "")
+              (dict "labels" (dict "evermatter.ai/cell-job" "backup") "exclude" "exomem.io/cell-job") }}
         - namespaceSelector:
             matchExpressions:
-              - key: exomem.io/cloud-cell
+              - key: {{ $cc }}
                 operator: Exists
           podSelector:
             matchLabels:
               app.kubernetes.io/name: exomem-cell
-              exomem.io/cell-job: backup
+              {{- range $k, $v := $pod.labels }}
+              {{ $k }}: {{ $v }}
+              {{- end }}
+            {{- if $pod.exclude }}
+            matchExpressions:
+              - key: {{ $pod.exclude }}
+                operator: DoesNotExist
+            {{- end }}
+        {{- end }}
+        {{- end }}
       ports:
         - protocol: TCP
           port: 8769

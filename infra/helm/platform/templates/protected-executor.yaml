@@ -297,10 +297,14 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
+        # A cell namespace marks itself under either key spelling; a peer list
+        # cannot OR them in one selector, so each spelling gets a peer.
+        {{- range $cellKey := list "exomem.io/cloud-cell" "evermatter.ai/cloud-cell" }}
         - namespaceSelector:
             matchExpressions:
-              - key: exomem.io/cloud-cell
+              - key: {{ $cellKey }}
                 operator: Exists
+        {{- end }}
       ports:
         - protocol: TCP
           port: {{ $port }}

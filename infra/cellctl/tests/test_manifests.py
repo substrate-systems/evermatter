@@ -244,6 +244,51 @@ def test_job_egress_443_is_scoped_by_ipblock_except_not_unrestricted() -> None:
     assert set(ip_block["except"]) == {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 
+def test_evermatter_sibling_policies_grant_nothing_more_than_the_old_key_ones() -> None:
+    """D7 readers step: a podSelector cannot OR the two key spellings, so each
+    policy that selects cell pods gets an -evermatter sibling with the same
+    rules and the renamed selector. The new-key pod gets no more."""
+    policies = {p["metadata"]["name"]: p for p in render_network_policies(_spec())}
+    assert "runtime-ingress-evermatter" in policies and "job-egress-evermatter" in policies
+
+    old_runtime, new_runtime = policies["runtime-ingress"], policies["runtime-ingress-evermatter"]
+    assert old_runtime["spec"]["ingress"] == new_runtime["spec"]["ingress"]
+    assert old_runtime["spec"]["egress"] == new_runtime["spec"]["egress"]
+    assert old_runtime["spec"]["policyTypes"] == new_runtime["spec"]["policyTypes"]
+    assert new_runtime["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "exomem-cell", "evermatter.ai/cell": _spec().cell_id}
+
+    old_jobs, new_jobs = policies["job-egress"], policies["job-egress-evermatter"]
+    assert old_jobs["spec"]["egress"] == new_jobs["spec"]["egress"]
+    # Each sibling selects its own key's claim and excludes the denied kinds
+    # under both spellings, so a pod claiming a denied kind under either gets
+    # no public egress -- the conflicting dual-labelled pod is not the freer one.
+    old_expr = old_jobs["spec"]["podSelector"]["matchExpressions"]
+    new_expr = new_jobs["spec"]["podSelector"]["matchExpressions"]
+    assert old_expr[0] == {"key": "exomem.io/cell-job", "operator": "Exists"}
+    assert new_expr[0] == {"key": "evermatter.ai/cell-job", "operator": "Exists"}
+    assert old_expr[1] == {"key": "exomem.io/cell-job", "operator": "NotIn", "values": old_expr[2]["values"]}
+    assert old_expr[2] == {"key": "evermatter.ai/cell-job", "operator": "NotIn", "values": old_expr[1]["values"]}
+    assert new_expr[1] == {"key": "evermatter.ai/cell-job", "operator": "NotIn", "values": old_expr[1]["values"]}
+    assert new_expr[2] == {"key": "exomem.io/cell-job", "operator": "NotIn", "values": old_expr[1]["values"]}
+
+
+def test_import_registration_sibling_selects_the_new_key_with_the_same_egress() -> None:
+    spec = _spec(import_registration_url="https://register.example", protected_executor_namespace="exomem-executor")
+    policies = {p["metadata"]["name"]: p for p in render_network_policies(spec)}
+    old_ir, new_ir = policies["import-registration"], policies["import-registration-evermatter"]
+    assert old_ir["spec"]["egress"] == new_ir["spec"]["egress"]
+    assert new_ir["spec"]["podSelector"]["matchLabels"] == {
+        "app.kubernetes.io/name": "exomem-cell", "evermatter.ai/cell": spec.cell_id,
+        "evermatter.ai/import-registration": "true"}
+    # A pod claiming a Job kind under either spelling is never the serving pod.
+    for policy in (old_ir, new_ir):
+        assert policy["spec"]["podSelector"]["matchExpressions"] == [
+            {"key": "exomem.io/cell-job", "operator": "DoesNotExist"},
+            {"key": "evermatter.ai/cell-job", "operator": "DoesNotExist"},
+        ]
+
+
 def test_statefulset_pod_has_no_service_account_token_or_service_links() -> None:
     sts = render_statefulset(_spec())
     pod_spec = sts["spec"]["template"]["spec"]
