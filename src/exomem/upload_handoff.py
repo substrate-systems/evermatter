@@ -61,6 +61,8 @@ UNAVAILABLE_REASON = "no usable upload handoff"
 TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
 #: A claimed ticket is spent whatever the send's outcome, so every refusal after the claim says so.
 SPENT_REMEDY = "This upload is used now; a retry needs a new one from upload_files."
+#: The spent remedy of a bound send's refusal: its upload came from the save call, never `upload_files`.
+BOUND_SPENT_REMEDY = "This upload is used now; call the save again for a new one."
 #: Sends one ticket still answers after a refusal that kept nothing; a fresh claim re-mints it.
 MAX_SENDS = 5
 #: The remedy of a refused send that kept nothing: the same upload takes the file again.
@@ -353,10 +355,12 @@ _SENT_UNKNOWN = "Whether it was saved is not known yet."
 _SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
 _SENT_EXCHANGE = "Not sent: the claim could not be exchanged. Nothing was kept."
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
-#: A rerun whose ticket was spent: the send's own claim is gone, so the line says the upload may have
-#: been saved and points at its status read instead of claiming a refusal.
-SENT_SPENT = ("This upload was already used or has expired; it may have been saved. "
-               "Read its status before saving again.")
+_SENT_SIZE = "Not sent: the file is not the size this save expected. Nothing was kept."
+_SENT_NO_DIGEST = ("Not sent: this sandbox has no sha256sum or shasum, which a large file needs. "
+                   "Nothing was kept.")
+#: A rerun whose credential was spent: the line says the upload may have been saved; the status read
+#: that answers it sits on the `diagnostics:` line, where mechanics belong.
+SENT_SPENT = "This upload was already used or has expired; it may have been saved."
 
 
 def outcome_sentence(text: object) -> str:
@@ -380,6 +384,19 @@ def _body_outcome(body: str, fallback: str) -> str:
             f'echo "diagnostics: $(cat {body} 2>/dev/null)"')
 
 
+def _status_diagnostics(status: str) -> str:
+    """The diagnostics line naming the status record and the read that answers it."""
+    return (f'echo \'diagnostics: status={status}; '
+            'read it with inspect_memory operation="uploads.status"\'')
+
+
+def _outcome_or_spent(body: str, status: str) -> str:
+    """Print a 401 body's own `outcome`, else the spent sentence, with the status read in diagnostics."""
+    return (f'm=$(sed -n \'s/^{{"outcome":"//p\' {body} | cut -d\'"\' -f1 | head -n1); '
+            f'if [ -n "$m" ]; then printf \'%s\\n\' "$m"; else echo {shlex.quote(SENT_SPENT)}; fi; '
+            f'{_status_diagnostics(status)}; echo "diagnostics: $(cat {body} 2>/dev/null)"')
+
+
 def _curl_failed(status: str, *, part: bool = False, file_bytes: bool = False) -> str:
     """The exit path of a curl that returned no HTTP status (the served line's `||` branch).
 
@@ -389,7 +406,7 @@ def _curl_failed(status: str, *, part: bool = False, file_bytes: bool = False) -
     """
     network = "6|7|35" if file_bytes else "6|7|35|56"
     last = f'[ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]'
-    unknown = f"echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'"
+    unknown = f"echo '{_SENT_UNKNOWN}'; {_status_diagnostics(status)}"
     if part:
         unknown = f"if {last}; then {unknown}; else echo '{_SENT_PART}'; fi"
     cases = network + ') echo ' + shlex.quote(_SENT_NETWORK) + ';; '
@@ -403,7 +420,7 @@ def _curl_failed(status: str, *, part: bool = False, file_bytes: bool = False) -
 
 def _bound_line(
     lane: str, endpoint: str, filename: str, status: str, kind: str, cap: int, *,
-    credential: str, exchange: bool, cloud: bool,
+    credential: str, exchange: bool, cloud: bool, declared: int | None = None,
 ) -> str:
     """The one shell line a bound upload reply serves: measure, exchange when asked, send, print the reply.
 
@@ -430,6 +447,11 @@ def _bound_line(
         f'D="${{TMPDIR:-/tmp}}/exomem-upload-{status}"; mkdir -m 0700 -p "$D" || '
         f'{{ echo \'{_SENT_FILE}\'; exit 1; }}',
     ]
+    if declared is not None:
+        # The save bound a size: a file of another size can never satisfy it, so refuse before any
+        # byte moves and clear the state folder, as on every failure the send cannot resume.
+        blocks.append(
+            f'[ "$s" -eq {declared} ] || {{ echo {shlex.quote(_SENT_SIZE)}; rm -rf "$D"; exit 1; }}')
     # Once bytes moved, the send's only certain answers are 2xx and a 4xx whose body leads with the
     # server's own `outcome`; every other answer — a 5xx, a gateway's own body, an empty one — is
     # unknown, with the status read. A 4xx answered before any byte moved keeps the refused fallback,
@@ -438,14 +460,18 @@ def _bound_line(
         f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}} %{{size_upload}}\' '
         f'-H @"$D/a" -F lane={shlex.quote(lane)} -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
-        '${h:+-F sha256=$h} -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
+        f'-F "sha256=$h" -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
+        # The exit signal is the response's state header, not a word in its body: a committed save
+        # answers `Exomem-Upload-State: saved`, which survives an outcome the gateway rewrites.
         + '; case "${c%% *}" in 2*) cat "$D/r"; '
-        'o=$(sed -n \'s/^{"outcome":"Saved //p\' "$D/r" 2>/dev/null); rm -rf "$D"; [ -n "$o" ];; '
-        f'401) {{ echo {shlex.quote(SENT_SPENT)}; echo \'diagnostics: status={status}\'; exit 1; }};; '
+        f'st=$({_header_read(upload_sessions.STATE_HEADER.lower())}); '
+        'rm -rf "$D"; [ "$st" = saved ];; '
+        f'401) {{ {_outcome_or_spent(chr(34) + "$D/r" + chr(34), status)}; '
+        'rm -rf "$D"; exit 1; };; '
         '4*) { m=$(sed -n \'s/^{"outcome":"//p\' "$D/r" | cut -d\'"\' -f1 | head -n1); '
         'if [ -n "$m" ]; then printf \'%s\\n\' "$m"; '
         f'elif [ "${{c##* }}" != 0 ]; then echo \'{_SENT_UNKNOWN}\'; '
-        f'echo \'diagnostics: status={status}\'; else echo {shlex.quote(_SENT_REFUSED)}; fi; '
+        f'{_status_diagnostics(status)}; else echo {shlex.quote(_SENT_REFUSED)}; fi; '
         'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; };; '
         f'*) {{ {_unknown_send(status)}; '
         'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; };; esac'
@@ -469,6 +495,9 @@ def _bound_line(
             '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { '
             f'{_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_EXCHANGE)}; exit 1; }}; '
             'printf \'%s\\n%s\\n%s\\n\' "$T" "$k" "$u" > "$D/x"; chmod 600 "$D/x";; '
+            # A 401 here is a spent or expired claim: terminal, so the state folder goes.
+            f'401) {{ {_outcome_or_spent(chr(34) + "$D/r" + chr(34), status)}; '
+            'rm -rf "$D"; exit 1; };; '
             f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; '
             # The ticket reaches curl through a header file, so it never sits in a process list.
             'esac; fi; printf \'Authorization: Bearer %s\\n\' "$T" > "$D/a"; chmod 600 "$D/a"'
@@ -496,17 +525,24 @@ def _parts_send(base: str, filename: str, status: str) -> str:
     offset = 'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\''
     last = f'[ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]'
     # A part that fails before the last keeps nothing yet; the last part may have committed before a cut.
-    refused = (f'{{ if {last}; then echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
+    refused = (f'{{ if {last}; then echo \'{_SENT_UNKNOWN}\'; {_status_diagnostics(status)}; else '
                f'{_body_outcome(chr(34) + "$D/p" + chr(34), _SENT_PART)}; fi; '
                'echo "diagnostics: part_offset=$p"; exit 1; }')
     return (
         'if [ -f "$D/state" ]; then loc=$(sed -n 1p "$D/state"); sec=$(sed -n 2p "$D/state"); '
         's=$(sed -n 3p "$D/state"); h=$(sed -n 4p "$D/state"); else '
+        # A parts send must name the file's digest at open; a sandbox without a digest tool
+        # gets its own sentence instead of the server's "could not be opened".
+        f'[ -n "$h" ] || {{ echo {shlex.quote(_SENT_NO_DIGEST)}; exit 1; }}; '
         f'c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w \'%{{http_code}}\' -X POST -H @"$D/a" '
         f'-H \'Tus-Resumable: {tus}\' -H "Upload-Length: $s" '
         f'-H "Upload-Metadata: filename $(printf %s {shlex.quote(filename)} | base64 | tr -d \'[:space:]\'),'
         f'sha256 $(printf %s "$h" | base64 | tr -d \'[:space:]\')" "$u") || ' + _curl_failed(status)
-        + f'; case "$c" in 2*) ;; *) {_body_outcome(chr(34) + "$D/c" + chr(34), _SENT_OPEN)}; exit 1;; esac; '
+        # A 401 at open is a spent or expired ticket: terminal, so the state folder goes. The
+        # bound line leads with the spent sentence; the server's own outcome names upload_files.
+        + f'; case "$c" in 2*) ;; 401) {{ echo {shlex.quote(SENT_SPENT)}; '
+        f'{_status_diagnostics(status)}; rm -rf "$D"; exit 1; }};; '
+        f'*) {_body_outcome(chr(34) + "$D/c" + chr(34), _SENT_OPEN)}; exit 1;; esac; '
         f'loc=$({_header_read("location", chr(34) + "$D/o" + chr(34))}); '
         f'case "$loc" in /*) loc={shlex.quote(base)}"$loc";; esac; '
         f'sec=$({_header_read(secret_header.lower(), chr(34) + "$D/o" + chr(34))}); '
@@ -532,34 +568,34 @@ def _parts_send(base: str, filename: str, status: str) -> str:
         f'-H @"$D/sh" "$loc") || ' + _curl_failed(status)
         + f'; case "$c" in 2*) ;; *) {_body_outcome(chr(34) + "$D/g" + chr(34), _SENT_UNKNOWN)}; exit 1;; esac; '
         f'st=$({_header_read(state_header, chr(34) + "$D/v" + chr(34))}); '
-        'case "$st" in committed|failed|retryable) break;; esac; '
+        'case "$st" in saved|committed|failed|retryable) break;; esac; '
         'sleep 2; i=$((i+1)); done; '
-        'case "$st" in committed|failed|retryable) printf \'%s\\n\' "$(cat "$D/g" 2>/dev/null)";; '
-        f'*) echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; '
+        'case "$st" in saved|committed|failed|retryable) printf \'%s\\n\' "$(cat "$D/g" 2>/dev/null)";; '
+        f'*) echo \'{_SENT_UNKNOWN}\'; {_status_diagnostics(status)}; '
         'echo "diagnostics: $(cat "$D/g" 2>/dev/null)";; esac; '
-        # A committed session whose outcome is not "Saved" — a refused or unknown save — exits non-zero.
-        'o=$(sed -n \'s/^{"outcome":"Saved //p\' "$D/g" 2>/dev/null); '
-        'case "$st" in committed|failed) rm -rf "$D";; esac; [ "$st" = committed ] && [ -n "$o" ]'
+        # The header is the exit signal: a committed arrival save reads `saved`; a refused or
+        # unknown one keeps its own state and the line exits non-zero.
+        'case "$st" in saved|committed|failed) rm -rf "$D";; esac; [ "$st" = saved ]'
     )
 
 
 def _unknown(status: str) -> str:
     """The served line's 'was it saved is not known' exit, with the status read the agent can check."""
-    return f"{{ echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'; exit 1; }}"
+    return f"{{ echo '{_SENT_UNKNOWN}'; {_status_diagnostics(status)}; exit 1; }}"
 
 
 def _unknown_send(status: str) -> str:
     """The after-bytes unknown sentence and its status read, unbraced for the send's own exits."""
-    return f"echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'"
+    return f"echo '{_SENT_UNKNOWN}'; {_status_diagnostics(status)}"
 
 
 def _bound_reply(
     lane: str, endpoint: str, filename: str, status: str, kind: str, cap: int, ttl: int, *,
-    credential: str, exchange: bool, cloud: bool,
+    credential: str, exchange: bool, cloud: bool, declared: int | None = None,
 ) -> dict:
     """A bound upload's reply: the plain outcome first, the run instruction and line in `send`, the rest in diagnostics."""
     line = _bound_line(lane, endpoint, filename, status, kind, cap,
-                       credential=credential, exchange=exchange, cloud=cloud)
+                       credential=credential, exchange=exchange, cloud=cloud, declared=declared)
     run = ("Run this one line in a POSIX shell (sh, bash or zsh), replacing <file> with the file's path in "
            "single quotes — write a single quote in the path as '\\'' so a path like it's.bin goes in as "
            "f='it'\\''s.bin'. If the line is cut, rerun the same line; it resumes where it stopped. Allow it "
@@ -1007,7 +1043,7 @@ def prepare_upload(
             kind = "session" if resumable else "send"
             cap = upload_sessions.max_bytes_from_env() if claim else limit
             reply = _bound_reply(lane, endpoint, filename, name, kind, cap, ttl,
-                                 credential=token, exchange=claim, cloud=cloud)
+                                 credential=token, exchange=claim, cloud=cloud, declared=size_bytes)
             reply["diagnostics"]["expected_sha256"] = expected
             if destination_warnings:
                 reply["warnings"] = destination_warnings
@@ -1167,10 +1203,14 @@ def restore_ticket(vault_root: Path, ticket: dict, *, resumable: bool = False) -
         return False
 
 
-def say_ticket(reason: str, *, usable: bool) -> str:
-    """The refused send's plain next step: send again when nothing was kept, else ask for a new upload."""
-    return reason.rstrip() + (" " if reason.rstrip().endswith(".") else ". ") + (
-        RETRY_REMEDY if usable else SPENT_REMEDY)
+def say_ticket(reason: str, *, usable: bool, bound: bool = False) -> str:
+    """The refused send's plain next step: send again when nothing was kept, else ask for a new upload.
+
+    `bound` marks a ticket a one-step save call minted: its new upload comes from calling the save
+    again, so the remedy never points at `upload_files`.
+    """
+    remedy = RETRY_REMEDY if usable else BOUND_SPENT_REMEDY if bound else SPENT_REMEDY
+    return reason.rstrip() + (" " if reason.rstrip().endswith(".") else ". ") + remedy
 
 
 def claim_is_live(vault_root: Path, token: object) -> bool:

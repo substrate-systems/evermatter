@@ -56,7 +56,9 @@ skip this section. With a file on your disk, keep it in two steps:
    `scope` and `category`.
 2. Run the `shell` line in the reply's `send` field, replacing `<file>` with the file's path. Then
    repeat to the person only the outcome sentence the line prints — nothing of the mechanics belongs
-   in your answer.
+   in your answer. When the line cannot say whether the file was kept, read the upload's state with
+   `inspect_memory(operation="uploads.status", arguments={"status": "<diagnostics.status>"})` before
+   saving again.
 
 Only when an older server refuses the `upload` argument, fall back to the sequence below. A held
 upload works on a personal server and on Evermatter Cloud.

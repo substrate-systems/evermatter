@@ -685,14 +685,15 @@ def test_a_part_extending_a_status_never_writes_back_over_its_saved_outcome(uplo
     def commit_meanwhile(*args, **kwargs):
         # The extension has read the record; a commit settles it before the extension writes.
         if not commits:
-            commits.append(threading.Thread(target=upload_handoff.update_status, args=(vault, key),
+            commits.append(threading.Thread(target=upload_handoff.update_status,
+                                            args=(vault, upload_handoff.status_name(key)),
                                             kwargs={"state": "saved"}))
             commits[0].start()
             commits[0].join(0.5)
         return write(*args, **kwargs)
 
     monkeypatch.setattr(private_state, "write_record", commit_meanwhile)
-    upload_handoff.extend_status(vault, key, time.time() + 3600)
+    upload_handoff.extend_status(vault, upload_handoff.status_name(key), time.time() + 3600)
     commits[0].join()
 
     record = json.loads((store / f"{upload_handoff.status_name(key)}.json").read_text(encoding="utf-8"))

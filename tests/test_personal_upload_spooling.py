@@ -70,7 +70,8 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
     monkeypatch.setattr(shutil, "disk_usage", disk_usage)
     if route == "ticket":
         env = request.getfixturevalue("upload_env")
-        response = _post(env, _prepare(env, data), io.BytesIO(data), filename="recording.bin")
+        ticket = _prepare(env, data)
+        response = _post(env, ticket, io.BytesIO(data), filename="recording.bin")
     else:
         client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
         response = client.post(
@@ -82,7 +83,15 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
     assert response.json()["code"] == "MEDIA_SPACE_BUSY"
     assert "Retry after eviction frees space" in response.json()["reason"]
     if route == "ticket":
-        assert upload_handoff.SPENT_REMEDY in response.json()["reason"]
+        # The refusal kept nothing, so the ticket's send is restored: it takes the file again.
+        assert upload_handoff.RETRY_REMEDY in response.json()["reason"]
+        assert upload_handoff.SPENT_REMEDY not in response.json()["reason"]
+        from exomem import private_state
+        key = hashlib.sha256(
+            ticket["token"].removeprefix(upload_handoff.TOKEN_PREFIX).encode("ascii")).hexdigest()
+        record = private_state.store(vault, upload_handoff.STORE_DIRNAME) / f"{key}.json"
+        assert record.exists()
+        assert json.loads(record.read_text(encoding="utf-8"))["sends"] == 1
     assert disk_writes == ([rollover + chunk] if can_roll else [])
     assert len(spools) == 1 and spools[0].closed
     assert not list(vault.rglob("recording.bin"))

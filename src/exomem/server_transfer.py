@@ -1113,10 +1113,16 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if bound:
         _record_send_outcome(vault_root, name, status, body, restored=restored)
     if status != 201:
-        reason = upload_handoff.say_ticket(body["reason"], usable=restored)
+        # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
+        reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
         body = {"outcome": upload_handoff.outcome_sentence(f"Not sent: {reason}"),
                 **body, "reason": reason}
-    return JSONResponse(body, status_code=status)
+    diagnostics = body.get("diagnostics") if isinstance(body.get("diagnostics"), Mapping) else {}
+    saved = status == 201 and bound and "save" not in body and "save" not in diagnostics
+    # The served line reads its exit signal from this header, not from a word in the body: a
+    # committed arrival save answers `saved`, a refused one nothing.
+    headers = {upload_sessions.STATE_HEADER: "saved"} if saved else None
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
 def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *, restored: bool) -> None:
@@ -1728,11 +1734,18 @@ def register_transfer_routes(
             # nothing was kept; it points at the status read instead.
             return upload_handoff.SENT_SPENT
 
-        if upload_handoff.parse_ticket(claim, claim=True) is None or not size_text.isdigit():
+        if upload_handoff.parse_ticket(claim, claim=True) is None:
             return JSONResponse({"outcome": upload_handoff.outcome_sentence(
                                     "Not sent: this claim cannot be exchanged. This upload can no "
                                     "longer be used; call the save again for a new one."),
                                  "code": "UPLOAD_HANDOFF_UNAVAILABLE"}, status_code=401)
+        if not size_text.isdigit():
+            # A size the claim never saw refuses before `exchange_claim` runs, so the claim is
+            # untouched and the refusal may say it still works.
+            return JSONResponse({"outcome": upload_handoff.outcome_sentence(
+                                    "Not sent: the file size could not be read. Nothing was kept; "
+                                    "the claim still works."),
+                                 "code": "INVALID_UPLOAD"}, status_code=400)
         try:
             issued = await run_in_threadpool(
                 upload_handoff.exchange_claim, vault_root, claim, size_bytes=int(size_text))
@@ -2014,7 +2027,7 @@ def register_transfer_routes(
     session_max_bytes = upload_sessions.max_bytes_from_env()
 
     def _tus_headers(
-        session: upload_sessions.Session | None = None, **extra: str
+        session: upload_sessions.Session | None = None, *, state: str | None = None, **extra: str
     ) -> dict[str, str]:
         headers = {
             "Tus-Resumable": upload_sessions.TUS_VERSION, "Cache-Control": "no-store", **extra
@@ -2022,7 +2035,7 @@ def register_transfer_routes(
         if session is not None:
             headers["Upload-Expires"] = formatdate(session.expires, usegmt=True)
             # The session's state rides in a header, so a HEAD read answers it without a body.
-            headers[upload_sessions.STATE_HEADER] = session.record["state"]
+            headers[upload_sessions.STATE_HEADER] = state or session.record["state"]
         return headers
 
     def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
@@ -2345,8 +2358,18 @@ def register_transfer_routes(
                 upload_sessions.FAILED: f"Not kept: {view.get('reason') or 'the save failed'}",
                 upload_sessions.RETRYABLE: "Whether it was saved is not known yet.",
             }.get(view.get("state"), "The file is not kept yet.")
+            # The header carries the view's state, so a receipt holdback reads `retryable` like the
+            # body. A bound session's committed read says `saved` or `failed` for the arrival save's
+            # verdict: the served line's exit signal is this header, not a word in the outcome.
+            header_state = str(view.get("state") or state)
+            if header_state == upload_sessions.COMMITTED and upload_handoff.bound_to_save(
+                    session.record.get("target") or {}):
+                receipt = session.record.get("receipt")
+                header_state = ("failed" if isinstance(receipt, Mapping) and (
+                    "save" in receipt
+                    or "save" in (receipt.get("diagnostics") or {})) else "saved")
             return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view},
-                                headers=_tus_headers(session))
+                                headers=_tus_headers(session, state=header_state))
         if request.method == "HEAD":
             if state == upload_sessions.FAILED:
                 return Response(status_code=410, headers=_tus_headers(session))

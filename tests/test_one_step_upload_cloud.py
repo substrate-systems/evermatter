@@ -56,8 +56,11 @@ def _gateway_app(key, cell_app):
         body = await request.body()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=cell_app)) as client:
             forwarded = await client.post("http://cell.local/upload", headers=headers, content=body)
+        # The served line's exit signal rides in a response header; the gateway relays it.
+        relay = {name: forwarded.headers[name] for name in ("exomem-upload-state",)
+                 if name in forwarded.headers}
         return Response(forwarded.content, status_code=forwarded.status_code,
-                        media_type="application/json")
+                        media_type="application/json", headers=relay)
 
     return Starlette(routes=[Route("/upload", upload, methods=["POST"])])
 
@@ -130,6 +133,7 @@ def test_the_served_line_keeps_the_file_through_the_gateway(cell, tmp_path, monk
         done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=60)
         output = done.stdout + done.stderr
 
+    assert done.returncode == 0, output
     assert "Saved" in output or "saved" in output, output
     digest = hashlib.sha256(payload).hexdigest()
     stored = [p for p in vault.rglob("*") if p.is_file()

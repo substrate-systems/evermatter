@@ -221,17 +221,42 @@ def test_an_over_cap_exchange_gets_a_parts_session(upload_env, source_schema):  
 
 
 def test_a_refused_exchange_leaves_the_claim_usable(upload_env, source_schema):  # noqa: F811
-    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
+    # A size `exchange_claim` itself refuses — over one request's cap for a login that cannot open a
+    # session — restores the claim, so the same claim exchanges afterwards.
+    vault, who, *_ = upload_env
+    with principal.request_scope(replace(who, remote_owner=False)):
+        reply = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Held recording", source_kind="session",
+            upload={"filename": "x.bin"})
     claim = reply["diagnostics"]["claim"]
-    # A negative size refuses at issue; the claim still exchanges afterwards.
+
     async def exchange(size: int):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example",
         ) as client:
             return await client.post(upload_handoff.CLAIM_PATH,
                                      data={"claim": claim, "size_bytes": str(size)})
-    assert asyncio.run(exchange(-1)).status_code != 201
+    refused = asyncio.run(exchange(upload_sessions.ticket_request_max_bytes() + 1))
+    assert refused.status_code != 201, refused.text
     assert asyncio.run(exchange(4)).status_code == 201
+
+
+def test_a_size_the_claim_never_saw_is_refused_and_the_claim_is_untouched(
+        upload_env, source_schema):  # noqa: F811
+    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
+    claim = reply["diagnostics"]["claim"]
+
+    async def exchange(size: str):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example",
+        ) as client:
+            return await client.post(upload_handoff.CLAIM_PATH,
+                                     data={"claim": claim, "size_bytes": size})
+    refused = asyncio.run(exchange("-1"))
+    assert refused.status_code != 201, refused.text
+    assert refused.json()["outcome"] == (
+        "Not sent: the file size could not be read. Nothing was kept; the claim still works.")
+    assert asyncio.run(exchange("4")).status_code == 201
 
 
 def test_two_concurrent_exchanges_of_one_claim_yield_exactly_one_ticket(
@@ -471,6 +496,126 @@ def test_the_served_line_sends_a_large_file_in_parts(upload_env, tmp_path, monke
     vault = upload_env[0]
     stored = [p for p in vault.rglob("*") if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
     assert stored, output
+
+
+def _no_split_prefixes() -> list[list[str]]:
+    """The shells a served line must survive: bash with an empty IFS splits no unquoted expansion,
+    which is how zsh always runs; zsh itself joins the run where it is installed."""
+    prefixes = [["bash", "-c"]]
+    if shutil.which("zsh") is not None:
+        prefixes.append(["zsh", "-c"])
+    return prefixes
+
+
+@needs_shell
+def test_the_served_line_sends_under_a_shell_that_does_not_split_fields(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    payload = b"data"
+    file = tmp_path / "x.bin"
+    file.write_bytes(payload)
+    prefixes = _no_split_prefixes()
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        for prefix in prefixes:
+            reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+            line = reply["send"]["shell"].replace("<file>", str(file))
+            script = ("IFS=; " if prefix[0] == "bash" else "") + line
+            done = subprocess.run([*prefix, script], capture_output=True, text=True, timeout=60)
+            output = done.stdout + done.stderr
+            assert done.returncode == 0, (prefix[0], output)
+    digest = hashlib.sha256(payload).hexdigest()
+    stored = [p for p in upload_env[0].rglob("*") if p.is_file()
+              and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
+    assert len(stored) == len(prefixes)
+
+
+@needs_shell
+def test_the_parts_send_runs_under_a_shell_that_does_not_split_fields(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
+    payload = b"x" * (80 * 1024)
+    file = tmp_path / "large.bin"
+    file.write_bytes(payload)
+    prefixes = _no_split_prefixes()
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        for prefix in prefixes:
+            reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+            assert reply["diagnostics"]["claim"], reply
+            line = reply["send"]["shell"].replace("<file>", str(file))
+            script = ("IFS=; " if prefix[0] == "bash" else "") + line
+            done = subprocess.run([*prefix, script], capture_output=True, text=True, timeout=120)
+            output = done.stdout + done.stderr
+            assert done.returncode == 0, (prefix[0], output)
+    digest = hashlib.sha256(payload).hexdigest()
+    stored = [p for p in upload_env[0].rglob("*") if p.is_file()
+              and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
+    assert len(stored) == len(prefixes)
+
+
+@needs_shell
+def test_a_file_of_the_wrong_size_is_refused_before_any_byte_moves(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """The save declared 4 bytes; a 5-byte file can never satisfy it, so nothing moves or spends."""
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"five!")
+    scratch = tmp_path / "scratch"
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": 4})
+        env = {**os.environ, "TMPDIR": str(scratch)}
+        line = reply["send"]["shell"].replace("<file>", str(file))
+        done = subprocess.run(["sh", "-c", line], env=env,
+                              capture_output=True, text=True, timeout=60)
+        file.write_bytes(b"data")
+        kept = subprocess.run(["sh", "-c", line], env=env,
+                              capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == (
+        "Not sent: the file is not the size this save expected. Nothing was kept."), output
+    # The refusal is terminal for that file, so the state folder is gone; the unspent ticket saves
+    # a file of the size the save declared.
+    assert not list(scratch.glob("exomem-upload-*")), output
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+
+
+@needs_shell
+def test_a_parts_send_without_a_digest_tool_says_so(upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """No sha256sum or shasum: the parts send names the gap instead of 'could not be opened'."""
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for tool in ("sha256sum", "shasum"):
+        stub = tools / tool
+        stub.write_text("#!/bin/sh\nexit 127\n")
+        stub.chmod(0o755)
+    file = tmp_path / "large.bin"
+    file.write_bytes(b"x" * (80 * 1024))
+    scratch = tmp_path / "scratch"
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+        env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+               "TMPDIR": str(scratch)}
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              env=env, capture_output=True, text=True, timeout=120)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == (
+        "Not sent: this sandbox has no sha256sum or shasum, which a large file needs. "
+        "Nothing was kept."), output
+    # Nothing was spent, so the state folder stays for a rerun with the tools installed.
+    assert list(scratch.glob("exomem-upload-*")), output
 
 
 def test_a_malformed_upload_declaration_names_the_field_it_needs(upload_env, source_schema):  # noqa: F811

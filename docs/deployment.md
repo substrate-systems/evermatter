@@ -2118,8 +2118,9 @@ commit itself, after 2 seconds and then after twice the previous wait, up to
 
 A deployment behind Cloudflare Access must let `HEAD`, `PATCH`, `GET` and
 `DELETE` requests to `/upload/sessions/*` through without an Access login.
-These requests carry only the session secret. Creation, a `POST` to
-`/upload/sessions`, still needs the upload credential.
+These requests carry only the session secret. The requests that carry their own
+upload credential — `POST /upload`, `POST /upload/sessions` and the claim
+exchange `POST /upload/exchange` — also pass without an Access login.
 
 The owner REST key and the static upload token keep working on the public path.
 Their use on a Cloudflare-transited request is logged as
