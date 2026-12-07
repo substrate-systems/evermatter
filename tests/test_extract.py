@@ -8,6 +8,7 @@ import logging
 import random
 import sys
 import types
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1864,4 +1865,181 @@ def test_a_path_that_detects_each_window_alone_takes_every_window_s_own_language
         detections.record(object(), lambda _view, window=window: _batch(window))
 
     assert _chosen(detections) == ["de", "en", "de"]
+
+
+def test_a_weak_flip_at_a_batchs_last_window_is_held_like_a_flip_inside_it() -> None:
+    """The decision must not change with the batch size: the batch's last window looks
+
+    ahead to the next batch's first window, which the pipeline detects with this batch.
+    """
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+    detections.lookahead = [("<|de|>", 0.91)]  # the next batch's first window, detected with this one
+
+    shown = detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6)))
+
+    assert _chosen(detections) == ["de", "de"]
+    assert shown[1][0][0] == "<|de|>"
+    assert detections.items[1]["following"] == "de"
+
+
+def test_the_window_the_previous_batch_looked_ahead_is_detected_once(monkeypatch) -> None:
+    """Its detection from the earlier call is reused as the batch's first result; the
+
+    batch's own `detect_language` sees only the windows after it.
+    """
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    detections.previous = "de"
+    detections.precomputed = _batch(("en", 0.95))[0]  # scored early, for the previous batch's last window
+    seen: list[int] = []
+
+    def detect(view):
+        seen.append(view.array.shape[0])
+        return _batch(("de", 0.9), ("de", 0.95), ("de", 0.92))
+
+    detections.record(_FakeView(np.ones((4, 300, 8))), detect)
+
+    assert seen == [3]  # the first window is not detected again
+    assert _chosen(detections) == ["en", "de", "de", "de"]
+
+
+class _FakeSpeechModel:
+    """A WhisperModel stand-in for the per-window pipeline.
+
+    `encode` hands the feature rows back as the encoder output, `.model` is the
+    detection proxy over a canned real model, and `outputs` serves each `forward`
+    call's decoded windows in order.
+    """
+
+    def __init__(self, detections, real, outputs):
+        self.model = extract._RecordingModel(real, detections)
+        self.feature_extractor = SimpleNamespace(time_per_frame=1.0, nb_max_frames=300)
+        self.frames_per_second = 50
+        self.outputs = deque(outputs)
+
+    def encode(self, features):
+        return features
+
+
+class _FakePipelineBase:
+    """The library's `forward` shape: detect over the batch's encoder output, then decode."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def forward(self, features, tokenizer, chunks_metadata, options):
+        self.model.model.detect_language(self.model.encode(features))
+        return self.model.outputs.popleft()
+
+
+def test_a_flip_at_a_batchs_last_window_is_held_by_the_next_batchs_first(monkeypatch) -> None:
+    """Two forwards of batch size 4: the first batch's last window flips weakly and is
+
+    held by the second batch's first window, exactly as an in-batch flip is held; the
+    flipped window's own batch reuses the detection it got as the look-ahead.
+    """
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(8)]
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque(
+        [
+            [[("<|de|>", 0.91)]],  # the look-ahead: the next batch's first window
+            _batch(("de", 0.95), ("en", 0.6), ("de", 0.9), ("de", 0.95)),
+            _batch(("de", 0.9), ("de", 0.95), ("de", 0.9)),
+        ]
+    )
+    seen: list[int] = []
+    real = SimpleNamespace(
+        detect_language=lambda encoder_output: seen.append(encoder_output.shape[0]) or calls.popleft()
+    )
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [
+            [[{"text": "esimene.", "end": 5.0}] for _ in range(4)],
+            [[{"text": "teine.", "end": 5.0}] for _ in range(4)],
+        ],
+    )
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {})(model)
+    tokenizer = SimpleNamespace(language_code="de")
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(8)])
+
+    pipeline.forward(features[0:4], tokenizer, metas[0:4], SimpleNamespace(word_timestamps=False))
+    pipeline.forward(features[4:8], tokenizer, metas[4:8], SimpleNamespace(word_timestamps=False))
+
+    # Without the cross-batch look-ahead the weak "en" window at index 1 would be taken.
+    assert _chosen(detections) == ["de"] * 8
+    # The next batch's first window was detected once: look-ahead (1), batch 1 (4), rest of batch 2 (3).
+    assert seen == [1, 4, 3]
+
+
+def test_a_held_window_whose_decode_repeats_decodes_again_in_its_top_language() -> None:
+    """A held-back window can be a real switch: when its wrong-language decode repeats one
+
+    line in `redecode_repeats` adjacent segments, it decodes once more in its top-1.
+    """
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque(
+        [
+            _batch(("de", 0.95), ("en", 0.6), ("de", 0.9), ("de", 0.95)),  # window 1 is held
+            [[("<|en|>", 0.6), ("<|de|>", 0.4)]],  # the second decode sees the window's own top-1
+        ]
+    )
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    repeated = [{"text": " Üks rida.", "end": 5.0}, {"text": "üks rida.", "end": 10.0}, {"text": "ÜKS RIDA.", "end": 15.0}]
+    kept = [{"text": "teine tekst.", "end": 15.0}]
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [
+            [[{"text": "esimene.", "end": 5.0}], repeated, [{"text": "kolmas.", "end": 5.0}], [{"text": "neljas.", "end": 5.0}]],
+            [kept],
+        ],
+    )
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {"redecode_repeats": 3})(model)
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(4)])
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(4)]
+
+    outputs = pipeline.forward(features[0:4], SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False))
+
+    item = detections.items[1]
+    assert outputs[1] is kept
+    assert (item["chosen"], item["redecoded"]) == ("en", True)
+    assert item["chosen_probability"] == pytest.approx(0.6)
+    assert len(detections.items) == 4  # the second decode adds no window
+    assert not calls
+
+
+def test_a_held_window_whose_decode_does_not_repeat_keeps_the_held_language() -> None:
+    """The same hold with distinct adjacent lines is left alone: one decode per window."""
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque([_batch(("de", 0.95), ("en", 0.6), ("de", 0.9), ("de", 0.95))])
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    distinct = [{"text": "esimene lause.", "end": 5.0}, {"text": "teine lause.", "end": 10.0}]
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [[[{"text": "esimene.", "end": 5.0}], distinct, [{"text": "kolmas.", "end": 5.0}], [{"text": "neljas.", "end": 5.0}]]],
+    )
+    pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {"redecode_repeats": 3})(model)
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(4)])
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(4)]
+
+    outputs = pipeline.forward(features[0:4], SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False))
+
+    item = detections.items[1]
+    assert outputs[1] is distinct
+    assert item["chosen"] == "de" and "redecoded" not in item
+    assert not calls  # no second decode
 

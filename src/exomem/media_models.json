@@ -140,8 +140,8 @@
       }
     },
     "faster_whisper": {
-      "revision": "fw-policy-4",
-      "source": "faster-whisper 1.2.x; BatchedInferencePipeline.transcribe on every device at the batch size for the device (batch_size on CUDA, cpu_batch_size on CPU; 0 decodes with WhisperModel.transcribe), and WhisperModel.transcribe after a CUDA out-of-memory error, so only the batched path applies the switch rule and resumes tails; cpu_batch_size is kept small because each batched window adds the decoder's memory for that window on the host; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it, except that the batched pipeline cuts speech at the library's own batched settings, declared as batched.vad so the decode and the language check read the same windows; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options; compression_ratio_threshold is declared at the library's default so the decoder and the repetition flag read one value",
+      "revision": "fw-policy-5",
+      "source": "faster-whisper 1.2.x; BatchedInferencePipeline.transcribe on every device at the batch size for the device (batch_size on CUDA, cpu_batch_size on CPU; 0 decodes with WhisperModel.transcribe), and WhisperModel.transcribe after a CUDA out-of-memory error, so only the batched path applies the switch rule and resumes tails; cpu_batch_size is kept small because each batched window adds the decoder's memory for that window on the host; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it, except that the batched pipeline cuts speech at the library's own batched settings, declared as batched.vad so the decode and the language check read the same windows; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options; compression_ratio_threshold is declared at the library's default so the decoder and the repetition flag read one value; redecode_repeats is the run of adjacent segments with one normalised text that marks a held window's wrong-language decode for a second decode in its own top-1",
       "options": {
         "vad_filter": true,
         "condition_on_previous_text": false,
@@ -167,6 +167,7 @@
       },
       "detection": {
         "switch_probability": 0.9,
+        "redecode_repeats": 3,
         "language_threshold": 0.5,
         "slice_seconds": 10,
         "slice_probability": 0.9,

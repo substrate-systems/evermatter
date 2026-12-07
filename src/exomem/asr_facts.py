@@ -231,6 +231,7 @@ class _Window:
     start: float
     end: float
     held_back: bool = False
+    redecoded: bool = False
 
 
 def language_spans(
@@ -308,23 +309,27 @@ def language_flags(
         probability = _tag(segment, "language_probability")
         slices = _tag(segment, "window_slices")
         # The switch rule held the window back when its top-1 detection was not the
-        # language it decoded in; both tags are absent when no rule ran.
+        # language it decoded in; both tags are absent when no rule ran. A held window
+        # whose wrong-language decode repeated was decoded again in its own top-1: the
+        # tags match once more, and the `window_redecoded` tag keeps the doubt.
         detected = _tag(segment, "detected_language")
         chosen = _tag(segment, "language")
         held_back = detected is not None and chosen is not None and detected != chosen
+        redecoded = bool(_tag(segment, "window_redecoded"))
         window = windows.get(window_id)
         if window is None:
-            windows[window_id] = _Window(probability, slices, start, end, held_back)
+            windows[window_id] = _Window(probability, slices, start, end, held_back, redecoded)
         else:
             window.end = end
             window.held_back = window.held_back or held_back
+            window.redecoded = window.redecoded or redecoded
             if probability is not None:
                 window.probability = probability
             if slices is not None:
                 window.slices = slices
     for window in windows.values():
         span = {"start": window.start, "end": window.end}
-        if window.held_back or (
+        if window.held_back or window.redecoded or (
             language_threshold is not None and window.probability is not None and window.probability < language_threshold
         ):
             flags.append({"reason": FLAG_LANGUAGE_UNCERTAIN, **span})

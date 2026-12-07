@@ -30,6 +30,7 @@ class _Seg:
         compression_ratio=None,
         window=None,
         window_slices=None,
+        window_redecoded=None,
     ):
         self.start = start
         self.end = end
@@ -39,6 +40,7 @@ class _Seg:
         self.compression_ratio = compression_ratio
         self.window = window
         self.window_slices = window_slices
+        self.window_redecoded = window_redecoded
 
 
 def _report(**thresholds):
@@ -188,6 +190,25 @@ def test_a_window_the_switch_rule_held_back_is_flagged_uncertain() -> None:
         # the flag carries the window's extent even though the detection measured high.
         _Seg(10.0, 14.0, language="aa", detected_language="bb", language_probability=0.8, window=1),
         _Seg(14.0, 20.0, language="aa", detected_language="bb", language_probability=0.8, window=1),
+        _Seg(20.0, 30.0, language="bb", detected_language="bb", language_probability=0.95, window=2),
+    ]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, truncated = language_flags(segments, entries, policy)
+
+    assert flags == [{"reason": "language_uncertain", "start": 10.0, "end": 20.0}]
+    assert truncated is False
+
+
+def test_a_window_decoded_again_after_a_repeating_hold_stays_flagged_uncertain() -> None:
+    """The held decode repeated; the window's second decode ran in its own top-1 language,
+
+    so detected and decoded codes match again — the window stays doubtful anyway.
+    """
+    policy = {"language_threshold": 0.5, "flag_limit": 60}
+    segments = [
+        _Seg(0.0, 10.0, language="aa", detected_language="aa", language_probability=0.97, window=0),
+        _Seg(10.0, 20.0, language="bb", detected_language="bb", language_probability=0.6, window=1, window_redecoded=True),
         _Seg(20.0, 30.0, language="bb", detected_language="bb", language_probability=0.95, window=2),
     ]
     entries = [(s.start, s.end, s.language) for s in segments]

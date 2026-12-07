@@ -35,7 +35,7 @@ When no request, pin or configured language names a language, an engine that sup
 
 ### Requirement: A Window Changes Language Only On A Confident Or Confirmed Detection
 
-On the faster-whisper batched path, a window whose top-1 language differs from the previous window's SHALL keep the previous language only when its top probability is below the policy's `switch_probability` and the next main window of its batch is detected in the previous language. The first window SHALL compare with the language the engine resolved for the recording; a resumed tail with its own window. A held-back window SHALL be flagged `language_uncertain`.
+On the faster-whisper batched path, a window whose top-1 language differs from the previous window's SHALL keep the previous language only when its top probability is below the policy's `switch_probability` and the next main window, across the batch boundary, is detected in the previous language. The first window SHALL compare with the language the engine resolved for the recording; a resumed tail with its own window. A held-back window SHALL be flagged `language_uncertain`.
 
 #### Scenario: A weak foreign detection in a one-language recording is held back
 
@@ -50,7 +50,7 @@ On the faster-whisper batched path, a window whose top-1 language differs from t
 
 #### Scenario: A weak change that the next window confirms is taken
 
-- **WHEN** the speaker changes to a language that the model detects below the switch probability, and the next window of the batch is not detected in the previous language
+- **WHEN** the speaker changes to a language that the model detects below the switch probability, and the next main window is not detected in the previous language
 - **THEN** the window decodes in its own top-1 language
 
 #### Scenario: A path that decides each window alone applies no rule
@@ -58,9 +58,14 @@ On the faster-whisper batched path, a window whose top-1 language differs from t
 - **WHEN** the sequential faster-whisper fallback after a CUDA out-of-memory error, or the ONNX engine, decodes per window
 - **THEN** each window decodes in its own top-1 language
 
-#### Scenario: The last window of a batch takes a weak change
+#### Scenario: A weak flip at a batch's last window is held on any batch size
 
-- **WHEN** the last main window of a batch is detected in another language below the switch probability
+- **WHEN** the last main window of a batch is detected in another language below the switch probability, and the first window of the next batch is detected in the previous language
+- **THEN** the window decodes in the previous language, exactly as if the flip had sat inside the batch
+
+#### Scenario: The recording's last window takes a weak change
+
+- **WHEN** the last main window of the recording is detected in another language below the switch probability
 - **THEN** it decodes in its own top-1 language, because no next window shows an isolated flip
 
 #### Scenario: A CPU decode batches and applies the rule
@@ -72,6 +77,21 @@ On the faster-whisper batched path, a window whose top-1 language differs from t
 
 - **WHEN** the policy's `switch_probability` is 0
 - **THEN** each window on the batched path decodes in its own top-1 language
+
+### Requirement: A Held Window Whose Decode Repeats Decodes Again In Its Own Language
+
+When a window the switch rule held back decodes into segments that repeat one normalised text in at least the policy's `redecode_repeats` adjacent segments, the window SHALL be decoded once more in its top-1 language, and the second decode SHALL be kept; the window SHALL keep its `language_uncertain` flag.
+
+#### Scenario: A held window whose decode repeats decodes again in its own language
+
+- **WHEN** a held-back window's decoded segments repeat one normalised text in at least `redecode_repeats` adjacent segments
+- **THEN** the window decodes once more in its top-1 language, the second decode is kept
+- **AND** `asr_flags` keeps the window's span with reason `language_uncertain`
+
+#### Scenario: A held window whose decode does not repeat keeps the held language
+
+- **WHEN** a held-back window's decoded segments show no run of identical normalised text
+- **THEN** the window keeps the language it was held in
 
 ### Requirement: Batched Decoding Resumes A Window That Stopped Early
 
@@ -156,7 +176,7 @@ A completed speech sidecar SHALL record `asr_languages`, each detected language'
 
 ### Requirement: The Sidecar Flags Doubtful Speech Passages
 
-A completed speech sidecar SHALL record `asr_flags`, time spans that each carry one reason: `repetition` for a segment over the policy's `compression_ratio_threshold`; `language_uncertain` for a window detected below the policy's language threshold or held back by the switch rule. The policy SHALL declare the thresholds and the bound; the decoder SHALL read the same compression threshold. Flags SHALL NOT change the text.
+A completed speech sidecar SHALL record `asr_flags`, time spans that each carry one reason: `repetition` for a segment over the policy's `compression_ratio_threshold`; `language_uncertain` for a window detected below the policy's language threshold, held back by the switch rule, or decoded again in its top-1 language after the held decode repeated. The policy SHALL declare the thresholds and the bound; the decoder SHALL read the same compression threshold. Flags SHALL NOT change the text.
 
 #### Scenario: A repetition loop is flagged
 

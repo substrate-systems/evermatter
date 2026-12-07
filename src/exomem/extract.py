@@ -37,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
@@ -622,6 +623,9 @@ class _WindowDetections:
         self.ahead: list[str | None] | None = None  # each tail's next main window's top-1 language
         self.by_seek: dict[int, int] = {}  # batched path: a window's seek -> items index
         self.last_chunk: int | None = None  # sequential path: the latest window's items index
+        self.precomputed: list | None = None  # this batch's first window's detection, scored with the previous batch
+        self.lookahead: list | None = None  # the next batch's first window's detection, scored with this batch
+        self.passthrough = False  # a re-decode in a held window's own top-1 needs no rule and no record
 
     def record(self, encoder_output, detect) -> list:
         """Record one `detect_language(encoder_output)` call's result, reordered for the rule.
@@ -629,14 +633,21 @@ class _WindowDetections:
         `detect` is the real CTranslate2 call; slice detections for `language_mixed`
         go through it too, but they are not recorded as windows.
         """
-        results = detect(encoder_output)
+        if self.precomputed is not None and self.phase == "chunk" and not self.round:
+            first, self.precomputed = self.precomputed, None
+            results = [first] + self._detect_after_first(encoder_output, detect)
+        else:
+            results = detect(encoder_output)
         if self.phase != "chunk":
             dists = [window[0] for window in results if window]
             if dists:
                 self.previous = dists[0][0][2:-2]
             return results
+        if self.passthrough:
+            return results
         switch_p = float(self.policy.get("switch_probability") or 0.0) if self.switch else 0.0
         slices = self._detect_slices(encoder_output, detect)
+        lookahead = self.lookahead[0][0][2:-2] if self.lookahead and self.lookahead[0] else None
         shown = []
         for position, window in enumerate(results):
             dist = [(token[2:-2], float(prob)) for token, prob in window]
@@ -662,6 +673,7 @@ class _WindowDetections:
                         "chosen_probability": 0.0,
                         "overridden": False,
                         "round": self.round,
+                        "following": None,
                         "slices": slices[position] if slices else None,
                     }
                 )
@@ -675,7 +687,9 @@ class _WindowDetections:
                 following = self.ahead[position] if self.ahead and position < len(self.ahead) else None
             else:  # the library detects a whole batch in this one call
                 upcoming = results[position + 1] if position + 1 < len(results) else None
-                following = upcoming[0][0][2:-2] if upcoming else None
+                # At the batch's edge the look-ahead is the next batch's first window: the
+                # batch size must not change the decision.
+                following = upcoming[0][0][2:-2] if upcoming else lookahead
             chosen = switch_choice(top, probability, before, following, switch_p)
             self.items.append(
                 {
@@ -685,6 +699,7 @@ class _WindowDetections:
                     "chosen_probability": dict(dist).get(chosen, 0.0),
                     "overridden": chosen != top,
                     "round": self.round,
+                    "following": following,
                     "slices": slices[position] if slices else None,
                 }
             )
@@ -700,6 +715,32 @@ class _WindowDetections:
                     raise ExtractionUnavailable(f"the speech model's detection holds no entry for {chosen!r}")
             shown.append(window)
         return shown
+
+    def _detect_after_first(self, encoder_output, detect) -> list:
+        """`detect` on every window of `encoder_output` after the first.
+
+        The first window's language was already scored when the previous batch looked
+        ahead, so the batch's own call covers the rest — no window is detected twice.
+        A StorageView has no subscripting, so the rest goes through the host the way
+        `_detect_slices` moves slices.
+        """
+        import ctranslate2
+        import numpy as np
+
+        device = getattr(encoder_output, "device", "cpu")
+        device_name = device if isinstance(device, str) else getattr(device, "name", str(device))
+        off_host = str(device_name).lower() != "cpu"
+        if off_host:
+            host = np.asarray(encoder_output.to_device(ctranslate2.Device.cpu))
+        else:
+            host = np.asarray(encoder_output)
+        rest = host[1:]
+        if not rest.shape[0]:
+            return []
+        view = ctranslate2.StorageView.from_array(np.ascontiguousarray(rest))
+        if off_host:
+            view = view.to_device(getattr(ctranslate2.Device, str(device_name).lower()))
+        return detect(view)
 
     def _detect_slices(self, encoder_output, detect) -> list | None:
         """Per-window lists of `(code, probability)` — one per `slice_seconds` slice of encoder output.
@@ -771,6 +812,23 @@ def _hooked_model(model, detections: _WindowDetections):
     return hooked
 
 
+def _window_repeats(segments: list, run: int) -> bool:
+    """Whether a window's decoded segments repeat one normalised text in `run` adjacent segments.
+
+    The decoder's own per-segment compression check does not see it, because each
+    segment alone is short; a window decoded in the wrong language repeats the same
+    line across several segments.
+    """
+    streak, last = 0, None
+    for segment in segments:
+        text = " ".join(str(segment.get("text") or "").split()).casefold()
+        streak = streak + 1 if text == last else 1
+        last = text
+        if text and streak >= run:
+            return True
+    return False
+
+
 def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
     """Yield each segment with its decoding window's language tags set on it."""
     for segment in segments:
@@ -786,6 +844,7 @@ def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
             segment.language_probability = item["chosen_probability"]
             segment.window = index
             segment.window_slices = item["slices"]
+            segment.window_redecoded = bool(item.get("redecoded"))
         yield segment
 
 
@@ -802,8 +861,57 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
 
     tail_min = float(policy.get("tail_min_seconds") or 0.0)
     tail_rounds = int(policy.get("tail_rounds") or 0)
+    repeats = int(policy.get("redecode_repeats") or 0)
 
     class PerWindowPipeline(base):
+        def _detect_next(self, features, count: int):
+            """The next batch's first window's language detection, or None at the recording's end.
+
+            `features` is a slice of the recording's stacked chunk features, so the first
+            window of the batch after this one sits in the same array; it is encoded and
+            detected the same way its own batch does it, so the switch rule's look-ahead
+            reaches across the batch boundary. The result is reused for its window's own
+            record call, so no window is detected twice.
+            """
+            base = getattr(features, "base", None)
+            if base is None:
+                return None
+            start, rem = divmod(features.ctypes.data - base.ctypes.data, features.strides[0])
+            if rem or base.shape[1:] != features.shape[1:]:
+                raise ExtractionUnavailable("a batch's feature view does not align with the recording's stack")
+            position = start + count
+            if position >= base.shape[0]:
+                return None
+            encoder_output = self.model.encode(base[position : position + 1])
+            return self.model.model._real.detect_language(encoder_output)[0]
+
+        def _redecode(self, features, tokenizer, chunks_metadata, options, outputs, main):
+            """Decode each held window whose wrong-language decode repeats, in its own top-1.
+
+            The switch rule can hold a window that is a real change: the held decode then
+            repeats one line across segments, each too short for the decoder's own
+            compression check. The second decode runs the window alone through the same
+            `forward`, with the recorder passing its own detection through, so the window
+            decodes in its top-1 language. At most once per held window; holds are rare.
+            """
+            for position, index in enumerate(main):
+                item = detections.items[index]
+                if not item.get("overridden") or not _window_repeats(outputs[position], repeats):
+                    continue
+                detections.passthrough = True
+                try:
+                    redone = super().forward(
+                        features[position : position + 1], tokenizer, [chunks_metadata[position]], options
+                    )
+                finally:
+                    detections.passthrough = False
+                outputs[position] = redone[0]
+                item.update(
+                    chosen=item["language"], chosen_probability=item["probability"], redecoded=True
+                )
+            if main:
+                detections.previous = detections.items[main[-1]]["chosen"]
+
         def resume_tails(self, features, tokenizer, chunks_metadata, options, outputs, main):
             import numpy as np
             from faster_whisper.audio import pad_or_trim
@@ -825,13 +933,21 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
                     windows.append(pad_or_trim(features[position][:, round(begin * fps) : last]))
                     metas.append({"offset": meta["offset"] + begin, "duration": meta["duration"] - begin})
                 detections.round, detections.parents = number, [used[position] for position in positions]
+                # A tail of the batch's last window looks ahead to the next batch's first,
+                # the same look-ahead the switch rule gets for that window itself.
+                edge = (
+                    detections.lookahead[0][0][2:-2]
+                    if detections.lookahead and detections.lookahead[0]
+                    else None
+                )
                 detections.ahead = [
                     detections.items[main[position + 1]]["language"]
                     if position + 1 < len(main) and main[position + 1] is not None
-                    else None
+                    else edge
                     for position in positions
                 ]
                 before = len(detections.items)
+                began = time.monotonic()
                 try:
                     results = super().forward(np.stack(windows), tokenizer, metas, options)
                 finally:
@@ -841,6 +957,13 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
                     raise ExtractionUnavailable(
                         f"{len(indices)} language detections for {len(positions)} resumed windows"
                     )
+                tail_call = {
+                    "tails": len(positions),
+                    "generated_tokens": sum(len(segment["tokens"]) for segments in results for segment in segments),
+                    "seconds": round(time.monotonic() - began, 6),
+                }
+                for index in indices:
+                    detections.items[index]["tail_call"] = dict(tail_call)
                 begun, start = start, {}
                 for position, segments, index, tail_meta in zip(positions, results, indices, metas, strict=True):
                     detections.by_seek.setdefault(int(tail_meta["offset"] * fps), index)
@@ -862,6 +985,13 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
                 # The first batch: compare with the language the library resolved for the recording,
                 # which can be a vote over several file-level detections, not the last one seen.
                 detections.previous = tokenizer.language_code
+            if detections.switch:
+                # This batch's last window looks ahead to the next batch's first; the previous
+                # look-ahead becomes the first window's own detection, so it is scored once.
+                detections.precomputed, detections.lookahead = (
+                    detections.lookahead,
+                    self._detect_next(features, len(chunks_metadata)),
+                )
             try:
                 outputs = super().forward(features, tokenizer, chunks_metadata, options)
             finally:
@@ -874,6 +1004,8 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
             for position, index in enumerate(new):
                 meta = chunks_metadata[position]
                 detections.by_seek.setdefault(int(meta["offset"] * self.model.frames_per_second), index)
+            if detections.switch and repeats and new:
+                self._redecode(features, tokenizer, chunks_metadata, options, outputs, new)
             if new and tail_min > 0 and tail_rounds > 0 and not options.word_timestamps:
                 self.resume_tails(features, tokenizer, chunks_metadata, options, outputs, new)
             return outputs
