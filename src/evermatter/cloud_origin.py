@@ -25,6 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 
 import jwt
 from cryptography.hazmat.primitives import serialization
@@ -53,6 +54,30 @@ _ROUTE_LIFETIME = 900
 # Gateway and cell clocks are separate hosts in one cluster.
 _LEEWAY_SECONDS = 5
 
+
+
+def https_origin(value: str) -> str | None:
+    """`value` as a canonical `https` origin (scheme, host and an optional non-zero port), or None.
+
+    No userinfo, path, query or fragment, and a host of DNS characters or a bracketed IPv6 literal.
+    """
+    parts = urlsplit(value.strip())
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    host = parts.hostname or ""
+    if (parts.scheme != "https" or port == 0 or parts.username is not None or parts.password is not None
+            or parts.path or parts.query or parts.fragment):
+        return None
+    # A shape check over the closed set of host characters RFC 3986 allows here, not a reading of meaning.
+    if ":" in host:
+        if not host or any(c not in "0123456789abcdef:." for c in host):
+            return None
+        host = f"[{host}]"
+    elif not host or any(not (c.isascii() and (c.isalnum() or c in "-.")) for c in host):
+        return None
+    return f"https://{host}:{port}" if port is not None else f"https://{host}"
 
 @dataclass(frozen=True, slots=True)
 class Origin:

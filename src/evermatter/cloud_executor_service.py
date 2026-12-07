@@ -26,7 +26,6 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import asyncpg
 import httpx
@@ -98,15 +97,10 @@ logger = logging.getLogger(__name__)
 
 
 def _https_origin(value: str, name: str) -> str:
-    parts = urlsplit(value)
-    try:
-        valid = (parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None
-                 and not parts.path and not parts.query and not parts.fragment and parts.port != 0)
-    except ValueError:
-        valid = False
-    if not valid:
+    origin = cloud_origin.https_origin(value)
+    if origin is None:
         raise ServiceConfigError(f"{name} must be an https origin without a path")
-    return f"https://{parts.netloc}"
+    return origin
 
 
 def _grant_key(value: str, name: str) -> str:

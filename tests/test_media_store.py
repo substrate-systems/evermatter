@@ -54,11 +54,11 @@ def selected_store(vault: Path, tmp_path: Path, monkeypatch, request):
     return values, config
 
 
-def _preserved(vault: Path, *, category="samples") -> Path:
+def _preserved(vault: Path, *, category="samples", filename="sample.txt") -> Path:
     from evermatter import media_jobs, preserve
 
     with library_scope():
-        captured = preserve.preserve(vault, scope="Test", category=category, filename="sample.txt",
+        captured = preserve.preserve(vault, scope="Test", category=category, filename=filename,
                                      content="The durable transcript contains a searchable observation.")
         path = vault / captured.path
         preserve.update_sidecar_extraction(vault, vault / captured.sidecar_path,

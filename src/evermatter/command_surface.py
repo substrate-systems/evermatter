@@ -1551,9 +1551,7 @@ def gateway_app_origin() -> str | None:
     or fragment — so a reply never builds a link on a caller-shaped value. The origin tunes the
     reply's handoff only; it is never a tool argument or part of a tool schema.
     """
-    from urllib.parse import urlsplit
-
-    from . import cloud_cell
+    from . import cloud_cell, cloud_origin
 
     if not cloud_cell.cloud_mode_enabled():
         return None
@@ -1566,18 +1564,7 @@ def gateway_app_origin() -> str | None:
         return None
     if not isinstance(value, str) or not value.strip():
         return None
-    parts = urlsplit(value.strip())
-    try:
-        port = parts.port
-    except ValueError:
-        return None
-    if (parts.scheme != "https" or not parts.hostname or parts.username is not None
-            or parts.password is not None or parts.path or parts.query or parts.fragment):
-        return None
-    host = parts.hostname
-    if ":" in host:  # an IPv6 literal needs its brackets back
-        host = f"[{host}]"
-    return f"https://{host}:{port}" if port is not None else f"https://{host}"
+    return cloud_origin.https_origin(value)
 
 
 _service_notice_ignored_logged = False

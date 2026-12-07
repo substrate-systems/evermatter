@@ -183,21 +183,6 @@ def _cloud_tool_result(app, origin_headers, path):
     return _run(app, scenario)
 
 
-def _preserved_named(vault, filename):
-    """The same preserved original as `_preserved`, under a caller-chosen file name."""
-    from evermatter import media_jobs, preserve
-    from evermatter.governance.principal import library_scope
-
-    with library_scope():
-        captured = preserve.preserve(vault, scope="Test", category="samples", filename=filename,
-                                     content="The durable transcript contains a searchable observation.")
-        path = vault / captured.path
-        preserve.update_sidecar_extraction(vault, vault / captured.sidecar_path,
-                                          text="A searchable observation.", engine="text")
-    media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
-    return path, path.relative_to(vault).as_posix()
-
-
 def _headers_with_app_origin(key, value="https://app.example.com"):
     return {**_mcp_origin(key, LOGIN_A), "x-exomem-app-origin": value}
 
@@ -222,7 +207,7 @@ def test_the_cloud_tool_returns_a_signed_in_download_link_for_a_person(cell):
 
 def test_the_links_path_query_round_trips_url_active_characters(cell):
     key, app, vault = cell
-    _, path = _preserved_named(vault, "a+b%&# c.txt")
+    path = _preserved(vault, filename="a+b%&# c.txt").relative_to(vault).as_posix()
     assert all(mark in path for mark in ("+", "%", "&", "#", " "))
 
     result = _cloud_tool_result(app, _headers_with_app_origin(key), path)
@@ -250,8 +235,8 @@ def test_no_link_without_the_app_origin_header(cell):
 
 
 @pytest.mark.parametrize("origin", ["http://app.example.com", "https://app.example.com/downloads",
-                                    "https://app.example.com/?from=chat"],
-                         ids=["not-https", "with-path", "with-query"])
+                                    "https://app.example.com/?from=chat", "https://app example.com"],
+                         ids=["not-https", "with-path", "with-query", "space-in-host"])
 def test_no_link_when_the_declared_origin_is_not_an_https_origin(cell, origin):
     key, app, vault = cell
     _, path = _preserved_original(vault)

@@ -2360,7 +2360,7 @@ def op_bootstrap(
                     if profile != "compact"
                     else {}
                 ),
-                "cloud": "no link or blob; the result names `evermatter cloud download <path>`, which fetches the exact original over the owner's sign-in",
+                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, otherwise run its `next_step`, which fetches the exact original over the owner's sign-in",
             },
         },
         "performance_profiles": {
@@ -10868,9 +10868,8 @@ def _download_outcome(handoffs: list[dict]) -> str:
             # A person taps the link; a coding agent gets the command it can run itself.
             lines.append(
                 f"Open this link while signed in to Evermatter to download "
-                f"{found.get('file_name') or h['page']} ({found.get('size')} bytes, "
-                f"SHA-256 {found.get('sha256')}): {h['link']} If it asks you to sign in, "
-                "sign in, then open the link again.")
+                f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
+                "If it asks you to sign in, sign in, then open the link again.")
             continue
         if h.get("next_step"):
             how = "downloads with the Evermatter command-line client on a computer with network"

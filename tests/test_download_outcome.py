@@ -89,8 +89,8 @@ def test_a_cloud_link_leads_for_a_person_and_the_command_for_a_coding_client(
     outcome = reply["outcome"]
     assert outcome.startswith("1 of 1 files ready.")
     assert leads in outcome
-    assert f"{len(content)} bytes, SHA-256 {hashlib.sha256(content).hexdigest()}" in outcome
     if context == "coding":
+        assert f"{len(content)} bytes, SHA-256 {hashlib.sha256(content).hexdigest()}" in outcome
         assert "Open this link" not in outcome
     else:
         # The person needs the link itself in the line the agent repeats.
