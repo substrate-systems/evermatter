@@ -2276,6 +2276,12 @@ def _warm_main(argv: list[str]) -> int:
     else:
         print("  CLIP: skipped (EXOMEM_DISABLE_CLIP)")
 
+    from . import ocr_second_reader
+
+    # Only the served Cyrillic artifact downloads; RapidOCR's own models ship in the extra's wheel.
+    if ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
+        _step("second OCR reader models", ocr_second_reader.fetch_models)
+
     if vault_root is not None:
         from . import warmup
 

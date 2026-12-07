@@ -165,7 +165,10 @@ outside search, and `ocr_confidence` stays Tesseract's. The engine label then re
 hit a limit.
 
 1. Install the extra. A service that `install-service` or `upgrade` manages with the `media` profile
-   already has it, and every upgrade keeps it. In a checkout, keep the extras the install already has:
+   has it, and every upgrade keeps it. An upgrade from a release before 0.228.0 leaves it out,
+   because the older launcher chooses the extras. When `import rapidocr` fails in the serving
+   release, run `bash scripts/upgrade.sh --refresh-launcher --profile media --package-version VERSION`
+   from a checkout of the serving release. In a checkout, keep the extras the install already has:
    `uv sync --extra embeddings --extra media --extra ocr-second-reader`. Other managed profiles do not
    carry it: switch the service to the `media` profile, because a package added by hand to a managed
    release is gone after the next upgrade.
@@ -173,6 +176,9 @@ hit a limit.
    `cyrillic` for some of them. Unset or `off` keeps the reader off.
 3. Restart the service.
 4. Run `evermatter doctor`. Expected result: `ocr.second_reader` passes and names the scripts that read.
+   Until the served Cyrillic model is fetched, the check warns that the artifact is not installed. The
+   reader fetches it for the first picture that needs it; `evermatter warm`, run with the reader's
+   setting, fetches it at once.
 
 The `ocr.second_reader` check warns, and names the cause, for a missing extra, another RapidOCR version,
 a missing Cyrillic artifact, a model file that differs from the pinned one, an always-read list that does

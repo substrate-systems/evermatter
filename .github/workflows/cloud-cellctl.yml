@@ -5,6 +5,7 @@ on:
     paths:
       - "infra/cellctl/**"
       - "infra/key-custodian/**"
+      - "infra/release-verifier/**"
       - "infra/helm/platform/**"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
@@ -36,6 +37,7 @@ on:
     paths:
       - "infra/cellctl/**"
       - "infra/key-custodian/**"
+      - "infra/release-verifier/**"
       - "infra/helm/platform/**"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
@@ -129,6 +131,9 @@ jobs:
       - name: Check the key custodian lockfile
         working-directory: infra/key-custodian
         run: uv lock --check
+      - name: Check the release verifier lockfile
+        working-directory: infra/release-verifier
+        run: uv lock --check
       - name: Pinned ruff
         working-directory: infra/cellctl
         run: uvx --from "ruff==${RUFF_VERSION}" ruff check src tests
@@ -140,6 +145,13 @@ jobs:
       # cellctl, so such an import fails this suite.
       - name: Key custodian suite
         working-directory: infra/key-custodian
+        run: uv run --frozen python -m pytest -q -p no:cacheprovider
+      - name: Pinned ruff on the release verifier
+        working-directory: infra/release-verifier
+        run: uvx --from "ruff==${RUFF_VERSION}" ruff check src tests
+      # The release verifier's own environment holds no cellctl or key custodian, so an import of either fails this suite.
+      - name: Release verifier suite
+        working-directory: infra/release-verifier
         run: uv run --frozen python -m pytest -q -p no:cacheprovider
       - name: Platform chart dependency build, lint and template
         run: |
@@ -367,7 +379,8 @@ jobs:
             test_protected_import_waits_for_real_cleanup_pod_gc or
             test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
             test_source_cell_subcommands_back_up_prune_and_restore or
-            test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm
+            test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm or
+            test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_registers
         run: |
           selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then

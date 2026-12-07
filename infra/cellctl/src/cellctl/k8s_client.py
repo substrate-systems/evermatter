@@ -16,6 +16,7 @@ import re
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import get_args
 
 import httpx
 from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
@@ -84,6 +85,7 @@ from .manifests import (
     UPGRADE_TARGET_ANNOTATION,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
+    BackupRetention,
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,
@@ -269,11 +271,17 @@ class ClusterClient:
             self.apply(manifest)
 
     def qualified_cell_images(self) -> frozenset[str]:
-        record = self._custom.get_namespaced_custom_object(
+        return frozenset(self._qualification_record()["spec"]["images"])
+
+    def backup_retention_floor(self) -> str | None:
+        """The record's backupRetentionFloor, or None while the operator has set none."""
+        return self._qualification_record()["spec"].get("backupRetentionFloor")
+
+    def _qualification_record(self) -> dict:
+        return self._custom.get_namespaced_custom_object(
             "release.exomem.io", "v1alpha1", "exomem-release-policy", "cellimagequalifications", "current",
             _request_timeout=(1, 2),
         )
-        return frozenset(record["spec"]["images"])
 
     def delete_namespace(self, name: str) -> None:
         try:
@@ -1927,5 +1935,16 @@ def _job_observation(job, *, prefix: str, snapshot_id: str | None = None) -> dic
         # hardcoded placeholder.
         result["backup_job_snapshot_id"] = snapshot_id
         result["backup_job_started_at"] = job.status.start_time
+        result["backup_job_retention"] = _backup_job_retention(job)
     return result
+
+
+def _backup_job_retention(job) -> str | None:
+    """The token after `--retention` in the Job's command, when it is one of the backup retentions."""
+    container = job.spec.template.spec.containers[0]
+    command = [*(container.command or []), *(container.args or [])]
+    if "--retention" not in command[:-1]:
+        return None
+    token = command[command.index("--retention") + 1]
+    return token if token in get_args(BackupRetention) else None
 

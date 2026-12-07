@@ -12,6 +12,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from exomem import cloud_import_registration as registration
 
 from cellctl import manifests
 from cellctl.imports import PHASES, ImportRow
@@ -259,6 +260,24 @@ def test_statefulset_container_is_read_only_root_with_dropped_capabilities() -> 
     assert security["capabilities"]["drop"] == ["ALL"]
     assert security["allowPrivilegeEscalation"] is False
     assert security["runAsNonRoot"] is True
+
+
+def test_the_serving_statefulset_is_the_pod_that_the_executor_registers() -> None:
+    """Defect: the renderer's serving account, Pod name, container or data mount drifts from the facts that the
+    executor's registration route accepts, so every serving Pod is refused as unauthenticated or as unverified storage."""
+    statefulset = render_statefulset(_spec(
+        enforce_pod_templates=True, import_registration_url="https://executor.example.test" + registration.REGISTRATION_PATH,
+    ))
+    pod = statefulset["spec"]["template"]["spec"]
+    container = next(c for c in pod["containers"] if c["name"] == registration.SERVING_CONTAINER)
+    mounts = [m for m in container["volumeMounts"] if m["mountPath"] == registration.SERVING_MOUNT_PATH]
+    volume = next(v for v in pod["volumes"] if v["name"] == mounts[0]["name"])
+
+    assert pod["serviceAccountName"] == registration.SERVING_SERVICE_ACCOUNT
+    assert f"{statefulset['metadata']['name']}-0" == registration.SERVING_POD_NAME
+    assert len(mounts) == 1 and not mounts[0].get("subPath") and not mounts[0].get("subPathExpr")
+    assert bool(mounts[0].get("readOnly")) is registration.SERVING_MOUNT_READ_ONLY
+    assert volume["persistentVolumeClaim"]["claimName"] == "cell-data"
 
 
 def test_statefulset_mounts_a_writable_tmp_emptydir() -> None:
