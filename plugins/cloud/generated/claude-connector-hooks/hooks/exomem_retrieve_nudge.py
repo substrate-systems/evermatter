@@ -543,12 +543,28 @@ def _config_path() -> Path:
     return Path.home() / f".{_product_name()}" / "config.json"
 
 
+def _links_through(path: Path, waypoint: Path) -> bool:
+    """Mirror of `exomem.machine_paths.links_through`: following `path`'s own links reaches `waypoint` itself."""
+    waypoint, seen = Path(os.path.normpath(waypoint)), set()
+    while path.is_symlink():
+        if path in seen:
+            return False
+        seen.add(path)
+        path = Path(os.path.normpath(path.parent / os.readlink(path)))
+        if path == waypoint:
+            return True
+    return False
+
+
 def _product_name() -> str:
     """Mirror of `exomem.machine_paths.name`: the machine's one product name, decided on the state home."""
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg) if xdg else Path.home() / ".local" / "state"
     new, old = base / "evermatter", base / "exomem"
-    if new.is_dir() and (not new.is_symlink() or (old.is_symlink() and os.path.realpath(old) == os.path.realpath(new))):
+    if new.is_dir() and (
+        not new.is_symlink()
+        or (old.is_symlink() and os.path.realpath(old) == os.path.realpath(new) and not _links_through(new, old))
+    ):
         return "evermatter"
     old_locations = [old, Path.home() / ".exomem" / "config.json"]
     if sys.platform == "darwin" and not xdg:

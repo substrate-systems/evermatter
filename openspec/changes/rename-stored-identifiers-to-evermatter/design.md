@@ -75,7 +75,7 @@ The import package becomes `evermatter`. An `exomem` alias package follows the e
 
 ### D6. Machine-local state moves by rename
 
-An explicit command stops the service and renames `<state home>/exomem` to `<state home>/evermatter` on the same filesystem. The rename is atomic and takes no extra disk. The same command moves the mode config and the import journals, including their Windows locations under `%LOCALAPPDATA%`, where the application directory and the journal folder both carry the name. Until the move, every reader falls back to the old path, so a machine that never runs the command keeps working. The undo is the reverse rename. A running service never moves its own state.
+An explicit command stops the service and renames `<state home>/exomem` to `<state home>/evermatter` on the same filesystem. The rename is atomic and takes no extra disk. The same command moves the mode config and the import journals. On Windows it refuses: the managed service pins its state root in the app directory's `.env`, which the command does not rewrite, and the service's secure directory walk refuses the reparse point a link would need, so a Windows machine keeps working on its current paths. Until the move, every reader falls back to the old path, so a machine that never runs the command keeps working. The undo is the reverse rename and leaves a link at each new path. A running service never moves its own state.
 
 ### D7. Cloud infrastructure: readers first per family; stateful resources keep their names
 

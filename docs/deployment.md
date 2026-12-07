@@ -561,15 +561,18 @@ new name when `evermatter` is a real directory or `exomem` links to it, else the
 name when any `exomem` location exists, else the new name. The state root, the Linux
 logs, the import journals and the POSIX mode config directory (`~/.exomem`) all follow
 that one answer, so creating one folder never splits the others. `move-state` renames
-each location and leaves a link at its old path, so a service setting, an older release
-or a hook that still names the old path reaches the same data. It stops the managed
-service before the move and starts it again afterwards, points the service's state root
-setting at the new path, and refuses while another process or an unfinished service
-upgrade uses the data. `--undo` removes the links and renames everything back;
-`--dry-run` shows the moves and the service action. On Windows the command cannot stop
-the service: stop it, then run `evermatter move-state --service-stopped`. The Windows
-machine-wide folder (`%PROGRAMDATA%\exomem`, with the mode config, logs and custody
-root) keeps its name. The vault
+each location and leaves a link at its old path, so an older release or a hook that
+still names the old path reaches the same data through it, or fails closed on it
+rather than on an empty store. It stops the managed service before the move and
+starts it again afterwards, points the service's state root setting at the new path,
+and refuses while another process or an unfinished service upgrade uses the data.
+`--undo` renames everything back and leaves a link at each new path; `--dry-run`
+shows the moves and the service action. The move is not available on Windows yet:
+the managed service's state root setting lives in the app directory's `.env`, which
+the command does not rewrite, and the service refuses to read through the reparse
+point a link would need, so a Windows machine keeps working on its current paths.
+The Windows machine-wide folder (`%PROGRAMDATA%\exomem`, with the mode config, logs
+and custody root) keeps its name. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused

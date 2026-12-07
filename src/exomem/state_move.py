@@ -1,11 +1,17 @@
 """`evermatter move-state`: rename the machine-local product directories to the new name.
 
-OpenSpec change `rename-stored-identifiers-to-evermatter`, design D6. The command renames every
-location that `machine_paths` names from the `exomem` name to `evermatter` (`--undo` renames them
-back) and leaves a link at each old path: a symbolic link on POSIX, a directory junction on
-Windows. Each rename is one `os.rename`, atomic and free of extra disk. The machine's one name
-decision (`machine_paths.name_for`) flips with the state home, so every reader follows at once,
-and the links keep a stale service pin, an older release or an old hook on the same data.
+OpenSpec change `rename-stored-identifiers-to-evermatter`, design D6. On POSIX the command renames
+every location that `machine_paths` names from the `exomem` name to `evermatter` (`--undo` renames
+them back) and leaves a symbolic link at each old path. Each rename is one `os.rename`, atomic and
+free of extra disk. The machine's one name decision (`machine_paths.name_for`) flips with the state
+home, so every reader follows at once, and the links carry a stale path of an older release or an
+old hook to the same data. What opens a stale path securely fails closed through a link, never on an
+empty store, which is why the service's own state root setting is rewritten rather than left on the
+link. `--undo` removes the old-path links and leaves a link at each new path, so a process the scan
+missed writes through it into the restored store instead of recreating a real directory that the
+name decision would prefer over it. The command refuses on Windows: the managed service's pin there
+lives in the app directory's `.env`, which the command does not rewrite, and the service's secure
+directory walk refuses the reparse point a link would need.
 
 The command moves nothing while the data may be in use. It stops the managed background service
 first and starts it again afterwards, whatever happens between. It refuses when both names hold
@@ -47,6 +53,10 @@ class Move:
     undo: bool
     #: The source's folder holds nothing else of ours, so a folder the move empties is removed.
     prune_parent: bool = False
+    #: An undo also leaves a link at the new path, so a process the scan missed writes through it
+    #: into the restored store instead of recreating a real directory the name rule would prefer.
+    #: A revert of a forward move restores the old layout exactly, so `_revert` passes False.
+    link_back: bool = True
 
     @property
     def old(self) -> Path:
@@ -98,11 +108,20 @@ def classify(move: Move) -> str:
     if not os.path.lexists(move.found):
         return ABSENT
     if move.undo:
+        # Undone already: `found` (the new path) is the reverse link `--undo` leaves — straight back to a
+        # real old directory, or into the forward link chain a moved linked state home keeps at `dst`.
+        if (
+            machine_paths.links_to(move.found, move.dst) and not machine_paths.is_link(move.dst)
+        ) or machine_paths.links_through(move.found, move.dst):
+            return DONE
         # The old path is free, or holds the link this command left there.
         return MOVE if not os.path.lexists(move.dst) or machine_paths.links_to(move.dst, move.found) else CONFLICT
-    if machine_paths.links_to(move.found, move.dst):
+    # Moved already — unless `dst` is the reverse link an `--undo` left pointing at `found`, which
+    # resolves to the same place but marks the machine as NOT moved.
+    if machine_paths.links_to(move.found, move.dst) and not machine_paths.links_through(move.dst, move.found):
         return DONE
-    return CONFLICT if os.path.lexists(move.dst) else MOVE
+    # The new path is free, or holds the link a completed `--undo` left there.
+    return MOVE if not os.path.lexists(move.dst) or machine_paths.links_to(move.dst, move.found) else CONFLICT
 
 
 def _holding(path: Path, limit: int = 20000) -> str:
@@ -222,7 +241,7 @@ def _users(moves: list[Move]) -> list[str]:
             return _users_on_macos(roots)
         except (OSError, subprocess.TimeoutExpired):
             return []
-    return []  # Windows refuses to rename a directory that holds an open file, and the rollback covers that
+    return []  # the command refuses on Windows before this runs; no other layout has a scan
 
 
 # --------------------------------------------------------------------------- #
@@ -452,20 +471,11 @@ class Refusal(Exception):
 
 
 def _make_link(link: Path, target: Path) -> None:
-    if machine_paths.system() == "windows":
-        import _winapi  # type: ignore[import-not-found]
-
-        # A junction, not a symbolic link: creating one needs no administrator right or developer mode.
-        _winapi.CreateJunction(str(target), str(link))
-    else:
-        os.symlink(os.path.relpath(target, link.parent), link)
+    os.symlink(os.path.relpath(target, link.parent), link)
 
 
 def _remove_link(link: Path) -> None:
-    if machine_paths.system() == "windows":
-        os.rmdir(link)  # removes the junction itself, never what it points to
-    else:
-        os.unlink(link)
+    os.unlink(link)
 
 
 def _prune(folder: Path) -> None:
@@ -476,10 +486,10 @@ def _prune(folder: Path) -> None:
 
 
 def _apply(move: Move) -> None:
-    """Rename one location and leave the link at its old path, or put it back and raise."""
+    """Rename one location and leave the links this direction leaves, or put it back and raise."""
     if move.undo:
         if os.path.lexists(move.dst):
-            _remove_link(move.dst)  # `classify` proved it is the link to `move.src`
+            _remove_link(move.dst)  # `classify` proved `dst` is a link; it is the one the move left
         try:
             move.dst.parent.mkdir(parents=True, exist_ok=True)
             os.rename(move.src, move.dst)
@@ -487,12 +497,20 @@ def _apply(move: Move) -> None:
             if not os.path.lexists(move.dst):
                 _make_link(move.dst, move.src)
             raise
+        if move.link_back:
+            try:
+                _make_link(move.src, move.dst)
+            except OSError:
+                os.rename(move.dst, move.src)  # without its link a missed process could recreate the new path
+                raise
     else:
         # Checked again here: a process may have created or removed a path since the preflight.
         if not os.path.lexists(move.src):
             raise OSError(errno.ENOENT, "it went away after the check", str(move.src))
         if os.path.lexists(move.dst):
-            raise OSError(errno.EEXIST, "the new path appeared after the check", str(move.dst))
+            if not machine_paths.links_to(move.dst, move.src):
+                raise OSError(errno.EEXIST, "the new path appeared after the check", str(move.dst))
+            _remove_link(move.dst)  # the link a completed `--undo` left; this move replaces it
         move.dst.parent.mkdir(parents=True, exist_ok=True)
         os.rename(move.src, move.dst)
         try:
@@ -506,7 +524,7 @@ def _apply(move: Move) -> None:
 
 def _revert(move: Move) -> None:
     """Undo `_apply` for one location that it completed."""
-    _apply(Move(move.key, move.label, move.dst, move.dst, move.src, not move.undo, move.prune_parent))
+    _apply(Move(move.key, move.label, move.dst, move.dst, move.src, not move.undo, move.prune_parent, link_back=False))
 
 
 def _describe(error: OSError) -> str:
@@ -576,12 +594,16 @@ def _parser() -> argparse.ArgumentParser:
         f"old `{machine_paths.LEGACY_NAME}` name to `{machine_paths.NAME}`, and leave a link at each old path. Stops the "
         "managed service first and starts it again afterwards. A machine that never runs this keeps working.",
     )
-    parser.add_argument("--undo", action="store_true", help="rename every location back to the old name and remove the links")
+    parser.add_argument(
+        "--undo",
+        action="store_true",
+        help="rename every location back to the old name and leave a link at each new path",
+    )
     parser.add_argument("--dry-run", action="store_true", help="list what would move and what would happen to the service")
     parser.add_argument(
         "--service-stopped",
         action="store_true",
-        help="you stopped the Evermatter service yourself, or run none; needed on Windows, where this command cannot stop it",
+        help="you stopped the Evermatter service yourself, or run none",
     )
     return parser
 
@@ -597,14 +619,45 @@ class Run:
     statuses: dict[str, str] = field(default_factory=dict)
     service: Service | None = None
     notes: list[str] = field(default_factory=list)
+    #: Set when the service failed to start again after the move; the exit code reports it.
+    failed_start: bool = False
 
     def pending(self) -> list[Move]:
         return [move for move in self.moves if self.statuses[move.key] == MOVE]
 
 
+def _configured_vault() -> tuple[Path, str] | None:
+    """The vault this machine is configured to serve, and what configured it, or None.
+
+    `vault.resolve_local_vault`'s sources without its validation: what matters here is which
+    directory the configuration claims, not whether the vault loads.
+    """
+    raw = os.environ.get("EXOMEM_VAULT_PATH", "").strip()
+    if raw:
+        return Path(raw).expanduser(), "EXOMEM_VAULT_PATH"
+    from . import install_info
+
+    root = install_info.managed_vault_root()
+    return (root, "the managed install record") if root is not None else None
+
+
 def _check(run: Run, *, scan: bool) -> None:
     """Refuse unless every location can move now. It runs before the service stops and again after."""
     run.statuses = {move.key: classify(move) for move in run.moves}
+    configured = _configured_vault()
+    if configured is not None:
+        from .vault import SHIPPED_SCHEMA_DIRNAME
+
+        vault, source = configured
+        for move in run.pending():
+            if move.key == "mode-config" and os.path.realpath(move.old) == os.path.realpath(
+                vault / SHIPPED_SCHEMA_DIRNAME
+            ):
+                raise Refusal(
+                    f"{move.old} is the `{SHIPPED_SCHEMA_DIRNAME}` infrastructure tree of the vault configured at "
+                    f"{vault} by {source}; the mode config cannot move or take that name. Move the vault's root "
+                    "off the home directory, then run it again."
+                )
     conflicts = [move for move in run.moves if run.statuses[move.key] == CONFLICT]
     if conflicts:
         rows = "\n".join(
@@ -642,10 +695,6 @@ def _check(run: Run, *, scan: bool) -> None:
 def _service_plan(run: Run) -> tuple[bool, str]:
     """Whether this run stops the service, and the sentence that says what happens to it."""
     service = run.service
-    if machine_paths.system() == "windows":
-        if not run.args.service_stopped:
-            raise Refusal("This command cannot stop a Windows service. Stop the Evermatter service, then run it with --service-stopped.")
-        return False, "service: you stopped it (--service-stopped); start it again after the move"
     if service is None:
         return False, "service: none installed"
     if run.args.service_stopped:
@@ -686,10 +735,12 @@ def main(argv: list[str]) -> int:
         return _main(run)
     except Refusal as refusal:
         print("\n".join([f"Nothing moved. {refusal}", *(f"  {note}" for note in run.notes)]), file=sys.stderr)
-        return 1 if any("did NOT start" in note for note in run.notes) else 2
+        return 1 if run.failed_start else 2
 
 
 def _main(run: Run) -> int:
+    if machine_paths.system() == "windows":
+        raise Refusal("The move is not available on Windows yet; this machine keeps working on its current paths.")
     run.statuses = {move.key: classify(move) for move in run.moves}
     if not run.pending() and CONFLICT not in run.statuses.values():
         print(f"Nothing to move: no location holds data under the `{run.frm}` name that still needs to move.")
@@ -725,6 +776,7 @@ def _main(run: Run) -> int:
                 try:
                     run.notes.append(f"service: started again ({_start(service)})")
                 except ServiceError as error:
+                    run.failed_start = True
                     run.notes.append(f"service: did NOT start again ({error}); start it yourself")
     if outcome.failure is None and not run.args.undo:
         # The new state home anchors the machine's name decision, also when no state home existed to move.
@@ -733,22 +785,22 @@ def _main(run: Run) -> int:
         target = _pin_target(os.environ.get(setting, ""), run.frm, run.to)
         if outcome.failure is None and target:
             run.notes.append(f"{setting} in this environment names {os.environ[setting]}; set it to {target}")
-    failed_start = any("did NOT start" in note for note in run.notes)
     report = "\n".join([*outcome.rows, *(f"  {note}" for note in run.notes)])
     if outcome.failure is None:
         again = "" if run.args.undo else " Undo it with `evermatter move-state --undo`."
         print(f"Moved {outcome.moved} location(s) from the `{run.frm}` name to `{run.to}`.{again}\n{report}")
-        return 1 if failed_start else 0
+        return 1 if run.failed_start else 0
     status = "Partly moved" if outcome.left_moved else "Rolled back, nothing is moved"
     print(f"{status}: {outcome.failure}.\n{report}", file=sys.stderr)
     return 1
 
 
 def _rewrite_pin(run: Run) -> str | None:
-    """Point the service's state root setting at the moved directory. Return why it failed when that must roll back.
+    """Point the service's state root setting at the moved directory. Return why it failed; that rolls the move back.
 
-    After a forward move the link keeps the old setting valid, so a failure is a note. After `--undo` no link
-    remains at the new path, so a setting left there would start the service on an empty store: the undo rolls back.
+    A setting left on the old path does NOT keep working through the link the move leaves: the service's
+    secure opens refuse to follow it, so a failed rewrite would leave the service failing closed on its
+    store. The move is undone instead, exactly as `--undo` does on a pin failure.
     """
     service = run.service
     if service is None:
@@ -759,9 +811,6 @@ def _rewrite_pin(run: Run) -> str | None:
     try:
         service_state_binding.write(service.binding, target)
     except OSError as error:
-        if run.args.undo:
-            return f"could not set the service's state root to {target} ({error})"
-        run.notes.append(f"service: could not set the state root to {target} ({error}); the link keeps {service.binding.existing} valid")
-        return None
+        return f"could not set the service's state root to {target} ({error})"
     run.notes.append(f"service: state root setting now {target}")
     return None

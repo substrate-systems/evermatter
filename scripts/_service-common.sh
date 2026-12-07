@@ -555,9 +555,26 @@ exomem_wait_worker_pid() {
     return 1
 }
 
+# Whether following $1's own symlinks reaches the path $2 itself, not merely where
+# it resolves: a realpath comparison cannot tell a forward link at the old path from
+# a reverse link at the new one when both end at the same data; this literal walk can.
+# A hop cap stands in for the cycle set the Python mirror keeps. Bash 3.2-safe.
+_exomem_links_through() {
+    local current="$1" waypoint="$2" target hops=0
+    while [[ -L "$current" && $hops -lt 40 ]]; do
+        target="$(readlink "$current")" || return 1
+        [[ "$target" == /* ]] || target="$(dirname "$current")/$target"
+        [[ "$target" == "$waypoint" ]] && return 0
+        current="$target"
+        hops=$((hops + 1))
+    done
+    return 1
+}
+
 # The state home under the machine's one product name: `evermatter` when that
-# state home is a real directory or the `exomem` one links to it; else `exomem`
-# when the `exomem` state home or another old location exists; else `evermatter`.
+# state home is a real directory or the `exomem` one links to it while it does
+# not itself link back (the link `--undo` leaves); else `exomem` when the `exomem`
+# state home or another old location exists; else `evermatter`.
 # A shell mirror of exomem.machine_paths.name_for, kept in step by tests/test_state_move.py.
 exomem_state_home() {
     local base="${XDG_STATE_HOME:-$HOME/.local/state}" old_location
@@ -568,7 +585,8 @@ exomem_state_home() {
     fi
     if [[ -d "$base/evermatter" && ! -L "$base/evermatter" ]] || {
         [[ -L "$base/exomem" && -d "$base/evermatter" ]] &&
-            [[ "$(cd -P "$base/exomem" && pwd -P)" == "$(cd -P "$base/evermatter" && pwd -P)" ]]
+            [[ "$(cd -P "$base/exomem" && pwd -P)" == "$(cd -P "$base/evermatter" && pwd -P)" ]] &&
+            ! _exomem_links_through "$base/evermatter" "$base/exomem"
     }; then
         printf '%s/evermatter\n' "$base"
         return

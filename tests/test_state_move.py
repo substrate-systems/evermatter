@@ -2,7 +2,7 @@
 
 Every test builds the machine layout in a temporary HOME and state tree and runs the real command, so no
 test reaches the real state home, the real config file or the real service. The Windows layout is planned
-on any host by replacing `machine_paths.system`; its renames and junctions need a Windows host.
+on any host by replacing `machine_paths.system`; the command itself refuses on Windows.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from exomem import __main__ as cli
-from exomem import local_import, logging_config, machine_paths, mode, state_move, state_paths
+from exomem import local_import, logging_config, machine_paths, mode, service_state_binding, state_move, state_paths
 from exomem.governance import authorization_custody
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the POSIX layout; Windows needs its own host")
@@ -60,6 +60,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     # An empty config home: the command finds no service unit, so it never reaches a service manager.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
     monkeypatch.setattr(machine_paths, "system", lambda: "linux")
     return Machine(home, base)
 
@@ -110,8 +111,13 @@ def test_move_leaves_links_that_reach_the_moved_data_and_undo_restores_the_old_l
     assert mode.read_config()["mode"] == "performance"
     for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
         assert name.is_dir() and not name.is_symlink()
-    assert not os.path.lexists(machine.state_home_base / "evermatter")
-    assert not os.path.lexists(machine.home / ".evermatter")
+    # `--undo` leaves a link at each new path back to the restored one.
+    for new_name, old_name in (
+        (machine.state_home_base / "evermatter", machine.state_home_base / "exomem"),
+        (machine.home / ".evermatter", machine.home / ".exomem"),
+    ):
+        assert new_name.is_symlink()
+        assert os.path.realpath(new_name) == os.path.realpath(old_name)
 
 
 def test_an_unmoved_machine_keeps_every_old_location_when_an_import_creates_its_journal_folder(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,7 +161,9 @@ def test_an_old_state_home_that_is_a_link_moves_as_a_link_and_back(
     assert cli.main(["move-state", "--undo"]) == 0
     assert _readers()["state"] == machine.old()["state"]
     assert os.readlink(machine.state_home_base / "exomem") == str(elsewhere)
-    assert not os.path.lexists(machine.state_home_base / "evermatter")
+    # The new path keeps the reverse link `--undo` leaves, which still resolves to the data.
+    assert (machine.state_home_base / "evermatter").is_symlink()
+    assert os.path.realpath(machine.state_home_base / "evermatter") == os.path.realpath(elsewhere)
 
 
 def test_dry_run_lists_the_moves_and_the_service_action_and_changes_nothing(
@@ -272,7 +280,7 @@ def _load_hook(name: str):
     return module
 
 
-MIRROR_STATES = ["fresh", "old", "new", "both", "moved", "old-config-only"]
+MIRROR_STATES = ["fresh", "old", "new", "both", "moved", "old-config-only", "undone-linked"]
 
 
 def _build(machine: Machine, state: str) -> None:
@@ -283,6 +291,12 @@ def _build(machine: Machine, state: str) -> None:
         (base / "evermatter").mkdir()
     if state == "moved":
         (base / "exomem").symlink_to("evermatter")
+    if state == "undone-linked":
+        # The layout `--undo` leaves for a state home that was itself a link: the name stays `exomem`.
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
+        (base / "exomem").symlink_to(elsewhere)
+        (base / "evermatter").symlink_to("exomem")
     if state == "old-config-only":
         (machine.home / ".exomem").mkdir()
         (machine.home / ".exomem" / "config.json").write_text("{}", encoding="utf-8")
@@ -404,3 +418,110 @@ def test_an_unreadable_service_setting_refuses_before_anything_moves(
     assert cli.main(["move-state"]) == 2
     assert "Could not read the service unit" in capsys.readouterr().err
     assert _readers() == machine.old()
+
+
+def test_the_command_refuses_on_windows_without_changing_anything(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The managed service pins its state root in the app `.env`, which no link can carry, so the move is refused."""
+    _install_old_layout(machine)
+    monkeypatch.setenv("LOCALAPPDATA", str(machine.state_home_base))
+    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+
+    for argv in (["move-state"], ["move-state", "--dry-run"], ["move-state", "--undo"]):
+        assert cli.main(argv) == 2, argv
+    refusal = capsys.readouterr().err
+    assert refusal.count("not available on Windows yet") == 3
+    assert "keeps working on its current paths" in refusal
+    for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
+        assert name.is_dir() and not name.is_symlink()
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
+    assert not os.path.lexists(machine.home / ".evermatter")
+
+
+def test_a_failed_pin_rewrite_rolls_the_move_back(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stale pin does not keep working through the link — secure opens refuse it — so the move is undone."""
+    _install_old_layout(machine)
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\nEnvironmentFile={env_file}\nExecStart=/bin/true\n", encoding="utf-8")
+    # A `systemctl` that always reports a stopped unit keeps the service manager out of the test.
+    shim = tmp_path / "systemctl"
+    shim.write_text('#!/bin/bash\nprintf "ActiveState=inactive\\nMainPID=0\\n"\n', encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    def fail(binding: object, value: str) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(service_state_binding, "write", fail)
+
+    assert cli.main(["move-state", "--service-stopped"]) == 1
+    report = capsys.readouterr().err
+    assert report.startswith("Rolled back, nothing is moved:")
+    assert "could not set the service's state root" in report
+    assert _readers() == machine.old()
+    for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
+        assert name.is_dir() and not name.is_symlink()
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
+    assert not os.path.lexists(machine.home / ".evermatter")
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n'
+
+
+def test_undo_leaves_a_link_at_each_new_path_and_the_name_stays_old(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The link `--undo` leaves at the `evermatter` path keeps a missed writer in the restored store."""
+    _install_old_layout(machine)
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["move-state", "--undo"]) == 0
+    capsys.readouterr()
+
+    for new_name, old_name in (
+        (machine.state_home_base / "evermatter", machine.state_home_base / "exomem"),
+        (machine.home / ".evermatter", machine.home / ".exomem"),
+    ):
+        assert new_name.is_symlink()
+        assert os.path.realpath(new_name) == os.path.realpath(old_name)
+        assert old_name.is_dir() and not old_name.is_symlink()
+    # A link under the new name never flips the decision: the restored layout keeps the old name.
+    assert machine_paths.resolved_state_home() == machine.state_home_base / "exomem"
+    written = machine.new()["state"] / "late-writer"
+    written.write_text("through the link", encoding="utf-8")
+    assert (machine.old()["state"] / "late-writer").read_text(encoding="utf-8") == "through the link"
+
+
+def test_the_name_decision_still_runs_when_no_home_directory_resolves(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Path.home()` raises when no home resolves; the state home alone still decides the name."""
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    assert machine_paths.name() == machine_paths.NAME
+    _install_old_layout(machine)
+    assert machine_paths.name() == machine_paths.LEGACY_NAME
+    assert state_paths.platform_default_state_root() == machine.old()["state"]
+
+
+def test_it_refuses_when_the_mode_config_is_a_home_rooted_vaults_infrastructure_tree(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A vault rooted at `~` keeps its `.exomem` infrastructure tree at `~/.exomem`: the mode config cannot move."""
+    _install_old_layout(machine)
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(machine.home))
+
+    assert cli.main(["move-state"]) == 2
+    refusal = capsys.readouterr().err
+    assert str(machine.home) in refusal
+    assert ".exomem" in refusal and "infrastructure tree" in refusal
+    assert _readers() == machine.old()
+    assert not os.path.lexists(machine.state_home_base / "evermatter")

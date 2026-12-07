@@ -13,7 +13,8 @@ the decided name can never flip the decision for the others. The decision is anc
 state home:
 
 1. the new name, when the new state home is a real directory, or the old state home is a link
-   to it (a machine that moved, or a fresh machine that has run);
+   to it while it is not itself a link back to the old one (a machine that moved, or a fresh
+   machine that has run) — the link back is what `move-state --undo` leaves at the new path;
 2. else the old name, when the old state home or any other old location exists (a machine that
    has not moved, including one whose state root is pinned elsewhere and has no state home);
 3. else the new name (a fresh machine).
@@ -116,12 +117,32 @@ def links_to(link: Path, target: Path) -> bool:
     return is_link(link) and os.path.realpath(link) == os.path.realpath(target)
 
 
+def links_through(path: Path, waypoint: Path) -> bool:
+    """Whether following `path`'s own links reaches the `waypoint` path itself, not merely where it resolves.
+
+    `links_to` compares resolutions, which cannot tell a forward link at `waypoint` apart from a reverse
+    link at `path` when both end at the same data; this literal walk can. `waypoint` counts as reached
+    the moment a link's target names it, wherever `waypoint` itself leads.
+    """
+    waypoint, seen, current = Path(os.path.normpath(waypoint)), set(), path
+    while is_link(current):
+        if current in seen:
+            return False  # a cycle has no resolution to compare
+        seen.add(current)
+        current = Path(os.path.normpath(current.parent / os.readlink(current)))
+        if current == waypoint:
+            return True
+    return False
+
+
 def _is_real_directory(path: Path) -> bool:
     return os.path.isdir(path) and not is_link(path)
 
 
-def _old_locations(base: Path, home: Path) -> list[Path]:
+def _old_locations(base: Path, home: Path | None) -> list[Path]:
     """The old locations outside the old state home that only an unmoved machine holds."""
+    if home is None:
+        return []  # with no home there is nowhere to look for the config file or the macOS journals
     if system() == "windows":
         return []  # the journals sit inside the state home, and the machine-wide directory never moves
     old_home = base / LEGACY_NAME
@@ -129,10 +150,14 @@ def _old_locations(base: Path, home: Path) -> list[Path]:
     return [config_dir(LEGACY_NAME, home) / CONFIG_FILE, *(path for path in journals if not path.is_relative_to(old_home))]
 
 
-def name_for(base: Path, home: Path) -> str:
-    """The product name every location on this machine uses (the module docstring gives the rule)."""
+def name_for(base: Path, home: Path | None) -> str:
+    """The product name every location on this machine uses (the module docstring gives the rule).
+
+    `home` may be None when no home directory resolves: the state-home decision still runs, and the
+    locations that only a home can name count as absent.
+    """
     new, old = base / NAME, base / LEGACY_NAME
-    if _is_real_directory(new) or (os.path.isdir(new) and links_to(old, new)):
+    if _is_real_directory(new) or (os.path.isdir(new) and links_to(old, new) and not links_through(new, old)):
         return NAME
     if os.path.lexists(old) or any(os.path.lexists(path) for path in _old_locations(base, home)):
         return LEGACY_NAME
@@ -141,7 +166,11 @@ def name_for(base: Path, home: Path) -> str:
 
 def name() -> str:
     """The product name this machine's locations use, decided from the process's state home."""
-    return name_for(state_base(), Path.home())
+    try:
+        home: Path | None = Path.home()
+    except RuntimeError:
+        home = None  # the decision still runs: an explicit state base exists without a home
+    return name_for(state_base(), home)
 
 
 def resolved_state_home() -> Path:
