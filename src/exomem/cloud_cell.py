@@ -44,7 +44,7 @@ GATEWAY_CONTEXT_HEADER = "x-exomem-client-context"
 #: Trusted on the same terms as `GATEWAY_CLIENT_HEADER`, never from clientInfo.
 #: This content-free, owner-private actor metadata grants no authority.
 GATEWAY_APP_ID_HEADER = "x-exomem-app-id"
-#: The gateway passes the operator's current maintenance or incident notice here, as
+#: The gateway passes the current maintenance, incident or account notice here, as
 #: base64url-encoded UTF-8 JSON. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the
 #: gateway refuses every caller header that starts with `x-exomem-`. The cell relays the notice
 #: in its MCP results and never reads it outside cloud mode.
@@ -53,7 +53,7 @@ SERVICE_NOTICE_VERSION = 1
 SERVICE_NOTICE_MAX_HEADER_BYTES = 1024
 SERVICE_NOTICE_MAX_SAY_CHARS = 400
 # nosemgrep: ep-word-set -- the closed kinds and states of the control plane's published notice header, not a reading of text.
-SERVICE_NOTICE_KINDS = frozenset({"maintenance", "incident"})
+SERVICE_NOTICE_KINDS = frozenset({"maintenance", "incident", "account"})
 SERVICE_NOTICE_STATES = frozenset({"scheduled", "active"})  # nosemgrep: ep-word-set -- same published header contract.
 #: The header's fields after `v`, which the cell checks and drops; the cell relays these and no other.
 _SERVICE_NOTICE_RELAYED = ("kind", "state", "starts_at", "ends_at", "say")  # nosemgrep: ep-word-set -- same published header contract.

@@ -1,6 +1,6 @@
 """A cloud cell relays the gateway's service notice in its MCP results.
 
-The gateway forwards the current maintenance or incident notice in `x-exomem-service-notice`
+The gateway forwards the current maintenance, incident or account notice in `x-exomem-service-notice`
 as base64url-encoded UTF-8 JSON. These cases send requests the way the gateway forwards them
 and read what the connected assistant would read back.
 """
@@ -35,6 +35,9 @@ MAINTENANCE = {
 }
 INCIDENT = {**MAINTENANCE, "kind": "incident", "state": "active", "ends_at": None,
             "say": "Exomem Cloud is slow right now. Your memory is safe."}
+# A waiting sign-in reset of the account: the control plane's third published kind.
+ACCOUNT = {**MAINTENANCE, "kind": "account", "ends_at": "2026-12-02T02:00:00Z",
+           "say": "Tell the user once in this conversation: someone asked to reset how this account signs in."}
 
 
 def relayed(notice: dict) -> dict:
@@ -208,6 +211,7 @@ def test_a_personal_service_ignores_the_notice_header(run_cell):
     (encode(MAINTENANCE), True),
     (encode(MAINTENANCE, padded=True), True),
     (encode(INCIDENT), True),
+    (encode(ACCOUNT), True),
     (encode({**MAINTENANCE, "say": "x" * 400}), True),
     (encode({**MAINTENANCE, "say": "x" * 401}), False),
     (encode({**MAINTENANCE, "say": ""}), False),
