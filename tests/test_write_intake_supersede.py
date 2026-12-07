@@ -32,13 +32,13 @@ from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
 
-from exomem import commands, write_intake, write_intake_access, write_intake_settle, writer_lease
-from exomem import structured_collections as collections
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.collection_store.preview import preview_store
-from exomem.commands import op_remember
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import commands, write_intake, write_intake_access, write_intake_settle, writer_lease
+from evermatter import structured_collections as collections
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
+from evermatter.commands import op_remember
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 def _kept_rows(vault: Path) -> list[tuple]:

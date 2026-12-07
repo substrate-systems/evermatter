@@ -20,13 +20,13 @@ from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_query_engine_legacy_sql import engine_result
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import due_state, get_page, mutation_terminal, record_formats, records, vault
-from exomem import structured_collections as collections
-from exomem.collection_store import governance, legacy_import, typed_storage, writer
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.reader import StoreAdapter
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter import due_state, get_page, mutation_terminal, record_formats, records, vault
+from evermatter import structured_collections as collections
+from evermatter.collection_store import governance, legacy_import, typed_storage, writer
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.reader import StoreAdapter
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 COPY_CID = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
 COPY_PATH = "Knowledge Base/Records/Daily/_collection.md"
@@ -103,7 +103,7 @@ def populate(store, *, summary):
 
 
 def _item_version(store, key):
-    from exomem.collection_store import tokens
+    from evermatter.collection_store import tokens
 
     cid, version, payload = store.connection.execute(
         "SELECT collection_id,row_version,payload_hash FROM items WHERE item_key=?", (key,)).fetchone()
@@ -130,7 +130,7 @@ def _seed(store, cid, count):
     Driving 100,000 rows through 200 real bulk calls exceeds the per-test
     budget, so only the rows at the boundary go through the writer.
     """
-    from exomem.collection_store import tokens, typed_storage
+    from evermatter.collection_store import tokens, typed_storage
 
     conn = store.connection
     text, metadata, path = conn.execute(
@@ -230,7 +230,7 @@ def test_summary_writes_past_the_release_cache_cap_stay_incremental(store, monke
 
 def test_summary_acknowledgement_writes_no_row_files_and_publishes_bounded_labelled_pages(store, monkeypatch):
     """Per-row files or staging on the summary acknowledgement path, or an unbounded/unlabelled page set."""
-    from exomem.collection_store import views
+    from evermatter.collection_store import views
 
     create(store)
     touched = []

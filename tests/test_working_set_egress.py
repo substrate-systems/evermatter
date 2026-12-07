@@ -27,14 +27,14 @@ from test_governance_egress import (
     write_scope,
 )
 
-from exomem import context_refs
-from exomem.governance import egress
-from exomem.governance.principal import library_scope, owner_principal, request_scope
+from evermatter import context_refs
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
 
 @pytest.mark.parametrize("cue", ["", "right now", "currently", "how much"])
 def test_neighbourhood_state_never_names_a_withheld_page(tmp_path: Path, cue: str) -> None:
-    from exomem import working_set, working_set_index
+    from evermatter import working_set, working_set_index
 
     anchor = "Knowledge Base/Products/Cargo Sled.md"
     permitted = "Knowledge Base/Notes/sled-maintenance.md"
@@ -388,7 +388,7 @@ def test_an_ungoverned_vault_is_untouched(vault: Path) -> None:
 
 
 def test_purpose_never_enters_the_packet_cache_key() -> None:
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     first = working_set_runtime.cache_key(
         freshness_key="k",
@@ -424,8 +424,8 @@ def test_a_recall_failure_does_not_bypass_the_guard(
     """
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, working_set_index, working_set_runtime
-    from exomem import find as find_module
+    from evermatter import commands, working_set_index, working_set_runtime
+    from evermatter import find as find_module
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -463,7 +463,7 @@ def test_a_recall_failure_does_not_bypass_the_guard(
 def test_a_release_plane_failure_abstains_rather_than_serving(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("release plane exploded")
@@ -555,7 +555,7 @@ def _prose_release() -> egress.AnnotatedHits:
 
 def _indexed(vault: Path) -> None:
     """Build the activation index so its page-name map can resolve prose stems."""
-    from exomem import working_set_index, working_set_runtime
+    from evermatter import working_set_index, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).reset()
@@ -761,7 +761,7 @@ def test_missing_entries_are_scanned_too(vault: Path) -> None:
 
 
 def test_retrieval_refs_enter_the_cache_key_but_purpose_never_does() -> None:
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     base = dict(
         freshness_key="k",
@@ -790,7 +790,7 @@ def test_two_serves_differing_only_in_retrieval_paths_are_compiled_separately(
 ) -> None:
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import working_set_index, working_set_runtime
+    from evermatter import working_set_index, working_set_runtime
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -934,7 +934,7 @@ def test_a_broken_name_resolver_raises_rather_than_dropping_the_filter(
     when it is least safe to remove it, which is the fail-open class the guard was
     rebuilt to close.
     """
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     write_scope(vault)
     write_rule(vault, ceiling=0)
@@ -956,7 +956,7 @@ def test_an_unavailable_index_at_guard_time_is_a_release_plane_failure(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The packet was compiled FROM the index, so an absent one is a contradiction."""
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     write_scope(vault)
     write_rule(vault, ceiling=0)
@@ -981,7 +981,7 @@ def test_a_resolver_failure_abstains_through_the_operation(
     from test_latency_gate import _seed_freshness_live
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, lexstore, working_set_index, working_set_runtime
+    from evermatter import commands, lexstore, working_set_index, working_set_runtime
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -1062,7 +1062,7 @@ def test_a_colliding_name_decides_every_page_that_bears_it(vault: Path) -> None:
     a key. Keeping one row per name let the loser go undecided, and a wikilink to
     the shared stem would then be served against a withheld page.
     """
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     withheld = vault / "Knowledge Base" / "Notes" / "Patterns" / "Widget.md"
     permitted = vault / "Knowledge Base" / "Notes" / "Insights" / "widget.md"
@@ -1313,7 +1313,7 @@ def test_an_ungoverned_vault_never_touches_the_activation_sidecar(
     depend on a derived index for its reads, so a sidecar hiccup abstained a
     request that had nothing to decide.
     """
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     calls: list[int] = []
 
@@ -1339,7 +1339,7 @@ def test_a_governed_vault_still_fails_closed_on_a_sidecar_error(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The NEW-7 move must not weaken the governed path."""
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     write_scope(vault)
     write_rule(vault, ceiling=0)
@@ -1679,7 +1679,7 @@ def test_an_alias_shared_by_a_withheld_and_a_permitted_page_drops_the_unit(
 
 
 def test_an_alias_spelling_resolves_to_every_page_bearing_it(vault: Path) -> None:
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     _aliased_page(
         vault,
@@ -1760,7 +1760,7 @@ def _prepare_end_to_end_vault(vault: Path) -> None:
     """Build the working-set index and freshness state a real activation needs."""
     from test_latency_gate import _seed_freshness_live
 
-    from exomem import lexstore, working_set_index, working_set_runtime
+    from evermatter import lexstore, working_set_index, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).reset()
@@ -1770,9 +1770,9 @@ def _prepare_end_to_end_vault(vault: Path) -> None:
 
 
 def _reset_governance_state(vault: Path) -> None:
-    from exomem import working_set_runtime
-    from exomem.governance import membership
-    from exomem.governance import policy as policy_module
+    from evermatter import working_set_runtime
+    from evermatter.governance import membership
+    from evermatter.governance import policy as policy_module
 
     policy_module._CACHE.clear()
     membership.clear_memo()
@@ -1789,7 +1789,7 @@ def test_a_policy_scoped_elsewhere_serves_units_end_to_end(tmp_path: Path) -> No
     """
     from test_working_set_index import _seed_structure
 
-    from exomem import commands
+    from evermatter import commands
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1828,7 +1828,7 @@ def test_a_policy_scoped_to_one_page_withholds_only_that_page_end_to_end(
     other page's anchor and units served — never the whole packet, and never
     the wrong page.
     """
-    from exomem import commands
+    from evermatter import commands
 
     vault = tmp_path / "vault"
     kb = vault / "Knowledge Base"
@@ -1919,7 +1919,7 @@ def test_working_set_paths_classifies_an_unresolvable_reference(
     """
     import uuid
 
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     fragment = f"#unit-{'a' * 16}"
     refs = {
@@ -2553,7 +2553,7 @@ def test_r1_skip_shapes_and_their_near_misses(
     """
     import uuid
 
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     ref = memory_refs.memory_ref(str(uuid.uuid4())) if text is None else text
     packet = {"units": [_unit_with_ref(ref)]}
@@ -2862,7 +2862,7 @@ def test_every_existing_page_any_field_names_is_reached_by_the_decide_loop(
     from test_latency_gate import _seed_freshness_live
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, lexstore, working_set_index, working_set_runtime
+    from evermatter import commands, lexstore, working_set_index, working_set_runtime
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -2933,7 +2933,7 @@ def test_neighbourhood_survives_when_grafted_onto_a_real_anchor(
     from test_latency_gate import _seed_freshness_live
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, lexstore, working_set_index, working_set_runtime
+    from evermatter import commands, lexstore, working_set_index, working_set_runtime
 
     _seed_structure(vault)
     _seed_planning(vault)
@@ -3261,8 +3261,8 @@ def test_recent_context_is_identical_without_a_withheld_page(
     from test_working_set_hot_projection import _one_old_tick
     from test_working_set_index import _seed_structure, _write
 
-    from exomem import commands, working_set_heat, working_set_runtime
-    from exomem.governance.principal import owner_principal
+    from evermatter import commands, working_set_heat, working_set_runtime
+    from evermatter.governance.principal import owner_principal
 
     _seed_structure(vault)
     hidden = "Knowledge Base/Records/Depot Stock/_collection.md"
@@ -3327,7 +3327,7 @@ def test_recent_planning_reserves_only_visible_rows(
 
     from test_working_set_index import _seed_structure, _write
 
-    from exomem import working_set, working_set_heat, working_set_index
+    from evermatter import working_set, working_set_heat, working_set_index
 
     _seed_structure(vault)
     hidden = "Knowledge Base/Planning/hidden-commitment.md"
@@ -3407,7 +3407,7 @@ def test_real_planning_item_cannot_reserve_a_recent_slot(
     from test_working_set_hot_projection import _one_old_tick
     from test_working_set_index import _seed_structure, _write
 
-    from exomem import (
+    from evermatter import (
         commands,
         lexstore,
         planning,
@@ -3513,7 +3513,7 @@ def test_hidden_workspace_threads_cannot_evict_a_recent_public_thread(
     from test_working_set_hot_projection import _one_old_tick
     from test_working_set_index import _seed_structure, _write
 
-    from exomem import commands, lexstore, working_set, working_set_heat, working_set_runtime
+    from evermatter import commands, lexstore, working_set, working_set_heat, working_set_runtime
 
     _seed_structure(vault)
     hidden = "Knowledge Base/Notes/Patterns/recent-hidden-thread.md"
@@ -3814,7 +3814,7 @@ def test_a_withheld_dominant_page_abstains_rather_than_carrying_the_runner_up(
     """
     from test_working_set_carry import CARRY_TURN
 
-    from exomem import commands, lexstore, working_set, working_set_runtime
+    from evermatter import commands, lexstore, working_set, working_set_runtime
 
     _seed_carry_corpus(vault)
     write_scope(vault, paths="Notes/Research/**", name="Research")
@@ -3856,7 +3856,7 @@ def test_a_carried_page_the_audience_may_see_is_served(vault: Path) -> None:
     """
     from test_working_set_carry import CARRY_TURN
 
-    from exomem import commands, lexstore
+    from evermatter import commands, lexstore
 
     _seed_carry_corpus(vault)
     write_scope(vault, paths="Notes/Patterns/**", name="Patterns")
@@ -3886,7 +3886,7 @@ def test_a_withheld_named_page_is_never_counted_as_a_rival(vault: Path) -> None:
     from test_working_set_carry import _write, seed_ordinary_notes
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, lexstore, working_set
+    from evermatter import commands, lexstore, working_set
 
     _seed_structure(vault)
     _seed_planning(vault)

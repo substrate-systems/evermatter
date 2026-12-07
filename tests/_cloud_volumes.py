@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from exomem.cloud_storage_binding import VolumeIdentity
+from evermatter.cloud_storage_binding import VolumeIdentity
 
 CELL = "cellabcdefgh2345"
 OTHER_CELL = "cellzyxwvuts7654"

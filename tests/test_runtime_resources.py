@@ -14,24 +14,24 @@ from pathlib import Path
 
 import pytest
 
-from exomem import media_jobs, media_worker, resource_status, runtime_resources
+from evermatter import media_jobs, media_worker, resource_status, runtime_resources
 
 
 def test_cloud_budget_is_validated_before_native_runtime_setup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.cloud_cell import CloudConfigError
+    from evermatter.cloud_cell import CloudConfigError
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "3")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "3")
     with pytest.raises(CloudConfigError):
         runtime_resources.resolve_policy()
 
 
 def test_default_compute_policy_is_host_cooperative(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
-    monkeypatch.delenv("EXOMEM_SYNC_WORKERS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_WORKERS", raising=False)
 
     policy = runtime_resources.resolve_policy()
 
@@ -49,7 +49,7 @@ def test_default_compute_policy_is_host_cooperative(monkeypatch: pytest.MonkeyPa
 def test_sync_override_matrix_preserves_general_capacity(
     monkeypatch: pytest.MonkeyPatch, workers: str, admission: int, store_reads: int
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", workers)
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", workers)
 
     policy = runtime_resources.resolve_policy()
 
@@ -66,10 +66,10 @@ def test_sync_override_matrix_preserves_general_capacity(
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("EXOMEM_CPU_THREADS", "0"),
-        ("EXOMEM_CPU_THREADS", "nope"),
-        ("EXOMEM_SYNC_WORKERS", "1"),
-        ("EXOMEM_SYNC_WORKERS", "nope"),
+        ("EVERMATTER_CPU_THREADS", "0"),
+        ("EVERMATTER_CPU_THREADS", "nope"),
+        ("EVERMATTER_SYNC_WORKERS", "1"),
+        ("EVERMATTER_SYNC_WORKERS", "nope"),
     ],
 )
 def test_invalid_budget_values_fail_closed(
@@ -84,16 +84,16 @@ def test_invalid_budget_values_fail_closed(
 @pytest.mark.parametrize(
     ("environment", "expected"),
     [
-        ({"EXOMEM_CLOUD_CELL": "1"}, True),
-        ({"EXOMEM_CLOUD_CELL": "true"}, True),
+        ({"EVERMATTER_CLOUD_CELL": "1"}, True),
+        ({"EVERMATTER_CLOUD_CELL": "true"}, True),
         ({}, False),
-        ({"EXOMEM_HOSTED_CELL": "1"}, False),
-        ({"EXOMEM_CLOUD_CELL": "1", "EXOMEM_HOSTED_CELL": "1"}, False),
-        ({"EXOMEM_CLOUD_CELL": "1", "EXOMEM_ONNX_SHARE_WEIGHTS": "0"}, False),
-        ({"EXOMEM_ONNX_SHARE_WEIGHTS": "1"}, True),
-        ({"EXOMEM_CLOUD_CELL": "1", "EXOMEM_ONNX_SHARE_WEIGHTS": ""}, True),
-        ({"EXOMEM_CLOUD_CELL": "1", "EXOMEM_ONNX_SHARE_WEIGHTS": "   "}, True),
-        ({"EXOMEM_ONNX_SHARE_WEIGHTS": ""}, False),
+        ({"EVERMATTER_HOSTED_CELL": "1"}, False),
+        ({"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_HOSTED_CELL": "1"}, False),
+        ({"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_ONNX_SHARE_WEIGHTS": "0"}, False),
+        ({"EVERMATTER_ONNX_SHARE_WEIGHTS": "1"}, True),
+        ({"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_ONNX_SHARE_WEIGHTS": ""}, True),
+        ({"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_ONNX_SHARE_WEIGHTS": "   "}, True),
+        ({"EVERMATTER_ONNX_SHARE_WEIGHTS": ""}, False),
     ],
 )
 def test_onnx_weight_sharing_defaults_to_cloud_and_honours_explicit_override(
@@ -105,7 +105,7 @@ def test_onnx_weight_sharing_defaults_to_cloud_and_honours_explicit_override(
 @pytest.mark.parametrize("value", ["true", "yes", "2", "off"])
 @pytest.mark.parametrize(
     ("environment", "expected"),
-    [({}, False), ({"EXOMEM_CLOUD_CELL": "1"}, True)],
+    [({}, False), ({"EVERMATTER_CLOUD_CELL": "1"}, True)],
 )
 def test_onnx_weight_sharing_warns_and_uses_default_for_invalid_override(
     value: str,
@@ -113,16 +113,16 @@ def test_onnx_weight_sharing_warns_and_uses_default_for_invalid_override(
     expected: bool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    environment = {**environment, "EXOMEM_ONNX_SHARE_WEIGHTS": value}
+    environment = {**environment, "EVERMATTER_ONNX_SHARE_WEIGHTS": value}
 
     assert runtime_resources.onnx_share_weights_enabled(environment) is expected
     assert len(caplog.records) == 1
-    assert "EXOMEM_ONNX_SHARE_WEIGHTS" in caplog.text
+    assert "EVERMATTER_ONNX_SHARE_WEIGHTS" in caplog.text
     assert repr(value) in caplog.text
 
 
 def test_unsafe_native_override_escape_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ALLOW_NATIVE_THREAD_OVERRIDES", "1")
+    monkeypatch.setenv("EVERMATTER_ALLOW_NATIVE_THREAD_OVERRIDES", "1")
     monkeypatch.setenv("OMP_NUM_THREADS", "32")
 
     policy = runtime_resources.bootstrap()
@@ -143,7 +143,7 @@ def test_server_bootstrap_replaces_native_env_before_numpy_import(
         "assert os.environ['OPENBLAS_NUM_THREADS'] == '1'\n"
         "assert os.environ['RAYON_NUM_THREADS'] == '1'\n"
         "assert os.environ['TOKENIZERS_PARALLELISM'] == 'false'\n"
-        "Path(os.environ['EXOMEM_RUNTIME_PROBE']).write_text('ok')\n",
+        "Path(os.environ['EVERMATTER_RUNTIME_PROBE']).write_text('ok')\n",
         encoding="utf-8",
     )
     env = os.environ | {
@@ -151,18 +151,18 @@ def test_server_bootstrap_replaces_native_env_before_numpy_import(
         "OPENBLAS_NUM_THREADS": "32",
         "RAYON_NUM_THREADS": "32",
         "TOKENIZERS_PARALLELISM": "true",
-        "EXOMEM_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_RUNTIME_PROBE": str(probe),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     command = (
-        "import exomem.__main__ as entry; "
+        "import evermatter.__main__ as entry; "
         "entry._dispatch_main = lambda _raw: __import__('numpy') and 0; "
         "raise SystemExit(entry.main(['serve']))"
     )
     if entrypoint == "managed-worker":
         command = (
-            "import sys, types; from exomem import service_manager as entry; "
-            "sys.modules['exomem.server'] = types.SimpleNamespace("
+            "import sys, types; from evermatter import service_manager as entry; "
+            "sys.modules['evermatter.server'] = types.SimpleNamespace("
             "run=lambda **_kwargs: __import__('numpy')); "
             f"raise SystemExit(entry.main(['worker', '--socket', {str(tmp_path / 'worker.sock')!r}, "
             "'--host', '127.0.0.1', '--port', '8765']))"
@@ -187,25 +187,25 @@ def test_server_bootstrap_applies_dotenv_resource_budget_before_numpy_import(
     tmp_path: Path,
 ) -> None:
     probe = tmp_path / "dotenv-probe"
-    (tmp_path / ".env").write_text("EXOMEM_CPU_THREADS=3\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("EVERMATTER_CPU_THREADS=3\n", encoding="utf-8")
     (tmp_path / "numpy.py").write_text(
         "import os\n"
         "from pathlib import Path\n"
         "assert os.environ['OMP_NUM_THREADS'] == '3'\n"
-        "Path(os.environ['EXOMEM_RUNTIME_PROBE']).write_text('ok')\n",
+        "Path(os.environ['EVERMATTER_RUNTIME_PROBE']).write_text('ok')\n",
         encoding="utf-8",
     )
     env = os.environ | {
-        "EXOMEM_HOSTED_CELL": "0",
-        "EXOMEM_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_HOSTED_CELL": "0",
+        "EVERMATTER_RUNTIME_PROBE": str(probe),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
-    env.pop("EXOMEM_CPU_THREADS", None)
+    env.pop("EVERMATTER_CPU_THREADS", None)
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import exomem.__main__ as entry; "
+            "import evermatter.__main__ as entry; "
             "entry._dispatch_main = lambda _raw: __import__('numpy') and 0; "
             "raise SystemExit(entry.main(['serve']))",
         ],
@@ -222,25 +222,25 @@ def test_server_bootstrap_applies_dotenv_resource_budget_before_numpy_import(
 
 def test_server_bootstrap_keeps_hosted_dotenv_resource_budget_isolated(tmp_path: Path) -> None:
     probe = tmp_path / "hosted-dotenv-probe"
-    (tmp_path / ".env").write_text("EXOMEM_CPU_THREADS=3\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("EVERMATTER_CPU_THREADS=3\n", encoding="utf-8")
     (tmp_path / "numpy.py").write_text(
         "import os\n"
         "from pathlib import Path\n"
         "assert os.environ['OMP_NUM_THREADS'] == '1'\n"
-        "Path(os.environ['EXOMEM_RUNTIME_PROBE']).write_text('ok')\n",
+        "Path(os.environ['EVERMATTER_RUNTIME_PROBE']).write_text('ok')\n",
         encoding="utf-8",
     )
     env = os.environ | {
-        "EXOMEM_HOSTED_CELL": "1",
-        "EXOMEM_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_HOSTED_CELL": "1",
+        "EVERMATTER_RUNTIME_PROBE": str(probe),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
-    env.pop("EXOMEM_CPU_THREADS", None)
+    env.pop("EVERMATTER_CPU_THREADS", None)
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import exomem.__main__ as entry; "
+            "import evermatter.__main__ as entry; "
             "entry._dispatch_main = lambda _raw: __import__('numpy') and 0; "
             "raise SystemExit(entry.main(['serve']))",
         ],
@@ -263,26 +263,26 @@ def test_server_bootstrap_keeps_cloud_dotenv_resource_budget_isolated(tmp_path: 
     end-to-end (not a spy on `server.load_dotenv`, which this finding showed
     does not cover this call site)."""
     probe = tmp_path / "cloud-dotenv-probe"
-    (tmp_path / ".env").write_text("EXOMEM_CPU_THREADS=3\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("EVERMATTER_CPU_THREADS=3\n", encoding="utf-8")
     (tmp_path / "numpy.py").write_text(
         "import os\n"
         "from pathlib import Path\n"
         "assert os.environ['OMP_NUM_THREADS'] == '1'\n"
-        "Path(os.environ['EXOMEM_RUNTIME_PROBE']).write_text('ok')\n",
+        "Path(os.environ['EVERMATTER_RUNTIME_PROBE']).write_text('ok')\n",
         encoding="utf-8",
     )
     env = os.environ | {
-        "EXOMEM_CLOUD_CELL": "1",
-        "EXOMEM_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_CLOUD_CELL": "1",
+        "EVERMATTER_RUNTIME_PROBE": str(probe),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
-    env.pop("EXOMEM_CPU_THREADS", None)
-    env.pop("EXOMEM_HOSTED_CELL", None)
+    env.pop("EVERMATTER_CPU_THREADS", None)
+    env.pop("EVERMATTER_HOSTED_CELL", None)
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import exomem.__main__ as entry; "
+            "import evermatter.__main__ as entry; "
             "entry._dispatch_main = lambda _raw: __import__('numpy') and 0; "
             "raise SystemExit(entry.main(['serve']))",
         ],
@@ -303,22 +303,22 @@ def test_media_child_bootstrap_replaces_native_env_before_model_import(tmp_path:
         "import os\n"
         "from pathlib import Path\n"
         "assert os.environ['OPENBLAS_NUM_THREADS'] == '1'\n"
-        "Path(os.environ['EXOMEM_RUNTIME_PROBE']).write_text('ok')\n",
+        "Path(os.environ['EVERMATTER_RUNTIME_PROBE']).write_text('ok')\n",
         encoding="utf-8",
     )
     env = os.environ | {
         "OPENBLAS_NUM_THREADS": "32",
-        "EXOMEM_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_RUNTIME_PROBE": str(probe),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import sys, types; from exomem import media_worker_child as child; "
+            "import sys, types; from evermatter import media_worker_child as child; "
             "child._VaultLock.acquire = lambda self: True; "
             "child._VaultLock.release = lambda self: None; "
-            "sys.modules['exomem.media_worker'] = types.SimpleNamespace("
+            "sys.modules['evermatter.media_worker'] = types.SimpleNamespace("
             "run_child=lambda *_args, **_kwargs: __import__('numpy') and 0); "
             f"raise SystemExit(child.main(['--vault', {str(tmp_path)!r}, '--parent-pid', '1', '--idle-seconds', '1']))",
         ],
@@ -335,7 +335,7 @@ def test_media_child_bootstrap_replaces_native_env_before_model_import(tmp_path:
 def test_common_lifespan_limits_local_and_hosted_sync_workers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "3")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "3")
     seen: list[int] = []
 
     async def exercise() -> None:
@@ -461,30 +461,30 @@ def test_the_process_gate_admits_a_bulk_encode_once(monkeypatch: pytest.MonkeyPa
 
 def test_a_default_thread_count_applies_only_while_the_budget_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     """The served encoder asks for two intra-op threads; an explicit
-    EXOMEM_CPU_THREADS still wins, and a one-CPU host is never oversubscribed."""
+    EVERMATTER_CPU_THREADS still wins, and a one-CPU host is never oversubscribed."""
 
     def configured(**kwargs) -> tuple[int, int]:
         options = types.SimpleNamespace()
         runtime_resources.configure_onnx_session_options(options, **kwargs)
         return options.intra_op_num_threads, options.inter_op_num_threads
 
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
     monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: 16)
     assert configured(default_threads=2) == (2, 1)
     assert configured() == (1, 1)
     monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: 1)
     assert configured(default_threads=2) == (1, 1)
     monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: 16)
-    monkeypatch.setenv("EXOMEM_CPU_THREADS", "1")
+    monkeypatch.setenv("EVERMATTER_CPU_THREADS", "1")
     assert configured(default_threads=2) == (1, 1)
-    monkeypatch.setenv("EXOMEM_CPU_THREADS", "3")
+    monkeypatch.setenv("EVERMATTER_CPU_THREADS", "3")
     assert configured(default_threads=2) == (3, 1)
 
 
 def test_cold_product_getters_reserve_sync_status_capacity(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import embedding_backend, embeddings
+    from evermatter import embedding_backend, embeddings
 
     monkeypatch.setattr(embeddings, "_MODEL", None)
     monkeypatch.setattr(embedding_backend, "ensure_served_artifact", lambda _name: None)
@@ -620,7 +620,7 @@ def test_clip_model_busy_propagates_to_the_child_defer_boundary(vault: Path) -> 
 
 
 def test_framework_adapters_receive_explicit_thread_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_CPU_THREADS", "3")
+    monkeypatch.setenv("EVERMATTER_CPU_THREADS", "3")
     torch = types.SimpleNamespace(calls=[])
     torch.set_num_threads = lambda value: torch.calls.append(("intra", value))
     torch.set_num_interop_threads = lambda value: torch.calls.append(("inter", value))
@@ -631,7 +631,7 @@ def test_framework_adapters_receive_explicit_thread_budget(monkeypatch: pytest.M
         "sentence_transformers",
         types.SimpleNamespace(SentenceTransformer=lambda *_args, **_kwargs: types.SimpleNamespace()),
     )
-    from exomem import embedding_backend, extract
+    from evermatter import embedding_backend, extract
 
     monkeypatch.setattr(embedding_backend, "_resolve", lambda *_args: "model-file")
     embedding_backend._TorchEncoder("model", "cpu", False)
@@ -733,7 +733,7 @@ def test_status_reports_compute_envelope_without_model_imports(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delitem(sys.modules, "torch", raising=False)
-    monkeypatch.setenv("EXOMEM_CPU_THREADS", "2")
+    monkeypatch.setenv("EVERMATTER_CPU_THREADS", "2")
     monkeypatch.setattr(runtime_resources, "_background_priority_applied", None)
 
     status = resource_status.collect(tmp_path)
@@ -807,7 +807,7 @@ def test_active_resource_status_probe_uses_isolated_vault_and_validates_json(
     verifier = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, verifier)
     spec.loader.exec_module(verifier)
-    (tmp_path / ".env").write_text("EXOMEM_CPU_THREADS=99\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("EVERMATTER_CPU_THREADS=99\n", encoding="utf-8")
     environment = verifier._isolated_sample_environment(tmp_path, tmp_path / "scratch")
     calls: list[tuple[list[str], dict[str, object]]] = []
 
@@ -834,14 +834,14 @@ def test_active_resource_status_probe_uses_isolated_vault_and_validates_json(
     assert calls[0][0] == [
         "/venv/bin/python",
         "-m",
-        "exomem",
+        "evermatter",
         "status",
         "--resources",
         "--json",
         "--vault",
         str(tmp_path.resolve()),
     ]
-    assert calls[0][1]["env"]["EXOMEM_VAULT_PATH"] == str(tmp_path.resolve())
+    assert calls[0][1]["env"]["EVERMATTER_VAULT_PATH"] == str(tmp_path.resolve())
     assert calls[0][1]["cwd"] == str((tmp_path / "scratch").resolve())
     assert calls[0][1] | {"env": None} == {
         "env": None,
@@ -904,32 +904,32 @@ def test_active_cgroup_environment_replaces_ambient_live_state(
     verifier = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, verifier)
     spec.loader.exec_module(verifier)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", "/live/exomem-state")
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "https://live.example/lease")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "live-secret")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "live-jwt-secret")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://live.example")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", "/live/exomem-state")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://live.example/lease")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "live-secret")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "live-jwt-secret")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://live.example")
     sample_state = tmp_path / "active-state"
 
     environment = verifier._isolated_sample_environment(tmp_path, sample_state)
 
-    assert environment["EXOMEM_VAULT_PATH"] == str(tmp_path.resolve())
-    assert environment["EXOMEM_STATE_ROOT"] == str(sample_state.resolve())
-    assert environment["EXOMEM_HOSTED_CELL"] == "0"
+    assert environment["EVERMATTER_VAULT_PATH"] == str(tmp_path.resolve())
+    assert environment["EVERMATTER_STATE_ROOT"] == str(sample_state.resolve())
+    assert environment["EVERMATTER_HOSTED_CELL"] == "0"
     assert environment["HOME"] == str((sample_state / "home").resolve())
-    assert len(environment["EXOMEM_REST_API_KEY"]) >= 32
-    assert environment["EXOMEM_REST_API_KEY"] != "live-secret"
-    assert "EXOMEM_WRITER_LEASE_URL" not in environment
-    assert "EXOMEM_JWT_SIGNING_KEY" not in environment
-    assert "EXOMEM_BASE_URL" not in environment
+    assert len(environment["EVERMATTER_REST_API_KEY"]) >= 32
+    assert environment["EVERMATTER_REST_API_KEY"] != "live-secret"
+    assert "EVERMATTER_WRITER_LEASE_URL" not in environment
+    assert "EVERMATTER_JWT_SIGNING_KEY" not in environment
+    assert "EVERMATTER_BASE_URL" not in environment
 
     supervisor = verifier._transient_supervisor_command(
         unit="sample-unit",
         quota="50%",
         environment=environment,
         supervisor="pass",
-        command=["/venv/bin/python", "-m", "exomem", "--transport", "streamable-http"],
+        command=["/venv/bin/python", "-m", "evermatter", "--transport", "streamable-http"],
     )
     assert supervisor[supervisor.index("/usr/bin/env") : supervisor.index(sys.executable)] == [
         "/usr/bin/env",
@@ -969,9 +969,9 @@ def test_active_cleanup_times_out_then_kills_without_a_real_manager(
 
 
 def test_service_onnx_session_obeys_reported_default_budget(monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
     monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: 2)
     options = types.SimpleNamespace()
     runtime_resources.configure_onnx_session_options(options, default_threads=2)
@@ -980,7 +980,7 @@ def test_service_onnx_session_obeys_reported_default_budget(monkeypatch):
 
 @pytest.mark.parametrize(("share", "prepacking"), [("0", ""), ("1", "1")])
 def test_media_session_disables_prepacking_only_when_weights_are_shared(monkeypatch, share, prepacking):
-    monkeypatch.setenv("EXOMEM_ONNX_SHARE_WEIGHTS", share)
+    monkeypatch.setenv("EVERMATTER_ONNX_SHARE_WEIGHTS", share)
     entries: dict[str, str] = {}
     # onnxruntime is not installed in every test environment; the fake records
     # the entries the helper adds, as `SessionOptions` does.
@@ -997,8 +997,8 @@ def test_media_session_disables_prepacking_only_when_weights_are_shared(monkeypa
 
 def test_service_bulk_cannot_reacquire_ahead_of_an_admitted_small_caller(monkeypatch):
     """The legacy RLock let a bulk caller take all 256 turns ahead of its waiter."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     gate = runtime_resources.ModelAdmissionGate(2)
     admitted = threading.Event()
     turns = []
@@ -1028,8 +1028,8 @@ def test_service_bulk_cannot_reacquire_ahead_of_an_admitted_small_caller(monkeyp
 
 
 def test_service_bulk_waiter_gets_an_aging_turn_and_cancel_releases_admission(monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     gate = runtime_resources.ModelAdmissionGate(3)
     admitted = threading.Event()
     cancelled = threading.Event()

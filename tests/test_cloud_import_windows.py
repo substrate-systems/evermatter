@@ -18,10 +18,10 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from exomem import extraction_parts, import_stage
-from exomem.cli_progress import Progress
-from exomem.cloud_import_client import CloudImportClientConfig, CloudImportError, _report_failure
-from exomem.cloud_import_windows import Cell, FilingUnavailable, import_folder
+from evermatter import extraction_parts, import_stage
+from evermatter.cli_progress import Progress
+from evermatter.cloud_import_client import CloudImportClientConfig, CloudImportError, _report_failure
+from evermatter.cloud_import_windows import Cell, FilingUnavailable, import_folder
 
 CONFIG = CloudImportClientConfig("https://cloud.example/mcp", "https://cloud.example")
 needs_age = pytest.mark.skipif(
@@ -1140,7 +1140,7 @@ def test_a_changed_or_vanished_unsent_member_is_skipped_and_listed_and_the_rest_
 
 def test_a_stop_right_after_a_window_lands_does_not_send_that_window_again(rig):
     """Catches a rerun that sends a window twice when the stop came before the record said it landed."""
-    from exomem.cloud_import_windows import Series
+    from evermatter.cloud_import_windows import Series
 
     rig.files(a1__bin=800, a2__bin=800)
     rig.cell.budget = rig.cell.reachable = rig.cell.refill = 1200

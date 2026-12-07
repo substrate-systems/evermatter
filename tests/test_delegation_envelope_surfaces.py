@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from _nag_governance_helpers import overdue_prediction, scratch_page
 
-from exomem import commands, envelope, prominence, review_state
+from evermatter import commands, envelope, prominence, review_state
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -28,10 +28,10 @@ QUIET_WHY = "too_frequent: fires more than it helps in this vault"
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     path = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(path))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(path))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     return path
 
 
@@ -107,7 +107,7 @@ def test_a_family_decision_moves_no_envelope_class(config, vault: Path) -> None:
 
 
 REPO = Path(__file__).resolve().parents[1]
-SCAFFOLD_SKILL = REPO / "src/exomem/_scaffold/_Schema/SKILL.md"
+SCAFFOLD_SKILL = REPO / "src/evermatter/_scaffold/_Schema/SKILL.md"
 PLUGIN_SKILL = REPO / "plugins/claude-code/skills/evermatter/SKILL.md"
 HOOKLESS_DOC = REPO / "docs/prominence.md"
 #: The heading each prose carrier files the teaching under. One name, so a

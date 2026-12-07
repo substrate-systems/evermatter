@@ -6,7 +6,7 @@ from pathlib import Path
 
 from record_fixtures import copy_x3_fixture
 
-from exomem import (
+from evermatter import (
     commands,
     graph_sync,
     mutation_terminal,
@@ -14,8 +14,8 @@ from exomem import (
     record_memory,
     records,
 )
-from exomem import structured_collections as collections
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import structured_collections as collections
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 RECORD_ACTIONS = (
     "describe",
@@ -143,7 +143,7 @@ def test_the_hook_cadence_block_does_not_push_record_past_the_proxy(monkeypatch)
     undetected client is coding -- so this pins the named client, whose longer
     surface string is the larger of the two.
     """
-    monkeypatch.setenv("EXOMEM_SURFACE", "claude-code")
+    monkeypatch.setenv("EVERMATTER_SURFACE", "claude-code")
     root = Path(tempfile.mkdtemp())
     (root / "Knowledge Base").mkdir()
     payload = commands.op_bootstrap(root, profile="compact", section="all")
@@ -179,7 +179,7 @@ def test_public_revise_keeps_the_closed_receipt_through_graph_handoff_and_replay
     current = collections.load_manifest(tmp_path, manifest.path)
     current_snapshot = record_formats.load_adapter(tmp_path, current).read()
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "record_memory")
-    manager = LeaseManager(LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")}))
+    manager = LeaseManager(LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")}))
     kwargs = {
         "action": "revise",
         "collection": current.path,

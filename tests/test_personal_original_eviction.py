@@ -15,13 +15,13 @@ from test_media_store import _configure, _offload, selected_store as selected_st
 from test_original_fixity import _stored
 from test_upload_sessions import _client
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle, held_fs, media_bindings, media_jobs, media_replicas, media_store, original_pool, originals,
     personal_eviction, preserve, state_paths, upload_sessions, upload_stage, vault as vault_files,
 )
-from exomem.__main__ import _media_replicas_main
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
+from evermatter.__main__ import _media_replicas_main
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def local_store(vault, selected_store, monkeypatch):
 
 def test_personal_store_configuration_uses_state_and_honors_the_environment(vault, tmp_path, monkeypatch):
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     assert originals.configuration(vault) is None
 
     local = state_paths.ensure_vault_state_dir(vault) / "media-store.json"
@@ -56,7 +56,7 @@ def test_cloud_without_explicit_store_does_not_read_personal_configuration(vault
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
     local = state_paths.ensure_vault_state_dir(vault) / "media-store.json"
     local.write_text(json.dumps({"vaults": {str(vault): {"store": "local"}}}), encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert originals.configuration(vault) is None
 
@@ -90,7 +90,7 @@ def test_offload_carries_the_admitted_filesystem_route_through_publication(vault
 
 @pytest.mark.skipif(os.name != "posix", reason="inject a POSIX directory flush failure")
 def test_original_stays_local_until_the_store_root_can_make_the_path_durable(vault, selected_store, monkeypatch):
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     values, _ = selected_store
     folder = Path(values["root"]).stat()
@@ -119,7 +119,7 @@ def test_original_stays_local_until_the_store_root_can_make_the_path_durable(vau
 
 @pytest.mark.skipif(os.name != "posix", reason="inject a POSIX directory flush failure")
 def test_declaration_flushes_an_existing_marker_before_adopting_it(vault, selected_store, tmp_path, monkeypatch):
-    from exomem._held_fs_posix import PosixHeldFilesystem
+    from evermatter._held_fs_posix import PosixHeldFilesystem
 
     values, _ = selected_store
     name = values["store"]
@@ -351,7 +351,7 @@ def test_single_request_upload_reports_vault_pressure(vault, selected_store, mon
 
 
 def test_a_resumable_floor_refusal_keeps_the_earlier_accepted_bytes(vault, selected_store, monkeypatch):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     block = media_capacity._allocation_unit(vault)
@@ -378,7 +378,7 @@ def test_a_resumable_floor_refusal_keeps_the_earlier_accepted_bytes(vault, selec
 
 
 def test_resumable_commit_retries_space_pressure_without_another_upload_request(vault, selected_store, monkeypatch):
-    from exomem import media_capacity, server_transfer
+    from evermatter import media_capacity, server_transfer
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
@@ -411,7 +411,7 @@ def test_resumable_commit_retries_space_pressure_without_another_upload_request(
 
 @pytest.mark.parametrize("code", ["MEDIA_SPACE_BUSY", "SOURCE_DESTINATION_CHANGED"])
 def test_an_expired_parked_commit_releases_space_without_another_upload(vault, selected_store, monkeypatch, code):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
@@ -445,7 +445,7 @@ def test_an_expired_parked_commit_releases_space_without_another_upload(vault, s
 
 
 def test_a_reattempt_that_meets_expiry_between_its_clock_reads_still_releases_the_park(vault, selected_store, monkeypatch):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
@@ -522,7 +522,7 @@ def test_a_commit_that_becomes_retryable_does_not_wait_for_its_expiry(vault, mon
 
 
 def test_a_new_owner_floor_applies_to_the_next_chunk_of_an_open_stage(vault, local_store, monkeypatch):
-    from exomem import media_capacity
+    from evermatter import media_capacity
 
     store, _path = local_store
     floor = 1024**2
@@ -570,7 +570,7 @@ def test_an_old_policy_inventory_failure_keeps_the_current_measurement(vault, lo
 
 @pytest.mark.parametrize("pooled", [False, True])
 def test_a_complete_upload_keeps_its_commit_room_when_an_original_hydrates(vault, selected_store, monkeypatch, pooled):
-    from exomem import media_capacity, server_transfer
+    from evermatter import media_capacity, server_transfer
 
     if pooled:
         monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))

@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import pytest
 import test_governance_active_tuple as active
 
-from exomem import __main__ as cli
-from exomem import commands, doctor, server_runtime, state_migration, state_paths
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import __main__ as cli
+from evermatter import commands, doctor, server_runtime, state_migration, state_paths
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     capability,
     connection,
@@ -27,13 +27,13 @@ from exomem.collection_store import (
     schema,
     takeover,
 )
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope
-from exomem.vault_store import availability, cli_fence, migrate, ownership, write
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import availability, cli_fence, migrate, ownership, write
 
 AT = "2026-11-08T00:00:00Z"
-LEASE_ENV = ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY", "EXOMEM_CLOUD_CELL")
+LEASE_ENV = ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_CLOUD_CELL")
 
 
 @pytest.fixture
@@ -67,11 +67,11 @@ def _enter_store_mode(vault):
 
 
 def _coordinator(monkeypatch, url, topology=None):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", url)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "test-vault")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "test-replica")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", url)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "test-vault")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "test-replica")
     if topology is not None:
-        monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOPOLOGY", topology)
+        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", topology)
 
 
 def _record_divergence(vault, key, value):
@@ -107,7 +107,7 @@ def test_a_store_mode_vault_under_the_default_multi_host_topology_refuses_to_sta
     with pytest.raises(CollectionStoreError) as refused:
         availability.require_servable(store_mode_vault)
     assert refused.value.code == availability.MULTI_HOST
-    assert "EXOMEM_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
 
 
 def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mode_vault, monkeypatch):
@@ -151,13 +151,13 @@ def test_the_cli_and_the_terminal_ui_refuse_the_vault_that_the_service_refuses(
     or a terminal UI session starts on the same vault and serves it."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {capability.VAULT_STORE_V1})
     _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(store_mode_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(store_mode_vault))
     if entry == "cli":
         assert cli.main(["bootstrap", "--json"]) == 1
         refusal = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
         assert refusal["error"]["code"] == availability.NOT_SERVED
         return
-    from exomem.tui.backend import ExomemBackend
+    from evermatter.tui.backend import ExomemBackend
 
     monkeypatch.setattr(ExomemBackend, "_apply_lean_fallback", staticmethod(lambda: None))
     backend = ExomemBackend(str(store_mode_vault))
@@ -475,8 +475,8 @@ def test_a_subcommand_that_touches_pages_refuses_a_store_mode_vault_even_where_t
     _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
     availability.require_servable(store_mode_vault)
     if name == "warm":
-        monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)  # `warm` skips the vault it has no model for
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "cell-check")  # a cell job's pod always sets it
+        monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)  # `warm` skips the vault it has no model for
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "cell-check")  # a cell job's pod always sets it
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     argv = _entry_arguments(name, store_mode_vault, scratch)

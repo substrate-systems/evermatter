@@ -35,13 +35,13 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 # The eval MUST run with live vectors — undo any inherited test/service disable.
-os.environ.pop("EXOMEM_DISABLE_EMBEDDINGS", None)
+os.environ.pop("EVERMATTER_DISABLE_EMBEDDINGS", None)
 
-from exomem import __version__ as EXOMEM_VERSION  # noqa: E402
-from exomem import eval_metrics as metrics  # noqa: E402
-from exomem import eval_report  # noqa: E402
-from exomem import find as find_module  # noqa: E402
-from exomem.vault import resolve_vault  # noqa: E402
+from evermatter import __version__ as EXOMEM_VERSION  # noqa: E402
+from evermatter import eval_metrics as metrics  # noqa: E402
+from evermatter import eval_report  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
+from evermatter.vault import resolve_vault  # noqa: E402
 
 # Model names the harness runs against (the shipped default vector stack).
 EMBEDDING_MODEL = "BAAI/bge-base-en-v1.5"
@@ -294,9 +294,9 @@ def _report_markdown(vault_root: Path, golden: list[dict], *, repeat: int) -> No
         "exomem_version": EXOMEM_VERSION,
         "embedding_model": EMBEDDING_MODEL,
         "reranker_model": RERANKER_MODEL,
-        # Fill via EXOMEM_BENCH_HARDWARE at invocation; generic placeholder otherwise.
+        # Fill via EVERMATTER_BENCH_HARDWARE at invocation; generic placeholder otherwise.
         "hardware": os.environ.get(
-            "EXOMEM_BENCH_HARDWARE", "(fill in: CPU / GPU / RAM)"
+            "EVERMATTER_BENCH_HARDWARE", "(fill in: CPU / GPU / RAM)"
         ),
         # Script-side date so the pure renderer never calls datetime.now().
         "date": date.today().isoformat(),

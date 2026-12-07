@@ -21,9 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import hook_stamp, install_info
-from exomem import install_hook as hook_module
-from exomem._hooks import exomem_retrieve_nudge as retrieve
+from evermatter import hook_stamp, install_info
+from evermatter import install_hook as hook_module
+from evermatter._hooks import exomem_retrieve_nudge as retrieve
 
 PROMPT = "Please look at how the depot ledger reconciles and tell me what changed."
 STALE = "999.0.0"
@@ -83,7 +83,7 @@ def _uv_tool_install(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(install_info, "_install_source", lambda: "wheel")
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(tmp_path / "no-manifest.json"))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(tmp_path / "no-manifest.json"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -111,10 +111,10 @@ def _run_hook(hook_dir: Path, profile: Path, session: str, **env: str) -> str:
     environment = {
         **os.environ,
         "HOME": os.environ["HOME"],
-        "EXOMEM_HOOK_CLIENT": "claude",
+        "EVERMATTER_HOOK_CLIENT": "claude",
         **env,
     }
-    for name in ("EXOMEM_HOOK_HOME", "CLAUDE_PLUGIN_ROOT", "EXOMEM_RETRIEVE_INJECT", "EXOMEM_PROMINENCE"):
+    for name in ("EVERMATTER_HOOK_HOME", "CLAUDE_PLUGIN_ROOT", "EVERMATTER_RETRIEVE_INJECT", "EVERMATTER_PROMINENCE"):
         environment.pop(name, None)
     environment.update(env)
     done = subprocess.run(
@@ -218,7 +218,7 @@ def test_a_managed_host_is_refreshed_through_the_managed_cli_never_a_release_int
 ):
     manifest = tmp_path / "managed-install.json"
     manifest.write_text(json.dumps({"schema_version": 1, "service_version": STALE}), encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
     # The managed upgrade runs `install-hook` from the release it just promoted, whose venv the
     # next upgrade prunes: a command that names it breaks once that release is gone.
     release_python = tmp_path / "service" / "releases" / ("a" * 32) / "bin" / "python"
@@ -295,8 +295,8 @@ def test_a_profile_bound_to_native_checkpoints_is_told_too(tmp_path, health):
         activation_mode="mcp",
         refresh_bindings=("evermatter",),
     )
-    environment = {**os.environ, "EXOMEM_HOOK_CLIENT": "claude"}
-    environment.pop("EXOMEM_RETRIEVE_INJECT", None)
+    environment = {**os.environ, "EVERMATTER_HOOK_CLIENT": "claude"}
+    environment.pop("EVERMATTER_RETRIEVE_INJECT", None)
     done = subprocess.run(
         [
             sys.executable, "-I", "-S", str(profile / "hooks" / "exomem_retrieve_nudge.py"),
@@ -327,8 +327,8 @@ def test_a_state_that_cannot_be_saved_sends_no_request_on_any_prompt(tmp_path, h
 
 def _deployed_hook(hook_dir: Path, profile: Path, monkeypatch):
     """The deployed script as a module, so a test can hand `_stale_hooks_line` the clock it needs."""
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(profile))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(profile))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
     spec = importlib.util.spec_from_file_location("deployed_retrieve_hook", hook_dir / "exomem_retrieve_nudge.py")
     module = importlib.util.module_from_spec(spec)
@@ -473,11 +473,11 @@ def test_a_stamp_that_cannot_be_written_warns_and_the_install_succeeds(tmp_path)
 
 
 def test_the_all_clients_install_shows_a_stamp_warning_instead_of_dropping_it(tmp_path, monkeypatch, capsys):
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     shared = tmp_path / "shared"
     (shared / "hooks" / hook_stamp.STAMP_NAME).mkdir(parents=True)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(shared))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(shared))
 
     assert main(["install-hook", "--client", "all"]) == 0
 

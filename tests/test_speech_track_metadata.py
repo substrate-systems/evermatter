@@ -14,8 +14,8 @@ from xml.sax.saxutils import escape
 import numpy as np
 import pytest
 
-from exomem import extract, speech_tracks
-from exomem.semantic_segments import parse_timed_lines
+from evermatter import extract, speech_tracks
+from evermatter.semantic_segments import parse_timed_lines
 
 RATE = 48000
 

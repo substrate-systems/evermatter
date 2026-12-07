@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from exomem import context_roles, lexstore, working_set, working_set_index, working_set_runtime
-from exomem import working_set_resolve as resolver
+from evermatter import context_roles, lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import working_set_resolve as resolver
 from test_working_set_material import _note, _write
 from test_working_set_resolve import _facts, _row
 
@@ -79,7 +79,7 @@ def test_minted_continuity_never_exceeds_its_decoder(count, width):
 
 def test_focus_cannot_upgrade_weak_turn_contact_into_expanded_admission():
     # Focus exact names merged into current-turn partials still have only six slots.
-    from exomem import working_set_conversation as conversation
+    from evermatter import working_set_conversation as conversation
     rows = [_row(f"item-{i}", f"Beacon{i} station") for i in range(7)]
     analysis = resolver.analyze_turn(" ".join(f"Beacon{i}" for i in range(7)))
     context = conversation.Conversation(focus="; ".join(row.title for row in rows), state="applied")
@@ -183,7 +183,7 @@ def test_combined_roles_only_serve_extra_items_for_new_anchor_coverage():
 
 def test_full_ambiguity_verdict_survives_bounded_display():
     # A menu prefix must not become a unique carry when the omitted sense competes.
-    from exomem import working_set_conversation as conversation
+    from evermatter import working_set_conversation as conversation
     rows = [_row(f"a-{i:02}.md", "Copper Beacon", neighbourhood=("shared.md",))
         for i in range(24)] + [_row("z-rival.md", "Copper Beacon")]
     analysis = resolver.analyze_turn("Copper Beacon")
@@ -201,7 +201,7 @@ def test_full_ambiguity_verdict_survives_bounded_display():
 def test_hidden_late_competitor_is_identical_to_an_absent_one(tmp_path: Path):
     # Full-set adjudication must still begin after audience filtering.
     from test_governance_egress import _external, write_rule, write_scope
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     packets = []
     for hidden in (False, True):

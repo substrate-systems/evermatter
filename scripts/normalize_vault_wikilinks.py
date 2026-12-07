@@ -9,8 +9,8 @@ the vault to a clean baseline.
 Usage:
     python scripts/normalize_vault_wikilinks.py [--dry-run] [--vault PATH]
 
-By default runs against the vault resolved via `exomem.vault.resolve_vault()`
-(the `EXOMEM_VAULT_PATH` env var). Use --vault to override.
+By default runs against the vault resolved via `evermatter.vault.resolve_vault()`
+(the `EVERMATTER_VAULT_PATH` env var). Use --vault to override.
 
 Canonical path resolution remains vault-rooted internally. The script:
 1. Builds a WikilinkResolver against the vault (one walk; includes
@@ -41,10 +41,10 @@ SRC = HERE.parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from exomem import access  # noqa: E402
-from exomem import audit as audit_module  # noqa: E402
-from exomem import indexes  # noqa: E402
-from exomem.vault import (  # noqa: E402
+from evermatter import access  # noqa: E402
+from evermatter import audit as audit_module  # noqa: E402
+from evermatter import indexes  # noqa: E402
+from evermatter.vault import (  # noqa: E402
     PlannedWrite,
     WikilinkResolver,
     batch_atomic_write,

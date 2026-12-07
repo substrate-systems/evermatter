@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import corpus_aware, epistemic_graph, find, freshness, semantic_contract, server
+from evermatter import corpus_aware, epistemic_graph, find, freshness, semantic_contract, server
 
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "studio-key")
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "studio-key")
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     return TestClient(server.build_server(require_auth=False).http_app())
 
 

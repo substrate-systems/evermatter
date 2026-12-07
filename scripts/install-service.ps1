@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the service parameters it writes are a unit; the D5 removal review flips it.
 # Install exomem as a Windows service via NSSM.
 #
 # Prereqs:
@@ -255,7 +256,7 @@ function Install-ReleaseVenv {
 # worker before stopping; SCM state alone cannot reveal an orphan after NSSM's
 # parent pid has disappeared.
 $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-$vault = Get-DotenvValue "EXOMEM_VAULT_PATH"
+$vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
 if (-not $vault) {
     throw "EVERMATTER_VAULT_PATH is required in .env for explicit offline state migration."
 }
@@ -317,7 +318,7 @@ $receiptStateRoot = if ($transitionReceipt) { [string]$transitionReceipt.state_r
 $pinnedStateRoot = Ensure-ExomemDotenvStateRootBinding `
     -AppDirectory $repoRoot `
     -ExpectedStateRoot $receiptStateRoot
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $pinnedStateRoot
+Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $pinnedStateRoot
 if ($existingTransition) {
     Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 }
@@ -370,10 +371,10 @@ if ($existingTransition) {
 # only pins when unset there.
 $serviceEnv = Read-DotenvMap
 # The .env may name the log directory under any of its names; pin only when it names none.
-if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env")) {
+if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env")) {
     $serviceEnv["EVERMATTER_LOG_DIR"] = $pinnedLogDir
 }
-$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env"
+$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env"
 Set-ExomemProcessEnvFromMap -Map $serviceEnv -Source ".env"
 
 $script:StateRootTransitionBegan = $true

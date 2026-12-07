@@ -24,7 +24,7 @@ from test_working_set_carry import CARRY_PAGE, _seed_carry_pages
 from test_working_set_hot_projection import _live, _one_old_tick
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     capture_sweep,
     commands,
@@ -37,8 +37,8 @@ from exomem import (
     working_set_runtime,
     writer_lease,
 )
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -64,7 +64,7 @@ def learning_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
     activation_conventions.clear_cache()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
     _work(vault, SLED)
     return vault
@@ -224,7 +224,7 @@ def test_no_turn_word_is_persisted_anywhere(
     # has finished so a disappeared journal cannot interrupt the privacy scan.
     assert graph_sync.drain_active_rebuilds(timeout=60.0)
     assert drain_calls == [60.0]
-    state_root = Path(os.environ["EXOMEM_STATE_ROOT"])
+    state_root = Path(os.environ["EVERMATTER_STATE_ROOT"])
     files = _every_file(learning_vault, state_root)
     assert working_set_heat.sidecar_path(learning_vault) in files
     assert working_set_index.WorkingSetIndex(learning_vault).path in files
@@ -275,7 +275,7 @@ def test_the_advisory_carries_the_writers_guards(learning_vault: Path) -> None:
 
 
 def test_the_advisory_spells_its_calls_for_the_public_surface(learning_vault: Path) -> None:
-    from exomem import operation_entries
+    from evermatter import operation_entries
 
     name, cue = _pick(learning_vault, NAMELESS, SLED)["learning"]["options"]
     tool, args = operation_entries.spell_call(name["call"]["tool"], name["call"]["args"], "public")

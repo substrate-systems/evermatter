@@ -8,6 +8,7 @@ until `reset-failed`, and a transient unit starts with only the environment it w
 real unit, `~/.local/share/exomem` or `~/.config/exomem`.
 """
 
+# Release boundary: every module string here stays `exomem`; its stubs and assertions name the modules that the operator scripts keep as `exomem`; the D5 removal review flips it.
 from __future__ import annotations
 
 import json
@@ -24,8 +25,8 @@ from pathlib import Path
 import pytest
 from benchmark_capabilities import require_posix_executable_scripts
 
-from exomem import doctor as doctor_module
-from exomem import managed_runtime, runtime_readiness
+from evermatter import doctor as doctor_module
+from evermatter import managed_runtime, runtime_readiness
 
 ROOT = Path(__file__).resolve().parents[1]
 UPGRADE_SH = ROOT / "scripts" / "upgrade.sh"
@@ -400,14 +401,14 @@ def launcher_or_active(which, args):
         os.execv(sys.executable, [sys.executable, "-c", floor + args[1], *args[2:]])
     if which == "active" and args[:4] == ["-I", "-m", "exomem", "backup"]:
         action = args[4]
-        vault = os.environ["EXOMEM_VAULT_PATH"]
+        vault = os.environ["EVERMATTER_VAULT_PATH"]
         if action == "run" and CONFIG.get("replace_backup_config"):
             Path(CONFIG["replace_backup_config"]).write_text(json.dumps({
                 "vaults": {vault: {"repository": f"local:{vault}/replacement"}},
             }))
-        config = Path(os.environ["EXOMEM_VAULT_BACKUP_CONFIG"])
+        config = Path(os.environ["EVERMATTER_VAULT_BACKUP_CONFIG"])
         repository = json.loads(config.read_text())["vaults"][vault]["repository"]
-        trace(f"backup {action} vault={vault} state={os.environ['EXOMEM_STATE_ROOT']}")
+        trace(f"backup {action} vault={vault} state={os.environ['EVERMATTER_STATE_ROOT']}")
         trace(f"backup repository {action} {repository}")
         trace(f"backup cwd {action} {os.getcwd()}")
         if action == "run":
@@ -441,8 +442,8 @@ def _executable(path: Path, body: str) -> None:
 
 
 def _supervisor_tree(directory: Path, **changed: str) -> Path:
-    """A directory that imports as `exomem` with the five supervisor modules, one or more of them changed."""
-    package = directory / "exomem"
+    """A directory that imports as `evermatter` with the five supervisor modules, one or more of them changed."""
+    package = directory / "evermatter"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("", encoding="utf-8")
     for name in SUPERVISOR_MODULES:
@@ -537,14 +538,14 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
 
     service_env = root / "config" / "exomem" / "service.env"
     lines = [
-        f"EXOMEM_VAULT_PATH={root / 'vault'}",
+        f"EVERMATTER_VAULT_PATH={root / 'vault'}",
         f'EVERMATTER_STATE_ROOT="{root / "state"}"',
-        "EXOMEM_COLD_START_SECONDS=3",
+        "EVERMATTER_COLD_START_SECONDS=3",
     ]
     if backup_configured:
         config = root / "backup.json"
         config.write_text(json.dumps({"vaults": {str(root / "vault"): {"repository": str(root / "repository")}}}))
-        lines.append(f"EXOMEM_VAULT_BACKUP_CONFIG={config}")
+        lines.append(f"EVERMATTER_VAULT_BACKUP_CONFIG={config}")
     service_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
     unit = root / "config" / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
@@ -615,14 +616,14 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
             "UV_CACHE_DIR": str(root / "uv-cache"),
             "WORLD_DIR": str(world_dir),
             "TRACE_FILE": str(root / "trace.log"),
-            "EXOMEM_TRANSITION_RECEIPT_ROOT": str(root / "receipts"),
+            "EVERMATTER_TRANSITION_RECEIPT_ROOT": str(root / "receipts"),
             # The waits shrink so that a test runs in seconds; the logic they bound is unchanged.
-            "EXOMEM_UNATTENDED_POLL": "0.1",
-            "EXOMEM_UNATTENDED_QUIET_READS": "2",
-            "EXOMEM_UNATTENDED_QUIET_INTERVAL": "0.1",
-            "EXOMEM_UNATTENDED_QUIET_WINDOW": "1",
-            "EXOMEM_UNATTENDED_TERM_WAIT": "2",
-            "EXOMEM_UNATTENDED_SETTLE": "0",
+            "EVERMATTER_UNATTENDED_POLL": "0.1",
+            "EVERMATTER_UNATTENDED_QUIET_READS": "2",
+            "EVERMATTER_UNATTENDED_QUIET_INTERVAL": "0.1",
+            "EVERMATTER_UNATTENDED_QUIET_WINDOW": "1",
+            "EVERMATTER_UNATTENDED_TERM_WAIT": "2",
+            "EVERMATTER_UNATTENDED_SETTLE": "0",
         }
     )
     result = World(root, env, runtime, unit, service_env, root / "receipts", config)
@@ -898,9 +899,9 @@ def test_the_backup_prefers_the_services_own_settings(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     world = _world(tmp_path)
     result = world.run("--unattended", env={
-        "EXOMEM_VAULT_PATH": "/operator/shell/vault",
+        "EVERMATTER_VAULT_PATH": "/operator/shell/vault",
         "EVERMATTER_STATE_ROOT": "/operator/shell/state",
-        "EXOMEM_VAULT_BACKUP_CONFIG": "/operator/shell/backup.json",
+        "EVERMATTER_VAULT_BACKUP_CONFIG": "/operator/shell/backup.json",
     })
 
     assert result.returncode == 0, result.stderr + result.stdout
@@ -918,7 +919,7 @@ def test_the_invoking_shell_can_supply_a_missing_service_backup_config(tmp_path:
     result = world.run(
         "--unattended", env={
             "EVERMATTER_VAULT_BACKUP_CONFIG": config.name,
-            "EXOMEM_UNATTENDED_BACKUP_CWD": str(tmp_path / "stale-directory"),
+            "EVERMATTER_UNATTENDED_BACKUP_CWD": str(tmp_path / "stale-directory"),
         }, cwd=tmp_path,
     )
 
@@ -953,7 +954,7 @@ def test_a_shell_backup_inside_the_vault_stops_nothing(tmp_path: Path) -> None:
     config = tmp_path / "backup.json"
     config.write_text(json.dumps({"vaults": {str(tmp_path / "vault"): {"repository": "vault/repository"}}}))
 
-    result = world.run("--unattended", env={"EXOMEM_VAULT_BACKUP_CONFIG": config.name}, cwd=tmp_path)
+    result = world.run("--unattended", env={"EVERMATTER_VAULT_BACKUP_CONFIG": config.name}, cwd=tmp_path)
 
     assert result.returncode != 0
     assert world.report()["step"] == "precondition:backup"
@@ -1760,7 +1761,7 @@ def test_resume_starts_a_proven_install_without_the_index(tmp_path: Path) -> Non
     assert world.stopped() and receipt["phase"] == "installed"
     assert not (world.runtime / "stop-intent.json").exists()
     install_calls = world.lines("uv pip install")
-    alternate_receipt_root = {"EXOMEM_TRANSITION_RECEIPT_ROOT": str(tmp_path / "different-receipts")}
+    alternate_receipt_root = {"EVERMATTER_TRANSITION_RECEIPT_ROOT": str(tmp_path / "different-receipts")}
     restart = subprocess.run(
         ["bash", str(ROOT / "scripts" / "restart.sh")],
         env={**world.env, **alternate_receipt_root}, capture_output=True, text=True, check=False,
@@ -1768,7 +1769,7 @@ def test_resume_starts_a_proven_install_without_the_index(tmp_path: Path) -> Non
     assert restart.returncode != 0 and "launcher refresh needs recovery" in restart.stderr
     assert world.lines("systemctl --user restart") == []
     world.set(kill_before_receipt_phase=None, install_fails=True)
-    launcher_module = Path(world.config["trees"]["launcher"]) / "exomem" / "service_manager.py"
+    launcher_module = Path(world.config["trees"]["launcher"]) / "evermatter" / "service_manager.py"
     original = launcher_module.read_bytes()
     launcher_module.write_bytes(original + b"# changed after install\n")
     resume = ("--refresh-launcher", "--resume-stopped-transition", "--package-version", "0.219.0")
@@ -2039,7 +2040,7 @@ def test_a_serving_release_without_the_matrix_warm_field_settles_and_records_unk
     require_posix_executable_scripts()
     world = _world(tmp_path)
     world.set(ready={"retrieval": {"state": "ready", "repair": {"phase": "idle"}}})
-    result = world.run("--unattended", env={"EXOMEM_UNATTENDED_SETTLE": "1"})
+    result = world.run("--unattended", env={"EVERMATTER_UNATTENDED_SETTLE": "1"})
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert "settling for 1s" in result.stdout
@@ -2093,7 +2094,7 @@ def test_a_run_killed_mid_way_leaves_a_running_report_that_names_the_step_it_rea
     process = subprocess.Popen(
         ["bash", str(UPGRADE_SH), "--cli-sync", "never", "--unattended"],
         cwd=ROOT,
-        env={**world.env, "EXOMEM_UNATTENDED_RUN": "exomem"},
+        env={**world.env, "EVERMATTER_UNATTENDED_RUN": "exomem"},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

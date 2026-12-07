@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capture_sweep, command_surface, envelope, episode_nudge, query_log, server
+from evermatter import capture_sweep, command_surface, envelope, episode_nudge, query_log, server
 
 KEY = ("principal:abc", "chatgpt", "/vault")
 
@@ -117,7 +117,7 @@ def test_it_is_silent_for_a_caller_with_no_stable_key(
 def activation_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The host-local activation log, switched on in its own directory."""
     log_dir = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     return log_dir / "activations.jsonl"
 
@@ -219,11 +219,11 @@ def test_the_server_instructions_ask_for_a_record_and_stay_short() -> None:
 def test_only_the_advisory_is_added_to_the_packet(
     monkeypatch: pytest.MonkeyPatch, vault: Path, packet_mode: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", packet_mode)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", packet_mode)
     from test_activate_context_surface import TURN
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, lexstore, working_set_index, working_set_runtime
+    from evermatter import commands, lexstore, working_set_index, working_set_runtime
 
     _seed_structure(vault)
     _seed_planning(vault)
