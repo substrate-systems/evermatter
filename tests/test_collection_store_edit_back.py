@@ -1411,7 +1411,8 @@ def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monke
     until(lambda: any(named(op) in tick_writes for op, _kind in entries))
     tick_entries = [kind for op, kind in entries if named(op) in tick_writes]
     assert set(tick_entries) == {"background"}
-    assert ("record_memory", "command") in [(named(op), kind) for op, kind in entries]
+    # The append request's own store write holds under its writer method's name.
+    assert (CollectionWriter.append_record.__name__, "command") in [(named(op), kind) for op, kind in entries]
 
 
 def test_an_on_disk_item_edit_becomes_one_governed_view_edit_and_a_stale_save_is_held(served):
