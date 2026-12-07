@@ -75,8 +75,8 @@ function Get-DotenvValue {
 
 function Invoke-DoctorGate {
     param([string]$Profile)
-    $args = @("-m", "exomem", "doctor", "--profile", $Profile)
-    $vault = Get-DotenvValue "EXOMEM_VAULT_PATH"
+    $args = @("-m", "evermatter", "doctor", "--profile", $Profile)
+    $vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
     if ($vault) { $args += @("--vault", $vault) }
     Write-Host "Preflight: evermatter doctor --profile $Profile..."
     & $VenvPy @args

@@ -19,8 +19,8 @@ from test_cloud_upload_bridge import cell as cell
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
-from exomem import held_fs, memory_refs, originals, reserved_paths
-from exomem.governance.principal import library_scope
+from evermatter import held_fs, memory_refs, originals, reserved_paths
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def selected_store(vault: Path, tmp_path: Path, monkeypatch, request):
     assert generated.returncode == 0
     name_key = tmp_path / "name-key"
     name_key.write_bytes(b"k" * 32)
-    from exomem import media_replicas, media_store
+    from evermatter import media_replicas, media_store
 
     (tmp_path / "objects").mkdir()
     media_store.write_store_marker(tmp_path / "objects", "test-store")
@@ -46,7 +46,7 @@ def selected_store(vault: Path, tmp_path: Path, monkeypatch, request):
     values["allowance_bytes"] = 10_000_000
     config = tmp_path / "media.json"
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     if getattr(request, "param", True):
         media_replicas.confirm_key_export(vault)
     # Ordinary workflows run below the eviction target; pressure cases set their own volume.
@@ -55,7 +55,7 @@ def selected_store(vault: Path, tmp_path: Path, monkeypatch, request):
 
 
 def _preserved(vault: Path, *, category="samples") -> Path:
-    from exomem import media_jobs, preserve
+    from evermatter import media_jobs, preserve
 
     with library_scope():
         captured = preserve.preserve(vault, scope="Test", category=category, filename="sample.txt",
@@ -68,7 +68,7 @@ def _preserved(vault: Path, *, category="samples") -> Path:
 
 
 def _offload(vault: Path, path: Path):
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     ledger = media_jobs.MediaJobStore(vault)
     queued = ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
@@ -83,7 +83,7 @@ def _offload(vault: Path, path: Path):
 
 
 def test_a_store_check_rejects_an_oversized_replica_before_hashing(vault: Path, selected_store, monkeypatch):
-    from exomem import media_store
+    from evermatter import media_store
 
     reference = _offload(vault, _preserved(vault))
     stored = Path(selected_store[0]["root"]) / reference.object / reference.version
@@ -98,8 +98,8 @@ def test_a_store_check_rejects_an_oversized_replica_before_hashing(vault: Path, 
 
 
 def test_real_age_offload_and_verified_hydration_preserve_the_sidecar(vault: Path, selected_store):
-    from exomem import media_jobs, media_processing, media_store
-    from exomem.governance import companions
+    from evermatter import media_jobs, media_processing, media_store
+    from evermatter.governance import companions
 
     path = _preserved(vault)
     source = path.read_bytes()
@@ -124,8 +124,8 @@ def test_real_age_offload_and_verified_hydration_preserve_the_sidecar(vault: Pat
 def test_an_offloaded_original_captured_before_its_extension_had_a_reader_is_read_once(
     vault: Path, selected_store, monkeypatch,
 ):
-    from exomem import media_jobs, media_processing, media_store, media_types, preserve
-    from exomem.governance import companions
+    from evermatter import media_jobs, media_processing, media_store, media_types, preserve
+    from evermatter.governance import companions
 
     with monkeypatch.context() as earlier, library_scope():
         earlier.delitem(media_types._KIND_BY_EXT, ".srt")
@@ -155,7 +155,7 @@ def _versions(selected_store, name: str) -> list[str]:
 
 
 def _releases(vault: Path) -> list[str]:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as captured:
         return [row[0] for row in captured.execute("SELECT object FROM media_releases ORDER BY id")]
@@ -181,7 +181,7 @@ def test_offload_reuses_only_a_live_reference_and_a_re_add_gets_a_new_name(vault
 
 def test_a_retry_after_a_lost_upload_reply_reuses_the_records_name(vault: Path, selected_store, monkeypatch):
     """A fresh name per attempt would leave the landed first attempt under a name that nothing releases."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     upload = media_store.FilesystemStore.upload
@@ -204,7 +204,7 @@ def test_a_retry_after_a_lost_upload_reply_reuses_the_records_name(vault: Path, 
 def test_a_name_a_sidecar_carried_never_takes_another_upload(vault: Path, selected_store, monkeypatch):
     """A crash after publication leaves the protection record. Reusing its name for the next upload of the same
     path would supersede the published version, which a retained backup still pins."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     finish = media_store._finish_reference
@@ -227,7 +227,7 @@ def test_a_name_a_sidecar_carried_never_takes_another_upload(vault: Path, select
 
 def test_a_release_is_durable_before_the_reference_retires(vault: Path, selected_store, monkeypatch):
     """A crash between the release and the unreference keeps the reference, so no hold can condemn a live name."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     reference = _offload(vault, path)
@@ -250,7 +250,7 @@ def test_a_release_is_durable_before_the_reference_retires(vault: Path, selected
 
 
 def test_corrupt_ciphertext_never_places_an_original(vault: Path, selected_store):
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     reference = _offload(vault, path)
@@ -266,7 +266,7 @@ def test_corrupt_ciphertext_never_places_an_original(vault: Path, selected_store
 
 def test_a_vault_taken_off_its_store_reads_an_evicted_original_as_unavailable(vault: Path, selected_store):
     """cellctl renders a deselected cell's store with its identity only; a read must not crash or delete."""
-    from exomem import media_store
+    from evermatter import media_store
 
     values, config = selected_store
     path = _preserved(vault)
@@ -281,7 +281,7 @@ def test_a_vault_taken_off_its_store_reads_an_evicted_original_as_unavailable(va
 
 
 def test_offload_demand_survives_processing_completion_and_discard(vault: Path):
-    from exomem.media_jobs import MediaJob, MediaJobStore
+    from evermatter.media_jobs import MediaJob, MediaJobStore
 
     binary = vault / "Knowledge Base" / "sample.bin"
     store = MediaJobStore(vault)
@@ -300,7 +300,7 @@ def test_offload_demand_survives_processing_completion_and_discard(vault: Path):
 
 
 def test_completed_local_transcript_retires_work_from_a_previous_release_ledger(vault: Path):
-    from exomem import media_jobs, media_processing
+    from evermatter import media_jobs, media_processing
 
     path = _preserved(vault)
     store = media_jobs.MediaJobStore(vault)
@@ -316,10 +316,10 @@ def test_completed_local_transcript_retires_work_from_a_previous_release_ledger(
 def test_offload_runs_without_changing_an_extraction_verdict(vault: Path, selected_store, monkeypatch, state):
     import base64
 
-    from exomem import media_jobs, media_processing, media_store, media_worker, preserve
+    from evermatter import media_jobs, media_processing, media_store, media_worker, preserve
 
     with monkeypatch.context() as unselected:
-        unselected.delenv("EXOMEM_MEDIA_STORE_CONFIG")
+        unselected.delenv("EVERMATTER_MEDIA_STORE_CONFIG")
         captured = preserve.preserve(vault, scope="Test", category="waiting", filename="sample.mp4",
                                      content_base64=base64.b64encode(b"recording bytes").decode())
         path = vault / captured.path
@@ -347,7 +347,7 @@ def test_offload_runs_without_changing_an_extraction_verdict(vault: Path, select
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_unconfirmed_delete_refuses_before_store_access(vault: Path, selected_store, kind):
-    from exomem import delete_directory, delete_file, media_store
+    from evermatter import delete_directory, delete_file, media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -365,7 +365,7 @@ def test_unconfirmed_delete_refuses_before_store_access(vault: Path, selected_st
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_append_only_delete_refuses_before_store_access(vault: Path, selected_store, kind):
-    from exomem import delete_directory, delete_file, media_store
+    from evermatter import delete_directory, delete_file, media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -382,7 +382,7 @@ def test_append_only_delete_refuses_before_store_access(vault: Path, selected_st
 
 
 def test_delete_preview_and_path_or_access_refusals_do_not_materialize(vault: Path, selected_store, monkeypatch):
-    from exomem import (
+    from evermatter import (
         delete_directory,
         delete_file,
         media_jobs,
@@ -390,7 +390,7 @@ def test_delete_preview_and_path_or_access_refusals_do_not_materialize(vault: Pa
         media_store,
         preserve,
     )
-    from exomem.governance import catalog_publication, egress
+    from evermatter.governance import catalog_publication, egress
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -435,7 +435,7 @@ def test_delete_preview_and_path_or_access_refusals_do_not_materialize(vault: Pa
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_authorized_delete_holds_original_pins_through_the_transition(vault: Path, selected_store, monkeypatch, kind):
-    from exomem import (
+    from evermatter import (
         delete_directory,
         delete_file,
         graph_sync,
@@ -473,7 +473,7 @@ def test_authorized_delete_holds_original_pins_through_the_transition(vault: Pat
 
 def _pass_the_rearm_wait(patch: pytest.MonkeyPatch) -> None:
     """A scan arms a failed offload again behind a wait; this moves the clock past it, so its claim is due."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     after_the_wait = time.time() + media_jobs.RETRY_LIMIT_SECONDS + 1
     patch.setattr(time, "time", lambda: after_the_wait)
@@ -484,7 +484,7 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
     """A failed attempt once stranded its demand: the row ended failed and nothing re-queued it."""
     import os
 
-    from exomem import media_jobs, media_store, media_worker
+    from evermatter import media_jobs, media_store, media_worker
 
     values, config = selected_store
     if failure == "disabled":
@@ -529,7 +529,7 @@ def test_a_write_takes_the_boundary_while_the_offload_scan_walks_the_vault(
     """
     import threading
 
-    from exomem import media_jobs, media_store, writer_lease
+    from evermatter import media_jobs, media_store, writer_lease
 
     paths = [_preserved(vault, category="first"), _preserved(vault, category="second")]
     walk = media_store._offload_candidates
@@ -570,7 +570,7 @@ def test_an_existing_allowance_refusal_does_not_make_the_census_hold_up_a_write(
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from exomem import media_allowance, media_jobs, media_store, media_worker, writer_lease
+    from evermatter import media_allowance, media_jobs, media_store, media_worker, writer_lease
 
     path = _preserved(vault)
     ledger = media_jobs.MediaJobStore(vault)
@@ -618,7 +618,7 @@ def test_an_allowance_refusal_recorded_during_the_offload_scan_takes_no_census_u
 
     That census ran inside the scan's per-item hold, so a save waited as long as the old walk.
     """
-    from exomem import media_allowance, media_jobs, media_store, originals
+    from evermatter import media_allowance, media_jobs, media_store, originals
 
     first = _preserved(vault, category="first")
     second = _preserved(vault, category="second")
@@ -655,7 +655,7 @@ def test_a_size_refusal_parks_until_the_configured_bound_allows_it(vault: Path, 
     """An original above the object bound stays resident through discovery and offloads once the bound allows it."""
     import os
 
-    from exomem import media_jobs, media_store, media_worker
+    from evermatter import media_jobs, media_store, media_worker
 
     values, config = selected_store
     config.write_text(json.dumps({"vaults": {str(vault): {**values, "max_object_bytes": 64}}}))
@@ -677,12 +677,12 @@ def test_unverified_offload_stays_parked_until_explicit_retry(vault: Path, selec
     """Discovery must not repeatedly hash corrupt bytes or prevent a repaired original's explicit retry."""
     import os
 
-    from exomem import media_jobs, media_processing, media_store, media_worker
+    from evermatter import media_jobs, media_processing, media_store, media_worker
 
     path = _preserved(vault)
     expected = path.read_bytes()
     sidecar = path.with_name(path.name + ".md")
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     canonical, transcript, _ = parse_frontmatter(sidecar.read_text(), strict=True)
     path.write_bytes(b"corrupt")
@@ -707,7 +707,7 @@ def test_unverified_offload_stays_parked_until_explicit_retry(vault: Path, selec
 
 def test_a_new_sidecar_digest_releases_only_its_old_verification_refusal(vault: Path, selected_store):
     """A replacement original must not inherit a terminal refusal for the previous input."""
-    from exomem import media_processing, media_store
+    from evermatter import media_processing, media_store
 
     path = _preserved(vault)
     previous_digest = originals.original_state(vault, path).binary_sha256
@@ -727,7 +727,7 @@ def test_hydration_reports_local_disk_exhaustion_as_local(vault: Path, selected_
     import errno
     import os
 
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -765,7 +765,7 @@ def test_a_hydration_downloads_the_ciphertext_without_holding_the_vault_guard(va
     minutes for a large recording."""
     import threading
 
-    from exomem import media_store, writer_lease
+    from evermatter import media_store, writer_lease
 
     path = _stored(vault, "recording", 3_000)
     expected = path.read_bytes()
@@ -799,7 +799,7 @@ def test_a_hydration_writes_one_temporary_beside_the_original_and_no_ciphertext_
     import contextlib
     import tempfile
 
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "recording", 300_000)
     expected = path.read_bytes()
@@ -832,8 +832,8 @@ def test_a_hydration_writes_one_temporary_beside_the_original_and_no_ciphertext_
 
 def test_page_move_refuses_the_catalog_before_hydrating(vault: Path, selected_store, monkeypatch):
     """An unavailable object store must not mask a move's catalog refusal or change its files."""
-    from exomem import media_jobs, media_processing, media_store, move_file, preserve
-    from exomem.governance import catalog_publication
+    from evermatter import media_jobs, media_processing, media_store, move_file, preserve
+    from evermatter.governance import catalog_publication
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -862,7 +862,7 @@ def test_page_move_refuses_the_catalog_before_hydrating(vault: Path, selected_st
 
 def test_legacy_refusal_migration_preserves_measured_sizes_and_protections(vault: Path):
     """Upgrading a retained ledger must not lose a refusal or an upload protection."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     ledger = media_jobs.MediaJobStore(vault)
     with sqlite3.connect(ledger.path) as connection:
@@ -887,7 +887,7 @@ def test_idle_pins_do_not_spend_hydration_capacity_or_block_unrelated_eviction(v
     """Only live hydration reservations spend capacity, and only a target's pins prevent eviction."""
     import os
 
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     path = _preserved(vault)
     expected = path.read_bytes()
@@ -923,7 +923,7 @@ def test_idle_pins_do_not_spend_hydration_capacity_or_block_unrelated_eviction(v
 
 def test_stored_status_is_partial_and_exact_paths_survive_custody_loss(vault: Path, selected_store):
     """A bounded overview must not claim an empty inventory after custody loss hides its candidates."""
-    from exomem import commands, media_jobs, media_store
+    from evermatter import commands, media_jobs, media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -960,7 +960,7 @@ def test_stored_status_is_partial_and_exact_paths_survive_custody_loss(vault: Pa
 
 def test_exact_status_distinguishes_extraction_from_offload(vault: Path, selected_store):
     """Offload demand preserves a completed transcript; new extraction demand reports pending."""
-    from exomem import commands, media_jobs
+    from evermatter import commands, media_jobs
 
     path = _preserved(vault)
     relative = path.relative_to(vault).as_posix()
@@ -976,8 +976,8 @@ def test_exact_status_distinguishes_extraction_from_offload(vault: Path, selecte
 
 def test_status_path_stays_inside_the_knowledge_base(vault: Path):
     """The newly honored status selector must not read a path outside the vault."""
-    from exomem import commands
-    from exomem.cli_ops import OpError
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError) as error:
         commands.op_process_media(vault, operation="status", path="../outside.bin")
@@ -988,9 +988,9 @@ def test_withheld_candidates_do_not_change_status_coverage(vault: Path, selected
     """A raw inventory count or truncation flag must not reveal withheld originals."""
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
 
-    from exomem import commands, media_jobs, media_store, writer_lease
-    from exomem.governance.principal import request_scope
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter import commands, media_jobs, media_store, writer_lease
+    from evermatter.governance.principal import request_scope
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     visible = _preserved(vault, category="aaa-visible")
     _offload(vault, visible)
@@ -1027,8 +1027,8 @@ def test_exact_status_withholds_all_facts_for_a_restricted_original(vault: Path,
     """A selector must not disclose private counts or index work beside a filtered job list."""
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
 
-    from exomem import commands, deferred_index, media_jobs, media_store, writer_lease
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, deferred_index, media_jobs, media_store, writer_lease
+    from evermatter.governance.principal import request_scope
 
     path = _preserved(vault, category="restricted")
     _offload(vault, path)
@@ -1054,7 +1054,7 @@ def test_exact_status_withholds_all_facts_for_a_restricted_original(vault: Path,
 
 
 def test_uncertain_publication_keeps_protection_until_confirmed(vault: Path, selected_store, monkeypatch):
-    from exomem import media_jobs, media_store, preserve
+    from evermatter import media_jobs, media_store, preserve
 
     path = _preserved(vault)
     commit = preserve.commit_media_sidecar_writes
@@ -1077,7 +1077,7 @@ def test_uncertain_publication_keeps_protection_until_confirmed(vault: Path, sel
 
 
 def test_unknown_store_result_preserves_the_reference_and_local_bytes(vault: Path, selected_store, monkeypatch):
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     reference = _offload(vault, path)
@@ -1094,7 +1094,7 @@ def test_unknown_store_result_preserves_the_reference_and_local_bytes(vault: Pat
 
 
 def test_changed_pending_bytes_drop_the_old_stored_version(vault: Path, selected_store):
-    from exomem import media_jobs, media_processing, preserve
+    from evermatter import media_jobs, media_processing, preserve
 
     captured = preserve.preserve(vault, scope="Test", category="pending", filename="sample.txt", content="initial bytes")
     path = vault / captured.path
@@ -1106,7 +1106,7 @@ def test_changed_pending_bytes_drop_the_old_stored_version(vault: Path, selected
 
 
 def test_watcher_can_read_an_existing_ledger_before_the_media_schema_upgrade(vault: Path, selected_store):
-    from exomem import file_watcher, media_jobs
+    from evermatter import file_watcher, media_jobs
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -1124,7 +1124,7 @@ def test_watcher_can_read_an_existing_ledger_before_the_media_schema_upgrade(vau
 def test_a_media_event_that_the_store_cannot_judge_still_reaches_the_debounce(vault: Path, tmp_path: Path, selected_store):
     """A media event whose original the store cannot resolve, such as a link in the Knowledge Base, raised out of the
     watchdog handler and stopped the watcher from seeing any later change."""
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     outside = tmp_path / "outside.txt"
     outside.write_bytes(b"bytes kept outside the vault")
@@ -1139,7 +1139,7 @@ def test_a_media_event_that_the_store_cannot_judge_still_reaches_the_debounce(va
 
 
 def test_placement_before_cache_row_crash_recovers_without_provenance_rewrite(vault: Path, selected_store, monkeypatch):
-    from exomem import media_jobs, media_processing, media_store
+    from evermatter import media_jobs, media_processing, media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -1164,7 +1164,7 @@ def test_placement_before_cache_row_crash_recovers_without_provenance_rewrite(va
 
 
 def test_status_and_explicit_retry_keep_stored_processing_state(vault: Path, selected_store):
-    from exomem import commands, media_jobs, media_processing, media_store
+    from evermatter import commands, media_jobs, media_processing, media_store
 
     path = _preserved(vault)
     expected = path.read_bytes()
@@ -1179,7 +1179,7 @@ def test_status_and_explicit_retry_keep_stored_processing_state(vault: Path, sel
 
 
 def test_disabled_store_retains_identity_and_hydration(vault: Path, selected_store):
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     expected = path.read_bytes()
@@ -1198,7 +1198,7 @@ def test_disabled_store_retains_identity_and_hydration(vault: Path, selected_sto
 
 
 def test_unsupported_bound_binary_offloads_without_extraction(vault: Path, selected_store):
-    from exomem import media_jobs, media_store, media_worker, preserve
+    from evermatter import media_jobs, media_store, media_worker, preserve
 
     captured = preserve.preserve(vault, scope="Test", category="opaque", filename="sample.bin", content="opaque bytes")
     path = vault / captured.path
@@ -1218,10 +1218,10 @@ def test_eviction_survives_real_reconciliation_and_deletion_fanout(vault: Path, 
 
     import numpy as np
 
-    from exomem import embeddings, index_sync, media_processing, media_store, preserve, reconcile
-    from exomem.governance import companions
+    from evermatter import embeddings, index_sync, media_processing, media_store, preserve, reconcile
+    from evermatter.governance import companions
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     captured = preserve.preserve(vault, scope="Test", category="video", filename="sample.mp4",
                                  content_base64=base64.b64encode(b"original video bytes").decode(),
                                  text="The recording contains a searchable observation.")
@@ -1258,7 +1258,7 @@ def test_the_restart_scan_queues_the_pending_extraction_of_an_evicted_original(v
     """
     import base64
 
-    from exomem import extract, media_jobs, media_processing, media_store, media_worker, preserve
+    from evermatter import extract, media_jobs, media_processing, media_store, media_worker, preserve
 
     ledger = media_jobs.MediaJobStore(vault)
     report = vault / preserve.preserve(vault, scope="Test", category="documents", filename="report.pdf",
@@ -1282,7 +1282,7 @@ def test_hydration_reservation_bounds_concurrency(vault: Path, selected_store, m
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem import file_watcher, media_jobs, media_store
+    from evermatter import file_watcher, media_jobs, media_store
 
     first = _preserved(vault, category="first")
     _offload(vault, first)
@@ -1334,7 +1334,7 @@ def test_hydration_reservation_bounds_concurrency(vault: Path, selected_store, m
 
 
 def test_hydration_does_not_overwrite_an_external_create(vault: Path, selected_store, monkeypatch):
-    from exomem import held_fs, media_store
+    from evermatter import held_fs, media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -1355,8 +1355,8 @@ def test_hydration_does_not_overwrite_an_external_create(vault: Path, selected_s
 
 
 def test_recovery_adoption_and_export_read_the_same_stored_bytes(vault: Path, selected_store):
-    from exomem import adoption_plan, artifact_recovery, cloud_operator_portability, media_store
-    from exomem.governance.principal import owner_principal
+    from evermatter import adoption_plan, artifact_recovery, cloud_operator_portability, media_store
+    from evermatter.governance.principal import owner_principal
 
     path = _preserved(vault)
     expected = path.read_bytes()
@@ -1378,8 +1378,8 @@ def test_recovery_adoption_and_export_read_the_same_stored_bytes(vault: Path, se
 
 
 def test_recovery_maps_an_unavailable_stored_original_to_its_public_refusal(vault: Path, selected_store):
-    from exomem import artifact_recovery, media_store
-    from exomem.governance.principal import owner_principal
+    from evermatter import artifact_recovery, media_store
+    from evermatter.governance.principal import owner_principal
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -1396,7 +1396,7 @@ def test_canonical_exports_include_stored_bytes_and_refuse_corruption(vault: Pat
     import io
     import zipfile
 
-    from exomem import media_store, vault_portability
+    from evermatter import media_store, vault_portability
 
     path = _preserved(vault)
     expected = path.read_bytes()
@@ -1430,8 +1430,8 @@ def test_canonical_exports_include_stored_bytes_and_refuse_corruption(vault: Pat
 
 
 def test_move_materializes_the_original_and_retains_its_version(vault: Path, selected_store):
-    from exomem import media_processing, media_store, move_file
-    from exomem.governance import companions
+    from evermatter import media_processing, media_store, move_file
+    from evermatter.governance import companions
 
     path = _preserved(vault)
     reference = _offload(vault, path)
@@ -1448,8 +1448,8 @@ def test_move_materializes_the_original_and_retains_its_version(vault: Path, sel
 
 def test_move_preview_and_withheld_refusal_never_hydrate(vault: Path, selected_store, monkeypatch):
     """Move once hydrated before its checks: an offline store broke NOT_FOUND, and a refusal fetched bytes."""
-    from exomem import media_store, move_file
-    from exomem.governance import egress, principal
+    from evermatter import media_store, move_file
+    from evermatter.governance import egress, principal
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -1480,9 +1480,9 @@ def test_moving_a_companion_page_fetches_its_evicted_original_only_for_a_caller_
     evicted original onto the volume and moved it with the page, and in an outage failed with the store's
     error, where a page whose original is absent moves. A caller who may see the original still gets it
     fetched and moved with its page."""
-    from exomem import media_jobs, media_processing, media_store, move_file, preserve
-    from exomem.governance import egress, principal
-    from exomem.vault import parse_frontmatter
+    from evermatter import media_jobs, media_processing, media_store, move_file, preserve
+    from evermatter.governance import egress, principal
+    from evermatter.vault import parse_frontmatter
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1531,7 +1531,7 @@ def test_a_page_moved_alone_from_its_withheld_original_keeps_offloads_working(
     alone, away from its withheld evicted original: the owner's census turned unknown, and an unrelated
     original's offload failed with MEDIA_ALLOWANCE_UNKNOWN. The census also turned unknown once the owner
     deleted the moved page, and an offload of a file with the original's bytes failed the same way."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_allowance,
         media_jobs,
@@ -1540,7 +1540,7 @@ def test_a_page_moved_alone_from_its_withheld_original_keeps_offloads_working(
         move_file,
         preserve,
     )
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     def captured(path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1583,7 +1583,7 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
     """Catches an export plan that lists an evicted original once for each page that binds it: with a copy of
     its companion page elsewhere, as an editor's duplicate makes, the plan listed the path twice, so the Cloud
     export refused with CASE_COLLISION and counted the bytes twice."""
-    from exomem import media_allowance, media_jobs, media_processing, media_store, preserve
+    from evermatter import media_allowance, media_jobs, media_processing, media_store, preserve
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1609,7 +1609,7 @@ def test_a_page_recovered_alone_from_its_withheld_original_keeps_offloads_workin
         vault: Path, selected_store, monkeypatch):
     """Catches the same unknown census after a confined recovery brings a companion page back alone: the page
     binds its original's Trash path, which the ledger records, and the original stays evicted in the Trash."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_allowance,
         media_jobs,
@@ -1618,7 +1618,7 @@ def test_a_page_recovered_alone_from_its_withheld_original_keeps_offloads_workin
         preserve,
         recover_from_trash,
     )
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1655,10 +1655,10 @@ def test_a_bound_writer_withholds_an_evicted_trashed_original_from_a_confined_mo
     """Catches an owner exemption keyed on the bound writer instead of on the caller. A bound store's filter leaves
     the trash out of the owner's view too, and a fix that skips the filter whenever a writer is bound let a caller
     other than the owner move an evicted original that it may not see out of the trash."""
-    from exomem import delete_file, media_jobs, media_processing, media_store, move_file, preserve
-    from exomem.collection_store import connection, preview
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance import principal
+    from evermatter import delete_file, media_jobs, media_processing, media_store, move_file, preserve
+    from evermatter.collection_store import connection, preview
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1703,14 +1703,14 @@ def test_authorized_path_download_serves_an_evicted_original(vault: Path, select
     """The `?path=` download answered an evicted original with 404, as if it were deleted."""
     from starlette.testclient import TestClient
 
-    from exomem import media_store, server, upload_tokens
+    from evermatter import media_store, server, upload_tokens
 
     path = _preserved(vault)
     expected = path.read_bytes()
     _offload(vault, path)
     assert media_store.evict(vault, path)
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "test-secret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "test-secret")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint_bound("test-secret", audience="owner")
     response = client.get("/download", params={"path": path.relative_to(vault).as_posix()},
@@ -1723,7 +1723,7 @@ def test_authorized_path_download_serves_a_cached_original_that_the_owner_edited
     """Catches the `?path=` download answering 503 "retry later" for good once an offloaded file is edited on the cell."""
     from starlette.testclient import TestClient
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -1731,7 +1731,7 @@ def test_authorized_path_download_serves_a_cached_original_that_the_owner_edited
         handle.write(b"edited")
     edited = path.read_bytes()
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "test-secret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "test-secret")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint_bound("test-secret", audience="owner")
 
@@ -1747,12 +1747,12 @@ def test_authorized_path_download_serves_a_pooled_filing_from_its_shared_object(
     from starlette.testclient import TestClient
     from test_pooled_move_trash import DATA, _filing, _pool
 
-    from exomem import server, upload_tokens
+    from evermatter import server, upload_tokens
 
     binary, _page = _filing(vault)
     _pool(vault, monkeypatch, binary)
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "test-secret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "test-secret")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint_bound("test-secret", audience="owner")
 
@@ -1764,7 +1764,7 @@ def test_authorized_path_download_serves_a_pooled_filing_from_its_shared_object(
 
 def test_dataset_original_stays_local_so_query_data_reads_it(vault: Path, selected_store):
     """An evicted dataset made query_data answer NOT_FOUND; datasets stay on the volume (D1)."""
-    from exomem import media_store, preserve, query_data
+    from evermatter import media_store, preserve, query_data
 
     captured = preserve.preserve(vault, scope="Test", category="data", filename="table.csv", content="a,b\n1,2\n")
     path = vault / captured.path
@@ -1777,7 +1777,7 @@ def test_dataset_original_stays_local_so_query_data_reads_it(vault: Path, select
 
 def test_offload_demand_does_not_hide_pending_extraction(vault: Path, selected_store):
     """The offload-only row counted as processing work, so discovery never re-queued a lost extraction."""
-    from exomem import media_jobs, media_processing
+    from evermatter import media_jobs, media_processing
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1791,7 +1791,7 @@ def test_offload_demand_does_not_hide_pending_extraction(vault: Path, selected_s
 
 
 def test_trash_keeps_a_stored_version_accounted_until_its_original_recovers(vault: Path, selected_store):
-    from exomem import (
+    from evermatter import (
         delete_file,
         list_trash,
         media_allowance,
@@ -1835,7 +1835,7 @@ def test_a_recovery_fetches_a_stored_original_only_for_a_caller_it_admits(vault:
     """Catches a recovery that fetches before it admits: it restored a protected original to the volume for the
     caller it then refused, and in an outage answered that caller with the store's error where an absent path
     got the refusal, which names a stored original."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_jobs,
         media_processing,
@@ -1843,7 +1843,7 @@ def test_a_recovery_fetches_a_stored_original_only_for_a_caller_it_admits(vault:
         preserve,
         recover_from_trash,
     )
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1896,7 +1896,7 @@ def test_recovering_a_companion_page_fetches_its_evicted_original_only_for_a_cal
     outage it failed with the store's error, where a page whose original is absent comes back. A caller who
     may see the original still gets it fetched, so the page's move does not strand it in the store, and a
     page whose original is on the volume comes back with no store read."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_jobs,
         media_processing,
@@ -1904,7 +1904,7 @@ def test_recovering_a_companion_page_fetches_its_evicted_original_only_for_a_cal
         preserve,
         recover_from_trash,
     )
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     path.parent.mkdir(parents=True)
@@ -1961,7 +1961,7 @@ def test_a_refusal_that_the_page_decides_comes_before_fetch(
     recovery of a companion page fetched its evicted original and cached its plaintext before it refused,
     and in an outage answered with the store's error instead of the refusal. The publication check refuses
     a protected page in the capture folder; the semantic preflight refuses a review for no recovered page."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_jobs,
         media_processing,
@@ -1969,7 +1969,7 @@ def test_a_refusal_that_the_page_decides_comes_before_fetch(
         preserve,
         recover_from_trash,
     )
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     with library_scope():
@@ -2027,7 +2027,7 @@ def test_an_evicted_text_original_comes_back_as_a_page_in_the_capture_folder(
     """Catches a recovery that judges a page's membership before it holds the page's bytes: the owner's dry run
     and recovery of an evicted text original into the capture folder as a page were refused, though the same
     bytes on the volume restore."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_jobs,
         media_processing,
@@ -2035,7 +2035,7 @@ def test_an_evicted_text_original_comes_back_as_a_page_in_the_capture_folder(
         preserve,
         recover_from_trash,
     )
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     path = vault / "Knowledge Base" / "Notes" / "Media" / "sample.txt"
     with library_scope():
@@ -2067,7 +2067,7 @@ def test_an_evicted_text_original_comes_back_as_a_page_in_the_capture_folder(
 def test_a_trashed_folder_comes_back_with_the_evicted_original_it_holds(vault: Path, selected_store, monkeypatch):
     """Catches a folder recovery that fetches on its dry run, or that moves the folder back without fetching the
     evicted original below it, which then stays in the store bound to a trash path that no longer exists."""
-    from exomem import (
+    from evermatter import (
         delete_directory,
         media_jobs,
         media_processing,
@@ -2119,13 +2119,13 @@ def test_original_states_use_only_the_bound_store(tmp_path: Path, monkeypatch):
     }
     fields = {"evidence_file": binary.relative_to(vault).as_posix(),
               "binary_sha256": digest, "binary_size": 8}
-    from exomem.vault import render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import render_frontmatter_document, serialize_frontmatter
 
     sidecar = binary.with_name(binary.name + ".md")
     sidecar.write_text(render_frontmatter_document(serialize_frontmatter(fields), "evidence"))
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"vaults": {str(vault): {"store": "test-store"}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     assert originals.original_state(vault, binary).state == "local"
     fields["stored_object"] = reference
     sidecar.write_text(render_frontmatter_document(serialize_frontmatter(fields), "evidence"))
@@ -2139,7 +2139,7 @@ def test_original_states_use_only_the_bound_store(tmp_path: Path, monkeypatch):
 
 
 def test_malformed_reference_cannot_prove_an_absent_original(tmp_path: Path):
-    from exomem.vault import render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import render_frontmatter_document, serialize_frontmatter
 
     binary = tmp_path / "Knowledge Base" / "sample.bin"
     binary.parent.mkdir()
@@ -2159,7 +2159,7 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
 ):
     from test_source_corrections import _legacy_markdown_pair
 
-    from exomem import (
+    from evermatter import (
         add,
         artifact_recovery,
         media_jobs,
@@ -2168,8 +2168,8 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
         preserve,
         source_capture,
     )
-    from exomem import vault as vault_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import vault as vault_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     raw_identity = "00000000-0000-4000-8000-000000000001"
     original = f"---\ntype: source\nexomem_id: {raw_identity}\n---\nOriginal bytes.\r\n".encode()
@@ -2231,8 +2231,8 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
 
 def test_reference_usage_counts_live_and_trash_versions_once(vault: Path, selected_store):
     """Archived and Trash companions count once, while a retained unreferenced object does not count."""
-    from exomem import media_allowance, move_file, preserve
-    from exomem.vault import parse_frontmatter
+    from evermatter import media_allowance, move_file, preserve
+    from evermatter.vault import parse_frontmatter
 
     path = _preserved(vault)
     expected = len(path.read_bytes())
@@ -2254,7 +2254,7 @@ def test_reference_usage_counts_live_and_trash_versions_once(vault: Path, select
                                 content="A distinct original retained only in provider history.")
     other = vault / captured.path
     preserve.update_sidecar_extraction(vault, vault / captured.sidecar_path, text="Retained history.", engine="text")
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     media_jobs.MediaJobStore(vault).retire_ocr(other, "text")
     unreferenced = _offload(vault, other)
@@ -2278,7 +2278,7 @@ def test_reference_usage_counts_live_and_trash_versions_once(vault: Path, select
 
 def test_reference_usage_does_not_hide_a_malformed_potential_companion(vault: Path, selected_store):
     """An unfinished header cannot become a false zero; ordinary body examples do not affect custody."""
-    from exomem import media_allowance
+    from evermatter import media_allowance
 
     path = _preserved(vault)
     expected = len(path.read_bytes())
@@ -2293,7 +2293,7 @@ def test_reference_usage_does_not_hide_a_malformed_potential_companion(vault: Pa
 
 def test_a_companion_candidate_with_an_unterminated_header_is_refused_not_skipped(vault: Path):
     """Custody readers refuse a header they cannot prove empty; ordinary strict readers treat it as prose."""
-    from exomem.vault import FrontmatterError
+    from evermatter.vault import FrontmatterError
 
     path = _preserved(vault)
     relative = path.relative_to(vault).as_posix()
@@ -2305,8 +2305,8 @@ def test_a_companion_candidate_with_an_unterminated_header_is_refused_not_skippe
 
 def test_reference_usage_rejects_conflicting_sizes_and_ignores_a_foreign_store(vault: Path, selected_store):
     """One version has one original size; a foreign store never spends this cell's allowance."""
-    from exomem import media_allowance, move_file
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter import media_allowance, move_file
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     path = _preserved(vault)
     expected = len(path.read_bytes())
@@ -2332,7 +2332,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
     """Quota must refuse before encryption, retain demand, and recover without changing the original's SHA."""
     import os
 
-    from exomem import media_allowance, media_jobs, media_store, media_worker, preserve
+    from evermatter import media_allowance, media_jobs, media_store, media_worker, preserve
 
     values, config = selected_store
     first = _preserved(vault, category="quota-first")
@@ -2389,7 +2389,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
 def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store, monkeypatch):
     import os
 
-    from exomem import media_jobs, media_store, media_worker
+    from evermatter import media_jobs, media_store, media_worker
 
     values, config = selected_store
     path = _preserved(vault)
@@ -2426,7 +2426,7 @@ def test_a_ticket_upload_is_admitted_from_the_recorded_census_and_refused_only_o
     """
     import re
 
-    from exomem import held_uploads, media_jobs
+    from evermatter import held_uploads, media_jobs
 
     used = _recorded_by_a_batch(vault)
     walks = _count_censuses(monkeypatch)
@@ -2472,7 +2472,7 @@ def test_a_source_ticket_upload_that_its_length_shows_above_the_allowance_is_ref
 
     import httpx
 
-    from exomem import held_uploads
+    from evermatter import held_uploads
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store
@@ -2561,7 +2561,7 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
     """
     import threading
 
-    from exomem import media_allowance, media_jobs
+    from evermatter import media_allowance, media_jobs
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store
@@ -2605,7 +2605,7 @@ def test_cloud_upload_files_on_an_old_census_answers_busy_and_its_retry_refuses_
 
 def test_upload_confirmation_can_read_a_newer_recorded_census(vault: Path, selected_store, monkeypatch):
     """Offload can record a new count between the background census and its read-back."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store
@@ -2633,7 +2633,7 @@ def test_two_over_limit_uploads_can_both_retry(vault: Path, selected_store, monk
     """A busy upload can retry even if another over-limit upload asks for a count first."""
     from threading import Event
 
-    from exomem import media_store
+    from evermatter import media_store
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store
@@ -2670,7 +2670,7 @@ def test_a_census_recorded_before_space_was_freed_counts_again_before_it_refuses
 
     Only the census that a busy answer's own confirm recorded may refuse without a new count, and only once.
     """
-    from exomem import media_allowance, media_store
+    from evermatter import media_allowance, media_store
 
     path = _filed(vault, 1, category="recorded")[0]
     media_store.offload(vault, path, batch=media_store.OffloadBatch(vault))
@@ -2725,7 +2725,7 @@ def test_a_prepared_ticket_checks_a_lower_allowance_before_reading_the_upload(va
 
 
 def test_allowance_rechecks_a_new_upload_before_publishing_and_keeps_protection(vault: Path, selected_store, monkeypatch):
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     values, config = selected_store
     path = _preserved(vault)
@@ -2750,7 +2750,7 @@ def test_allowance_rechecks_a_new_upload_before_publishing_and_keeps_protection(
 
 
 def test_stored_companion_stays_live_when_trash_placement_cannot_be_written(vault: Path, selected_store, monkeypatch):
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_allowance,
         media_jobs,
@@ -2784,7 +2784,7 @@ def test_stored_companion_stays_live_when_trash_placement_cannot_be_written(vaul
 
 
 def test_reference_restored_during_final_census_cannot_publish_over_quota(vault: Path, selected_store, monkeypatch):
-    from exomem import media_allowance, media_jobs, media_store
+    from evermatter import media_allowance, media_jobs, media_store
 
     values, config = selected_store
     retained = _preserved(vault, category="retained-version")
@@ -2829,8 +2829,8 @@ def test_reference_restored_during_final_census_cannot_publish_over_quota(vault:
 def test_archive_reuse_rechecks_the_last_reference_after_confirmation(vault: Path, selected_store, monkeypatch):
     from dataclasses import replace
 
-    from exomem import media_allowance, media_jobs, media_store, move_file
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter import media_allowance, media_jobs, media_store, move_file
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     values, config = selected_store
     first = _preserved(vault, category="archive-reuse")
@@ -2880,7 +2880,7 @@ def test_archive_reuse_rechecks_the_last_reference_after_confirmation(vault: Pat
 
 def test_a_resident_original_gets_no_offload_job(vault: Path, selected_store):
     """Catches filing that queues an offload the store must refuse after encrypting the whole file."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     values, config = selected_store
     config.write_text(json.dumps({"vaults": {str(vault): {**values, "max_temporary_bytes": 1000}}}))
@@ -2895,7 +2895,7 @@ def test_offload_refuses_a_resident_original_before_it_encrypts(vault: Path, sel
     """Catches offload writing a ciphertext temporary file for an original that can never leave the volume."""
     import tempfile
 
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     values, config = selected_store
@@ -2912,7 +2912,7 @@ def test_offload_refuses_a_resident_original_before_it_encrypts(vault: Path, sel
 
 def test_eviction_skips_an_original_whose_plaintext_exceeds_the_hydration_capacity(vault: Path, selected_store):
     """Catches eviction of an original that no hydration could bring back after the capacity shrank."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _preserved(vault)
     _offload(vault, path)
@@ -2925,7 +2925,7 @@ def test_eviction_skips_an_original_whose_plaintext_exceeds_the_hydration_capaci
 
 def _stored(vault: Path, category: str, size: int) -> Path:
     """A filed original of `size` bytes whose stored copy is confirmed and cached, with no job left."""
-    from exomem import media_jobs, preserve
+    from evermatter import media_jobs, preserve
 
     captured = preserve.preserve(vault, scope="Test", category=category, filename="sample.txt", content="x" * size)
     path = vault / captured.path
@@ -2954,7 +2954,7 @@ def _configure(selected_store, vault: Path, **changes):
 
 def test_an_original_cached_before_the_size_column_still_leaves_under_pressure(vault: Path, selected_store, monkeypatch):
     """Catches an upgrade that keeps every original cached before it on the volume for good."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     path = _stored(vault, "cached-before-the-upgrade", 300)
     with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as connection:
@@ -2967,7 +2967,7 @@ def test_an_original_cached_before_the_size_column_still_leaves_under_pressure(v
 
 def test_a_never_read_original_leaves_under_pressure_and_an_owner_read_one_stays(vault: Path, selected_store, monkeypatch):
     """Catches idle time that counts processing as a read, or that ignores an owner's recent read."""
-    from exomem import media_store
+    from evermatter import media_store
 
     unread = _stored(vault, "unread", 300)
     played = _stored(vault, "played", 600)
@@ -2984,7 +2984,7 @@ def test_a_never_read_original_leaves_under_pressure_and_an_owner_read_one_stays
 
 def test_an_original_whose_cache_identity_drifted_keeps_its_row_and_owner_read(vault: Path, selected_store, monkeypatch):
     """Catches a pass that drops the cache row of an original still on its path, which loses the owner's last read."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     played = _stored(vault, "played", 600)
     with media_store.open_original(vault, played, read=True):
@@ -3004,7 +3004,7 @@ def test_an_original_whose_cache_identity_drifted_keeps_its_row_and_owner_read(v
 
 def test_eviction_takes_unread_originals_first_and_among_them_those_with_no_pending_job(vault: Path, selected_store, monkeypatch):
     """Catches eviction in plain size order, which takes an owner's old video before an unread recording."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     played = _stored(vault, "played", 900)
     queued = _stored(vault, "queued", 600)
@@ -3023,7 +3023,7 @@ def test_eviction_takes_unread_originals_first_and_among_them_those_with_no_pend
         return head(store, file, before, name, version, **options)
 
     monkeypatch.setattr(media_store.FilesystemStore, "_head_held", read)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     media_store.evict_to_target(vault)
 
@@ -3032,7 +3032,7 @@ def test_eviction_takes_unread_originals_first_and_among_them_those_with_no_pend
 
 def test_a_pending_job_that_no_worker_claimed_does_not_keep_its_original(vault: Path, selected_store):
     """Catches the old rule under which every queued transcription kept its recording on the volume."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     path = _stored(vault, "recording", 300)
     media_jobs.MediaJobStore(vault).enqueue(media_jobs.MediaJob(path, path.with_name(path.name + ".md"), "text"))
@@ -3042,7 +3042,7 @@ def test_a_pending_job_that_no_worker_claimed_does_not_keep_its_original(vault: 
 
 def test_a_claimed_job_keeps_its_original_across_a_timeout_slice_and_a_memory_stop(vault: Path, selected_store):
     """Catches a long recording that is evicted and hydrated again for each slice."""
-    from exomem import media_brakes, media_jobs, media_store
+    from evermatter import media_brakes, media_jobs, media_store
 
     path = _stored(vault, "recording", 300)
     ledger = media_jobs.MediaJobStore(vault)
@@ -3061,7 +3061,7 @@ def test_a_claimed_job_keeps_its_original_across_a_timeout_slice_and_a_memory_st
 @pytest.mark.parametrize("state, reason", [("failed", None), ("blocked", "engine_unavailable")])
 def test_failed_and_blocked_jobs_do_not_keep_their_originals(vault: Path, selected_store, state, reason):
     """Catches a pin left by a job that ended without completing, an engine wait included."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     path = _stored(vault, "recording", 300)
     ledger = media_jobs.MediaJobStore(vault)
@@ -3074,11 +3074,11 @@ def test_failed_and_blocked_jobs_do_not_keep_their_originals(vault: Path, select
 
 def test_a_demand_evicts_below_the_everyday_stop_point_until_the_budget_covers_it(vault: Path, selected_store, monkeypatch):
     """Catches eviction that waits for the everyday target while an import series stalls."""
-    from exomem import media_store
+    from evermatter import media_store
 
     large, middle, small = _stored(vault, "large", 3_000), _stored(vault, "middle", 2_000), _stored(vault, "small", 1_000)
     monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 20_000, large, middle, small))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     assert media_store.evict_to_target(vault) == 0
 
     assert media_store.record_demand(vault, "series-a", 4_000, budget=0, reachable_budget=6_000)
@@ -3091,14 +3091,14 @@ def test_a_lapsed_demand_evicts_nothing(vault: Path, selected_store, monkeypatch
     """Catches a demand that keeps the owner's cache cold after its sender stopped renewing it."""
     import time
 
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "recording", 3_000)
     monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 20_000, path))
     assert media_store.record_demand(vault, "series-a", 2_000, budget=0, reachable_budget=6_000)
     renewed = time.time()
     monkeypatch.setattr(media_store.time, "time", lambda: renewed + media_store.DEMAND_LEASE_SECONDS + 1)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert media_store.evict_to_target(vault) == 0
     assert path.exists()
@@ -3106,11 +3106,11 @@ def test_a_lapsed_demand_evicts_nothing(vault: Path, selected_store, monkeypatch
 
 def test_a_demand_that_eviction_cannot_meet_and_one_above_the_reachable_budget_evict_nothing(vault: Path, selected_store, monkeypatch):
     """Catches eviction that empties the cache for a demand it cannot meet, or trusts any status caller."""
-    from exomem import media_store
+    from evermatter import media_store
 
     first, second = _stored(vault, "first", 2_000), _stored(vault, "second", 1_000)
     monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 20_000, first, second))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert media_store.record_demand(vault, "short", 4_000, budget=500, reachable_budget=6_000)
     assert media_store.evict_to_target(vault) == 0
@@ -3121,11 +3121,11 @@ def test_a_demand_that_eviction_cannot_meet_and_one_above_the_reachable_budget_e
 
 def test_two_series_keep_separate_demands_and_eviction_serves_the_larger(vault: Path, selected_store, monkeypatch):
     """Catches one demand per cell, where a later small demand would replace a waiting larger one."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     large, middle, small = _stored(vault, "large", 2_000), _stored(vault, "middle", 1_000), _stored(vault, "small", 500)
     monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 20_000, large, middle, small))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert media_store.record_demand(vault, "series-b", 2_500, budget=0, reachable_budget=6_000)
     assert media_store.record_demand(vault, "series-a", 1_500, budget=0, reachable_budget=6_000)
@@ -3138,7 +3138,7 @@ def test_two_series_keep_separate_demands_and_eviction_serves_the_larger(vault: 
 
 def _rows_of_moved_originals(vault: Path, *sizes: int) -> None:
     """Cache rows that a move or a deletion left behind: the path no longer holds an original."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as connection:
         connection.executemany(
@@ -3149,13 +3149,13 @@ def _rows_of_moved_originals(vault: Path, *sizes: int) -> None:
 def test_rows_of_moved_originals_neither_stop_eviction_nor_stay(vault: Path, selected_store, monkeypatch):
     """Catches a pass that ends at candidates it cannot evict, so rows that moves left keep a real original
     cached for good, or eviction that walks every sidecar."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     real = _stored(vault, "real", 50)
     _rows_of_moved_originals(vault, *[100] * 200)
     monkeypatch.setattr(media_store, "bound_originals", lambda *a, **k: pytest.fail("eviction walks no sidecars"))
     monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 9_000, real))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert media_store.evict_to_target(vault) == 1
 
@@ -3166,14 +3166,14 @@ def test_rows_of_moved_originals_neither_stop_eviction_nor_stay(vault: Path, sel
 
 def test_eviction_reads_past_a_candidate_it_keeps(vault: Path, selected_store, monkeypatch):
     """Catches a pass that ends at a page of originals it must keep, here one whose stored copy fails verification."""
-    from exomem import media_store
+    from evermatter import media_store
 
     damaged, sound = _stored(vault, "damaged", 1_000), _stored(vault, "sound", 500)
     reference = originals.original_state(vault, damaged).reference
     (Path(selected_store[0]["root"]) / reference.object / reference.version).write_bytes(b"corrupt")
     monkeypatch.setattr(media_store, "_EVICTION_BATCH", 1)
     monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 9_000, damaged, sound))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert media_store.evict_to_target(vault) == 1
 
@@ -3184,7 +3184,7 @@ def test_eviction_reads_past_a_candidate_it_keeps(vault: Path, selected_store, m
 def test_the_ledger_queries_of_each_eviction_pass_and_claim_read_through_an_index(vault: Path, query):
     """Defect: an edit to a query's condition stops it using its index, so each pass or claim reads the whole cache
     or job table. The reservation query lost its index this way (design.md D3, query plans)."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     parameters = {"hydration": 1 << 30, "idle_before": 0.0, "batch": 64, "offset": 0}
 
@@ -3204,7 +3204,7 @@ def test_the_ledger_queries_of_each_eviction_pass_and_claim_read_through_an_inde
 
 def test_a_store_outage_ends_the_eviction_pass_at_its_first_head(vault: Path, selected_store, monkeypatch):
     """Catches a pass that asks an unreachable store once per candidate, which holds its caller for one timeout each."""
-    from exomem import media_store
+    from evermatter import media_store
 
     stored = [_stored(vault, f"recording-{index}", 100 + index) for index in range(3)]
     heads = []
@@ -3224,12 +3224,12 @@ def test_a_store_outage_ends_the_eviction_pass_at_its_first_head(vault: Path, se
 
 def test_a_demand_that_only_rows_of_moved_originals_could_meet_evicts_nothing(vault: Path, selected_store, monkeypatch):
     """Catches room counted from rows that moves left, which evicts real originals for a demand eviction cannot meet."""
-    from exomem import media_store
+    from evermatter import media_store
 
     large, small = _stored(vault, "large", 1_000), _stored(vault, "small", 500)
     _rows_of_moved_originals(vault, 3_000)
     monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 20_000, large, small))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert media_store.record_demand(vault, "series-a", 4_000, budget=0, reachable_budget=6_000)
     assert media_store.evict_to_target(vault) == 0
@@ -3241,7 +3241,7 @@ def test_eviction_follows_an_offload_without_a_restart_and_offload_records_no_re
     """Catches eviction that waits for the start-up scan, or an offload that stamps the original as read."""
     import os
 
-    from exomem import media_worker
+    from evermatter import media_worker
 
     _configure(selected_store, vault, minimum_idle_seconds=3600)
     path = _preserved(vault)
@@ -3254,7 +3254,7 @@ def test_eviction_follows_an_offload_without_a_restart_and_offload_records_no_re
 
 def test_an_offload_is_claimed_before_queued_transcription(vault: Path, selected_store):
     """Catches a claim in plain queue order, where a long transcription queue delays the room an offload frees."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     ledger = media_jobs.MediaJobStore(vault)
     queued = vault / "queued.mp3"
@@ -3268,7 +3268,7 @@ def test_an_offload_is_claimed_before_queued_transcription(vault: Path, selected
 
 def test_a_fresh_job_whose_original_is_on_the_volume_runs_before_an_older_evicted_one(vault: Path, selected_store):
     """Catches a claim that hydrates the oldest job first while a capture waits with its bytes on the volume."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     evicted = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, evicted)
@@ -3283,7 +3283,7 @@ def test_a_fresh_job_whose_original_is_on_the_volume_runs_before_an_older_evicte
 
 def test_jobs_whose_originals_stayed_on_the_volume_do_not_fill_the_hydration_cap(vault: Path, selected_store):
     """Catches a cap that counts every claimed job, so long local recordings stall every hydration."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     first, second = _stored(vault, "first", 300), _stored(vault, "second", 300)
     evicted = _stored(vault, "evicted", 300)
@@ -3302,7 +3302,7 @@ def test_jobs_whose_originals_stayed_on_the_volume_do_not_fill_the_hydration_cap
 
 def test_at_the_cap_the_worker_claims_no_job_that_needs_a_hydration_and_still_claims_a_local_one(vault: Path, selected_store):
     """Catches hydrated jobs that pin more than the volume holds, or a cap that also stalls local captures."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     hydrated = [_stored(vault, f"hydrated-{index}", 300) for index in range(3)]
     for path in hydrated:
@@ -3329,7 +3329,7 @@ def test_a_speech_job_that_waits_for_a_busy_gpu_keeps_its_original_and_gives_up_
     still downloads the next recording from the store for nothing."""
     import os
 
-    from exomem import (
+    from evermatter import (
         asr_runtime,
         extract,
         media_jobs,
@@ -3391,7 +3391,7 @@ def test_a_hydration_that_cannot_run_now_returns_the_job_with_no_attempt_spent_a
     import os
     import time
 
-    from exomem import media_jobs, media_store, media_worker
+    from evermatter import media_jobs, media_store, media_worker
 
     path = _stored(vault, "recording", 300)
     assert media_store.evict(vault, path)
@@ -3423,7 +3423,7 @@ def test_a_returned_job_waits_a_retry_time_that_doubles_from_one_minute_to_fifte
     """Catches a fixed retry time, which polls a down store every minute for hours, or an unbounded one."""
     import time
 
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     ledger = media_jobs.MediaJobStore(vault)
     job_id = ledger.enqueue(media_jobs.MediaJob(vault / "recording.mp3", vault / "recording.mp3.md", "audio"))
@@ -3445,7 +3445,7 @@ def test_a_persons_retry_starts_the_return_wait_again_at_one_minute(vault: Path,
     """Catches a retry that keeps the earlier returns, so a job that a person retried waits 15 minutes at its next return."""
     import time
 
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     ledger = media_jobs.MediaJobStore(vault)
     job_id = ledger.enqueue(media_jobs.MediaJob(vault / "recording.mp3", vault / "recording.mp3.md", "audio"))
@@ -3468,7 +3468,7 @@ def test_an_original_larger_than_the_whole_hydration_capacity_blocks_its_job(vau
     """Catches a capacity check that reports a file that can never fit as busy, which retries it forever."""
     import os
 
-    from exomem import media_jobs, media_store, media_worker
+    from evermatter import media_jobs, media_store, media_worker
 
     path = _stored(vault, "recording", 3_000)
     assert media_store.evict(vault, path)
@@ -3489,7 +3489,7 @@ def test_a_job_blocked_on_a_too_large_original_names_the_hydration_capacity(vaul
     """Catches the engine-unavailable guidance on a block that only a larger hydration capacity clears."""
     import os
 
-    from exomem import media_engines, media_jobs, media_store, media_worker
+    from evermatter import media_engines, media_jobs, media_store, media_worker
 
     path = _stored(vault, "recording", 3_000)
     assert media_store.evict(vault, path)
@@ -3497,7 +3497,7 @@ def test_a_job_blocked_on_a_too_large_original_names_the_hydration_capacity(vaul
     job_id = media_jobs.MediaJobStore(vault).enqueue(media_jobs.MediaJob(path, path.with_name(path.name + ".md"), "text"))
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     if cloud:
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     [job] = [job for job in media_jobs.status(vault)["jobs"] if job["id"] == job_id]
 
@@ -3510,7 +3510,7 @@ def test_a_corrupt_stored_object_fails_its_job_as_unverified(vault: Path, select
     """Catches a verification mismatch treated as an outage, which hydrates a corrupt object again and again."""
     import os
 
-    from exomem import media_jobs, media_store, media_worker
+    from evermatter import media_jobs, media_store, media_worker
 
     path = _stored(vault, "recording", 300)
     assert media_store.evict(vault, path)
@@ -3532,13 +3532,13 @@ def test_the_path_download_refuses_an_original_larger_than_the_hydration_capacit
     """Catches the download answering 503 ORIGINAL_UNAVAILABLE, which tells the owner to retry a file that never fits."""
     from starlette.testclient import TestClient
 
-    from exomem import media_store, server, upload_tokens
+    from evermatter import media_store, server, upload_tokens
 
     path = _stored(vault, "recording", 3_000)
     assert media_store.evict(vault, path)
     _configure(selected_store, vault, max_temporary_bytes=2_000)
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "test-secret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "test-secret")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint_bound("test-secret", audience="owner")
 
@@ -3554,7 +3554,7 @@ import sys
 import time
 from pathlib import Path
 
-from exomem import media_store
+from evermatter import media_store
 
 vault, path, signal = (Path(argument) for argument in sys.argv[1:4])
 stream = media_store._stored_chunks
@@ -3584,7 +3584,7 @@ def test_a_hydration_killed_mid_write_leaves_nothing_at_the_path_and_its_row_and
     import sys
     import time
 
-    from exomem import media_jobs, media_store, server_runtime
+    from evermatter import media_jobs, media_store, server_runtime
 
     path = _stored(vault, "recording", 300_000)
     expected = path.read_bytes()
@@ -3611,7 +3611,7 @@ def test_a_hydration_killed_mid_write_leaves_nothing_at_the_path_and_its_row_and
             (child.pid, temporaries()[0].name, len(expected))]
 
     if restart == "runtime start":
-        monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
         server_runtime._start_media_worker(vault)
     else:
         with media_store.open_original(vault, path) as original:
@@ -3626,7 +3626,7 @@ def test_a_reused_process_id_does_not_keep_a_dead_reservation(vault: Path, selec
     """Catches a liveness check by process ID alone: a restarted container gives the same ID to a new process."""
     import os
 
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     if media_jobs.process_start(os.getpid()) is None:
         pytest.skip("this platform exposes no process start time")
@@ -3653,7 +3653,7 @@ def test_a_reused_process_id_does_not_keep_a_dead_reservation(vault: Path, selec
 def test_a_policy_without_hydration_limits_offloads_and_evicts_nothing(vault: Path, selected_store, monkeypatch, unset):
     """Catches a policy without hydration limits, the chart default, that fails every offload,
     or a half-set one that evicts an original no hydration could bring back."""
-    from exomem import media_store
+    from evermatter import media_store
 
     values, config = selected_store
     config.write_text(json.dumps({"vaults": {str(vault): {k: v for k, v in values.items() if k not in unset}}}))
@@ -3668,7 +3668,7 @@ def test_a_policy_without_hydration_limits_offloads_and_evicts_nothing(vault: Pa
 
 def test_a_zero_hydration_limit_turns_the_capacity_off_and_local_work_still_runs(vault: Path, selected_store):
     """Catches a non-positive hydration limit that raises into every claim, which stops all local media work."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     _configure(selected_store, vault, max_hydrations=0)
     ledger = media_jobs.MediaJobStore(vault)
@@ -3681,7 +3681,7 @@ def test_a_zero_hydration_limit_turns_the_capacity_off_and_local_work_still_runs
 
 def test_an_original_as_large_as_the_whole_hydration_capacity_hydrates(vault: Path, selected_store):
     """Catches a reservation that also counts the ciphertext, so a file that fits the capacity never hydrates."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "recording", 3_000)
     expected = path.read_bytes()
@@ -3697,7 +3697,7 @@ def test_an_offload_waits_with_no_attempt_spent_while_a_hydration_holds_the_capa
     import os
     import time
 
-    from exomem import media_jobs, media_worker
+    from evermatter import media_jobs, media_worker
 
     path = _preserved(vault)
     ledger = media_jobs.MediaJobStore(vault)
@@ -3725,7 +3725,7 @@ def test_a_busy_capacity_keeps_the_offload_of_a_row_whose_other_stages_ran(vault
     """Catches a busy capacity that fails a row from before offload had rows of its own, after its other stages ran."""
     import os
 
-    from exomem import media_jobs, media_worker
+    from evermatter import media_jobs, media_worker
 
     path = _preserved(vault)
     ledger = media_jobs.MediaJobStore(vault)
@@ -3748,7 +3748,7 @@ def test_a_reservation_of_a_reused_process_id_does_not_defer_the_watcher(vault: 
     """Catches a liveness check by process ID alone, which defers a path's events after its holder died."""
     import os
 
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     if media_jobs.process_start(os.getpid()) is None:
         pytest.skip("this platform exposes no process start time")
@@ -3762,7 +3762,7 @@ def test_a_reservation_of_a_reused_process_id_does_not_defer_the_watcher(vault: 
 
 def test_a_failed_hydration_removes_its_temporary_after_its_folder_moved(vault: Path, selected_store, monkeypatch):
     """Catches a temporary removed by its path, which leaves a partial original in a folder that moved meanwhile."""
-    from exomem import held_fs, media_store
+    from evermatter import held_fs, media_store
 
     path = _stored(vault, "recording", 3_000)
     assert media_store.evict(vault, path)
@@ -3787,7 +3787,7 @@ def test_an_offload_takes_no_hydration_slot(vault: Path, selected_store, monkeyp
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import media_store
+    from evermatter import media_store
 
     evicted = _stored(vault, "playback", 3_000)
     expected = evicted.read_bytes()
@@ -3825,18 +3825,18 @@ _FIXED_TERMS = 1_000_000 + 10_000_000 + 2 * 5_000_000
 def _window_policy(selected_store, monkeypatch) -> None:
     vault = Path(next(iter(json.loads(selected_store[1].read_text())["vaults"])))
     _configure(selected_store, vault, growth_threshold=0.8, volume_fraction=0.005, minimum_idle_seconds=3600)
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", "1000000")
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", "1000000")
 
 
 def _window_status(vault: Path, **arguments) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     return commands.op_adoption_studio(vault, action="status", **arguments)["window_budget"]
 
 
 def test_the_status_counts_a_copy_the_worker_hydrated_in_the_job_pinned_bytes(vault: Path, selected_store, monkeypatch):
     """Catches job-pinned bytes that miss the hydrated copy of an evicted original, which a claimed job returns when it ends."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     _window_policy(selected_store, monkeypatch)
     path = _stored(vault, "recording", 300)
@@ -3858,7 +3858,7 @@ def test_the_status_counts_a_copy_the_worker_hydrated_in_the_job_pinned_bytes(va
 def test_the_effective_file_limit_is_the_reachable_budget_plus_the_job_pinned_bytes_up_to_the_largest_offloadable_file(
         vault: Path, selected_store, monkeypatch, used, reachable, effective):
     """Catches a limit that leaves out the room a claimed job returns, or that promises a file above the largest offloadable one."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     _window_policy(selected_store, monkeypatch)
     pinned = _stored(vault, "pinned", 500_000)
@@ -3877,7 +3877,7 @@ def test_the_effective_file_limit_is_the_reachable_budget_plus_the_job_pinned_by
 
 def test_with_eviction_off_the_effective_file_limit_adds_no_pinned_bytes(vault: Path, selected_store, monkeypatch):
     """Catches a limit that promises the bytes of a claimed job when eviction is off: nothing turns them into room."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     _window_policy(selected_store, monkeypatch)
     _configure(selected_store, vault, growth_threshold=0.8, volume_fraction=0.005, minimum_idle_seconds=3600,
@@ -3900,7 +3900,7 @@ def test_the_reachable_budget_adds_what_eviction_filing_and_a_pending_offload_fr
     """Catches a reachable budget that counts an original the owner just read, or leaves out a term that frees room."""
     from test_adoption_windows import _window
 
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     _window_policy(selected_store, monkeypatch)
     unread, played = _stored(vault, "unread", 3_000), _stored(vault, "played", 1_000)
@@ -3924,13 +3924,13 @@ def test_the_reachable_budget_adds_what_eviction_filing_and_a_pending_offload_fr
 def test_a_status_call_records_and_renews_a_demand_for_each_series_and_ignores_one_above_the_reachable_budget(
         vault: Path, selected_store, monkeypatch):
     """Catches a demand that replaces another series' lease, or one the cell cannot meet that still asks for eviction."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     _window_policy(selected_store, monkeypatch)
     held = [_stored(vault, "large", 3_000), _stored(vault, "middle", 2_000), _stored(vault, "small", 1_000)]
     base = 779_000_000 - 1_000 - 6_000  # A window budget of 1 000 bytes, and 6 000 bytes that eviction can free.
     monkeypatch.setattr(shutil, "disk_usage", _volume(_WINDOW_VOLUME, base, *held))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     ledger = media_jobs.MediaJobStore(vault)
 
     def leases() -> dict[str, tuple[int, int, float]]:
@@ -3960,7 +3960,7 @@ def test_a_status_call_records_and_renews_a_demand_for_each_series_and_ignores_o
 
 def _await_upload_census(vault: Path) -> None:
     """Wait for the census that an upload's busy answer started in the background, if one runs."""
-    from exomem import media_store
+    from evermatter import media_store
 
     state = media_store._upload_censuses.get(vault.resolve())
     confirm = state.thread if state is not None else None
@@ -3970,7 +3970,7 @@ def _await_upload_census(vault: Path) -> None:
 
 def _recorded_by_a_batch(vault: Path) -> int:
     """Offload one original through a batch, which records its owner census; returns the bytes that the census counts."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _filed(vault, 1, category="recorded")[0]
     media_store.offload(vault, path, batch=media_store.OffloadBatch(vault))
@@ -4006,7 +4006,7 @@ def test_a_status_that_carries_a_demand_takes_one_census_when_none_is_recorded(v
     """Catches a series that starts with no figure for the room it needs, because only offload ever recorded one."""
     path = _stored(vault, "recording", 300)  # A stored original; its offload was not a batch, so no census is recorded.
     censuses = _count_censuses(monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     allowance = _window_status(vault, series_id="series-a", next_window_bytes=1)["media_allowance"]
 
@@ -4016,14 +4016,14 @@ def test_a_status_that_carries_a_demand_takes_one_census_when_none_is_recorded(v
 
 def _filed(vault: Path, count: int, *, category: str = "batch") -> list[Path]:
     """`count` filed originals of 40 distinct bytes each, so that none reuses another's stored version."""
-    from exomem import preserve
+    from evermatter import preserve
 
     return [vault / preserve.preserve(vault, scope="Test", category=category, filename=f"member-{number}.txt",
                                       content=f"{number:040d}").path for number in range(count)]
 
 
 def _count_censuses(monkeypatch) -> list[int]:
-    from exomem import media_allowance
+    from evermatter import media_allowance
 
     reads: list[int] = []
 
@@ -4042,7 +4042,7 @@ def _count_censuses(monkeypatch) -> list[int]:
 
 def test_a_batch_of_offloads_reads_the_owner_census_once(vault: Path, selected_store, monkeypatch):
     """Catches each offload reading every owner reference up to three times, which makes a long series quadratic."""
-    from exomem import media_store
+    from evermatter import media_store
 
     members = _filed(vault, 12)
     reads = _count_censuses(monkeypatch)
@@ -4059,7 +4059,7 @@ def test_other_writes_land_between_two_members_of_a_batch(vault: Path, selected_
     """Catches a batch that keeps the mutation boundary from its first member to its last."""
     import threading
 
-    from exomem import media_store, mutation_lock
+    from evermatter import media_store, mutation_lock
 
     first, second = _filed(vault, 2)
     reads = _count_censuses(monkeypatch)
@@ -4086,8 +4086,8 @@ def test_a_write_takes_the_boundary_while_an_offload_counts_the_owner_references
     import threading
     from contextlib import suppress
 
-    from exomem import media_allowance, media_publication, media_store
-    from exomem.writer_lease import get_manager
+    from evermatter import media_allowance, media_publication, media_store
+    from evermatter.writer_lease import get_manager
 
     (path,) = _filed(vault, 1)
     counting, written = threading.Event(), threading.Event()
@@ -4130,8 +4130,8 @@ def test_a_batch_counts_again_at_once_when_a_write_landed_after_a_census_that_no
         vault: Path, selected_store, monkeypatch):
     """Catches a batch that keeps a census whose generation moved before any hold confirmed it, so that its next
     member returns to the queue with a backoff instead of counting again at once."""
-    from exomem import media_jobs, media_store
-    from exomem.writer_lease import get_manager
+    from evermatter import media_jobs, media_store
+    from evermatter.writer_lease import get_manager
 
     (path,) = _filed(vault, 1)
     reads = _count_censuses(monkeypatch)
@@ -4146,7 +4146,7 @@ def test_a_batch_counts_again_at_once_when_a_write_landed_after_a_census_that_no
 
 def test_a_batch_charges_each_version_it_publishes_to_its_census(vault: Path, selected_store, monkeypatch):
     """Catches a batch census that forgets its own earlier members, so the batch fills the allowance and passes it."""
-    from exomem import media_store
+    from evermatter import media_store
 
     first, second, third = _filed(vault, 3)
     _configure(selected_store, vault, allowance_bytes=2 * first.stat().st_size)
@@ -4169,7 +4169,7 @@ def test_with_no_allowance_offload_reaches_its_unknown_refusal_without_a_census(
 
     Each walk holds the mutation boundary for as long as the vault is large, and saves wait behind it.
     """
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     [path] = _filed(vault, 1)
     values, config = selected_store
@@ -4190,7 +4190,7 @@ def test_with_no_allowance_offload_reaches_its_unknown_refusal_without_a_census(
 
 def test_a_batch_member_whose_reference_changed_before_publication_is_refused(vault: Path, selected_store, monkeypatch):
     """Catches a shared census standing in for the publication-time check that the original is unchanged."""
-    from exomem import media_store
+    from evermatter import media_store
 
     first, second = _filed(vault, 2)
     batch = media_store.OffloadBatch(vault)
@@ -4215,7 +4215,7 @@ def test_a_batch_member_whose_reference_changed_before_publication_is_refused(va
 
 def test_a_census_that_could_not_count_replaces_an_older_known_figure_in_the_status(vault: Path, selected_store, monkeypatch):
     """Catches a status that keeps showing the last known use after the references could no longer be counted."""
-    from exomem import media_allowance, media_store
+    from evermatter import media_allowance, media_store
 
     _recorded_by_a_batch(vault)
     unreadable = media_allowance.ReferenceUsage(None, "2026-11-01T08:00:00+00:00")
@@ -4233,14 +4233,14 @@ def test_a_census_that_could_not_count_replaces_an_older_known_figure_in_the_sta
 def test_a_status_with_a_demand_counts_afresh_once_the_recorded_census_is_older_than_the_demand_lease(
         vault: Path, selected_store, monkeypatch):
     """Catches a series that sizes its window by a figure from before the lease, which later offloads may have changed."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     used = _recorded_by_a_batch(vault)
     old = (datetime.now(UTC) - timedelta(seconds=media_store.DEMAND_LEASE_SECONDS + 60)).isoformat()
     with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as connection:
         connection.execute("UPDATE media_owner_census SET observed_at = ?", (old,))
     censuses = _count_censuses(monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     plain = _window_status(vault)["media_allowance"]
     assert censuses == [] and plain["observed_at"] == old and plain["used_bytes"] == used
@@ -4254,7 +4254,7 @@ def test_a_status_with_a_demand_counts_afresh_once_the_recorded_census_is_older_
 
 def test_members_that_the_allowance_refuses_share_the_batch_census(vault: Path, selected_store, monkeypatch):
     """Catches a batch that reads the owner census again after each refused member, which makes a refused series quadratic."""
-    from exomem import media_store
+    from evermatter import media_store
 
     first, *refused = _filed(vault, 4)
     _configure(selected_store, vault, allowance_bytes=first.stat().st_size)
@@ -4273,7 +4273,7 @@ def test_members_that_the_allowance_refuses_share_the_batch_census(vault: Path, 
 @pytest.mark.parametrize("error", [held_fs.HeldFsError("PATH_NOT_FOUND", "the ledger"), reserved_paths.ReservedPathLeafError("RESERVED")])
 def test_a_ledger_that_refuses_the_census_record_does_not_stop_the_batch(vault: Path, selected_store, error):
     """Catches an offload that stops because its status record was refused, which costs the status only a fresher figure."""
-    from exomem import media_store
+    from evermatter import media_store
 
     class RefusingLedger:
         def _connect(self, **_options):
@@ -4293,7 +4293,7 @@ def _retained(selected_store, vault: Path, **policy) -> None:
 
 def _evicted_pair(vault: Path) -> tuple[Path, Path, int]:
     """Two stored originals, both evicted, and their bytes."""
-    from exomem import media_store
+    from evermatter import media_store
 
     first, second = _stored(vault, "first", 300), _stored(vault, "second", 400)
     evicted = first.stat().st_size + second.stat().st_size
@@ -4303,7 +4303,7 @@ def _evicted_pair(vault: Path) -> tuple[Path, Path, int]:
 
 def test_a_retained_store_that_cannot_hold_its_evicted_originals_evicts_a_hydrated_copy_again(vault: Path, selected_store, monkeypatch):
     """Catches a turned-off cell that hydrates an owner read and never evicts the copy, so the volume fills."""
-    from exomem import commands, media_store
+    from evermatter import commands, media_store
 
     first, second, evicted = _evicted_pair(vault)
     _retained(selected_store, vault)
@@ -4327,7 +4327,7 @@ def test_a_retained_store_that_cannot_hold_its_evicted_originals_evicts_a_hydrat
 
 def test_a_retained_store_whose_evicted_originals_fit_keeps_a_hydrated_copy(vault: Path, selected_store, monkeypatch):
     """Catches eviction that undoes the drain: a hydrated copy leaves again although everything evicted fits."""
-    from exomem import commands, media_store
+    from evermatter import commands, media_store
 
     first, second, _evicted = _evicted_pair(vault)
     _retained(selected_store, vault, growth_threshold=0.99, eviction_target=0.5)
@@ -4346,7 +4346,7 @@ def test_a_retained_store_whose_evicted_originals_fit_keeps_a_hydrated_copy(vaul
 
 def test_a_retained_store_with_an_unreadable_ledger_reports_its_shortfall_as_unknown(vault: Path, selected_store, monkeypatch):
     """Catches a shortfall of 0 for a ledger that the cell could not read."""
-    from exomem import commands, media_jobs
+    from evermatter import commands, media_jobs
 
     first, second, _evicted = _evicted_pair(vault)
     _retained(selected_store, vault)
@@ -4360,7 +4360,7 @@ def test_a_retained_store_with_an_unreadable_ledger_reports_its_shortfall_as_unk
 
 def _census(vault: Path, capsys) -> tuple[int, str, str]:
     """Run `exomem cell-media-census` as the backup Job does: it reads the drain record and nothing else."""
-    from exomem import cell_media_census
+    from evermatter import cell_media_census
 
     code = cell_media_census.main(["--vault", str(vault)])
     captured = capsys.readouterr()
@@ -4369,7 +4369,7 @@ def _census(vault: Path, capsys) -> tuple[int, str, str]:
 
 def _ledger_rows(vault: Path) -> dict[str, tuple[int, int | None]]:
     """Each cache row of the ledger as `(evicted, size)`, by the original's path."""
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     with sqlite3.connect(media_jobs.MediaJobStore(vault).path) as connection:
         return {relative: (evicted, size) for relative, evicted, size in
@@ -4378,7 +4378,7 @@ def _ledger_rows(vault: Path) -> dict[str, tuple[int, int | None]]:
 
 def test_the_census_counts_three_evicted_originals_and_their_bytes(vault: Path, selected_store, capsys):
     """Catches a census that counts a hydrated copy as evicted, or reports a size other than the original's."""
-    from exomem import media_drain_record, media_store
+    from evermatter import media_drain_record, media_store
 
     paths = [_stored(vault, f"original-{size}", size) for size in (200, 300, 450)]
     cached = _stored(vault, "still-on-the-volume", 100)
@@ -4400,7 +4400,7 @@ def test_the_census_counts_three_evicted_originals_and_their_bytes(vault: Path, 
 
 def test_the_census_counts_an_original_whose_eviction_stopped_before_its_ledger_commit(vault: Path, selected_store):
     """Catches a census read from the ledger, which says 0 for an original whose bytes left before its row was marked."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "interrupted", 300)
     size = path.stat().st_size
@@ -4415,7 +4415,7 @@ def test_the_census_counts_an_original_whose_eviction_stopped_before_its_ledger_
 
 def test_a_drained_retained_store_never_evicts_again(vault: Path, selected_store, monkeypatch):
     """Catches an eviction after the zero that cellctl acts on, which would put an original out of the cell's reach."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     cached, other = _stored(vault, "cached", 300), _stored(vault, "other", 200)
     _retained(selected_store, vault)
@@ -4435,7 +4435,7 @@ def test_a_drained_retained_store_never_evicts_again(vault: Path, selected_store
 
 def test_a_census_above_zero_clears_the_latch(vault: Path, selected_store):
     """Catches a latch that outlives a restore: originals evicted again, and eviction off for good."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "restored", 300)
     size = path.stat().st_size
@@ -4451,7 +4451,7 @@ def test_a_census_above_zero_clears_the_latch(vault: Path, selected_store):
 
 def test_an_unknown_census_leaves_the_latch_and_the_record_as_they_were(vault: Path, selected_store):
     """Catches a census that skips the row it cannot read, or rewrites the record, so a cell that holds media drains."""
-    from exomem import media_drain_record, media_store
+    from evermatter import media_drain_record, media_store
 
     path = _stored(vault, "cached", 300)
     _retained(selected_store, vault)
@@ -4475,7 +4475,7 @@ def _companion(path: Path) -> Path:
 @pytest.mark.parametrize("damage", ["garbage", "empty", "another"])
 def test_a_census_is_unknown_when_the_companion_of_an_evicted_original_is_damaged(vault: Path, selected_store, damage):
     """Catches a census that reads a damaged companion as no original, so a cell that holds media records zero."""
-    from exomem import media_drain_record, media_store
+    from evermatter import media_drain_record, media_store
 
     path = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, path)
@@ -4494,7 +4494,7 @@ def test_a_census_is_unknown_when_the_companion_of_an_evicted_original_is_damage
 
 def test_a_census_clears_the_row_of_an_original_whose_companion_was_deleted(vault: Path, selected_store):
     """Catches a census that stays unknown for an original that is gone for good, so its cell never drains."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "gone", 300)
     assert media_store.evict(vault, path)
@@ -4509,7 +4509,7 @@ def test_a_census_clears_the_row_of_an_original_whose_companion_was_deleted(vaul
 
 def test_removing_only_a_recovery_reference_does_not_release_an_existing_filing(vault: Path, selected_store):
     """An unbacked canonical identity must not disappear from the all-binding zero proof."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "unbacked", 300)
     assert media_store.evict(vault, path)
@@ -4525,7 +4525,7 @@ def test_removing_only_a_recovery_reference_does_not_release_an_existing_filing(
 
 def test_a_census_is_unknown_when_the_companion_of_a_cached_row_that_lost_its_bytes_is_damaged(vault: Path, selected_store):
     """Catches a census that checks only the rows marked evicted, so a stopped eviction with a damaged companion reads as zero."""
-    from exomem import media_drain_record, media_store
+    from evermatter import media_drain_record, media_store
 
     path = _stored(vault, "stopped", 300)
     path.unlink()  # An eviction that stopped after it removed the bytes and before it marked the row.
@@ -4543,7 +4543,7 @@ def test_a_census_is_unknown_when_the_companion_of_a_cached_row_that_lost_its_by
 
 def test_a_census_stays_complete_for_a_cached_row_whose_original_was_deleted(vault: Path, selected_store):
     """Catches a census that stays unknown for every stale cache row of a deleted original, so its cell never drains."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "deleted", 300)
     path.unlink()
@@ -4557,7 +4557,7 @@ def test_a_census_stays_complete_for_a_cached_row_whose_original_was_deleted(vau
 
 def test_a_prune_pass_keeps_the_row_of_a_stopped_eviction_whose_companion_is_damaged(vault: Path, selected_store):
     """Catches a prune that drops the row of an original whose companion is damaged, so the census reads zero for bytes that live only in the store."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "stopped", 300)
     path.unlink()  # An eviction that stopped after it removed the bytes and before it marked the row.
@@ -4577,7 +4577,7 @@ def test_a_prune_pass_keeps_the_row_of_a_stopped_eviction_whose_companion_is_dam
 
 def test_a_prune_pass_still_drops_the_row_of_an_original_whose_companion_was_deleted(vault: Path, selected_store):
     """Catches a prune that keeps every row without bytes, so rows of deleted originals pile up and keep a cell from draining."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "deleted", 300)
     path.unlink()
@@ -4592,7 +4592,7 @@ def test_a_prune_pass_still_drops_the_row_of_an_original_whose_companion_was_del
 
 def test_the_retained_status_names_the_original_whose_companion_blocks_the_census(vault: Path, selected_store):
     """Catches an unknown census that gives the operator no original to look at, or that puts its path in the error."""
-    from exomem import commands, media_store
+    from evermatter import commands, media_store
 
     path = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, path)
@@ -4610,7 +4610,7 @@ def test_the_retained_status_names_the_original_whose_companion_blocks_the_censu
 
 def test_the_status_names_no_more_than_the_first_blocking_originals(vault: Path, selected_store, monkeypatch):
     """Catches a status and a ledger that grow with every damaged companion of a large vault."""
-    from exomem import commands, media_allowance, media_store
+    from evermatter import commands, media_allowance, media_store
 
     paths = [_stored(vault, f"evicted-{number}", 100) for number in range(3)]
     for path in paths:
@@ -4629,7 +4629,7 @@ def test_the_status_names_no_more_than_the_first_blocking_originals(vault: Path,
 
 def test_an_eviction_that_read_a_served_policy_still_honours_a_latch_set_before_its_guard(vault: Path, selected_store, monkeypatch):
     """Catches an eviction that decided on a policy read from before the guard, after the store was turned off and counted."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "cached", 300)
     head = media_store.FilesystemStore._head_held
@@ -4648,14 +4648,14 @@ def test_an_eviction_that_read_a_served_policy_still_honours_a_latch_set_before_
 
 def test_a_media_worker_start_clears_the_record_of_a_served_store(vault: Path, selected_store, monkeypatch):
     """Catches a start that leaves the earlier zero, so the next turn-off is read as already drained."""
-    from exomem import media_drain_record, media_store, server_runtime
+    from evermatter import media_drain_record, media_store, server_runtime
 
     _stored(vault, "cached", 300)
     _retained(selected_store, vault)
     assert media_store.drain_census(vault) == (0, 0)
     _configure(selected_store, vault)
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: None)
-    monkeypatch.setattr("exomem.media_processing.reconcile_all_media", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.media_processing.reconcile_all_media", lambda *_args, **_kwargs: None)
 
     server_runtime._start_media_worker(vault)
 
@@ -4665,13 +4665,13 @@ def test_a_media_worker_start_clears_the_record_of_a_served_store(vault: Path, s
 
 def test_a_media_worker_start_keeps_the_record_of_a_retained_store(vault: Path, selected_store, monkeypatch):
     """Catches a start that drops a drained cell's zero and latch, so the cell evicts again after a restart."""
-    from exomem import media_drain_record, media_store, server_runtime
+    from evermatter import media_drain_record, media_store, server_runtime
 
     _stored(vault, "cached", 300)
     _retained(selected_store, vault)
     assert media_store.drain_census(vault) == (0, 0)
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _root: None)
-    monkeypatch.setattr("exomem.media_processing.reconcile_all_media", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("evermatter.media_processing.reconcile_all_media", lambda *_args, **_kwargs: None)
 
     server_runtime._start_media_worker(vault)
 
@@ -4681,7 +4681,7 @@ def test_a_media_worker_start_keeps_the_record_of_a_retained_store(vault: Path, 
 
 def test_a_served_policy_clears_the_record_and_the_latch(vault: Path, selected_store):
     """Catches a record that survives the store being turned on, which a later turn-off would read as drained."""
-    from exomem import media_drain_record, media_store
+    from evermatter import media_drain_record, media_store
 
     _stored(vault, "cached", 300)
     _retained(selected_store, vault)
@@ -4696,7 +4696,7 @@ def test_a_served_policy_clears_the_record_and_the_latch(vault: Path, selected_s
 
 def _evicted_that_fits(vault: Path, selected_store, monkeypatch) -> Path:
     """A retained store with one evicted original that fits on the volume, and a census row that records its wait."""
-    from exomem import media_store
+    from evermatter import media_store
 
     path = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, path)
@@ -4707,7 +4707,7 @@ def _evicted_that_fits(vault: Path, selected_store, monkeypatch) -> Path:
 
 
 def _pending(vault: Path, name: str, media_type: str):
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     binary = vault / "pending" / name
     binary.parent.mkdir(exist_ok=True)
@@ -4717,7 +4717,7 @@ def _pending(vault: Path, name: str, media_type: str):
 
 def test_a_pending_job_that_the_memory_brakes_hold_back_does_not_stall_the_drain(vault: Path, selected_store, monkeypatch):
     """Catches a drain that waits for a job the worker will not claim, so a cell under memory pressure never drains."""
-    from exomem import media_brakes, media_worker
+    from evermatter import media_brakes, media_worker
 
     path = _evicted_that_fits(vault, selected_store, monkeypatch)
     _pending(vault, "held.bin", "binary")
@@ -4732,7 +4732,7 @@ def test_a_pending_job_that_the_memory_brakes_hold_back_does_not_stall_the_drain
 
 def test_a_speech_job_that_waits_for_the_gpu_does_not_stall_the_drain(vault: Path, selected_store, monkeypatch):
     """Catches a drain that waits for a job that the worker skips while the GPU is busy."""
-    from exomem import media_jobs, media_worker
+    from evermatter import media_jobs, media_worker
 
     path = _evicted_that_fits(vault, selected_store, monkeypatch)
     _pending(vault, "talk.mp3", "audio")
@@ -4746,7 +4746,7 @@ def test_a_speech_job_that_waits_for_the_gpu_does_not_stall_the_drain(vault: Pat
 @pytest.mark.parametrize("cause", ["a pending job", "an owner read"])
 def test_the_drain_yields_to_the_owner_and_the_status_says_why(vault: Path, selected_store, monkeypatch, cause):
     """Catches a drain that stands still with nothing in the status to say what it waits for."""
-    from exomem import commands, media_jobs, media_worker
+    from evermatter import commands, media_jobs, media_worker
 
     path = _evicted_that_fits(vault, selected_store, monkeypatch)
     if cause == "a pending job":
@@ -4765,7 +4765,7 @@ def test_the_drain_yields_to_the_owner_and_the_status_says_why(vault: Path, sele
 
 def test_a_drain_step_that_raises_still_lets_the_census_run(vault: Path, selected_store, monkeypatch):
     """Catches a failure in the hydration step that also stops the census, so the cell never records its count."""
-    from exomem import media_store
+    from evermatter import media_store
 
     _stored(vault, "cached", 300)
     _retained(selected_store, vault)
@@ -4778,7 +4778,7 @@ def test_a_drain_step_that_raises_still_lets_the_census_run(vault: Path, selecte
 
 def test_the_retained_status_shows_a_census_attempt_that_failed_after_the_last_complete_one(vault: Path, selected_store):
     """Catches a status that keeps showing an old count after the cell lost the ability to count."""
-    from exomem import commands, media_store
+    from evermatter import commands, media_store
 
     path = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, path)
@@ -4797,7 +4797,7 @@ def test_the_retained_status_shows_a_census_attempt_that_failed_after_the_last_c
 
 def test_a_retained_store_whose_originals_fit_hydrates_them_back_and_records_zero(vault: Path, selected_store, monkeypatch, capsys):
     """Catches a turned-off store that keeps its key and its evicted originals although they fit on the volume."""
-    from exomem import media_store
+    from evermatter import media_store
 
     paths = [_stored(vault, f"original-{size}", size) for size in (200, 300, 450)]
     for path in paths:
@@ -4815,7 +4815,7 @@ def test_a_retained_store_whose_originals_fit_hydrates_them_back_and_records_zer
 
 def test_the_media_workers_eviction_tick_drains_a_retained_store(vault: Path, selected_store, monkeypatch):
     """Catches a drain that nothing schedules: the cell keeps its evicted originals and its key."""
-    from exomem import media_store, media_worker
+    from evermatter import media_store, media_worker
 
     path = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, path)
@@ -4831,7 +4831,7 @@ def test_the_media_workers_eviction_tick_drains_a_retained_store(vault: Path, se
 def test_an_evicted_original_in_trash_is_counted_and_drained_back_into_trash(vault: Path, selected_store, monkeypatch):
     """Defect: the census refuses a stored reference in Trash whose payload was evicted, so a retained store that
     ever evicted a Trash original stays unknown, never drains it and never releases its key."""
-    from exomem import delete_file, media_jobs, media_processing, media_store, preserve
+    from evermatter import delete_file, media_jobs, media_processing, media_store, preserve
 
     data = b"t" * 300
     path = vault / "Knowledge Base" / "Notes" / "Media" / "trashed.txt"
@@ -4861,7 +4861,7 @@ def test_an_evicted_original_in_trash_is_counted_and_drained_back_into_trash(vau
 def test_a_trash_transfer_without_its_exact_retirement_proof_keeps_the_drain_unknown(
         vault: Path, selected_store, monkeypatch, transition):
     """A historical transfer must never erase a current or unresolved source binding from zero proof."""
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_jobs,
         media_processing,
@@ -4869,7 +4869,7 @@ def test_a_trash_transfer_without_its_exact_retirement_proof_keeps_the_drain_unk
         preserve,
         trash_metadata,
     )
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     path = vault / "Knowledge Base/Notes/Media/retained.txt"
     path.parent.mkdir(parents=True)
@@ -4910,7 +4910,7 @@ def test_retirement_follows_canonical_edits_and_never_hides_an_identical_new_ori
     """Lost derived facts must not disable bounded retirement carry or same-path publication invalidation."""
     import io
 
-    from exomem import (
+    from evermatter import (
         delete_file,
         media_jobs,
         media_processing,
@@ -4918,7 +4918,7 @@ def test_retirement_follows_canonical_edits_and_never_hides_an_identical_new_ori
         preserve,
         trash_metadata,
     )
-    from exomem.vault import (
+    from evermatter.vault import (
         MISSING_CONTENT_HASH,
         PlannedWrite,
         PreparedBinaryContent,
@@ -4969,7 +4969,7 @@ def test_a_page_stays_editable_after_its_deleted_originals_trash_entry_is_remove
     hand, as the delete tells them to, in an archive that never shared its bytes."""
     from test_vault_store_media import offloaded
 
-    from exomem import delete_file, edit, trash_metadata
+    from evermatter import delete_file, edit, trash_metadata
 
     original = "Knowledge Base/Notes/Media/kept-page.txt"
     offloaded(vault, original)
@@ -4993,8 +4993,8 @@ def test_a_page_stays_editable_and_deleted_after_a_compatibility_export_invalida
     edit had bound to drop a backlink, after a compatibility export invalidated the deleted original's witness."""
     from test_vault_store_media import offloaded
 
-    from exomem import delete_file, edit, trash_metadata
-    from exomem.vault import parse_frontmatter
+    from evermatter import delete_file, edit, trash_metadata
+    from evermatter.vault import parse_frontmatter
 
     original = "Knowledge Base/Notes/Media/exported.txt"
     offloaded(vault, original)
@@ -5015,7 +5015,7 @@ def test_an_archive_that_has_trashed_a_page_takes_writes_while_its_reserved_iden
         vault: Path, monkeypatch):
     """Catches every write in an archive with a Trash folder refusing while the reserved identity catalogue cannot
     acquire the vault (descriptor exhaustion, say), as writes did not before deleted originals left a witness."""
-    from exomem import delete_file, reserved_paths, traversal_profiles
+    from evermatter import delete_file, reserved_paths, traversal_profiles
 
     (vault / "Knowledge Base/Notes/discarded.md").write_text("# Discarded\n", encoding="utf-8")
     delete_file.delete_file(vault, path="Knowledge Base/Notes/discarded.md", confirm=True)
@@ -5032,7 +5032,7 @@ def test_an_archive_that_has_trashed_a_page_takes_writes_while_its_reserved_iden
 def test_a_drain_inside_the_margin_band_hydrates_nothing_and_evicts_nothing(vault: Path, selected_store, monkeypatch):
     """Pins the band rule: no hydration, and no eviction, while the evicted bytes leave less than the margin of room.
     The status names the bytes that keep the store from draining, never 0 while it cannot drain."""
-    from exomem import commands, media_store
+    from evermatter import commands, media_store
 
     first, second, kept = _stored(vault, "first", 250), _stored(vault, "second", 300), _stored(vault, "kept", 200)
     assert media_store.evict(vault, first) and media_store.evict(vault, second)
@@ -5052,7 +5052,7 @@ def test_the_drain_stops_when_an_owners_write_takes_the_room_below_the_growth_th
     """Catches a drain that hydrates past the growth threshold when the volume fills while it runs."""
     from types import SimpleNamespace
 
-    from exomem import media_store
+    from evermatter import media_store
 
     first, second = _stored(vault, "first", 300), _stored(vault, "second", 400)
     assert media_store.evict(vault, first) and media_store.evict(vault, second)
@@ -5075,7 +5075,7 @@ def test_the_drain_leaves_a_busy_hydration_slot_to_the_owner(vault: Path, select
     """Catches a drain that waits on, steals or fails over the hydration slot that an owner's read holds."""
     import os
 
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     path = _stored(vault, "evicted", 300)
     assert media_store.evict(vault, path)
@@ -5097,7 +5097,7 @@ def test_the_drain_leaves_a_busy_hydration_slot_to_the_owner(vault: Path, select
 
 def test_a_census_that_just_counted_waits_out_the_hour(vault: Path, selected_store, monkeypatch):
     """Catches a walk of the whole Knowledge Base on every tick of the media worker."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     path = _stored(vault, "interrupted", 300)
     path.unlink()
@@ -5119,7 +5119,7 @@ def test_a_census_that_just_counted_waits_out_the_hour(vault: Path, selected_sto
 
 def test_the_retained_status_reports_the_census_the_latch_and_the_originals_too_large_to_hydrate(vault: Path, selected_store, monkeypatch):
     """Catches a status that hides the originals that keep the key, or shows a drain that no census has confirmed."""
-    from exomem import commands, media_store
+    from evermatter import commands, media_store
 
     first, second, _evicted = _evicted_pair(vault)
     _retained(selected_store, vault, max_temporary_bytes=350)
@@ -5137,7 +5137,7 @@ def test_the_retained_status_reports_the_census_the_latch_and_the_originals_too_
 
 def _malformed_notes(vault: Path, count: int) -> list[str]:
     """`count` notes whose header cannot be read, and their vault-relative paths in path order."""
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     folder = vault / kb_dirname() / "Damaged"
     folder.mkdir(parents=True, exist_ok=True)
@@ -5151,7 +5151,7 @@ def _malformed_notes(vault: Path, count: int) -> list[str]:
 def test_an_unknown_allowance_names_the_unreadable_notes_in_the_status_and_in_the_refusal(
         vault: Path, selected_store, monkeypatch):
     """Catches an unknown media usage that tells the owner nothing to repair: no note, no reason, no count."""
-    from exomem import media_jobs, media_store
+    from evermatter import media_jobs, media_store
 
     _recorded_by_a_batch(vault)
     damaged = _malformed_notes(vault, 7)
@@ -5171,7 +5171,7 @@ def test_an_unknown_allowance_names_the_unreadable_notes_in_the_status_and_in_th
 
 def test_a_census_that_the_walk_itself_cannot_finish_names_no_note(vault: Path, selected_store, monkeypatch):
     """Catches a partial list of notes presented as the whole reason, when the walk stopped for another cause."""
-    from exomem import media_allowance, media_store
+    from evermatter import media_allowance, media_store
 
     _malformed_notes(vault, 1)
     parse = media_allowance.parse_frontmatter
@@ -5192,8 +5192,8 @@ def test_a_restricted_caller_learns_no_path_of_a_restricted_note_that_stops_the_
 
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
 
-    from exomem import commands, media_worker, writer_lease
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, media_worker, writer_lease
+    from evermatter.governance.principal import request_scope
 
     visible = _preserved(vault, category="visible").relative_to(vault).as_posix()
     damaged = vault / "Knowledge Base/Evidence/Test/restricted/damaged.md"
@@ -5230,7 +5230,7 @@ def test_the_status_reports_the_two_meters_without_counting_a_cached_original_tw
     _window_policy(selected_store, monkeypatch)
     cached = _stored(vault, "cached", 300)
     evicted = _stored(vault, "evicted", 500)
-    from exomem import media_store
+    from evermatter import media_store
 
     assert media_store.evict(vault, evicted)
     allocated = cached.stat().st_blocks * 512  # The volume's figure counts allocated blocks, not file lengths.
@@ -5248,7 +5248,7 @@ def test_the_status_reports_the_two_meters_without_counting_a_cached_original_tw
 
 def test_an_original_rewritten_since_its_cache_record_counts_as_vault_storage(vault: Path, selected_store):
     """Catches a vault figure that leaves out an original the owner rewrote, because its old row still says cached."""
-    from exomem import media_store
+    from evermatter import media_store
 
     kept = _stored(vault, "kept", 300)
     rewritten = _stored(vault, "rewritten", 300)
@@ -5270,7 +5270,7 @@ def test_a_volume_reading_below_its_cached_copies_makes_vault_storage_unknown(va
 
 def _stored_census(vault: Path) -> int:
     """The bytes that a fresh census counts, from the references alone."""
-    from exomem import media_allowance
+    from evermatter import media_allowance
 
     used = media_allowance.reference_usage(vault).used_bytes
     assert used is not None
@@ -5279,7 +5279,7 @@ def _stored_census(vault: Path) -> int:
 
 def test_the_meters_say_unknown_with_a_reason_when_their_readings_fail(vault: Path, selected_store, monkeypatch):
     """Catches a failed census or ledger read that shows as 0 bytes used or 0 bytes cached."""
-    from exomem import media_store
+    from evermatter import media_store
 
     _window_policy(selected_store, monkeypatch)
     _stored(vault, "cached", 300)
@@ -5298,7 +5298,7 @@ def test_a_download_pins_its_original_without_reading_the_companions_beside_it(v
     tens of thousands of reads per request in a large archive."""
     from contextlib import closing
 
-    from exomem import media_jobs, media_store, preserve
+    from evermatter import media_jobs, media_store, preserve
 
     with library_scope():
         first = preserve.preserve(vault, scope="Test", category="samples", filename="first.txt", content="first")
@@ -5321,7 +5321,7 @@ def test_a_suffixless_upload_of_a_pooled_archive_is_not_charged_to_the_allowance
         vault: Path, selected_store, monkeypatch):
     """Defect: the upload check refuses a file that the pooled archive keeps on the volume, with a remedy that
     cannot help, because it offers only the media allowance."""
-    from exomem import artifact_lifecycle, media_store, original_pool
+    from evermatter import artifact_lifecycle, media_store, original_pool
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store
@@ -5337,7 +5337,7 @@ def test_a_suffixless_upload_of_a_pooled_archive_is_not_charged_to_the_allowance
 def test_an_unreadable_pool_marker_admits_a_suffixless_upload_as_unknown(vault: Path, selected_store, monkeypatch):
     """Defect: the pool marker read raises a held-filesystem error that the admission check did not catch, so an
     unreadable marker failed the upload instead of admitting it as unknown."""
-    from exomem import held_fs, media_store, original_pool
+    from evermatter import held_fs, media_store, original_pool
 
     used = _recorded_by_a_batch(vault)
     values, config = selected_store

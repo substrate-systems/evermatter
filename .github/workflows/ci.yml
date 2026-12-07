@@ -406,7 +406,7 @@ jobs:
         # Editable source lives outside site-packages; prepare both with the test interpreter.
         run: >-
           uv run --frozen --compile-bytecode --python ${{ matrix.python-version }}
-          python -m compileall -q src/exomem
+          python -m compileall -q src/evermatter
       - *prepare-duration-snapshot
       - name: Select the pull request's own test modules
         # As in core-tests: --changed-tests keeps only these modules, and exit 5 means none is harness.
@@ -953,25 +953,25 @@ jobs:
       - name: Full Ruff gate for new memory contracts
         run: >-
           uvx ruff check
-          src/exomem/memory_refs.py
-          src/exomem/observe_memory.py
-          src/exomem/memory_context.py
-          src/exomem/memory_schema.py
-          src/exomem/relation_registry.py
-          src/exomem/structure_promotion.py
-          src/exomem/note_cohesion.py
-          src/exomem/ownership_review.py
-          src/exomem/ownership_rotation.py
-          src/exomem/traversal_profiles.py
-          src/exomem/epistemic_graph.py
-          src/exomem/call_ledger.py
-          src/exomem/call_spans.py
-          src/exomem/source_taxonomy.py
-          src/exomem/reclassify_source.py
-          src/exomem/referent_resolution.py
-          src/exomem/entity_registry.py
-          src/exomem/referent_runtime.py
-          src/exomem/entity_types.py
+          src/evermatter/memory_refs.py
+          src/evermatter/observe_memory.py
+          src/evermatter/memory_context.py
+          src/evermatter/memory_schema.py
+          src/evermatter/relation_registry.py
+          src/evermatter/structure_promotion.py
+          src/evermatter/note_cohesion.py
+          src/evermatter/ownership_review.py
+          src/evermatter/ownership_rotation.py
+          src/evermatter/traversal_profiles.py
+          src/evermatter/epistemic_graph.py
+          src/evermatter/call_ledger.py
+          src/evermatter/call_spans.py
+          src/evermatter/source_taxonomy.py
+          src/evermatter/reclassify_source.py
+          src/evermatter/referent_resolution.py
+          src/evermatter/entity_registry.py
+          src/evermatter/referent_runtime.py
+          src/evermatter/entity_types.py
           scripts/e2e_product_loop.py
           scripts/e2e_http_server.py
           scripts/smoke-media-pipeline.py
@@ -996,23 +996,23 @@ jobs:
       - name: Targeted contract type check
         run: >-
           uvx mypy --follow-imports skip --ignore-missing-imports --check-untyped-defs
-          src/exomem/memory_refs.py
-          src/exomem/observe_memory.py
-          src/exomem/memory_context.py
-          src/exomem/memory_schema.py
-          src/exomem/relation_registry.py
-          src/exomem/structure_promotion.py
-          src/exomem/note_cohesion.py
-          src/exomem/ownership_review.py
-          src/exomem/ownership_rotation.py
-          src/exomem/traversal_profiles.py
-          src/exomem/epistemic_graph.py
-          src/exomem/source_taxonomy.py
-          src/exomem/reclassify_source.py
-          src/exomem/referent_resolution.py
-          src/exomem/entity_registry.py
-          src/exomem/referent_runtime.py
-          src/exomem/entity_types.py
+          src/evermatter/memory_refs.py
+          src/evermatter/observe_memory.py
+          src/evermatter/memory_context.py
+          src/evermatter/memory_schema.py
+          src/evermatter/relation_registry.py
+          src/evermatter/structure_promotion.py
+          src/evermatter/note_cohesion.py
+          src/evermatter/ownership_review.py
+          src/evermatter/ownership_rotation.py
+          src/evermatter/traversal_profiles.py
+          src/evermatter/epistemic_graph.py
+          src/evermatter/source_taxonomy.py
+          src/evermatter/reclassify_source.py
+          src/evermatter/referent_resolution.py
+          src/evermatter/entity_registry.py
+          src/evermatter/referent_runtime.py
+          src/evermatter/entity_types.py
 
   release-evidence:
     needs: scope

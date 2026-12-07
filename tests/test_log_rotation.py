@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import vault as vault_module
-from exomem.vault import (
+from evermatter import vault as vault_module
+from evermatter.vault import (
     LOG_ROTATE_KEEP_ENTRIES,
     latest_operation_id,
     prepend_log_entry,
@@ -59,7 +59,7 @@ def test_noop_under_threshold(vault: Path, log_newline: str) -> None:
 def test_rotation_keeps_newest_and_archives_tail_byte_exact(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     n = LOG_ROTATE_KEEP_ENTRIES + 37
     log_file, original = _seed_log(vault, n, log_newline)
 
@@ -84,7 +84,7 @@ def test_rotation_keeps_newest_and_archives_tail_byte_exact(
 def test_second_rotation_is_noop_at_entry_floor(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     assert rotate_log_if_needed(vault) is not None
     # Still over the byte threshold, but at the entry-count floor: no-op.
@@ -94,7 +94,7 @@ def test_second_rotation_is_noop_at_entry_floor(
 def test_write_log_entry_triggers_rotation(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     warning = vault_module.write_log_entry(
         vault,
@@ -113,7 +113,7 @@ def test_write_log_entry_triggers_rotation(
 def test_log_rotation_plan_is_pure_deterministic_and_replay_stable(
     vault: Path, monkeypatch: pytest.MonkeyPatch, log_newline: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, log_newline)
     before = {
         path.relative_to(vault).as_posix(): path.read_bytes()
@@ -180,7 +180,7 @@ def test_log_entry_insertion_matches_the_logs_own_line_endings(log_newline: str)
 def test_the_latest_operation_id_of_a_page_is_found_in_the_live_log_before_any_archive(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1000")
     page = "Knowledge Base/Notes/Insights/crane.md"
 
     def write(text: str, operation_id: str, server_at: str) -> str:

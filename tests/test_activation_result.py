@@ -2,7 +2,7 @@
 
 import pytest
 
-from exomem.activation_result import Observation, project_block
+from evermatter.activation_result import Observation, project_block
 
 
 @pytest.mark.parametrize("flag", [True, False])
@@ -43,7 +43,7 @@ def test_row_projection_rebuilds_only_the_fixed_protocol():
 
 
 def test_nested_request_context_restores_its_parent_and_non_activation_has_no_cell():
-    from exomem.command_surface import current_activation_result, mcp_request_context
+    from evermatter.command_surface import current_activation_result, mcp_request_context
 
     assert current_activation_result() is None
     with mcp_request_context("same", tool="activate_context"):

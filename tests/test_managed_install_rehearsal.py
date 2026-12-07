@@ -53,9 +53,9 @@ elif args[:1] == ["-I"] and "PROFILES" in args[2]:
     print("standard-extras")
 elif args[:1] == ["-I"] and "vault_state_key" in args[2]:
     print("key-" + hashlib.sha1(args[3].encode()).hexdigest()[:8])
-elif "exomem.service_upgrade" in args and "--status" in args:
+elif "evermatter.service_upgrade" in args and "--status" in args:
     print((scratch / "status.json").read_text())
-elif args[:3] == ["-m", "exomem", "backup"]:
+elif args[:3] == ["-m", "evermatter", "backup"]:
     pass
 else:
     sys.exit("unexpected shim call: " + repr(args))
@@ -246,7 +246,7 @@ class World:
         self.live_unit = live / "exomem.service"
         self.live_unit.write_text(
             f"[Service]\nEnvironmentFile={env_file}\n"
-            f'ExecStart="{launcher / "bin" / "python"}" -m exomem.service_manager serve --runtime-dir "{runtime}" '
+            f'ExecStart="{launcher / "bin" / "python"}" -m evermatter.service_manager serve --runtime-dir "{runtime}" '
             f'--worker-python "{launcher / "bin" / "python"}" --host 127.0.0.1 --port 8765 --unit-name exomem.service\n',
             encoding="utf-8",
         )
@@ -312,7 +312,7 @@ def test_a_unit_that_this_release_installs_is_read_as_a_managed_unit(world):
     """The shipped unit starts its launcher with `-I`. Fails when the rehearsal refuses every unit that this
     release installs as not managed."""
     text = world.live_unit.read_text(encoding="utf-8")
-    world.live_unit.write_text(text.replace('" -m exomem.service_manager', '" -I -m exomem.service_manager'),
+    world.live_unit.write_text(text.replace('" -m evermatter.service_manager', '" -I -m evermatter.service_manager'),
                                encoding="utf-8")
 
     live = rehearsal.read_live(world.live_unit)

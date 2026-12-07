@@ -24,12 +24,12 @@ from test_collection_store_writer import store as store
 from test_query_engine_legacy_sql import engine_result
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import query_data
-from exomem.collection_store import chain, connection, schema, tokens, views
-from exomem.collection_store.reader import StoreAdapter
-from exomem.query_engine import runtime
-from exomem.query_engine.scalars import scalar_key
-from exomem.query_engine.validation import normalize_query
+from evermatter import query_data
+from evermatter.collection_store import chain, connection, schema, tokens, views
+from evermatter.collection_store.reader import StoreAdapter
+from evermatter.query_engine import runtime
+from evermatter.query_engine.scalars import scalar_key
+from evermatter.query_engine.validation import normalize_query
 
 AS_OF = "2026-10-04T00:00:00+00:00"
 EXTRA_FIELDS = (
@@ -42,7 +42,7 @@ COLUMNS = ["title", "count", "amount", "flag", "tags", "meta"]
 
 
 def typed():
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     return typed_storage
 
@@ -90,7 +90,7 @@ def typed_page(store, *, select, order_by=None):
     normalized = normalize_query(request, collection=CID, declarations={CID: {
         "domain": "collections", "type": "records", "vault": "fixture", "fields": fields}})
     assert not normalized.findings, normalized.findings
-    from exomem.query_engine.typed_rows import execute_rows
+    from evermatter.query_engine.typed_rows import execute_rows
 
     with runtime.read_session(store.root, store.handle.path) as session:
         return execute_rows(session.admit_query(normalized.query, as_of=AS_OF)).rows
@@ -368,8 +368,8 @@ def test_wide_typed_collection_reads_under_the_sqlite_function_argument_floor(st
 _OLDER_READER = """
 import json, sys
 from pathlib import Path
-from exomem.collection_store import connection
-from exomem.query_engine import runtime
+from evermatter.collection_store import connection
+from evermatter.query_engine import runtime
 path = Path(sys.argv[1])
 results = {}
 for name, attempt in (
@@ -404,7 +404,7 @@ def test_older_readers_refuse_a_typed_store_before_access(store, monkeypatch):
         return hashlib.sha256(path.read_bytes()).hexdigest(), wal.stat().st_size if wal.exists() else 0
 
     before = state()
-    older = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON")
+    older = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON")
     if older:
         env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
         completed = subprocess.run([older, "-c", _OLDER_READER, str(path), str(store.root)], env=env,

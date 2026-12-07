@@ -23,7 +23,7 @@ crl = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = crl
 SPEC.loader.exec_module(crl)
 
-from exomem import cli_ops  # noqa: E402
+from evermatter import cli_ops  # noqa: E402
 
 SECRET_CATEGORY = "super-secret-real-category-xyz"
 SECRET_VAULT = Path("/vaults/fixture-tenant/private-content")

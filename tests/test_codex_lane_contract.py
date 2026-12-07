@@ -131,7 +131,7 @@ def test_preflight_isolates_platform_and_explicit_state_roots(runner: str) -> No
     for binding in (
         'XDG_STATE_HOME="$preflight_xdg"',
         'LOCALAPPDATA="$preflight_localappdata"',
-        'EXOMEM_STATE_ROOT="$preflight_state"',
+        'EVERMATTER_STATE_ROOT="$preflight_state"',
         '--basetemp="$preflight_pytest"',
     ):
         assert binding in preflight_body, (
@@ -201,4 +201,4 @@ def test_the_preflight_probe_names_the_state_root_once_whatever_spelling_the_lan
     )
 
     names = [line.split("=", 1)[0] for line in seen.read_text(encoding="utf-8").splitlines() if "STATE_ROOT" in line]
-    assert names == ["EXOMEM_STATE_ROOT"]
+    assert names == ["EVERMATTER_STATE_ROOT"]

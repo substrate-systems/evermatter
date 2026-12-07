@@ -13,7 +13,7 @@ import pytest
 from conversation_vault import seed
 from test_activate_context_surface import _rest_client, _run_cli
 
-from exomem import (
+from evermatter import (
     commands,
     lexstore,
     request_budget,
@@ -155,7 +155,7 @@ def cvault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 

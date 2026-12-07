@@ -8,8 +8,8 @@ from typing import get_type_hints
 
 import pytest
 
-from exomem import recall_canary as gate
-from exomem.request_latency_contract import load_contract
+from evermatter import recall_canary as gate
+from evermatter.request_latency_contract import load_contract
 
 
 @pytest.mark.parametrize("operation", ["sources.inventory", "files.list"])
@@ -262,7 +262,7 @@ def test_mcp_typed_tools_get_a_latency_verdict_under_an_explicit_bar(tmp_path):
 def test_mcp_canary_accepts_material_from_published_recall_shapes(tmp_path, enveloped):
     from fastmcp import FastMCP
 
-    from exomem.commands import op_ask_memory
+    from evermatter.commands import op_ask_memory
 
     server = FastMCP("test")
 
@@ -317,8 +317,8 @@ def test_mcp_canary_accepts_material_from_published_recall_shapes(tmp_path, enve
 def test_mcp_fast_typed_refusal_fails_and_stops_the_series(tmp_path, caplog):
     from fastmcp import FastMCP
 
-    from exomem.cli_ops import envelope
-    from exomem.commands import op_ask_memory
+    from evermatter.cli_ops import envelope
+    from evermatter.commands import op_ask_memory
 
     server = FastMCP("test")
 
@@ -766,7 +766,7 @@ def test_mcp_cli_rejects_invalid_target_without_leaking_inputs(tmp_path, capsys)
 def test_mcp_measured_failure_retains_all_outcomes_and_unattempted_cases(tmp_path):
     from fastmcp import FastMCP
 
-    from exomem.cli_ops import envelope
+    from evermatter.cli_ops import envelope
 
     server = FastMCP("test")
     completed = 0

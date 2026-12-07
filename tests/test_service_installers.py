@@ -211,17 +211,17 @@ def _fake_python(path: Path) -> None:
             log("render systemd")
             raise SystemExit(0)
 
-        if sys.argv[1:4] == ["-I", "-m", "exomem.canary_systemd"]:
+        if sys.argv[1:4] == ["-I", "-m", "evermatter.canary_systemd"]:
             log("canary " + " ".join(sys.argv[4:]))
             raise SystemExit(int(os.environ.get("FAKE_CANARY_EXIT", "0")))
 
-        if sys.argv[1:3] == ["-m", "exomem"] and "maintain" in sys.argv:
+        if sys.argv[1:3] == ["-m", "evermatter"] and "maintain" in sys.argv:
             assert "--migrate-state" in sys.argv
             assert "--offline" in sys.argv
             log("migrate state offline")
             raise SystemExit(0)
 
-        if sys.argv[1:3] == ["-m", "exomem"] and "doctor" in sys.argv:
+        if sys.argv[1:3] == ["-m", "evermatter"] and "doctor" in sys.argv:
             profile = sys.argv[sys.argv.index("--profile") + 1]
             log(f"doctor {profile}")
             if os.environ.get("FAKE_DOCTOR_FAIL_PROFILE") == profile:
@@ -255,12 +255,12 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
     env_file.write_text(
         "\n".join(
             [
-                f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}",
-                "EXOMEM_BASE_URL=https://memory.example.test",
-                "EXOMEM_GITHUB_USERNAME=test-user",
+                f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}",
+                "EVERMATTER_BASE_URL=https://memory.example.test",
+                "EVERMATTER_GITHUB_USERNAME=test-user",
                 "GITHUB_CLIENT_ID=test-client",
                 "GITHUB_CLIENT_SECRET=secret&value",
-                "EXOMEM_JWT_SECRET=test-jwt-secret",
+                "EVERMATTER_JWT_SECRET=test-jwt-secret",
             ]
         )
         + "\n",
@@ -421,7 +421,7 @@ def _fixture(tmp_path: Path, *, os_name: str = "Linux", arch: str = "x86_64") ->
     )
 
     env = os.environ.copy()
-    env.pop("EXOMEM_STATE_ROOT", None)
+    env.pop("EVERMATTER_STATE_ROOT", None)
     env.pop("XDG_STATE_HOME", None)
     env.update(
         {
@@ -569,7 +569,7 @@ def test_linux_fresh_install_persists_the_state_root_before_target_install(
 def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path) -> None:
     env, service_root, env_file = _fixture(tmp_path)
     initial_state_root = tmp_path / "first-state-root"
-    env["EXOMEM_STATE_ROOT"] = str(initial_state_root)
+    env["EVERMATTER_STATE_ROOT"] = str(initial_state_root)
     env["FAKE_EXPECT_STATE_ROOT"] = str(initial_state_root)
     failure_marker = tmp_path / "uv-failed-once"
     env["FAKE_UV_FAIL_ONCE_MARKER"] = str(failure_marker)
@@ -602,7 +602,7 @@ def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path
     assert service_env_entries == [f'EVERMATTER_STATE_ROOT="{initial_state_root}"'], (
         diagnostics(failed)
     )
-    env["EXOMEM_STATE_ROOT"] = str(tmp_path / "different-state-root")
+    env["EVERMATTER_STATE_ROOT"] = str(tmp_path / "different-state-root")
     resumed = _invoke(env, service_root, env_file, "--profile", "lean")
 
     assert resumed.returncode == 0, diagnostics(resumed)
@@ -1226,7 +1226,7 @@ def test_existing_install_stops_binds_then_rolls_forward(tmp_path: Path) -> None
 
     # An ambient change cannot silently relocate an existing service. The
     # rendered binding remains the authority until a separate offline move.
-    env["EXOMEM_STATE_ROOT"] = str(tmp_path / "different-state-root")
+    env["EVERMATTER_STATE_ROOT"] = str(tmp_path / "different-state-root")
     trace_path = Path(env["TRACE_FILE"])
     trace_path.write_text("", encoding="utf-8")
     second = _invoke(env, service_root, env_file, "--profile", "lean")
@@ -1257,9 +1257,9 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     first = _invoke(env, service_root, env_file, "--profile", "lean")
     assert first.returncode == 0, first.stderr
     service_env = Path(env["FAKE_SERVICE_ENV_FILE"])
-    original = service_env.read_bytes() + b'FASTMCP_HOME="/isolated/issuer"\nEXOMEM_AUTO_QUIET="1"\n'
+    original = service_env.read_bytes() + b'FASTMCP_HOME="/isolated/issuer"\nEVERMATTER_AUTO_QUIET="1"\n'
     service_env.write_bytes(original)
-    env_file.write_text("EXOMEM_VAULT_PATH=/stale/checkout/vault\n", encoding="utf-8")
+    env_file.write_text("EVERMATTER_VAULT_PATH=/stale/checkout/vault\n", encoding="utf-8")
 
     enabled = subprocess.run(
         ["bash", str(INSTALL_SH), "--release", "--seamless", "--profile", "lean", "--service-root", str(service_root)],
@@ -1273,7 +1273,7 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert service_env.read_bytes() == original
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
     unit_text = unit.read_text(encoding="utf-8")
-    assert "-I -m exomem.service_manager serve" in unit_text
+    assert "-I -m evermatter.service_manager serve" in unit_text
     assert "KillMode=control-group" in unit_text
     assert "SendSIGKILL=yes" in unit_text
     assert "TimeoutStopSec=30" in unit_text
@@ -1350,7 +1350,7 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     failed = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
     assert failed.returncode != 0
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
-    assert "-I -m exomem.service_manager serve" in unit.read_text(encoding="utf-8")
+    assert "-I -m evermatter.service_manager serve" in unit.read_text(encoding="utf-8")
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(encoding="ascii").strip() == "inactive"
     assert service_env.read_bytes() == original
     runtime = service_root / "managed"
@@ -1495,7 +1495,7 @@ def test_legacy_upgrade_refuses_managed_unit_before_stop(tmp_path: Path) -> None
     env, _, _ = _fixture(tmp_path)
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
-    unit.write_text('ExecStart="/fake/bin/python" -m exomem.service_manager serve --runtime-dir /tmp/managed --port 8765\n', encoding="utf-8")
+    unit.write_text('ExecStart="/fake/bin/python" -m evermatter.service_manager serve --runtime-dir /tmp/managed --port 8765\n', encoding="utf-8")
     result = subprocess.run(
         ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--resume-stopped-transition"],
         cwd=ROOT,
@@ -1517,7 +1517,7 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
         python,
         f'''\
         #!/bin/sh
-        if [ "$1" = -m ] && [ "$2" = exomem.service_upgrade ]; then
+        if [ "$1" = -m ] && [ "$2" = evermatter.service_upgrade ]; then
             echo "managed operator $*" >> "$TRACE_FILE"
             printf '%s\\n' '{{"ok":true,"phase":"ready","active":{{"python":"/candidate/bin/python","version":"0.80.0"}}}}'
             exit 0
@@ -1532,7 +1532,7 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
     unit.write_text(
-        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{service_root / "managed"}" '
+        f'ExecStart="{python}" -m evermatter.service_manager serve --runtime-dir "{service_root / "managed"}" '
         '--worker-python "/candidate/bin/python" --host 127.0.0.1 --port 8765 --unit-name exomem.service\n',
         encoding="utf-8",
     )
@@ -1546,7 +1546,7 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
     )
     assert result.returncode == 0, result.stderr
     trace = Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
-    assert "managed operator -m exomem.service_upgrade" in trace
+    assert "managed operator -m evermatter.service_upgrade" in trace
     assert "systemctl --user stop" not in trace
     assert "uv pip install" not in trace
     assert "Managed serving version: 0.80.0" in result.stdout
@@ -1562,7 +1562,7 @@ def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Pat
     _write_executable(
         python,
         "#!/bin/sh\n"
-        'if [ "$1" = -m ] && [ "$2" = exomem.service_upgrade ]; then\n'
+        'if [ "$1" = -m ] && [ "$2" = evermatter.service_upgrade ]; then\n'
         '    echo "managed operator $*" >> "$TRACE_FILE"\n'
         + textwrap.indent(textwrap.dedent(operator).strip(), "    ")
         + "\nfi\n"
@@ -1572,7 +1572,7 @@ def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Pat
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
     unit.write_text(
-        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{service_root / "managed"}" '
+        f'ExecStart="{python}" -m evermatter.service_manager serve --runtime-dir "{service_root / "managed"}" '
         '--worker-python "/candidate/bin/python" --host 127.0.0.1 --port 8765 --unit-name exomem.service\n',
         encoding="utf-8",
     )
@@ -1687,9 +1687,9 @@ def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgr
     require_posix_executable_scripts()
     result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=True)
     assert result.returncode == 0, result.stderr
-    assert "active python -I -m exomem.canary_systemd upgrade" in trace
+    assert "active python -I -m evermatter.canary_systemd upgrade" in trace
     assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
-    assert "-I -m exomem.canary_systemd upgrade" in result.stderr
+    assert "-I -m evermatter.canary_systemd upgrade" in result.stderr
     assert "Managed serving version: 0.80.0" in result.stdout
 
 
@@ -1810,18 +1810,18 @@ def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) ->
     assert manifest["service_version"] == "0.80.0"
     assert result.stdout.count("Managed install manifest:") == 1
     assert trace.count("uv tool install --force evermatter==0.80.0") == 1
-    assert trace.count("active python -m exomem.diarizer_sidecar --if-enabled") == 1
+    assert trace.count("active python -m evermatter.diarizer_sidecar --if-enabled") == 1
     assert "Handoff: standby=promoted_retained" in result.stdout
     assert "Managed serving version: 0.80.0" in result.stdout
 
 
 @pytest.mark.parametrize("isolation_flag", ["", "-I "])
 def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path, isolation_flag: str) -> None:
-    from exomem import managed_runtime
+    from evermatter import managed_runtime
 
     unit = tmp_path / "exomem.service"
     unit.write_text(
-        f'ExecStart="/venv/bin/python" {isolation_flag}-m exomem.service_manager serve '
+        f'ExecStart="/venv/bin/python" {isolation_flag}-m evermatter.service_manager serve '
         '--runtime-dir "/tmp/a\\"b/managed"\n',
         encoding="utf-8",
     )
@@ -2055,8 +2055,8 @@ def test_existing_service_refuses_a_differing_vault_render(tmp_path: Path) -> No
     other_vault.mkdir()
     env_file.write_text(
         env_file.read_text(encoding="utf-8").replace(
-            f"EXOMEM_VAULT_PATH={original_vault}",
-            f"EXOMEM_VAULT_PATH={other_vault}",
+            f"EVERMATTER_VAULT_PATH={original_vault}",
+            f"EVERMATTER_VAULT_PATH={other_vault}",
         ),
         encoding="utf-8",
     )
@@ -2080,8 +2080,8 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
     other_vault.mkdir()
     env_file.write_text(
         env_file.read_text(encoding="utf-8").replace(
-            f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}",
-            f"EXOMEM_VAULT_PATH={other_vault}",
+            f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}",
+            f"EVERMATTER_VAULT_PATH={other_vault}",
         ),
         encoding="utf-8",
     )
@@ -2090,7 +2090,7 @@ def test_existing_service_rebinds_the_vault_when_opted_in(tmp_path: Path) -> Non
 
     assert moved.returncode == 0, moved.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
-    assert f'EXOMEM_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
+    assert f'EVERMATTER_VAULT_PATH="{other_vault}"' in service_env.read_text(encoding="utf-8")
 
 
 def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(
@@ -2101,7 +2101,7 @@ def test_fresh_install_is_unaffected_by_the_vault_rebinding_refusal(
 
     assert result.returncode == 0, result.stderr
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
-    assert f'EXOMEM_VAULT_PATH="{tmp_path / "vault"}"' in service_env.read_text(
+    assert f'EVERMATTER_VAULT_PATH="{tmp_path / "vault"}"' in service_env.read_text(
         encoding="utf-8"
     )
     assert not sorted(service_env.parent.glob("service.env.previous*"))

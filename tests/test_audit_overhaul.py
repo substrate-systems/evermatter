@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
+from evermatter import audit as audit_module
 
 
 def _seed(path: Path, content: str) -> None:

@@ -10,10 +10,10 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_executor_service as service
-from exomem.cloud_restore_executor import PermissionRefused, PermissionUnavailable
-from exomem.cloud_restore_permission import RESTORE_PERMISSION_PATH
-from exomem.cloud_service_config import ServiceConfigError
+from evermatter import cloud_executor_service as service
+from evermatter.cloud_restore_executor import PermissionRefused, PermissionUnavailable
+from evermatter.cloud_restore_permission import RESTORE_PERMISSION_PATH
+from evermatter.cloud_service_config import ServiceConfigError
 from prometheus_client import CollectorRegistry
 
 KEY = (

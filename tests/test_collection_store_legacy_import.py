@@ -15,9 +15,9 @@ from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import held_fs, record_formats, records, vault
-from exomem import structured_collections as collections
-from exomem.collection_store import (
+from evermatter import held_fs, record_formats, records, vault
+from evermatter import structured_collections as collections
+from evermatter.collection_store import (
     chain,
     export,
     governance,
@@ -28,8 +28,8 @@ from exomem.collection_store import (
     schema,
     views,
 )
-from exomem.collection_store.connection import CollectionStoreError, _writer_engine
-from exomem.governance.principal import library_scope, request_scope
+from evermatter.collection_store.connection import CollectionStoreError, _writer_engine
+from evermatter.governance.principal import library_scope, request_scope
 
 CONTEXT = legacy_import.ImportContext("migration-test", "2026-10-02T10:00:00Z", "attempt-one")
 
@@ -1163,11 +1163,11 @@ def test_held_capture_never_silently_drops_unusable_input(tmp_path, defect):
 def test_imported_current_item_remains_linkable_before_view_stamping(store, tmp_path):
     """A preserved initial item must stay linkable while its stamped view is pending."""
     from test_collection_store_writer import OTHER
-    from exomem import record_governance
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
-    from exomem.record_memory import record_memory
+    from evermatter import record_governance
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace(
         "    count: {type: integer}\n",
@@ -1207,8 +1207,8 @@ def test_imported_current_item_remains_linkable_before_view_stamping(store, tmp_
 @pytest.mark.parametrize("kind", ["item", "manifest", "log"])
 def test_imported_original_read_proof_rejects_edits_and_later_canonical_changes(store, tmp_path, kind):
     """An archived initial view cannot authorize edited bytes or an older canonical version."""
-    from exomem.collection_store import legacy_originals
-    from exomem.governance.principal import owner_principal
+    from evermatter.collection_store import legacy_originals
+    from evermatter.governance.principal import owner_principal
 
     if kind == "log":
         root, path = _x3_log(tmp_path, lambda raw: raw)
@@ -1247,10 +1247,10 @@ def test_imported_inspection_compares_the_existing_journey_contract(store, tmp_p
     """A neutral imported collection must preserve the journey's file-mode inspection."""
     from pathlib import Path
 
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
+    from evermatter.record_memory import record_memory
 
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
     import e2e_s1_summary_journey as journey

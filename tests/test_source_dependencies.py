@@ -8,9 +8,9 @@ import json
 import pytest
 from test_capture_attempts import attempts  # noqa: F401
 
-from exomem import memory_refs, source_custody
-from exomem.cli_ops import OpError
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import memory_refs, source_custody
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def test_complete_recovery_fences_both_overlapping_publishers(vault, attempts):

@@ -25,11 +25,11 @@ from unittest.mock import ANY
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import lexstore, memory_refs
-from exomem import reclassify_source as rc
-from exomem import schema as schema_module
-from exomem import source_taxonomy as st
+from evermatter import add as add_module
+from evermatter import lexstore, memory_refs
+from evermatter import reclassify_source as rc
+from evermatter import schema as schema_module
+from evermatter import source_taxonomy as st
 
 TODAY = dt.date(2026, 8, 18)
 KB = "Knowledge Base"
@@ -52,7 +52,7 @@ def _front(vault: Path, rel: str) -> dict:
 
 
 def _body(vault: Path, rel: str) -> str:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _, body, _ = parse_frontmatter((vault / rel).read_text(encoding="utf-8"))
     return body
@@ -67,12 +67,12 @@ def test_served_preview_after_move_waits_for_one_quiet_watcher_build(
     from test_agent_tool_surface import _call
     from test_collection_store_s1_gate import _until
 
-    from exomem import file_watcher, find, freshness, move_file, readiness, request_budget, server
-    from exomem import vault as vault_module
+    from evermatter import file_watcher, find, freshness, move_file, readiness, request_budget, server
+    from evermatter import vault as vault_module
 
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM")
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     captured = _capture(vault, source_schema, title="Harbor measurements")
     note = f"{KB}/Notes/move-me.md"
@@ -204,7 +204,7 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
     from test_agent_tool_surface import _call
     from test_governance_bridges import _bridge_text
 
-    from exomem import (
+    from evermatter import (
         file_watcher,
         freshness,
         graph_sync,
@@ -212,8 +212,8 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
         reclassification_preview,
         server,
     )
-    from exomem import vault as vault_module
-    from exomem.governance import egress, lifecycle, receipts
+    from evermatter import vault as vault_module
+    from evermatter.governance import egress, lifecycle, receipts
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(reclassification_preview, "_INLINE_CANDIDATES", 3)
@@ -236,7 +236,7 @@ def test_served_large_preview_pages_complete_report_and_rejects_stale_approval(
         ))
     assert vault_module.prime_inbound_index(vault, eager=True)
     lexstore.ensure_fresh(vault)
-    from exomem import find
+    from evermatter import find
 
     find.shared_resolver(vault)
     stop = threading.Event()
@@ -527,14 +527,14 @@ def _served_preview(vault, source_schema, monkeypatch, *, pause_at_referrer):
     ``pause_at_referrer(stop)`` runs on the build thread as it reads its first referrer, with the
     job's stop event.
     """
-    from exomem import (
+    from evermatter import (
         file_watcher,
         foreground_priority,
         freshness,
         reclassification_preview,
         server,
     )
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(reclassification_preview, "_INLINE_CANDIDATES", 1)
@@ -594,7 +594,7 @@ def test_a_long_preview_allows_a_writer_and_checks_the_snapshot(
 ):
     from fastmcp import Client
 
-    from exomem import freshness, request_budget, writer_lease
+    from evermatter import freshness, request_budget, writer_lease
 
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "2")
     midway = threading.Event()
@@ -644,7 +644,7 @@ def test_a_preview_stopped_mid_build_returns_a_typed_error_and_no_report(
 ):
     from fastmcp import Client
 
-    from exomem import maintenance_jobs
+    from evermatter import maintenance_jobs
 
     midway = threading.Event()
 
@@ -686,9 +686,9 @@ def test_governed_paging_survives_long_receipt_history_and_concurrent_appends(
     from record_fixtures import copy_dataset_fixture
     from test_agent_tool_surface import _call
 
-    from exomem import freshness, maintenance_jobs, reclassification_preview, server
-    from exomem import vault as vault_module
-    from exomem.governance import lifecycle, receipts
+    from evermatter import freshness, maintenance_jobs, reclassification_preview, server
+    from evermatter import vault as vault_module
+    from evermatter.governance import lifecycle, receipts
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(reclassification_preview, "_INLINE_CANDIDATES", 3)
@@ -709,12 +709,12 @@ def test_governed_paging_survives_long_receipt_history_and_concurrent_appends(
         ))
     assert vault_module.prime_inbound_index(vault, eager=True)
     lexstore.ensure_fresh(vault)
-    from exomem import find
+    from evermatter import find
 
     find.shared_resolver(vault)
     stop = threading.Event()
     monkeypatch.setattr(
-        __import__("exomem.file_watcher", fromlist=["x"]),
+        __import__("evermatter.file_watcher", fromlist=["x"]),
         "observing_inbound_recovery_stop", lambda _: stop,
     )
     mcp = server.build_server(require_auth=False)
@@ -870,9 +870,9 @@ def test_rest_preview_retries_while_verified_session_authority_is_busy(
     from test_authorization_session_wire_reconnect import _configure_v4_authority
     from test_rest_authorization_session import _client, _headers
 
-    from exomem import file_watcher, freshness, request_budget, writer_lease
-    from exomem import vault as vault_module
-    from exomem.governance import (
+    from evermatter import file_watcher, freshness, request_budget, writer_lease
+    from evermatter import vault as vault_module
+    from evermatter.governance import (
         authorization_custody,
         authorization_request,
         authorization_session_lifecycle,
@@ -1003,7 +1003,7 @@ def test_served_preview_retries_when_its_planning_or_release_proof_fails(
     from fastmcp.tools import FunctionTool
     from test_agent_tool_surface import _call
 
-    from exomem import (
+    from evermatter import (
         document_containers,
         file_watcher,
         find,
@@ -1014,10 +1014,10 @@ def test_served_preview_retries_when_its_planning_or_release_proof_fails(
         request_budget,
         server,
     )
-    from exomem import vault as vault_module
-    from exomem.governance import egress
+    from evermatter import vault as vault_module
+    from evermatter.governance import egress
 
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     source = _capture(vault, source_schema, title="Field measurements").path
     resolver_fault = fault in ("cold-resolver", "uncertified-resolver")
@@ -1182,12 +1182,12 @@ def test_served_preview_retries_when_its_planning_or_release_proof_fails(
 def test_a_live_watcher_recovers_preview_without_a_foreground_walk(
     vault, source_schema, monkeypatch, gap
 ):
-    from exomem import file_watcher, find, freshness
-    from exomem import vault as vault_module
-    from exomem.cli_ops import OpError
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import file_watcher, find, freshness
+    from evermatter import vault as vault_module
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM")
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM")
     source = _capture(vault, source_schema, title="Stream flow measurements").path
     entries = [
         (str(path), freshness.stat_signature(path))
@@ -1450,7 +1450,7 @@ def test_a_crlf_source_is_corrected_and_keeps_its_line_endings(
 
     raw = (vault / result.new_path).read_bytes()
     assert b"\n" not in raw.replace(b"\r\n", b"")
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     front, _, _ = parse_frontmatter(raw.decode("utf-8"))
     assert front["source_type"] == "research-report"
@@ -1655,7 +1655,7 @@ def test_a_previewed_destination_is_never_an_escape_hatch(
 def test_the_preview_is_reachable_through_the_operation(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     captured = _capture(vault, source_schema, title="Airfare notes", domain="travel")
     out = commands.op_manage_memory_file(
@@ -1719,7 +1719,7 @@ def test_the_correction_is_reachable_through_the_governed_file_operation(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
     """No 30th tool: the file-lifecycle operation already owns governed moves."""
-    from exomem import commands
+    from evermatter import commands
 
     captured = _capture(vault, source_schema, title="Airfare notes", domain="travel")
     out = commands.op_manage_memory_file(
@@ -1737,7 +1737,7 @@ def test_the_correction_is_reachable_through_the_governed_file_operation(
 def test_the_proposal_is_reachable_and_writes_nothing(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     captured = _capture(vault, source_schema, title="Loose item", domain="media")
     before = (vault / captured.path).read_text(encoding="utf-8")
@@ -1751,7 +1751,7 @@ def test_the_proposal_is_reachable_and_writes_nothing(
 def test_a_refusal_surfaces_its_code_through_the_operation(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     captured = _capture(vault, source_schema, title="Loose item", domain="media")
     with pytest.raises(ValueError, match="REASON_REQUIRED"):
@@ -1762,7 +1762,7 @@ def test_a_refusal_surfaces_its_code_through_the_operation(
 
 
 def test_an_unknown_operation_still_names_the_new_ones(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     with pytest.raises(ValueError, match="reclassify"):
         commands.op_manage_memory_file(vault, operation="nonsense")
@@ -1778,8 +1778,8 @@ def test_both_operations_are_release_covered_selectors() -> None:
     fully tested, and still unreachable from MCP, REST, hosted, and the CLI
     alike. That is how this shipped broken once; this binds the registration.
     """
-    from exomem.commands import invocation_is_read_only
-    from exomem.product_invoke import product_command
+    from evermatter.commands import invocation_is_read_only
+    from evermatter.product_invoke import product_command
 
     command = product_command("manage_memory_file")
 
@@ -1930,7 +1930,7 @@ def test_a_legacy_source_is_previewed_moved_twice_and_reverted_through_the_opera
     be rewritten nor refuse the move. A mutable note names it by path and
     follows it there and back.
     """
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "manage_memory_file")
     source = _legacy_source(vault)
@@ -2126,7 +2126,7 @@ def test_a_reclassified_artifact_page_follows_its_bytes_and_keeps_its_other_fiel
 
 
 def test_a_legacy_reason_is_retained_without_attributing_it_to_an_undo_entry(vault: Path) -> None:
-    from exomem.record_formats import splice_markdown_frontmatter
+    from evermatter.record_formats import splice_markdown_frontmatter
 
     source = _legacy_source(vault)
     page = vault / source
@@ -2154,7 +2154,7 @@ def test_a_legacy_reason_is_retained_without_attributing_it_to_an_undo_entry(vau
 
 
 def test_malformed_event_history_refuses_without_discarding_the_source(vault: Path) -> None:
-    from exomem.record_formats import splice_markdown_frontmatter
+    from evermatter.record_formats import splice_markdown_frontmatter
 
     source = _legacy_source(vault)
     page = vault / source
@@ -2174,8 +2174,8 @@ def test_a_concurrent_metadata_edit_survives_a_correction(
     vault: Path, source_schema: schema_module.SourceSchema,
     monkeypatch: pytest.MonkeyPatch, relocating: bool,
 ) -> None:
-    from exomem.record_formats import splice_markdown_frontmatter
-    from exomem.vault import PathGuardError
+    from evermatter.record_formats import splice_markdown_frontmatter
+    from evermatter.vault import PathGuardError
 
     captured = _capture(vault, source_schema, title="Survey", source_type="research-report")
     page = vault / captured.path
@@ -2230,8 +2230,8 @@ def test_a_failed_companion_move_transaction_commits_no_event(
 def test_an_edit_after_preflight_survives_the_failed_relocation(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import commands
-    from exomem.record_formats import splice_markdown_frontmatter
+    from evermatter import commands
+    from evermatter.record_formats import splice_markdown_frontmatter
 
     source = _legacy_source(vault)
     page = vault / source
@@ -2347,9 +2347,9 @@ def test_held_evidence_records_simple_witnessed_rows_only(vault, monkeypatch):
     import json
     import os
 
-    from exomem import document_containers
-    from exomem.governance.principal import invocation_scope, owner_principal, request_scope
-    from exomem.vault import read_guarded_text
+    from evermatter import document_containers
+    from evermatter.governance.principal import invocation_scope, owner_principal, request_scope
+    from evermatter.vault import read_guarded_text
 
     rel = _governed_held_page(vault)
     member = f"{KB}/Notes/member.md"
@@ -2378,8 +2378,8 @@ def test_held_evidence_records_simple_witnessed_rows_only(vault, monkeypatch):
 def test_held_evidence_keeps_no_page_text(vault):
     import json
 
-    from exomem.governance.principal import invocation_scope, owner_principal, request_scope
-    from exomem.vault import read_guarded_text
+    from evermatter.governance.principal import invocation_scope, owner_principal, request_scope
+    from evermatter.vault import read_guarded_text
 
     _governed_held_page(vault)
     sentinels = ("first-page-sentinel-text", "second-page-sentinel-text")
@@ -2400,7 +2400,7 @@ def test_held_evidence_keeps_no_page_text(vault):
 
 
 def test_a_file_changed_between_its_two_witness_stats_leaves_no_held_evidence(vault):
-    from exomem.vault import read_guarded_text
+    from evermatter.vault import read_guarded_text
 
     rel = f"{KB}/Notes/shifting.md"
     (vault / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -2426,7 +2426,7 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
 
     from record_fixtures import copy_dataset_fixture
 
-    from exomem import (
+    from evermatter import (
         file_watcher,
         find,
         freshness,
@@ -2434,9 +2434,9 @@ def test_completed_paged_report_stores_held_evidence_only_privately(
         reclassification_preview,
         request_budget,
     )
-    from exomem import vault as vault_module
-    from exomem.cli_ops import OpError
-    from exomem.governance.principal import invocation_scope, owner_principal, request_scope
+    from evermatter import vault as vault_module
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import invocation_scope, owner_principal, request_scope
 
     monkeypatch.setattr(reclassification_preview, "_INLINE_CANDIDATES", 1)
     monkeypatch.setattr(maintenance_jobs, "_SOURCE_PREVIEW_PAGE_ROWS", 2)

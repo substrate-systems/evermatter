@@ -7,11 +7,11 @@ once and masks the SCORES, memoizing the row mask.
 
 The load-bearing property is that this is a speedup and NOT a ranking change, so
 the primary test here runs the verbatim pre-fix implementation
-(`_search_pre_951`, transcribed from `git show 9bf3d804:src/exomem/embedding_index.py`)
+(`_search_pre_951`, transcribed from `git show 9bf3d804:src/evermatter/embedding_index.py`)
 against the same index, query and allowed set, and demands the same answer.
 
 All vectors are fabricated — no torch, no model, no live cell. Every test runs
-under conftest's injected `EXOMEM_STATE_ROOT` on its own tmpdir vault.
+under conftest's injected `EVERMATTER_STATE_ROOT` on its own tmpdir vault.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embeddings
+from evermatter import embeddings
 
 # Justified in the module docstring's companion measurement (see the identity
 # test): OpenBLAS picks its sgemv kernel by row count, so the pre-fix code's
@@ -84,7 +84,7 @@ def _search_pre_951(
 ) -> list[tuple[str, int, str, float]]:
     """The pre-fix `EmbeddingIndex.search`, transcribed verbatim.
 
-    Provenance: `git show 9bf3d804:src/exomem/embedding_index.py`, the body of
+    Provenance: `git show 9bf3d804:src/evermatter/embedding_index.py`, the body of
     `search` before this change. Kept here rather than in production so the
     comparison is against real removed code and the shipped module carries only
     one implementation.

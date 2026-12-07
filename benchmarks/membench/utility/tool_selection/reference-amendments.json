@@ -5,12 +5,12 @@
       "stage": "free fixture admission, before actor generation",
       "reason": "The illustrative experiment fixtures did not satisfy the existing note writer contract.",
       "source_anchors": [
-        "src/exomem/commands.py::op_note",
-        "src/exomem/note.py::_resolve_path",
-        "src/exomem/semantic_contract.py::_missing_semantic_unit_finding",
-        "src/exomem/observe_memory.py::_render_unit",
-        "src/exomem/commands.py::op_link",
-        "src/exomem/link.py::_render_entity"
+        "src/evermatter/commands.py::op_note",
+        "src/evermatter/note.py::_resolve_path",
+        "src/evermatter/semantic_contract.py::_missing_semantic_unit_finding",
+        "src/evermatter/observe_memory.py::_render_unit",
+        "src/evermatter/commands.py::op_link",
+        "src/evermatter/link.py::_render_entity"
       ],
       "changes": [
         "Declare domain laboratory, started 2026-10-01 and duration ongoing for both experiments.",
@@ -29,8 +29,8 @@
       "stage": "free fixture admission, before actor generation",
       "reason": "The category registry refuses noncanonical delta keys.",
       "source_anchors": [
-        "src/exomem/vocabulary/registry.py::apply_delta",
-        "src/exomem/semantic_language_registry.py::_CategoryAdapter.normalize_key"
+        "src/evermatter/vocabulary/registry.py::apply_delta",
+        "src/evermatter/semantic_language_registry.py::_CategoryAdapter.normalize_key"
       ],
       "changes": [
         "Use follow_up for the seeded category key and release_check for the requested category key.",
@@ -44,9 +44,9 @@
       "reason": "The merged collection planner persists collection provenance and complete plan items.",
       "source_commit": "9cc52a34e9601d791e6d3e9662ea660eee3212bd",
       "source_anchors": [
-        "src/exomem/commands.py::op_adoption_studio",
-        "src/exomem/adoption_run.py::start; select; plan; AdoptionRunStore; plan_id_for",
-        "src/exomem/adoption_plan.py::plan_item; item_frontmatter; item_digest; resolve_links"
+        "src/evermatter/commands.py::op_adoption_studio",
+        "src/evermatter/adoption_run.py::start; select; plan; AdoptionRunStore; plan_id_for",
+        "src/evermatter/adoption_plan.py::plan_item; item_frontmatter; item_digest; resolve_links"
       ],
       "changes": [
         "Start the old-notes collection and select its exact-file include rule through the product; persist exactly one selecting run without a plan or outcomes.",
@@ -63,8 +63,8 @@
       "stage": "offline integrated-source review after the closed smoke run",
       "reason": "The merged registry save records a promotion and the merged import planner persists note counters.",
       "source_anchors": [
-        "src/exomem/promotions.py::record_registry; record",
-        "src/exomem/adoption_run.py::plan",
+        "src/evermatter/promotions.py::record_registry; record",
+        "src/evermatter/adoption_run.py::plan",
         "benchmarks/membench/utility/tool_selection/development.py::source_key",
         "benchmarks/membench/utility/tool_selection/score.py::_review_without_registry_promotion"
       ],

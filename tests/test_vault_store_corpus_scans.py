@@ -17,9 +17,9 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import audit, commands, due_state, find_corpus, get_page, lexstore
-from exomem.vault import kb_root
-from exomem.vault_store import directory, mode, ownership, read
+from evermatter import audit, commands, due_state, find_corpus, get_page, lexstore
+from evermatter.vault import kb_root
+from evermatter.vault_store import directory, mode, ownership, read
 
 pytestmark = pytest.mark.timeout(180)
 
@@ -100,7 +100,7 @@ def test_audit_uses_current_unowned_link_targets(vault):  # noqa: F811
 
 def test_log_reads_keep_unprojected_history(vault):  # noqa: F811
     """Review and census history must include a rotated log after its projection disappears."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     archive = vault / "Knowledge Base/_archive/logs/log-2025-01.md"
     archive.parent.mkdir(parents=True, exist_ok=True)
@@ -184,7 +184,7 @@ def test_review_refresh_failure_preserves_committed_migration(vault, monkeypatch
 
 def test_preparation_keeps_stat_precision(vault):  # noqa: F811
     """Prepared graph inputs must retain stat precision in either canonical backend."""
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     rel = "Knowledge Base/Notes/Alpha.md"
     path = vault / rel
@@ -204,8 +204,8 @@ def test_preparation_keeps_stat_precision(vault):  # noqa: F811
 
 def test_missing_parent_keeps_the_file_read_refusal(vault, monkeypatch):  # noqa: F811
     """A stale derived row whose parent disappears must report missing_parent in either backend."""
-    from exomem import semantic_index
-    from exomem import vault as vault_module
+    from evermatter import semantic_index
+    from evermatter import vault as vault_module
 
     missing = "Knowledge Base/Notes/Absent.md"
     path = vault / missing
@@ -301,8 +301,8 @@ def test_tag_preview_batches_canonical_metadata_and_bodies(vault, record_propert
     """Tag maintenance must not issue one metadata or body query per candidate page."""
     from test_vault_store_readers import EXTERNAL, restrict_external
 
-    from exomem.governance.principal import request_scope
-    from exomem.writer_lease import invoke_command
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
 
     generated = {
         f"Knowledge Base/Notes/Batch Tag-{number}.md":

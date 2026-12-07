@@ -203,7 +203,7 @@ jobs:
           fi
           # The protected executor image is a target of the root Dockerfile, so a tag cut before the executor
           # service existed has no such target and no image to publish.
-          if git cat-file -e "$source_commit:src/exomem/cloud_executor_service.py" 2>/dev/null; then
+          if git cat-file -e "$source_commit:src/evermatter/cloud_executor_service.py" 2>/dev/null; then
             image_list+=("protected-executor $image_base-protected-executor:$version -")
           fi
           images='{}'
@@ -423,7 +423,7 @@ jobs:
               primary = tomllib.load(fh)["project"]["name"]
           [wheel] = glob.glob(f"dist/{primary}-*.whl")
           sys.path.insert(0, wheel)
-          from exomem.tool_surface import contract, sha256
+          from evermatter.tool_surface import contract, sha256
 
           payload = contract()
           assert payload["tool_count"] > 0
@@ -485,7 +485,7 @@ jobs:
             infra/scripts
             scripts/release_notes_asset.py
             scripts/user_notes.py
-            src/exomem/release_notes_format.py
+            src/evermatter/release_notes_format.py
 
       - name: Find the releases that lack their notes file
         id: scan
@@ -717,7 +717,7 @@ jobs:
             infra/scripts
             scripts/image-licences
             scripts/user_notes.py
-            src/exomem/release_notes_format.py
+            src/evermatter/release_notes_format.py
 
       - name: Install distribution filename parser
         run: python3 -m pip install packaging
@@ -777,7 +777,7 @@ jobs:
         run: |
           # The generator applies the note shape rule: markdown-it-py reads the Markdown and PyYAML the front matter, at the exact versions pinned in pyproject.toml and uv.lock.
           python3 -m pip install --disable-pip-version-check "$(grep -o -m1 'markdown-it-py==[0-9.]*' pyproject.toml)" "pyyaml==$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'pyyaml'))")"
-          python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/exomem/user_release_notes.json
+          python3 .release-tools/scripts/user_notes.py generate --version "$VERSION" --output src/evermatter/user_release_notes.json
 
       # The FFmpeg and PyAV stage rarely changes between releases, so each release keeps
       # its BuildKit cache as a run artifact for the next one. Only a run of this workflow

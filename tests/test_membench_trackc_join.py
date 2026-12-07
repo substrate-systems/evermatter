@@ -216,10 +216,10 @@ def test_driver_writes_isolated_mcp_config(tmp_path: Path) -> None:
     payload = json.loads(config_path.read_text(encoding="utf-8"))
     server = payload["mcpServers"]["exomem"]
     assert server["args"][-3:] == ["exomem", "--transport", "stdio"]
-    assert server["env"]["EXOMEM_VAULT_PATH"] == str(tmp_path / "vault")
-    assert server["env"]["EXOMEM_DISABLE_EMBEDDINGS"] == "1"
+    assert server["env"]["EVERMATTER_VAULT_PATH"] == str(tmp_path / "vault")
+    assert server["env"]["EVERMATTER_DISABLE_EMBEDDINGS"] == "1"
     # Isolation: config/lease/log state under the driver workdir.
-    assert server["env"]["EXOMEM_CONFIG_PATH"].startswith(str(tmp_path / "wd"))
+    assert server["env"]["EVERMATTER_CONFIG_PATH"].startswith(str(tmp_path / "wd"))
 
 
 def test_driver_builds_fresh_session_argv() -> None:

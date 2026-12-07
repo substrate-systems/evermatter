@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import install_info
+from evermatter import install_info
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,7 +32,7 @@ def _run_version(*args: str, env: dict[str, str] | None = None) -> subprocess.Co
             return original(name, *args, **kwargs)
         builtins.__import__ = guarded
 
-        from exomem.__main__ import main
+        from evermatter.__main__ import main
         raise SystemExit(main({list(args)!r}))
         """
     )
@@ -54,7 +54,7 @@ def test_version_json_is_cheap_and_reports_managed_release_mismatch() -> None:
     result = _run_version(
         "--version",
         "--json",
-        env={"EXOMEM_MANAGED_INSTALL_MANIFEST": str(manifest)},
+        env={"EVERMATTER_MANAGED_INSTALL_MANIFEST": str(manifest)},
     )
 
     assert result.returncode == 0, result.stderr
@@ -99,7 +99,7 @@ def test_version_json_rejects_service_target_url_credentials(tmp_path: Path) -> 
     result = _run_version(
         "--version",
         "--json",
-        env={"EXOMEM_MANAGED_INSTALL_MANIFEST": str(manifest)},
+        env={"EVERMATTER_MANAGED_INSTALL_MANIFEST": str(manifest)},
     )
 
     assert result.returncode == 0, result.stderr
@@ -115,7 +115,7 @@ def test_plain_version_is_a_single_stable_line() -> None:
     result = _run_version(
         "--version",
         env={
-            "EXOMEM_MANAGED_INSTALL_MANIFEST": str(
+            "EVERMATTER_MANAGED_INSTALL_MANIFEST": str(
                 ROOT / "tests" / "install_fixtures" / "absent-managed-install.json"
             )
         },
@@ -211,8 +211,8 @@ def test_upgrade_scripts_defer_cli_sync_until_live_version_is_verified() -> None
     assert "--cli-sync" in unix
     assert 'exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"' in unix
     assert unix.index("exomem_assert_install_applied") < unix.index("Offline state migration...")
-    assert unix.index("Offline state migration...") < unix.index('-m exomem doctor --profile "$PROFILE"')
-    assert unix.index('-m exomem doctor --profile "$PROFILE"') < unix.index("Starting $SERVICE_ID...")
+    assert unix.index("Offline state migration...") < unix.index('-m evermatter doctor --profile "$PROFILE"')
+    assert unix.index('-m evermatter doctor --profile "$PROFILE"') < unix.index("Starting $SERVICE_ID...")
     assert unix.index("Starting $SERVICE_ID...") < unix.index("Serving version:")
     assert unix.index("Serving version:") < unix.index('exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"')
 
@@ -356,7 +356,7 @@ def test_persisted_local_profile_merges_valid_managed_manifest(
         json.dumps({"schema_version": 1, "service_profile": "media", "future": "keep"}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
 
     install_info.persist_local_profile("hybrid")
 
@@ -376,7 +376,7 @@ def test_persisted_local_profile_preserves_manifest_permissions(
     manifest.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
     os.chmod(manifest, 0o600)
     original_mode = stat.S_IMODE(manifest.stat().st_mode)
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
 
     install_info.persist_local_profile("hybrid")
 
@@ -389,7 +389,7 @@ def test_persisted_local_profile_refuses_to_overwrite_unknown_manifest_state(
 ) -> None:
     manifest = tmp_path / "managed-install.json"
     manifest.write_text(content, encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(manifest))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(manifest))
 
     with pytest.raises(ValueError):
         install_info.persist_local_profile("hybrid")

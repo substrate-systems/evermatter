@@ -117,8 +117,8 @@ $serviceAppDirectory = Get-ExomemServiceAppDirectory -ServiceName $ServiceName
 if (-not $serviceAppDirectory) {
     throw "Could not resolve the service AppDirectory; the shared dotenv state-root authority is unavailable."
 }
-$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EXOMEM_VAULT_PATH" }
-if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EXOMEM_VAULT_PATH" }
+$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EVERMATTER_VAULT_PATH" }
+if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EVERMATTER_VAULT_PATH" }
 if (-not $resolvedVault) {
     throw "No vault resolved (-Vault, .env, or EVERMATTER_VAULT_PATH); offline state migration is required before upgrade."
 }
@@ -135,7 +135,7 @@ $transitionIdentity = @{
     VaultPath = $resolvedVault
     TargetPort = $targetPort
 }
-$doctorArgs = @("-m", "exomem", "doctor", "--profile", $Profile, "--vault", $resolvedVault)
+$doctorArgs = @("-m", "evermatter", "doctor", "--profile", $Profile, "--vault", $resolvedVault)
 $serviceState = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($serviceState -and $serviceState.Status -eq 'Running') {
     $workerBefore = Get-ExomemServiceWorkerPid -ServiceName $ServiceName
@@ -176,7 +176,7 @@ Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "stopped"
 $managedStateRoot = Ensure-ExomemDotenvStateRootBinding `
     -AppDirectory $serviceAppDirectory `
     -ExpectedStateRoot $transitionReceipt.state_root
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $managedStateRoot
+Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateRoot
 Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 
 # --- Upgrade --------------------------------------------------------------------
@@ -193,7 +193,7 @@ Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "installed"
 # --- Offline migration and preflight against the target interpreter ------------
 Write-Host "Offline state migration..."
 $migration = Invoke-ExomemNative -CommandArgs @(
-    $ServicePy, "-m", "exomem", "maintain", "--vault", $resolvedVault,
+    $ServicePy, "-m", "evermatter", "maintain", "--vault", $resolvedVault,
     "--migrate-state", "--offline", "--json"
 )
 if ($migration.ExitCode -ne 0) {

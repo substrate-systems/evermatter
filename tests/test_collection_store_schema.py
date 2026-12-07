@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.collection_store import chain, connection, schema, tokens
+from evermatter.collection_store import chain, connection, schema, tokens
 
 COLLECTION_ID = "00000000-0000-4000-8000-000000000001"
 OTHER_COLLECTION_ID = "00000000-0000-4000-8000-000000000002"
@@ -1202,7 +1202,7 @@ def test_open_without_authority_refuses_before_creating_schema(tmp_path: Path) -
 
 
 def test_unbound_store_does_not_accept_any_vault_boundary(tmp_path: Path) -> None:
-    from exomem.mutation_lock import VaultMutationCoordinator
+    from evermatter.mutation_lock import VaultMutationCoordinator
 
     coordinator = VaultMutationCoordinator(tmp_path / "locks", tmp_path / "vault-a")
     target = tmp_path / "vault-b-state" / "collections.sqlite"
@@ -1214,8 +1214,8 @@ def test_unbound_store_does_not_accept_any_vault_boundary(tmp_path: Path) -> Non
 
 
 def test_writer_is_bound_to_its_vault_boundary(tmp_path: Path) -> None:
-    from exomem.mutation_lock import VaultMutationCoordinator
-    from exomem.writer_lease import LeaseConfig
+    from evermatter.mutation_lock import VaultMutationCoordinator
+    from evermatter.writer_lease import LeaseConfig
 
     vault_a, vault_b = tmp_path / "vault-a", tmp_path / "vault-b"
     state = LeaseConfig.from_env().state_dir
@@ -1242,8 +1242,8 @@ def test_writer_is_bound_to_its_vault_boundary(tmp_path: Path) -> None:
 
 
 def test_writer_refuses_a_path_outside_its_bound_vault(tmp_path: Path) -> None:
-    from exomem.mutation_lock import VaultMutationCoordinator
-    from exomem.writer_lease import LeaseConfig
+    from evermatter.mutation_lock import VaultMutationCoordinator
+    from evermatter.writer_lease import LeaseConfig
 
     vault = tmp_path / "vault-a"
     coordinator = VaultMutationCoordinator(LeaseConfig.from_env().state_dir, vault)

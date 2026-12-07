@@ -56,7 +56,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 import scratch_root  # noqa: E402
 
-from exomem import embeddings  # noqa: E402
+from evermatter import embeddings  # noqa: E402
 
 # The measured cell in #951: a 6,074-file vault whose `.embeddings.sqlite` was
 # 310 MB, which at 768-dim float32 is ~67,000 chunk rows and a ~200 MB matrix.
@@ -75,7 +75,7 @@ DEFAULT_FRACTIONS = (1.0, 0.85, 0.5, 0.05)
 def _search_pre_951(index, query_vec, k, *, allowed_paths):
     """The pre-fix `EmbeddingIndex.search` scan, transcribed verbatim.
 
-    Provenance: `git show 9bf3d804:src/exomem/embedding_index.py`. Text hydration
+    Provenance: `git show 9bf3d804:src/evermatter/embedding_index.py`. Text hydration
     is left out of BOTH lanes here — it is identical point-lookup SQL either side
     of the change, and including it would bury the difference under sqlite.
     """

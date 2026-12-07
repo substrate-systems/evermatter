@@ -125,7 +125,7 @@ preflight_sandbox() {
     env -u EVERMATTER_STATE_ROOT -u KB_MCP_STATE_ROOT \
     XDG_STATE_HOME="$preflight_xdg" \
     LOCALAPPDATA="$preflight_localappdata" \
-    EXOMEM_STATE_ROOT="$preflight_state" \
+    EVERMATTER_STATE_ROOT="$preflight_state" \
     uv run --frozen python -m pytest tests/test_scaffold_no_leak.py -q \
       --basetemp="$preflight_pytest" 2>&1); then
     echo "codex_task: preflight OK -- $(grep -oE '[0-9]+ (passed|skipped).*' <<<"$out" | tail -1)"

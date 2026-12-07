@@ -578,8 +578,8 @@ def _stage_environment(plan: MemoryBenchRunPlan, controlled_path: str = os.defpa
             if value := os.environ.get(variable):
                 values[variable] = value
         values.update({
-            "EXOMEM_HOME": plan.provider_checkout.root,
-            "EXOMEM_COMMIT": plan.provider_checkout.commit,
+            "EVERMATTER_HOME": plan.provider_checkout.root,
+            "EVERMATTER_COMMIT": plan.provider_checkout.commit,
             **lme_profile().settings,
         })
     else:
@@ -1557,7 +1557,7 @@ def _canonical_public_source_fields(plan: MemoryBenchRunPlan, decoded: Any) -> d
 
 
 def _validate_public_privacy(payload: bytes, plan: MemoryBenchRunPlan) -> None:
-    from exomem.public_artifact_privacy import _scan_text
+    from evermatter.public_artifact_privacy import _scan_text
     from lme.exomem_capture import CAPTURE_CONTRACT
 
     decoded = _load_json_bytes(payload, "public export")

@@ -16,16 +16,16 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_executor_service as service
-from exomem import cloud_grant, cloud_restore_executor
-from exomem.cloud_restore_executor import (
+from evermatter import cloud_executor_service as service
+from evermatter import cloud_grant, cloud_restore_executor
+from evermatter.cloud_restore_executor import (
     EXECUTOR_SIGNATURE_HEADER,
     RestorePermissionIssuer,
     SubstrateSigner,
     WorkerNames,
 )
-from exomem.cloud_restore_permission import RESTORE_PERMISSION_PATH
-from exomem.cloud_writer_fence import WriterFenceJournal
+from evermatter.cloud_restore_permission import RESTORE_PERMISSION_PATH
+from evermatter.cloud_writer_fence import WriterFenceJournal
 from prometheus_client import CollectorRegistry
 
 from tests.test_writer_fence import _bind

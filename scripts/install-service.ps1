@@ -255,7 +255,7 @@ function Install-ReleaseVenv {
 # worker before stopping; SCM state alone cannot reveal an orphan after NSSM's
 # parent pid has disappeared.
 $existingService = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-$vault = Get-DotenvValue "EXOMEM_VAULT_PATH"
+$vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
 if (-not $vault) {
     throw "EVERMATTER_VAULT_PATH is required in .env for explicit offline state migration."
 }
@@ -317,7 +317,7 @@ $receiptStateRoot = if ($transitionReceipt) { [string]$transitionReceipt.state_r
 $pinnedStateRoot = Ensure-ExomemDotenvStateRootBinding `
     -AppDirectory $repoRoot `
     -ExpectedStateRoot $receiptStateRoot
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $pinnedStateRoot
+Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $pinnedStateRoot
 if ($existingTransition) {
     Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 }
@@ -370,16 +370,16 @@ if ($existingTransition) {
 # only pins when unset there.
 $serviceEnv = Read-DotenvMap
 # The .env may name the log directory under any of its names; pin only when it names none.
-if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env")) {
+if ($null -eq (Get-ExomemMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env")) {
     $serviceEnv["EVERMATTER_LOG_DIR"] = $pinnedLogDir
 }
-$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EXOMEM_LOG_DIR" -Source ".env"
+$appLogDir = Get-ExomemMapSetting -Map $serviceEnv -Name "EVERMATTER_LOG_DIR" -Source ".env"
 Set-ExomemProcessEnvFromMap -Map $serviceEnv -Source ".env"
 
 $script:StateRootTransitionBegan = $true
 Write-Host "Migrating machine-local state under the proven offline window..."
 $migration = Invoke-ExomemNative -CommandArgs @(
-    $python, "-m", "exomem", "maintain", "--vault", $vault,
+    $python, "-m", "evermatter", "maintain", "--vault", $vault,
     "--migrate-state", "--offline", "--json"
 )
 if ($migration.ExitCode -ne 0) {
@@ -389,14 +389,14 @@ if ($existingTransition) {
     Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "migrated"
 }
 
-$doctorArgs = @("-m", "exomem", "doctor", "--profile", $Profile, "--vault", $vault)
+$doctorArgs = @("-m", "evermatter", "doctor", "--profile", $Profile, "--vault", $vault)
 Write-Host "Preflight: evermatter doctor --profile $Profile..."
 & $python @doctorArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Doctor preflight failed for profile '$Profile'; '$ServiceName' remains stopped."
 }
 
-$remoteDoctorArgs = @("-m", "exomem", "doctor", "--profile", "remote", "--vault", $vault)
+$remoteDoctorArgs = @("-m", "evermatter", "doctor", "--profile", "remote", "--vault", $vault)
 Write-Host "Preflight: evermatter doctor --profile remote..."
 & $python @remoteDoctorArgs
 if ($LASTEXITCODE -ne 0) {
@@ -412,7 +412,7 @@ if ($LASTEXITCODE -ne 0) {
 if ($existingService) {
     Write-Host "Service '$ServiceName' is already registered; reconfiguring in place."
     & $NssmPath set $ServiceName Application $python
-    & $NssmPath set $ServiceName AppParameters "-m exomem --transport streamable-http --host $BindHost --port $Port"
+    & $NssmPath set $ServiceName AppParameters "-m evermatter --transport streamable-http --host $BindHost --port $Port"
 } else {
     & $NssmPath install $ServiceName $python "-m" "exomem" "--transport" "streamable-http" "--host" $BindHost "--port" $Port
 }

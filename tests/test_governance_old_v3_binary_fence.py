@@ -17,9 +17,9 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from exomem import init as init_module
-from exomem import state_migration, state_paths, writer_lease
-from exomem.governance import (
+from evermatter import init as init_module
+from evermatter import state_migration, state_paths, writer_lease
+from evermatter.governance import (
     authorization_custody,
     legacy_v3_placement,
     policy,
@@ -28,10 +28,10 @@ from exomem.governance import (
     schema_v4,
     store,
 )
-from exomem.install_info import distribution_probe
-from exomem.lease_coordinator import create_app
+from evermatter.install_info import distribution_probe
+from evermatter.lease_coordinator import create_app
 
-OLD_V3_PYTHON_ENV = "EXOMEM_OLD_V3_PYTHON"
+OLD_V3_PYTHON_ENV = "EVERMATTER_OLD_V3_PYTHON"
 OLD_V3_VERSION = "0.57.0"
 POLICY_DOCUMENTS = (
     (
@@ -90,12 +90,12 @@ def _configure_schema_fence(
     monkeypatch: pytest.MonkeyPatch,
     coordinator_url: str,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", coordinator_url)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "old-binary-probe")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "old-binary-probe")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", "lease-secret")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_PREFERRED", "1")
-    monkeypatch.setenv("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator-secret")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", coordinator_url)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "old-binary-probe")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "old-binary-probe")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "lease-secret")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_PREFERRED", "1")
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator-secret")
     writer_lease.reset_managers_for_tests()
 
 
@@ -308,23 +308,23 @@ def _old_environment(
     state.mkdir(mode=0o700, exist_ok=True)
     env = {
         **os.environ,
-        "EXOMEM_VAULT_PATH": str(vault),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state),
-        "EXOMEM_STATE_ROOT": str(state),
+        "EVERMATTER_VAULT_PATH": str(vault),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state),
+        "EVERMATTER_STATE_ROOT": str(state),
         "XDG_STATE_HOME": str(state),
-        "EXOMEM_DISABLE_EMBEDDINGS": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_CLIP": "1",
-        "EXOMEM_DISABLE_RANKING": "1",
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_CLIP": "1",
+        "EVERMATTER_DISABLE_RANKING": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     env.pop("PYTHONPATH", None)
     for name in (
-        "EXOMEM_WRITER_LEASE_URL",
-        "EXOMEM_WRITER_LEASE_VAULT_ID",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID",
-        "EXOMEM_WRITER_LEASE_TOKEN",
-        "EXOMEM_WRITER_LEASE_PREFERRED",
+        "EVERMATTER_WRITER_LEASE_URL",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID",
+        "EVERMATTER_WRITER_LEASE_TOKEN",
+        "EVERMATTER_WRITER_LEASE_PREFERRED",
         authorization_custody.KEYRING_FILE_ENV,
         authorization_custody.CONTROL_FILE_ENV,
         authorization_custody.MEMBERSHIP_FILE_ENV,
@@ -333,11 +333,11 @@ def _old_environment(
         env.pop(name, None)
     if coordinator_url is not None:
         env.update(
-            EXOMEM_WRITER_LEASE_URL=coordinator_url,
-            EXOMEM_WRITER_LEASE_VAULT_ID="old-binary-probe",
-            EXOMEM_WRITER_LEASE_REPLICA_ID="old-v3",
-            EXOMEM_WRITER_LEASE_TOKEN="lease-secret",
-            EXOMEM_WRITER_LEASE_PREFERRED="1",
+            EVERMATTER_WRITER_LEASE_URL=coordinator_url,
+            EVERMATTER_WRITER_LEASE_VAULT_ID="old-binary-probe",
+            EVERMATTER_WRITER_LEASE_REPLICA_ID="old-v3",
+            EVERMATTER_WRITER_LEASE_TOKEN="lease-secret",
+            EVERMATTER_WRITER_LEASE_PREFERRED="1",
         )
     return env
 
@@ -348,7 +348,7 @@ def _old_cli(
     *arguments: str,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(old_python), "-m", "exomem", *arguments],
+        [str(old_python), "-m", "evermatter", *arguments],
         env=env,
         capture_output=True,
         text=True,
@@ -369,7 +369,7 @@ def _old_receipt_write(
             "-c",
             (
                 "from pathlib import Path\n"
-                "from exomem.governance import receipts\n"
+                "from evermatter.governance import receipts\n"
                 "receipts.append_event(Path(__import__('sys').argv[1]), "
                 "event_type='disclosure', phase='recorded', "
                 "payload={'outcomes': [{'ref': 'old-v3-rollback-acceptance'}]})\n"
@@ -385,7 +385,7 @@ def _old_receipt_write(
 
 def _old_server_starts(old_python: Path, env: dict[str, str]) -> bool:
     process = subprocess.Popen(
-        [str(old_python), "-m", "exomem", "--transport", "stdio"],
+        [str(old_python), "-m", "evermatter", "--transport", "stdio"],
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,

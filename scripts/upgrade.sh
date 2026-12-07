@@ -154,10 +154,10 @@ refresh_recall_canary() {
         return 0
     fi
     echo "Recall canary: moving it to $release in its own environment..."
-    if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m exomem.canary_systemd upgrade); then
+    if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m evermatter.canary_systemd upgrade); then
         return 0
     fi
-    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
+    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m evermatter.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
 }
 
 # The steps a managed switch owes the installation once a release serves: the
@@ -183,14 +183,14 @@ managed_post_switch() {
         || echo "Handoff: this supervisor predates the standby sequence"
     # The diarizer sidecar venv is keyed by the active release's sidecar lock; building it is a
     # no-op when the lock is unchanged. The switch already succeeded, so a failure here is reported.
-    # The build runs with the unit's EXOMEM_STATE_ROOT, so it lands where the service looks.
+    # The build runs with the unit's EVERMATTER_STATE_ROOT, so it lands where the service looks.
     # The subshell forces both names through exomem_export_setting, so the build never inherits an alias beside them.
     { active_python="$(printf '%s' "$result" | "$VENV_PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["active"]["python"])')" \
-        && (UNIT_DIARIZE="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_DIARIZE "$VENV_PYTHON")" \
-            && UNIT_STATE_ROOT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_STATE_ROOT "$VENV_PYTHON")" \
-            && exomem_export_setting EXOMEM_DIARIZE "$UNIT_DIARIZE" \
-            && exomem_export_setting EXOMEM_STATE_ROOT "$UNIT_STATE_ROOT" \
-            && exec "$active_python" -m exomem.diarizer_sidecar --if-enabled); } \
+        && (UNIT_DIARIZE="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_DIARIZE "$VENV_PYTHON")" \
+            && UNIT_STATE_ROOT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_STATE_ROOT "$VENV_PYTHON")" \
+            && exomem_export_setting EVERMATTER_DIARIZE "$UNIT_DIARIZE" \
+            && exomem_export_setting EVERMATTER_STATE_ROOT "$UNIT_STATE_ROOT" \
+            && exec "$active_python" -m evermatter.diarizer_sidecar --if-enabled); } \
         || echo "Diarizer sidecar: build failed for $served; transcripts carry no speakers until it is rebuilt" >&2
     echo "Managed serving version: $served"
     refresh_recall_canary "$active_python" "$served"
@@ -207,7 +207,7 @@ managed_run_options() {
 managed_failure() {
     local summary="$1" status assessment state advice resume
     resume="bash scripts/upgrade.sh --resume$(managed_run_options)"
-    status="$("$VENV_PYTHON" -m exomem.service_upgrade --runtime-dir "$RUNTIME_DIR" --status 2>/dev/null)" || status=""
+    status="$("$VENV_PYTHON" -m evermatter.service_upgrade --runtime-dir "$RUNTIME_DIR" --status 2>/dev/null)" || status=""
     if assessment="$(printf '%s' "$status" | "$VENV_PYTHON" -c '
 import json, sys
 status = json.load(sys.stdin)
@@ -261,7 +261,7 @@ else:
         advice="${assessment#*$'\n'}"
     else
         state=unknown
-        advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
+        advice="could not read --status; inspect it with: $VENV_PYTHON -m evermatter.service_upgrade --runtime-dir $RUNTIME_DIR --status"
     fi
     if unattended_active; then
         unattended_outcome "$state" "$advice"
@@ -276,14 +276,14 @@ managed_change_operator() (
     protocol="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
     cd "$REPO_ROOT" || return 1
     case "$protocol" in
-        supported) exec "$VENV_PYTHON" -m exomem.service_upgrade "$@" ;;
+        supported) exec "$VENV_PYTHON" -m evermatter.service_upgrade "$@" ;;
         legacy)
             # Let the current operator take the lock before it checks the serving
             # artifact. The old launcher still owns the supervisor and its socket.
             exec "$VENV_PYTHON" -I -c '
 import runpy, sys
 sys.path.insert(0, sys.argv.pop(1))
-runpy.run_module("exomem.service_upgrade", run_name="__main__")
+runpy.run_module("evermatter.service_upgrade", run_name="__main__")
 ' "$REPO_ROOT/src" "$@"
             ;;
         *) echo "refresh the launcher to get the supported stop protocol" >&2; return 1 ;;
@@ -300,7 +300,7 @@ managed_resume() {
         || return 1
     echo "Resuming the recorded transition on $SERVICE_ID..." >&2
     while :; do
-        status="$("$VENV_PYTHON" -m exomem.service_upgrade --runtime-dir "$RUNTIME_DIR" --status)" || return 1
+        status="$("$VENV_PYTHON" -m evermatter.service_upgrade --runtime-dir "$RUNTIME_DIR" --status)" || return 1
         state="$(printf '%s' "$status" | "$VENV_PYTHON" -c '
 import json, sys
 status, transition = json.load(sys.stdin), sys.argv[1]
@@ -346,7 +346,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     fi
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
-        [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
+        [[ "${EVERMATTER_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
         [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
@@ -401,17 +401,17 @@ echo "  repo:      $(exomem_repo_version "$REPO_ROOT")"
 # The unit's own environment names its vault. The checkout's .env and the
 # shell describe the default service, so a second service never falls back to
 # them: that would migrate and doctor the wrong vault.
-[[ -z "$VAULT" ]] && VAULT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_PATH "$VENV_PYTHON")"
+[[ -z "$VAULT" ]] && VAULT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")"
 if [[ -z "$VAULT" ]]; then
     exomem_unit_is_default "$UNIT_FILE" \
         || die "no vault in $UNIT_FILE or its EnvironmentFile; pass --vault for a service that is not the default unit"
-    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_VAULT_PATH)"
+    VAULT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_VAULT_PATH)"
 fi
-[[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EXOMEM_VAULT_PATH)"
+[[ -z "$VAULT" ]] && VAULT="$(exomem_process_setting EVERMATTER_VAULT_PATH)"
 [[ -n "$VAULT" ]] || die "no vault resolved; pass --vault or set EVERMATTER_VAULT_PATH"
 
-DOTENV_STATE_ROOT="$(exomem_dotenv_value "$REPO_ROOT" EXOMEM_STATE_ROOT)"
-PROCESS_STATE_ROOT="$(exomem_process_setting EXOMEM_STATE_ROOT)"
+DOTENV_STATE_ROOT="$(exomem_dotenv_value "$REPO_ROOT" EVERMATTER_STATE_ROOT)"
+PROCESS_STATE_ROOT="$(exomem_process_setting EVERMATTER_STATE_ROOT)"
 exomem_refuse_hosted_state_root_conflicts "$REPO_ROOT/.env"
 PREFERRED_STATE_ROOT="${PROCESS_STATE_ROOT:-${DOTENV_STATE_ROOT:-$(exomem_platform_state_root)}}"
 MANAGED_STATE_ROOT="$(exomem_select_service_state_root \
@@ -495,7 +495,7 @@ exomem_update_transition_receipt \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
 MANAGED_STATE_ROOT="$(exomem_bind_service_state_root \
     "$UNIT_FILE" "$VENV_PYTHON" "$MANAGED_STATE_ROOT")"
-exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
+exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
 exomem_update_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" bound
@@ -544,14 +544,14 @@ exomem_update_transition_receipt \
 
 # --- Explicit offline migration and target-interpreter doctor -------------------
 echo "Offline state migration..."
-"$VENV_PYTHON" -m exomem maintain --vault "$VAULT" \
+"$VENV_PYTHON" -m evermatter maintain --vault "$VAULT" \
     --migrate-state --offline --json
 exomem_update_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" migrated
 
 echo "Preflight: evermatter doctor --profile $PROFILE..."
-if ! "$VENV_PYTHON" -m exomem doctor --profile "$PROFILE" --vault "$VAULT"; then
+if ! "$VENV_PYTHON" -m evermatter doctor --profile "$PROFILE" --vault "$VAULT"; then
     die "doctor preflight failed for profile '$PROFILE'; the target is installed and the service remains stopped"
 fi
 exomem_update_transition_receipt \

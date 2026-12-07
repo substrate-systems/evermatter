@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from exomem import deploy_provenance
+from evermatter import deploy_provenance
 
 
 class _FakeDist:

@@ -31,9 +31,9 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_typed_history_generations import previous_release
 
-from exomem import held_fs, records, state_migration
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import held_fs, records, state_migration
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     authority,
     capability,
@@ -46,14 +46,14 @@ from exomem.collection_store import (
     tokens,
     typed_storage,
 )
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.collection_store.preview import preview_store
-from exomem.get_page import get_page
-from exomem.governance.principal import library_scope
-from exomem.install_info import distribution_probe
-from exomem.plan_memory import plan_memory
-from exomem.record_memory import record_memory
-from exomem.structured_collections import CollectionError
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.preview import preview_store
+from evermatter.get_page import get_page
+from evermatter.governance.principal import library_scope
+from evermatter.install_info import distribution_probe
+from evermatter.plan_memory import plan_memory
+from evermatter.record_memory import record_memory
+from evermatter.structured_collections import CollectionError
 
 A_PATH = manifest_path("records").replace("Work", "Legacy")
 B_PATH = manifest_path("planning").replace("Work", "Legacy")
@@ -61,15 +61,15 @@ ROW = "33333333-3333-4333-8333-333333333333"
 LATER = "44444444-4444-4444-8444-444444444444"
 ONLY_ON_COPY = "55555555-5555-4555-8555-555555555555"
 RELEASED = frozenset({capability.RECORDS_SUMMARY_V1})
-OLDER = os.environ.get("EXOMEM_TEST_OLDER_READER_PYTHON", "")
-PREVIOUS = os.environ.get("EXOMEM_TEST_PREVIOUS_SCHEMA_PYTHON", "")
+OLDER = os.environ.get("EVERMATTER_TEST_OLDER_READER_PYTHON", "")
+PREVIOUS = os.environ.get("EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON", "")
 
 
 @contextmanager
 def coordinator(database):
     from starlette.testclient import TestClient
 
-    from exomem.lease_coordinator import create_app
+    from evermatter.lease_coordinator import create_app
 
     app = create_app(database=database, bearer_token="lease", operator_token="operator")
     with closing(TestClient(app)) as transport, pytest.MonkeyPatch.context() as patch:
@@ -121,7 +121,7 @@ class Host:
 
 @contextmanager
 def host(root, base, name, *, vault_id="gate"):
-    from exomem.writer_lease import LeaseConfig, LeaseCoordinatorClient, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseCoordinatorClient, LeaseManager
 
     config = LeaseConfig(url="http://localhost", vault_id=vault_id, replica_id=name, token="lease",
                          state_dir=base / f"lease-{name}")
@@ -142,7 +142,7 @@ def host(root, base, name, *, vault_id="gate"):
 
 def _host_main(sender, state, base, name, action, root, database, vault_id):
     """One other host: a fresh interpreter with its own state root, lease state and session."""
-    os.environ["EXOMEM_STATE_ROOT"] = str(state)
+    os.environ["EVERMATTER_STATE_ROOT"] = str(state)
     # The parent's `ab` fixture patches these; a spawned interpreter applies them again.
     records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
     capability.RELEASED = RELEASED
@@ -206,10 +206,10 @@ def refused(call, code):
 
 @pytest.fixture
 def ab(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     # Only a release that enables the slice may enrol a vault in the store.
     monkeypatch.setattr(capability, "RELEASED", RELEASED)
     root = tmp_path / "vault"
@@ -389,7 +389,7 @@ def test_custody_lost_after_admission_refuses_the_next_publication(abc):
 
 
 def _older():
-    assert OLDER, "the gate runner provides EXOMEM_TEST_OLDER_READER_PYTHON"
+    assert OLDER, "the gate runner provides EVERMATTER_TEST_OLDER_READER_PYTHON"
     return subprocess.run([OLDER, "-I", "-c", distribution_probe("release") + "print(release)"],
                           capture_output=True, text=True, check=True).stdout.strip()
 
@@ -401,15 +401,15 @@ def test_launcher_refuses_an_actual_older_interpreter_on_a_fresh_root_copy(abc, 
     from conftest import _drain_background_threads
     from test_service_manager import _supervisor
 
-    from exomem.service_manager import WorkerRuntime
+    from evermatter.service_manager import WorkerRuntime
 
     abc.release()
     _drain_background_threads()
     copy = tmp_path / "copy"
     shutil.copytree(abc.root, copy)
     authority.marker_path(copy).unlink()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "fresh-state"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(copy))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "fresh-state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(copy))
     runtime = WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=8765)
     target = asyncio.run(runtime.inspect({"python": OLDER, "version": _older()}))
     with pytest.raises(ValueError, match="does not support required state compatibility"):
@@ -435,7 +435,7 @@ def test_older_interpreter_refuses_the_newer_store_schema(abc):
     _older()
     opened = subprocess.run(
         [OLDER, "-I", "-c", "import sys; from pathlib import Path;"
-         " from exomem.collection_store import connection; connection.open_reader(Path(sys.argv[1]))",
+         " from evermatter.collection_store import connection; connection.open_reader(Path(sys.argv[1]))",
          str(abc.session.path)], capture_output=True, text=True)
     assert opened.returncode != 0 and "COLLECTION_STORE_SCHEMA_NEWER" in opened.stderr
 
@@ -546,7 +546,7 @@ def test_a_replaced_replica_still_diverges_when_the_store_is_unchanged(abc, monk
 
 def test_an_unchanged_re_admission_refuses_a_lease_lost_while_it_settles(abc, monkeypatch):
     """Defect: a re-admission that publishes nothing admits a token the coordinator handed away."""
-    from exomem.collection_store import legacy_originals
+    from evermatter.collection_store import legacy_originals
 
     _idle_release(abc)
     token = abc.manager.ensure_writer().fencing_token
@@ -919,7 +919,7 @@ def _stalled_copy(monkeypatch):
 
 def test_steady_writes_reach_the_replica_off_ack_at_most_once_per_window(abc, monkeypatch):
     """Defect: acknowledged C rows never reach the replica until release, or every write republishes."""
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 2.0)  # a loaded host's slow write stays in the burst
     calls = _counted_publications(monkeypatch)
@@ -933,8 +933,8 @@ def test_steady_writes_reach_the_replica_off_ack_at_most_once_per_window(abc, mo
 
 def test_a_second_write_waits_out_the_window_until_the_export_flush(abc, tmp_path, monkeypatch):
     """Defect: a write inside the window republishes, or export ships a replica behind acknowledged rows."""
-    from exomem import vault_portability as portability
-    from exomem.collection_store import runtime
+    from evermatter import vault_portability as portability
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 0.1)
     (abc.root / ".exomem/schema").mkdir(parents=True)
@@ -959,7 +959,7 @@ def test_a_second_write_waits_out_the_window_until_the_export_flush(abc, tmp_pat
 @pytest.mark.parametrize("phase", ["copy", "current-head", "cold-ready", "cold-intent-copy", "predecessor", "installed"])
 def test_a_slow_publication_copy_leaves_file_and_store_writes_acknowledging(abc, monkeypatch, phase):
     """Defect: publication verification holds exclusion and makes ordinary writes refuse MUTATION_BUSY."""
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 0.1)
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
@@ -1040,7 +1040,7 @@ def test_a_slow_publication_copy_leaves_file_and_store_writes_acknowledging(abc,
 
 def test_a_lease_lost_during_the_copy_abandons_the_swap_and_keeps_the_previous_replica(abc, monkeypatch):
     """Defect: a host that lost the lease while copying still swaps its copy into the vault."""
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_SETTLE_SECONDS", 0.1)
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
@@ -1069,7 +1069,7 @@ def test_a_lease_lost_at_any_trusted_check_lands_no_later_name_change_or_transac
     directory create or removal, or store transaction land after the coordinator revoked or
     expired the lease. The loss strikes at each trusted check site that a clean publication
     reaches, in turn."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     publishing = threading.get_ident()
     target, lost, seen, landed = [None], [False], [], []
@@ -1154,7 +1154,7 @@ def test_a_lease_lost_at_any_trusted_check_lands_no_later_name_change_or_transac
 
 def test_export_refuses_a_lagging_replica_once_this_host_lost_the_lease(abc, tmp_path):
     """Defect: a host that can no longer flush exports a replica behind an acknowledged row."""
-    from exomem import vault_portability as portability
+    from evermatter import vault_portability as portability
 
     (abc.root / ".exomem/schema").mkdir(parents=True)
     (abc.root / ".exomem/schema/SKILL.md").write_text("# schema\n")
@@ -1172,8 +1172,8 @@ def test_export_refuses_a_lagging_replica_once_this_host_lost_the_lease(abc, tmp
 
 
 def _cli(root, *arguments):
-    return subprocess.run([sys.executable, "-m", "exomem", *arguments], capture_output=True, text=True,
-                          env={**os.environ, "EXOMEM_VAULT_PATH": str(root)}, timeout=120)
+    return subprocess.run([sys.executable, "-m", "evermatter", *arguments], capture_output=True, text=True,
+                          env={**os.environ, "EVERMATTER_VAULT_PATH": str(root)}, timeout=120)
 
 
 def test_backup_is_an_integrity_checked_snapshot_without_the_live_store(abc, tmp_path):
@@ -1191,8 +1191,8 @@ def test_backup_to_stdout_streams_exactly_the_snapshot_it_reports(abc, tmp_path)
     """Defect: the stream a backup tool reads (`restic backup --stdin`) carries the JSON report or other
     bytes than the integrity-checked snapshot the report names."""
     abc.release()
-    result = subprocess.run([sys.executable, "-m", "exomem", "collections", "backup", "--stdout"],
-                            capture_output=True, env={**os.environ, "EXOMEM_VAULT_PATH": str(abc.root)}, timeout=120)
+    result = subprocess.run([sys.executable, "-m", "evermatter", "collections", "backup", "--stdout"],
+                            capture_output=True, env={**os.environ, "EVERMATTER_VAULT_PATH": str(abc.root)}, timeout=120)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stderr.decode().strip().splitlines()[-1])
     assert hashlib.sha256(result.stdout).hexdigest() == report["sha256"]
@@ -1249,14 +1249,14 @@ def _lease_environment(found, monkeypatch):
     lease = {"URL": "http://localhost", "VAULT_ID": "gate", "REPLICA_ID": "host-a", "TOKEN": "lease",
              "STATE_DIR": str(found.manager.config.state_dir)}
     for name, value in lease.items():
-        monkeypatch.setenv(f"EXOMEM_WRITER_LEASE_{name}", value)
-    monkeypatch.setenv("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator")
+        monkeypatch.setenv(f"EVERMATTER_WRITER_LEASE_{name}", value)
+    monkeypatch.setenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", "operator")
 
 
 def test_remote_tenant_cannot_preview_owner_adoption(abc):
     """A remote tenant cannot grant owner maintenance authority."""
-    from exomem import commands
-    from exomem.governance.principal import request_scope, resolve_rest_principal
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope, resolve_rest_principal
 
     with request_scope(resolve_rest_principal("tenant:unrelated")):
         refused(lambda: commands.op_maintain_memory(abc.root, mode="collections-store-adopt-local"),
@@ -1266,8 +1266,8 @@ def test_remote_tenant_cannot_preview_owner_adoption(abc):
 def test_owner_route_previews_in_maintain_memory_and_applies_in_the_cli_against_the_coordinator(
         abc, monkeypatch, capsys):
     """Defect: the owner's real route cannot apply adopt-local with the configured lease and coordinator."""
-    from exomem import __main__ as cli
-    from exomem import commands
+    from evermatter import __main__ as cli
+    from evermatter import commands
 
     abc.release()
     _lease_environment(abc, monkeypatch)
@@ -1288,8 +1288,8 @@ def test_owner_route_previews_in_maintain_memory_and_applies_in_the_cli_against_
 
 def test_owner_route_applies_inside_the_running_service_which_keeps_its_lease_and_writes(abc, monkeypatch):
     """Defect: adopt-local applied while the service runs hands its lease back or strands its old identity."""
-    from exomem import commands
-    from exomem.collection_store import runtime
+    from evermatter import commands
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.05)
     _lease_environment(abc, monkeypatch)
@@ -1320,7 +1320,7 @@ def _adopt(found, why):
 def test_publication_diverges_on_a_same_signature_rewrite_and_adopt_local_keeps_the_foreign_bytes(
         abc, monkeypatch):
     """Defect: a foreign rewrite keeping inode, size and mtime is published over, or adopt-local drops its bytes."""
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)  # the next write publishes promptly
     _published(abc)
@@ -1356,7 +1356,7 @@ def test_publication_diverges_on_a_same_signature_rewrite_and_adopt_local_keeps_
 
 def test_adopt_local_abandons_the_publication_a_divergence_interrupted(abc, monkeypatch):
     """Defect: an interrupted publication's intent re-diverges every adopt-local, or its workspace stays forever."""
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)  # the next write publishes promptly
     _published(abc)
@@ -1511,8 +1511,8 @@ def test_reconcile_keeps_evidence_it_cannot_fully_hold_and_holds_each_item_once(
     """Defect: reconcile marks evidence done while dropping part of its delta, holds one item twice,
     re-records a repeat, or leaves the owner no exit from evidence it cannot hold while the service
     holds the lease."""
-    from exomem import commands
-    from exomem.collection_store import runtime
+    from evermatter import commands
+    from evermatter.collection_store import runtime
 
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)  # each round's write publishes promptly
     abc.release()
@@ -1563,7 +1563,7 @@ def test_supported_runtime_admits_a_fresh_root_copy_of_the_c_vault(abc, tmp_path
     """Defect: the supported release itself can never start on a C vault copy or restore."""
     copy = tmp_path / "copy"
     shutil.copytree(abc.root, copy)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "fresh-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "fresh-state"))
     assert "collections-store-v1" in state_migration.supported_state_compatibility_ids()
     state_migration.require_vault_state_ready(copy)
 
@@ -1574,8 +1574,8 @@ def test_staged_restore_carries_the_replica_and_admits_the_c_vault(abc, tmp_path
 
     from conftest import _drain_background_threads
 
-    from exomem import vault_portability
-    from exomem.init import init_vault
+    from evermatter import vault_portability
+    from evermatter.init import init_vault
 
     abc.release()
     init_vault(abc.root, force=True)
@@ -1671,7 +1671,7 @@ def test_takeover_and_owner_evidence_never_open_the_vault_replica_in_sqlite(abc,
     """Defect: takeover staging or an owner preview opens the shared replica in SQLite in place, where a
     writable open can roll back a delivered journal, leave SQLite files beside it or change the bytes
     vault sync carries. A read-only file would not catch this: SQLite opens it read-only and only reads."""
-    from exomem.collection_store import owner
+    from evermatter.collection_store import owner
 
     abc.release()
     path = replica.replica_path(abc.root).resolve()
@@ -1689,7 +1689,7 @@ def test_takeover_and_owner_evidence_never_open_the_vault_replica_in_sqlite(abc,
 
 def test_takeover_retains_native_source_io_errors_and_archive_classification(abc, monkeypatch):
     """A source permission failure must not become corrupt-candidate Pending or an installed store."""
-    from exomem import vault_portability
+    from evermatter import vault_portability
 
     abc.release()
     source = replica.replica_path(abc.root)
@@ -1737,11 +1737,11 @@ def test_launcher_refuses_the_release_one_store_schema_back_before_handoff(abc, 
     from conftest import _drain_background_threads
     from test_service_manager import _supervisor
 
-    from exomem.service_manager import WorkerRuntime
+    from evermatter.service_manager import WorkerRuntime
 
-    assert PREVIOUS, "the gate runner provides EXOMEM_TEST_PREVIOUS_SCHEMA_PYTHON"
+    assert PREVIOUS, "the gate runner provides EVERMATTER_TEST_PREVIOUS_SCHEMA_PYTHON"
     probe = subprocess.run([PREVIOUS, "-I", "-c", "import json\n" + distribution_probe("release")
-        + "from exomem.state_migration import supported_state_compatibility_ids\n"
+        + "from evermatter.state_migration import supported_state_compatibility_ids\n"
         "print(json.dumps([release, supported_state_compatibility_ids()]))"],
         capture_output=True, text=True, check=True)
     version, supported = json.loads(probe.stdout)
@@ -1752,7 +1752,7 @@ def test_launcher_refuses_the_release_one_store_schema_back_before_handoff(abc, 
     abc.release()
     _drain_background_threads()
     before = authority.read_marker(abc.root)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(abc.root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(abc.root))
     runtime = WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=8765)
     target = asyncio.run(runtime.inspect({"python": PREVIOUS, "version": version}))
     with pytest.raises(ValueError, match="does not support required state compatibility"):
@@ -1917,7 +1917,7 @@ def test_a_failed_migration_is_a_pending_takeover_that_hands_back_the_lease_and_
     """Defect: a migration that fails leaves no takeover state, so nothing reports why the store is not
     served, and the lease stays held until it expires; or it leaves the schema guard recorded, so the
     earlier release that can still open the rolled-back store is refused."""
-    from exomem.collection_store import native_metadata
+    from evermatter.collection_store import native_metadata
 
     _earlier_c(ab)
     _guard_schema_11(monkeypatch)
@@ -1971,7 +1971,7 @@ def test_a_store_with_import_originals_from_an_earlier_release_is_admitted_after
     """Defect: the takeover migrates a store that holds import originals, then reads the replica the
     earlier release published as if it were current; every retry refuses COLLECTION_STORE_SCHEMA_PENDING
     and no collection is served."""
-    from exomem.collection_store import legacy_originals
+    from evermatter.collection_store import legacy_originals
 
     with pytest.MonkeyPatch.context() as previous:
         previous_release(previous)
@@ -1997,8 +1997,8 @@ def _copied(found, tmp_path):
 def _restored(found, tmp_path):
     from conftest import _drain_background_threads
 
-    from exomem import vault_portability
-    from exomem.init import init_vault
+    from evermatter import vault_portability
+    from evermatter.init import init_vault
 
     init_vault(found.root, force=True)
     _drain_background_threads()  # Source workers must finish before restore changes the process state root.

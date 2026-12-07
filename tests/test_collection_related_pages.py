@@ -10,8 +10,8 @@ from test_collection_row_references import collection_text, path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import working_set_index
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import working_set_index
+from evermatter.governance.principal import owner_principal, request_scope
 
 SERVICES = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1"
 FIELDS = "    name: {type: string, required: true}\n    owner: {type: string}\n"
@@ -124,8 +124,8 @@ def test_the_public_tool_lists_related_pages_at_the_top_of_the_reply(world, acti
     agent that wrote the unknown beside the page that held the answer. Append and bulk build separate leaves."""
     from test_due_state_bulk_carriers import _command
 
-    from exomem import writer_lease
-    from exomem.collection_store.preview import preview_store
+    from evermatter import writer_lease
+    from evermatter.collection_store.preview import preview_store
 
     page(world.root, "Notes/Widget Service.md", "Widget Service", identity(1))
     build_index(world.root)

@@ -2,8 +2,8 @@
 # Build the speaker-diarization sidecar venv from a source checkout.
 #
 # The venv lives under the machine-local state root, keyed by the sidecar's lock
-# (see src/exomem/diarizer_sidecar.py). A managed service builds it with
-# `<release python> -m exomem.diarizer_sidecar`; scripts/upgrade.sh does that
+# (see src/evermatter/diarizer_sidecar.py). A managed service builds it with
+# `<release python> -m evermatter.diarizer_sidecar`; scripts/upgrade.sh does that
 # after each switch while EVERMATTER_DIARIZE is on.
 #
 # Usage:
@@ -12,4 +12,4 @@
 
 set -eu
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-exec uv run --no-sync --directory "$repo_root" python -m exomem.diarizer_sidecar "$@"
+exec uv run --no-sync --directory "$repo_root" python -m evermatter.diarizer_sidecar "$@"

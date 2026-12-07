@@ -55,9 +55,9 @@ def test_cell_images_bake_and_serve_the_model_their_cells_encode_with() -> None:
     so the cloud image carries and names exactly the model its cells resolve:
     bge-m3, which a personal server also runs. The model's build stage fetches
     it and loads it offline at its declared width."""
-    from exomem import env_compat, recall_space
+    from evermatter import env_compat, recall_space
 
-    cloud_model = recall_space.configured_recall_model({"EXOMEM_CLOUD_CELL": "1"})
+    cloud_model = recall_space.configured_recall_model({"EVERMATTER_CLOUD_CELL": "1"})
     assert cloud_model == recall_space.PERSONAL_MODEL
     text = _read("Dockerfile")
 
@@ -282,20 +282,20 @@ def test_compose_pins_the_container_vault_path_whichever_name_the_env_file_uses(
     compose pins every spelling to /vault."""
     import yaml
 
-    from exomem import env_compat
+    from evermatter import env_compat
 
     service = yaml.safe_load(_read("compose.yaml"))["services"]["exomem"]
     pinned = service["environment"]
     for dotenv in (
-        {"EXOMEM_VAULT_PATH": "/srv/notes-on-the-host"},
+        {"EVERMATTER_VAULT_PATH": "/srv/notes-on-the-host"},
         {"EVERMATTER_VAULT_PATH": "/srv/notes-on-the-host"},
         {"KB_MCP_VAULT_PATH": "/srv/notes-on-the-host"},
     ):
         container_env = {**dotenv, **pinned}
         renamed, conflicts = env_compat.rename_settings(container_env)
-        assert renamed["EXOMEM_VAULT_PATH"] == "/vault", dotenv
+        assert renamed["EVERMATTER_VAULT_PATH"] == "/vault", dotenv
         assert conflicts == [], dotenv
-    assert env_compat.emitted_name("EXOMEM_VAULT_PATH") in pinned
+    assert env_compat.emitted_name("EVERMATTER_VAULT_PATH") in pinned
 
 
 def test_docker_docs_explain_cuda_capability_and_os_tradeoffs() -> None:
@@ -317,8 +317,8 @@ def test_windows_service_scripts_gate_selected_profile_before_success() -> None:
 
     assert '[string]$Profile = "standard"' in install
     assert '"-Profile", $Profile' in install
-    assert "exomem\", \"doctor\", \"--profile\", $Profile" in install
-    assert install.index("exomem\", \"doctor\", \"--profile\", $Profile") < install.index("& $NssmPath install")
+    assert "evermatter\", \"doctor\", \"--profile\", $Profile" in install
+    assert install.index("evermatter\", \"doctor\", \"--profile\", $Profile") < install.index("& $NssmPath install")
 
 
 def test_windows_service_installer_supports_release_env_and_cuda() -> None:

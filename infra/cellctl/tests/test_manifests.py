@@ -469,7 +469,7 @@ def test_model_env_may_not_set_home_or_an_xdg_variable() -> None:
             render_statefulset(_spec(model_env={key: "/elsewhere"}))
 
 
-# NEW-2: every variable src/exomem reads to relocate state, config or a
+# NEW-2: every variable src/evermatter reads to relocate state, config or a
 # writable directory, and every variable cellctl renders itself, which a
 # duplicate model_env entry would silently shadow.
 RELOCATING_KEYS = (

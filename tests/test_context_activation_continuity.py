@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from membench.utility import context_activation_continuity as continuity
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 # These recorded runs assert anchors-packet outcomes; maps is the default since Amendment 12.
 pytestmark = [

@@ -25,12 +25,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import mutation_lock as mutation_lock_module
-from exomem import runtime_readiness as readiness_module
-from exomem import writer_lease
-from exomem.cli_ops import OpError
-from exomem.mutation_lock import VaultMutationCoordinator
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import mutation_lock as mutation_lock_module
+from evermatter import runtime_readiness as readiness_module
+from evermatter import writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.mutation_lock import VaultMutationCoordinator
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 _SHA = "a" * 64
 
@@ -83,9 +83,9 @@ def test_readiness_without_an_absolute_vault_is_unknown_not_free(
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
     if configured is None:
-        monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+        monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", configured)
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", configured)
 
     snapshot = readiness_module.runtime_readiness(mcp_tool_surface_sha256=_SHA)
 
@@ -100,7 +100,7 @@ def test_readiness_without_an_absolute_vault_is_unknown_not_free(
 def test_status_failure_is_unknown_and_keeps_readiness_non_raising(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import readiness as warm_readiness
+    from evermatter import readiness as warm_readiness
 
     def explode(vault_or_cell: object = None) -> dict[str, object]:
         raise OpError(
@@ -109,7 +109,7 @@ def test_status_failure_is_unknown_and_keeps_readiness_non_raising(
             "Check runtime state storage.",
         )
 
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
     monkeypatch.setattr(writer_lease, "_coordination_readiness_status", explode)
     warm_readiness.reset()
     warm_readiness.mark_ready("retrieval_catalog")
@@ -179,7 +179,7 @@ def test_held_boundary_still_reports_the_bounded_holder_block(
     vault = tmp_path / "vault"
     vault.mkdir()
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
 
     with manager.mutation_guard(

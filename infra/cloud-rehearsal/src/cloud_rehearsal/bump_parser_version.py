@@ -3,7 +3,7 @@
 `build.build_catalogue_target_images` copies this file into a derived-image build and runs it as
 root. Only the standard library is used, because it runs under the cell image's interpreter before
 anything else is imported. It raises the integer literal `PARSER_VERSION` in the installed
-`exomem/semantic_index.py` by the given step. The catalogue identity includes that number, so the
+`evermatter/semantic_index.py` (`exomem/` in an image from before the rename) by the given step. The catalogue identity includes that number, so the
 image then holds the same product with a different catalogue identity, as a release that changes
 how pages are parsed does.
 """
@@ -44,9 +44,12 @@ def bumped(source: str, step: int) -> str:
 
 
 def main(step: int) -> None:
-    spec = importlib.util.find_spec("exomem")
-    if spec is None or not spec.submodule_search_locations:
-        raise SystemExit("the exomem package is not installed")
+    for name in ("evermatter", "exomem"):
+        spec = importlib.util.find_spec(name)
+        if spec is not None and spec.submodule_search_locations:
+            break
+    else:
+        raise SystemExit("the evermatter package is not installed")
     target = pathlib.Path(next(iter(spec.submodule_search_locations))) / "semantic_index.py"
     before = target.read_text(encoding="utf-8")
     target.write_text(bumped(before, step), encoding="utf-8")

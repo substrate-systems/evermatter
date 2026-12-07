@@ -197,7 +197,7 @@ shellcheck: {}
 # The repository rules refuse a new `kb_dirname()` or `kb_prefix()` call, and a new string literal that
 # names the default managed-root folder, outside kbdir.py.
 semgrep:
-  paths: ["src/exomem"]
+  paths: ["src/evermatter"]
   rules: [".github/semgrep/managed-root.yml"]
 
 test_jobs:

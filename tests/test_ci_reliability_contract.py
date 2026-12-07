@@ -918,10 +918,10 @@ def test_every_declared_guard_module_is_a_test_module_that_exists() -> None:
     [
         # A pull request that changes no test module still runs the guard modules: core on every runtime, and the
         # guards that tests/harness_modules.txt also lists on the floor only.
-        (["src/exomem/__init__.py"], False, {("3.11", "changed"), ("3.13", "changed")}, {("3.11", "changed")}),
+        (["src/evermatter/__init__.py"], False, {("3.11", "changed"), ("3.13", "changed")}, {("3.11", "changed")}),
         # Its own modules run too: core on every runtime, harness on the floor only.
         (
-            ["src/exomem/__init__.py", _CORE_MODULE, _HARNESS_MODULE],
+            ["src/evermatter/__init__.py", _CORE_MODULE, _HARNESS_MODULE],
             False,
             {("3.11", "changed"), ("3.13", "changed")},
             {("3.11", "changed")},
@@ -1051,7 +1051,7 @@ def test_change_scope_relies_on_docs_paths_being_outside_package_inputs() -> Non
     build = project["tool"]["hatch"]["build"]
     wheel = build["targets"]["wheel"]
     # These distribution roots justify omitting unchanged installed inputs.
-    assert set(wheel["packages"]) == {"src/exomem", "src/kb_mcp"}
+    assert set(wheel["packages"]) == {"src/evermatter", "src/exomem", "src/kb_mcp"}
     assert "force-include" not in build and "force-include" not in wheel
     assert set(build["targets"]["sdist"]["include"]) == {"/src", "/LICENSE", "/README.md", "/pyproject.toml"}
 

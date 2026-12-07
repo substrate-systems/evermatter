@@ -13,7 +13,7 @@ import datetime as dt
 
 import pytest
 
-from exomem import temporal
+from evermatter import temporal
 
 
 # --- parse ------------------------------------------------------------------

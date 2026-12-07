@@ -150,15 +150,15 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_observe_memory"
      },
      {
-      "path": "src/exomem/observe_memory.py",
+      "path": "src/evermatter/observe_memory.py",
       "symbol": "observe_memory"
      },
      {
-      "path": "src/exomem/semantic_units.py",
+      "path": "src/evermatter/semantic_units.py",
       "symbol": "parse_semantic_units; _semantic_unit_signature"
      }
     ],
@@ -220,15 +220,15 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_observe_memory"
      },
      {
-      "path": "src/exomem/observe_memory.py",
+      "path": "src/evermatter/observe_memory.py",
       "symbol": "observe_memory"
      },
      {
-      "path": "src/exomem/semantic_units.py",
+      "path": "src/evermatter/semantic_units.py",
       "symbol": "parse_semantic_units; _semantic_unit_signature"
      }
     ],
@@ -266,11 +266,11 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_configure_memory"
      },
      {
-      "path": "src/exomem/prominence_preferences.py",
+      "path": "src/evermatter/prominence_preferences.py",
       "symbol": "clear_preference; _preference_path"
      }
     ]
@@ -311,19 +311,19 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_review_memory; _review_question_submission; invocation_is_read_only"
      },
      {
-      "path": "src/exomem/vocabulary_questions.py",
+      "path": "src/evermatter/vocabulary_questions.py",
       "symbol": "submit"
      },
      {
-      "path": "src/exomem/vocabulary_state.py",
+      "path": "src/evermatter/vocabulary_state.py",
       "symbol": "VocabularyState.observe"
      },
      {
-      "path": "src/exomem/vocabulary/packs/core/entity-types.yaml",
+      "path": "src/evermatter/vocabulary/packs/core/entity-types.yaml",
       "symbol": "entries.concept"
      }
     ]
@@ -361,11 +361,11 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_process_media; _process_media"
      },
      {
-      "path": "src/exomem/media_jobs.py",
+      "path": "src/evermatter/media_jobs.py",
       "symbol": "status; tool_status"
      }
     ]
@@ -406,15 +406,15 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_manage_memory_file; op_append_to_file"
      },
      {
-      "path": "src/exomem/append_to_file.py",
+      "path": "src/evermatter/append_to_file.py",
       "symbol": "append_to_file"
      },
      {
-      "path": "src/exomem/semantic_writes.py",
+      "path": "src/evermatter/semantic_writes.py",
       "symbol": "preflight_existing; commit_existing"
      }
     ],
@@ -455,15 +455,15 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_manage_memory_file; op_append_to_file"
      },
      {
-      "path": "src/exomem/append_to_file.py",
+      "path": "src/evermatter/append_to_file.py",
       "symbol": "append_to_file"
      },
      {
-      "path": "src/exomem/semantic_writes.py",
+      "path": "src/evermatter/semantic_writes.py",
       "symbol": "preflight_existing; commit_existing"
      }
     ],
@@ -509,15 +509,15 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_schema_memory; _registry_schema_operation"
      },
      {
-      "path": "src/exomem/vocabulary/contract.py",
+      "path": "src/evermatter/vocabulary/contract.py",
       "symbol": "propose; save"
      },
      {
-      "path": "src/exomem/semantic_language_registry.py",
+      "path": "src/evermatter/semantic_language_registry.py",
       "symbol": "CATEGORY_SPEC; _CategoryAdapter.put"
      }
     ],
@@ -567,15 +567,15 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_schema_memory; _registry_schema_operation"
      },
      {
-      "path": "src/exomem/vocabulary/contract.py",
+      "path": "src/evermatter/vocabulary/contract.py",
       "symbol": "propose; save"
      },
      {
-      "path": "src/exomem/semantic_language_registry.py",
+      "path": "src/evermatter/semantic_language_registry.py",
       "symbol": "CATEGORY_SPEC; _CategoryAdapter.put"
      }
     ],
@@ -661,19 +661,19 @@
     },
     "source_contracts": [
      {
-      "path": "src/exomem/commands.py",
+      "path": "src/evermatter/commands.py",
       "symbol": "op_adoption_studio"
      },
      {
-      "path": "src/exomem/adoption_run.py",
+      "path": "src/evermatter/adoption_run.py",
       "symbol": "AdoptionRunStore; status; select; plan; selection_hash; plan_id_for"
      },
      {
-      "path": "src/exomem/adoption_plan.py",
+      "path": "src/evermatter/adoption_plan.py",
       "symbol": "plan_item; item_frontmatter; item_digest; plan_total_bytes"
      },
      {
-      "path": "src/exomem/source_taxonomy.py",
+      "path": "src/evermatter/source_taxonomy.py",
       "symbol": "UNCLASSIFIED_KIND; IMPORTED_PATH_LABEL"
      }
     ],

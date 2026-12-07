@@ -585,7 +585,7 @@ async def test_late_intent_removes_adoption_before_discard_publication(cell_db, 
         adopted.mkdir(parents=True)
         (adopted / "note.md").write_text("Imported note\n")
         # The adopting import left its receipt; a discard refuses a stage whose receipt it cannot read.
-        from exomem import import_stage
+        from evermatter import import_stage
         receipt = import_stage.receipt_path(vault, str(import_id))
         receipt.parent.mkdir(parents=True, exist_ok=True)
         receipt.write_text(json.dumps({"request": {"import_id": str(import_id), "cell_id": CELL, "kind": "adopt"},

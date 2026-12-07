@@ -37,9 +37,9 @@ def _sha(value: object) -> str:
 
 
 def _registries(vault: Path) -> dict:
-    from exomem import entity_types, project_keys, relation_registry
-    from exomem.vocabulary import registry_spec
-    from exomem.vocabulary.registry import load
+    from evermatter import entity_types, project_keys, relation_registry
+    from evermatter.vocabulary import registry_spec
+    from evermatter.vocabulary.registry import load
 
     snapshots = {name: load(registry_spec(name), vault) for name in SEED_REGISTRIES}
     types = entity_types.load_entity_types(vault)
@@ -112,7 +112,7 @@ def _registries(vault: Path) -> dict:
 def _page_files(vault: Path):
     """``(vault-relative path, bytes, frontmatter, body)`` for each page under the page trees."""
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     root = vault_module.kb_root(vault)
     for tree in PAGE_TREES:
@@ -126,8 +126,8 @@ def _page_files(vault: Path):
 
 
 def _pages(vault: Path) -> list[dict]:
-    from exomem.vocabulary import registry_spec
-    from exomem.vocabulary.registry import load
+    from evermatter.vocabulary import registry_spec
+    from evermatter.vocabulary.registry import load
 
     note_types = load(registry_spec("note-types"), vault).entries
     pages = []
@@ -162,8 +162,8 @@ def _edges(vault: Path, pages: list[dict]) -> list[dict]:
     # The projector's link rule, so an edge target resolves as the projection's ids do.
     from epistemic.projectors.exomem_vault import _normalize_link
 
-    from exomem import relation_registry
-    from exomem.markdown_relations import parse_markdown_relations
+    from evermatter import relation_registry
+    from evermatter.markdown_relations import parse_markdown_relations
 
     registry = relation_registry.load_registry(vault)
     resolve = _resolver(pages)
@@ -189,7 +189,7 @@ def _edges(vault: Path, pages: list[dict]) -> list[dict]:
 
 
 def _promotions(vault: Path) -> list[dict]:
-    from exomem import promotions, review_state
+    from evermatter import promotions, review_state
 
     store = review_state.ReviewStateStore(vault)
     today = dt.datetime.now(dt.UTC).date()
@@ -282,9 +282,9 @@ def end_state(
     seed_pages: dict,
     reason_capable: bool,
 ) -> dict:
-    from exomem import registry_history
-    from exomem import vault as vault_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import registry_history
+    from evermatter import vault as vault_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     pages = _pages(vault)
     for page in pages:
@@ -361,13 +361,13 @@ def edge_review_reasons(entries: list[dict], *, reason_capable: bool) -> dict:
 def binding_facts(vault: Path, *, surfaces: list[str]) -> dict:
     """The package and engagement facts a binding record needs, read by this interpreter."""
 
-    import exomem
-    from exomem import envelope, prominence
-    from exomem import vault as vault_module
-    from exomem.install_info import package_identity
-    from exomem.vocabulary_authority import VocabularyAuthority
+    import evermatter
+    from evermatter import envelope, prominence
+    from evermatter import vault as vault_module
+    from evermatter.install_info import package_identity
+    from evermatter.vocabulary_authority import VocabularyAuthority
 
-    scaffold = Path(exomem.__file__).parent / "_scaffold" / "_Schema" / "SKILL.md"
+    scaffold = Path(evermatter.__file__).parent / "_scaffold" / "_Schema" / "SKILL.md"
     skill, _body, _text = vault_module.parse_frontmatter(scaffold.read_text(encoding="utf-8"))
     engagement = {}
     for surface in surfaces:
@@ -379,7 +379,7 @@ def binding_facts(vault: Path, *, surfaces: list[str]) -> dict:
             "contract": resolved.get("contract"),
             "owner_promotion_classes": envelope.promotion_classes(owner=True),
         }
-    from exomem import install_hook
+    from evermatter import install_hook
 
     hook_sources = install_hook._HOOK_DIR_SRC  # noqa: SLF001 - the installer's own source directory
     role = "organisation-replay-binding"
@@ -391,7 +391,7 @@ def binding_facts(vault: Path, *, surfaces: list[str]) -> dict:
         identity = package_identity("source", role=role)
         # A revision names only committed code; ``None`` when git cannot say.
         status = subprocess.run(  # noqa: S603 - git on the loaded package's own directory
-            ["git", "-C", str(Path(exomem.__file__).parent), "status", "--porcelain", "--", "."],
+            ["git", "-C", str(Path(evermatter.__file__).parent), "status", "--porcelain", "--", "."],
             capture_output=True,
             text=True,
             check=False,
@@ -401,7 +401,7 @@ def binding_facts(vault: Path, *, surfaces: list[str]) -> dict:
         )
     return {
         "interpreter": {"path": sys.executable, "version": sys.version},
-        "loaded_source_path": str(Path(exomem.__file__).resolve()),
+        "loaded_source_path": str(Path(evermatter.__file__).resolve()),
         "package_identity": identity,
         # The hook files this package ships; the bind holds the wired hooks to them.
         "hook_sources": {
@@ -409,7 +409,7 @@ def binding_facts(vault: Path, *, surfaces: list[str]) -> dict:
             for path in sorted(hook_sources.iterdir())
             if path.is_file()
         },
-        "product_version": exomem.__version__,
+        "product_version": evermatter.__version__,
         "scaffold": dict((skill or {}).get("metadata") or {}),
         "authority_mode": VocabularyAuthority(vault).runtime_status().mode,
         "engagement": engagement,
@@ -428,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         "--reason-capable", action="store_true", help="the bound arm records edge-review reasons"
     )
     args = parser.parse_args(argv)
-    vault = Path(os.environ["EXOMEM_VAULT_PATH"])
+    vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
     if args.mode == "facts":
         result = facts(vault)
     elif args.mode == "binding":

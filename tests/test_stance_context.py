@@ -17,7 +17,7 @@ from test_context_catalogue import _built, _page, _seed, _write
 from test_governance_egress import _external, _reset_caches
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     context_views,
     lexstore,
     memory_refs,
@@ -26,7 +26,7 @@ from exomem import (
     stance,
     unit_corrections,
 )
-from exomem.governance import principal
+from evermatter.governance import principal
 
 # These workflow tests check stance coverage. The graph deadline has dedicated
 # tests in test_unit_correction_context.py.
@@ -148,8 +148,8 @@ def test_records_keep_final_metadata_and_unknown_usage_without_heat(stance_vault
 
 
 def test_locked_and_concurrent_records_do_not_fail_the_read(stance_vault):
-    from exomem import commands
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.writer_lease import invoke_command
 
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     first = invoke_command(command, stance_vault, turn="Keep a source")
@@ -181,7 +181,7 @@ def test_locked_and_concurrent_records_do_not_fail_the_read(stance_vault):
 
 
 def test_boolean_stance_preview_and_commit_refuse_the_same_invalid_write(stance_vault):
-    from exomem import commands
+    from evermatter import commands
 
     path = "Knowledge Base/Notes/Insights/global.md"
     before = (stance_vault / path).read_bytes()
@@ -197,11 +197,11 @@ def test_boolean_stance_preview_and_commit_refuse_the_same_invalid_write(stance_
 
 
 def test_final_maps_metadata_matches_the_authorized_response(stance_vault, monkeypatch):
-    from exomem import commands, working_set_runtime
-    from exomem.governance import egress
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_runtime
+    from evermatter.governance import egress
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     working_set_runtime.reset_caches_for_tests()
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     first = invoke_command(command, stance_vault, turn="Keep a source", max_chars=500)
@@ -233,7 +233,7 @@ def test_final_maps_metadata_matches_the_authorized_response(stance_vault, monke
     assert second["served_context_id"] != first["served_context_id"]
     assert second["served_context_evidence"] == evidence
     assert second["map"]["unchanged"] is True
-    monkeypatch.setenv("EXOMEM_ACTIVATION_STANCE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_STANCE", "off")
     off = invoke_command(command, stance_vault, turn="Keep a source", max_chars=500)
     assert "stance" not in off
 
@@ -252,8 +252,8 @@ def test_same_page_and_page_supersession_stop_global_lines(stance_vault):
 
 @pytest.mark.parametrize("identified", [False, True], ids=["path-backed", "uuid-backed"])
 def test_cross_page_supersession_retires_only_the_linked_global_claim(stance_vault, identified, monkeypatch):
-    from exomem import commands, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
     predecessor_identity = "exomem_id: 21111111-1111-4111-8111-111111111111\n" if identified else ""
     successor_identity = "exomem_id: 22222222-2222-4222-8222-222222222222\n" if identified else ""
@@ -269,7 +269,7 @@ def test_cross_page_supersession_retires_only_the_linked_global_claim(stance_vau
     inspection_heading = "## Claim\n- id: measured\n- as_of: 2026-02-01\n"
     observation = "\nThe east beacon flashes every five seconds.\n"
     _page(stance_vault, "inspection", successor_identity, body=inspection_heading + observation)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     lexstore.ensure_fresh(stance_vault)
     _built(stance_vault).close()
     working_set_runtime.reset_caches_for_tests()
@@ -303,14 +303,14 @@ def test_cross_page_supersession_retires_only_the_linked_global_claim(stance_vau
 
 
 def test_unavailable_replacement_lookup_does_not_reuse_held_stance(stance_vault, monkeypatch):
-    from exomem import commands
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     before = invoke_command(recall, stance_vault, turn="Keep a source")
     assert before["stance"]["state"] == "ready"
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     after = invoke_command(recall, stance_vault, turn="Keep a source", continuity=before["continuity"])
     assert after["stance"]["state"] == "unavailable"
     assert after["stance"]["items"] == [] and after["stance"]["generation"] is None
@@ -326,10 +326,10 @@ def test_stance_survives_a_managed_restart_on_an_inherited_graph_sidecar(stance_
     """
     from test_graph_inherited_sidecar_proof import _seed_live_freshness
 
-    from exomem import commands, epistemic_graph, freshness, readiness, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, epistemic_graph, freshness, readiness, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     before = invoke_command(recall, stance_vault, turn="Keep a source")
     assert before["stance"]["state"] == "ready"
@@ -418,8 +418,8 @@ def test_draft_successor_cannot_retire_a_global_claim(stance_vault):
 
 
 def test_replacement_lookup_refuses_a_graph_newer_than_the_admitted_page(stance_vault, monkeypatch):
-    from exomem import commands, unit_corrections, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, unit_corrections, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
     earlier = "## Claim\n- id: old\n\nOld operating rule.\n"
     predecessor = _page(stance_vault, "global", "stance: true\n", body=earlier)
@@ -429,7 +429,7 @@ def test_replacement_lookup_refuses_a_graph_newer_than_the_admitted_page(stance_
     ))
     assert _stance(stance_vault)["state"] == "empty"
     working_set_runtime.reset_caches_for_tests()
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     assert invoke_command(recall, stance_vault, turn="Which operating rule is current?")["stance"]["state"] == "empty"
     lookup = unit_corrections.replaced_units
@@ -492,8 +492,8 @@ def test_fresh_cli_uses_existing_graph_for_current_stance(stance_vault):
     ))
     assert _stance(stance_vault)["state"] == "ready"
     env = {
-        **os.environ, "EXOMEM_VAULT_PATH": str(stance_vault),
-        "EXOMEM_ACTIVATION_PACKET": "maps", "EXOMEM_LOG_DIR": str(stance_vault / "logs"),
+        **os.environ, "EVERMATTER_VAULT_PATH": str(stance_vault),
+        "EVERMATTER_ACTIVATION_PACKET": "maps", "EVERMATTER_LOG_DIR": str(stance_vault / "logs"),
     }
 
     # The standalone proof may walk the vault once. Confirmation must work when
@@ -503,7 +503,7 @@ import runpy
 import sys
 from contextlib import ExitStack
 from unittest.mock import patch
-from exomem import epistemic_graph, find, unit_corrections, vault
+from evermatter import epistemic_graph, find, unit_corrections, vault
 
 unit_corrections.REPLACEMENT_SECONDS = float(sys.argv.pop(1))
 operation = sys.argv.pop(1)
@@ -528,7 +528,7 @@ def check_confirmation(*args, **kwargs):
 
 if operation != "plain":
     unit_corrections.discover = check_confirmation
-runpy.run_module("exomem", run_name="__main__")
+runpy.run_module("evermatter", run_name="__main__")
 """
 
     def recall(operation="plain"):
@@ -557,7 +557,7 @@ runpy.run_module("exomem", run_name="__main__")
 
 
 def test_hook_uses_supplied_or_generated_moves_and_stance_generation():
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     old = {"abstained": True, "abstention": {"reason": "ambiguous"},
            "ambiguity": [{"title": "Sample", "ref": "sample.md"}]}
@@ -586,7 +586,7 @@ def test_hook_uses_supplied_or_generated_moves_and_stance_generation():
 
 
 def test_move_search_miss_and_reduced_surface_keep_a_supported_route():
-    from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
+    from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
 
     reduced = ActiveSurfaceDescriptor(surface="test", profile="reduced", tier2_enabled=False,
                                       product_commands=("bootstrap", "search_memory"))
@@ -600,8 +600,8 @@ def test_move_search_miss_and_reduced_surface_keep_a_supported_route():
 
 
 def test_unattributed_read_stays_unknown_and_recording_does_not_change_heat(stance_vault):
-    from exomem import commands, working_set_heat
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_heat
+    from evermatter.writer_lease import invoke_command
 
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "read_memory")
     invoke_command(command, stance_vault, path="Knowledge Base/Notes/Insights/global.md")
@@ -629,9 +629,9 @@ def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch
     from starlette.testclient import TestClient
     from test_activate_context_surface import _run_cli, _surface_server
 
-    from exomem import commands, recall_summary
+    from evermatter import commands, recall_summary
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stance_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stance_vault))
     mcp = _surface_server(monkeypatch)
     client = TestClient(mcp.http_app())
     packet = recall_summary.expand(
@@ -664,8 +664,8 @@ def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch
 
 
 def test_recorded_view_keeps_the_requests_declared_purpose(stance_vault):
-    from exomem import commands
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.writer_lease import invoke_command
 
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     plain = invoke_command(command, stance_vault, turn="Keep a source")
@@ -679,8 +679,8 @@ def test_recorded_view_keeps_the_requests_declared_purpose(stance_vault):
 
 
 def test_stance_failure_keeps_the_map_and_reports_unknown_counts(stance_vault, monkeypatch):
-    from exomem import commands
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.writer_lease import invoke_command
 
     def unavailable(*args, **kwargs):
         raise OSError("fixture stance projection unavailable")
@@ -695,9 +695,9 @@ def test_stance_failure_keeps_the_map_and_reports_unknown_counts(stance_vault, m
 
 
 def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkeypatch):
-    from exomem import commands
-    from exomem.collection_store import preview
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.collection_store import preview
+    from evermatter.writer_lease import invoke_command
 
     original = preview.note_withheld_pages
 
@@ -717,9 +717,9 @@ def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkey
 
 def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, monkeypatch):
     """`note_withheld_pages` stamps `collection_store` after the leaf's attach; the reply still says so."""
-    from exomem import commands
-    from exomem.collection_store import preview
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.collection_store import preview
+    from evermatter.writer_lease import invoke_command
 
     original = preview.note_withheld_pages
 
@@ -748,10 +748,10 @@ def test_canonical_stance_does_not_depend_on_a_status_overlay(stance_vault):
 @pytest.mark.parametrize("long_stance", [False, True])
 def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, monkeypatch, long_stance):
     """A crowded first response invalidates held methods without losing standing lines or its next move."""
-    from exomem import commands, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     statement = ("Keep the source with each measurement and retain its inspection record for later checks."
                  if long_stance else "Keep a source for each claim.")
     _page(stance_vault, "global", "stance: true\n", body=f"- [rule] {statement} ^source\n")
@@ -770,7 +770,7 @@ def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, m
     assert first["budget"]["used_chars"] == context_views.packet_chars(
         first["map"], first.get("turn_slice"), first["task_context"], first["next_action"],
     ) <= 500
-    from exomem import context_task
+    from evermatter import context_task
 
     reserve = int((500 - read_next_action.MAX_CHARS) * context_views.TURN_SLICE_SHARE)
     assert context_task.packet_chars(first["task_context"]) <= reserve
@@ -785,7 +785,7 @@ def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, m
 
 def test_hook_keeps_reset_stance_and_move_when_optional_routes_cannot_fit():
     """Hook framing must not swallow an invalidation while it remembers a fresh token."""
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     packet = {
         "map": {"generation": "map", "ref": "exomem://map", "items": [
@@ -857,13 +857,13 @@ def test_served_rows_from_before_task_metadata_remain_readable(stance_vault):
 
 def test_identified_stance_page_is_served_on_a_store_enrolled_vault(stance_vault, monkeypatch):
     """A release-gated vault must not turn an identified page's stance lines into `unavailable`."""
-    from exomem import commands, state_migration, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, state_migration, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
     _page(stance_vault, "global", "stance: true\nexomem_id: 0b5f3a52-4c1e-4d8e-9a8f-2f7c1d9e6a10\n",
           body="- [rule] Keep a source for each claim.\n- [rule] Prefer prose over lists.\n")
     state_migration.record_collection_store_compatibility(stance_vault, authority_check=lambda: True)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     working_set_runtime.reset_caches_for_tests()
     _reset_caches()
     lexstore.ensure_fresh(stance_vault)
@@ -878,7 +878,7 @@ def test_identified_stance_page_is_served_on_a_store_enrolled_vault(stance_vault
 
 
 def test_a_vault_budget_caps_the_stance_lines(stance_vault):
-    from exomem import activation_conventions
+    from evermatter import activation_conventions
 
     _page(stance_vault, "global", "stance: true\n", body=(
         "- [rule] Keep a source for each claim. ^source\n"
@@ -898,7 +898,7 @@ def test_a_vault_budget_caps_the_stance_lines(stance_vault):
 
 def test_a_renamed_stance_page_is_decided_at_its_new_path(stance_vault):
     """A warm cache must not judge a renamed stance page by an unrelated page now at its old path."""
-    from exomem import state_migration
+    from evermatter import state_migration
 
     state_migration.record_collection_store_compatibility(stance_vault, authority_check=lambda: True)
     identity = "stance: true\nexomem_id: 6c1f0a3e-2b7d-4e59-8a14-3d9e0c7b5f21\n"
@@ -914,14 +914,14 @@ def test_a_renamed_stance_page_is_decided_at_its_new_path(stance_vault):
 
 def test_a_ready_stance_takes_nothing_from_the_turn_allowance(stance_vault, monkeypatch):
     """The stance rides on every packet. Charged to `max_chars`, it once cut the turn's leads on every call."""
-    from exomem import commands, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     working_set_runtime.reset_caches_for_tests()
     with_stance = invoke_command(command, stance_vault, turn="Keep a source", max_chars=600)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_STANCE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_STANCE", "off")
     working_set_runtime.reset_caches_for_tests()
     without = invoke_command(command, stance_vault, turn="Keep a source", max_chars=600)
 
@@ -933,15 +933,15 @@ def test_a_ready_stance_takes_nothing_from_the_turn_allowance(stance_vault, monk
 
 def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_vault, monkeypatch):
     """A first-turn render of a real packet: the stance once took the hook's room and cut the map and the slice."""
-    from exomem import commands, working_set_runtime
-    from exomem._hooks import exomem_retrieve_nudge as hook
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_runtime
+    from evermatter._hooks import exomem_retrieve_nudge as hook
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     working_set_runtime.reset_caches_for_tests()
     with_stance = invoke_command(command, stance_vault, turn="Keep a source", max_chars=600)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_STANCE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_STANCE", "off")
     working_set_runtime.reset_caches_for_tests()
     without = invoke_command(command, stance_vault, turn="Keep a source", max_chars=600)
     off_text, off_complete, *_ = hook._format_map_with_slice(without, 4000, "")
@@ -959,18 +959,18 @@ def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_
 
 def test_the_hook_stance_cap_is_the_most_a_vault_may_set():
     """A vault budget above the hook's cap would have the hook cut a well-formed stance and re-send it forever."""
-    from exomem import activation_conventions
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from evermatter import activation_conventions
+    from evermatter._hooks import exomem_retrieve_nudge as hook
 
     assert hook._STANCE_MAX_CHARS == activation_conventions.BUDGET_BOUNDS["stance_max_chars"][1]
 
 
 def test_a_caller_holding_the_stance_is_not_sent_it_again_until_it_changes(stance_vault, monkeypatch):
     """Per-subject recall calls several times a conversation; each once re-sent every stance line."""
-    from exomem import commands, working_set_runtime
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, working_set_runtime
+    from evermatter.writer_lease import invoke_command
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     working_set_runtime.reset_caches_for_tests()
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     first = invoke_command(command, stance_vault, turn="Keep a source", max_chars=600)
