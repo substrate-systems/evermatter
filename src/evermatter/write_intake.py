@@ -7,9 +7,10 @@ serving HTTP process an eligible save is accepted instead: its arguments go to
 ``queued`` receipt. One drainer thread applies the queued saves, through
 ``writer_lease.invoke_command``, as the principal that sent each one, so every
 ordinary check still runs. Logins take turns: each login's saves apply in
-acceptance order. A login's append or create waits for at most one save of
-each other login's backlog of appends; any other save keeps acceptance order
-with the earlier saves of other logins (`_claim_head`, `_held_by_order`).
+acceptance order. A login's oldest open save may run before earlier saves of
+other logins only when it is an append or a create and every earlier open save
+is an append; it then waits for at most one save of each other login. Any other
+save waits for every earlier open save (`_claim_head`, `_held_by_order`).
 
 Exactly once: the drainer replays a save under its own explicit identity,
 ``intake:<id>``, which the idempotency store keeps for 24 hours. Before the
@@ -3606,10 +3607,10 @@ def _journal_queued(admission: Admission, intake_id: str, reason: str, started: 
 
 
 def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Scopes) -> int | None:
-    """The open saves the reader can see that arrived up to `seq`, counted in arrival order.
+    """The open saves the reader can see that arrived up to `seq`, this one included: its place in arrival order.
 
-    Logins take turns, so other logins' later saves can run first: the count says how many arrived ahead, not when
-    this save runs.
+    Logins take turns, so other logins' later saves can run first: the count says where this save arrived, not
+    when it runs.
     """
     if scopes is None:
         return conn.execute(
