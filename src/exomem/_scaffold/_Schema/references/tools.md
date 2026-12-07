@@ -49,8 +49,16 @@ has the same name as the write, call it first: it previews the write.
 ## Keep a file that has no file handle
 
 When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and
-skip this sequence. Otherwise hold the bytes first. A held upload works on a personal server and
-on Evermatter Cloud.
+skip this section. With a file on your disk, keep it in one call and one shell line: call `save_source`
+or `save_evidence` with `upload={filename}` (add `size_bytes` when you know it) and the same save
+arguments you would pass for a kept file — for `save_source` that means `title` and `source_kind`; for
+`save_evidence`, `scope` and `category`. Then run the `shell` line in the reply's `send` field, replacing
+`<file>` with the file's path. The line measures the file, sends it once and prints what was kept; the
+file is saved on arrival with the call's arguments. The reply leads with whether the file is kept yet;
+everything mechanical sits in `diagnostics`, and nothing of it belongs in what you tell the person.
+
+When you need the upload as its own step — for example to send the file yourself before deciding where
+it goes — use the sequence below. A held upload works on a personal server and on Evermatter Cloud.
 
 1. Choose the lane by what the file is for: `source` for material to reason from, `evidence` for proof.
 2. Read the file's SHA-256, exact size in bytes, and name without its folder.

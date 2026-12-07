@@ -952,15 +952,29 @@ def _ticket_key(record: dict) -> str | None:
     return key if isinstance(key, str) else None
 
 
+def _ticket_status_name(record: dict) -> str | None:
+    """The status record's name: a claim's name survives onto its minted ticket, else the ticket digest's."""
+    handoff = record.get("source_handoff") or {}
+    status = handoff.get("status")
+    if isinstance(status, str):
+        return status
+    key = _ticket_key(record)
+    if key is None:
+        return None
+    from . import upload_handoff
+
+    return upload_handoff.status_name(key)
+
+
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
     """Settle the status of the ticket that opened a session which ends with nothing kept."""
-    key = _ticket_key(record)
-    if vault_root is None or key is None:
+    name = _ticket_status_name(record)
+    if vault_root is None or name is None:
         return
     # The ticket's status store belongs to the handoff module, which builds on this one.
     from . import upload_handoff
 
-    upload_handoff.end_arrival(vault_root, key, **outcome)
+    upload_handoff.end_arrival(vault_root, name, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
@@ -1098,10 +1112,10 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
-    if vault_root is not None and (key := _ticket_key(record)) is not None:
+    if vault_root is not None and (name := _ticket_status_name(record)) is not None:
         from . import upload_handoff
 
-        upload_handoff.wait_for_save(vault_root, key, code=code, reason=reason)
+        upload_handoff.wait_for_save(vault_root, name, code=code, reason=reason)
 
 
 def _can_start(store: Path, record: dict) -> bool:

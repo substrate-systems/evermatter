@@ -837,12 +837,23 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 # --- Sources, evidence, episodes and transfers -----------------------------------------------
 
 
+class UploadFile(Wire):
+    """One file the caller holds on disk, declared by name and its size when known."""
+    filename: str = Field(min_length=1, description="The file's name, without folders.")
+    size_bytes: int | None = Field(default=None, strict=True, ge=0,
+                                   description="The file's size in bytes, when known.")
+
+
 class SaveSource(Wire):
     title: str
     source_kind: str | None = Field(default=None, description="What the material is, as an open slug such as contract.")
     content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    upload: UploadFile | None = Field(default=None, description=(
+        "One file on your disk to keep with this save: {filename[, size_bytes]}. The reply's send line moves "
+        "it once and saves it on arrival; excludes files, content and the options passages, adoption, archive "
+        "and transcriptions."))
     domain: str | None = None
     projects: list[str] | None = None
     tags: list[str] | None = None
@@ -854,10 +865,18 @@ class SaveSource(Wire):
 
 
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("upload") is not None:
+        for field in ("files", "content"):
+            if wire.get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}`.")
+        for field in ("passages", "adoption", "archive", "transcriptions"):
+            if (wire.get("options") or {}).get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_source `upload` takes no `{field}` in `options`.")
     leaf = {
         "title": wire["title"], "content": wire.get("content"), "url": wire.get("url"),
         "tags": wire.get("tags"), "why_captured": wire.get("why"), "source_kind": wire.get("source_kind"),
-        "domain": wire.get("domain"), "files": wire.get("files"), "response_detail": wire.get("detail"),
+        "domain": wire.get("domain"), "files": wire.get("files"), "upload": wire.get("upload"),
+        "response_detail": wire.get("detail"),
         "projects": wire.get("projects"), "document_form": wire.get("document_form"),
         "sensitivity": wire.get("sensitivity"),
     }
@@ -870,6 +889,10 @@ class SaveEvidence(Wire):
     name: str | None = Field(default=None, description="File name with extension, for `text`.")
     text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    upload: UploadFile | None = Field(default=None, description=(
+        "One file on your disk to keep with this save: {filename[, size_bytes]}. The reply's send line moves "
+        "it once and saves it on arrival; excludes files, text and the options passages, adoption, archive "
+        "and transcriptions."))
     description: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: raw_protection, transcriptions, archive.")
@@ -877,6 +900,17 @@ class SaveEvidence(Wire):
 
 
 def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("upload") is not None:
+        for field in ("files", "text", "name"):
+            if wire.get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}`.")
+        for field in ("passages", "adoption", "archive", "transcriptions"):
+            if (wire.get("options") or {}).get(field) is not None:
+                raise Refusal("INVALID_ARGUMENT", f"save_evidence `upload` takes no `{field}` in `options`.")
+        leaf = {"scope": wire["scope"], "category": wire["category"], "upload": wire["upload"],
+                "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
+                "response_detail": wire.get("detail")}
+        return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     text, files = wire.get("text") is not None, wire.get("files") is not None
     if text == files or (text and wire.get("name") is None):
         raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")

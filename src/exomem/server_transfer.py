@@ -103,22 +103,35 @@ class _AllowanceSessionError(upload_sessions.SessionError):
 
 
 async def _ticket_admission(
-    vault_root: Path, request: Request, lane: str, declared_file: Mapping[str, Any] | None = None,
+    vault_root: Path, request: Request, ticket: Mapping[str, Any],
 ) -> None:
-    """A ticket's before-body allowance check, which `claim_upload` runs before it spends the ticket (D5).
+    """A ticket's before-body checks, which `claim_upload` runs before it spends the ticket (D5).
 
     A ticket that declares its file's size and name is checked on that declaration. Otherwise Content-Length
-    less the framing allowance is the least the file can hold. With no name yet, only a Source upload can be
-    refused here; any other request reads its form and asks again after the claim.
+    less the framing allowance is the least the file can hold, so a send with no Content-Length on a ticket
+    that declares no size is refused here, without counting a send — as is one whose Content-Length already
+    exceeds the ticket's cap. Every refusal leaves the ticket usable.
     """
+    lane = ticket["lane"]
+    declared = _header_count(request.headers.get("content-length", ""))
+    if declared is not None and declared > ticket["max_bytes"] + _FORM_OVERHEAD_BYTES:
+        raise _AllowanceStop(_AllowanceAnswer(413, {
+            "code": "TOO_LARGE", "reason": upload_handoff.over_ticket(ticket["max_bytes"], ticket["principal"]),
+        }, {}))
+    declared_file = ticket.get("declared_file")
     if declared_file is not None:
         answer = await _allowance_refused(
             vault_root, declared_file["size_bytes"], declared_file["filename"], lane, before_body=True)
         if answer is not None:
             raise _AllowanceStop(answer)
         return
-    declared = _header_count(request.headers.get("content-length", ""))
-    if declared is not None and declared > _FORM_OVERHEAD_BYTES:
+    if declared is None:
+        raise _AllowanceStop(_AllowanceAnswer(400, {
+            "code": "INVALID_UPLOAD",
+            "reason": ("the send gave no Content-Length, so the file's size cannot be checked against this "
+                       "upload's cap. Send it with a Content-Length; nothing was kept and this upload still works"),
+        }, {}))
+    if declared > _FORM_OVERHEAD_BYTES:
         answer = await _allowance_refused(
             vault_root, declared - _FORM_OVERHEAD_BYTES, None, lane, most_bytes=declared, before_body=True)
         if answer is not None:
@@ -650,8 +663,9 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     from . import held_uploads
 
     target = record["target"]
-    key = record["source_handoff"]["ticket_sha256"]
-    status = upload_handoff.status_name(key) if "destination" in target else None
+    bound = "destination" in target or "save" in target
+    handoff = record["source_handoff"]
+    status = (handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])) if bound else None
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
     handle = held_uploads.existing(vault_root, secret)
     try:
@@ -670,21 +684,27 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     if status is None:
         return handle
     try:
-        saved = _save_on_arrival(vault_root, handle, target["destination"])
+        if "save" in target:
+            saved = _save_bound_on_arrival(vault_root, handle, target["save"], status)
+        else:
+            saved = _save_on_arrival(vault_root, handle, target["destination"])
     except BaseException:
         # The save may have committed before the break, so its status is unknown, as for a one-shot send.
-        upload_handoff.update_status(vault_root, key, state="unknown", code="UPLOAD_SEND_FAILED")
+        upload_handoff.update_status(vault_root, status, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
-    _record_send_outcome(vault_root, key, 201, saved)
+    _record_send_outcome(vault_root, status, 201, saved, restored=False)
     return saved
 
 
 def _keep_status_with_session(vault_root: Path, record: dict) -> None:
-    """Keep a destination ticket's status record while its session lives, and through the hold its commit makes."""
+    """Keep a bound ticket's status record while its session lives, and through the hold its commit makes."""
     from . import held_uploads
 
-    if "destination" in record.get("target", {}) and isinstance(record.get("source_handoff"), dict):
-        upload_handoff.extend_status(vault_root, record["source_handoff"]["ticket_sha256"],
+    target = record.get("target") or {}
+    handoff = record.get("source_handoff") or {}
+    if ("destination" in target or "save" in target) and handoff:
+        name = handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])
+        upload_handoff.extend_status(vault_root, name,
                                      float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
 
 
@@ -1043,36 +1063,47 @@ class _OriginalDownloadResponse(Response):
 
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
     """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit."""
+    key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+    bound = "destination" in ticket or "save" in ticket
+    name = upload_handoff.status_name_of(ticket, key)
     try:
         status, body = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
-        if "destination" in ticket:
-            upload_handoff.update_status(
-                vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(),
-                state="unknown", code="UPLOAD_SEND_FAILED")
+        if bound:
+            upload_handoff.update_status(vault_root, name, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
-    if "destination" in ticket:
-        _record_send_outcome(vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(), status, body)
+    # A send that kept nothing — a refusal, never a failed save of held bytes — puts the ticket back, up to
+    # MAX_SENDS; a gone issuing login keeps it spent, because resending cannot outlive the login.
+    restored = (status != 201 and body.get("code") != "UPLOAD_HANDOFF_UNAVAILABLE"
+                and upload_handoff.restore_ticket(vault_root, ticket))
+    if bound:
+        _record_send_outcome(vault_root, name, status, body, restored=restored)
     if status != 201:
-        # The claim spent the ticket, so a refusal must say that a retry needs a new upload.
-        body = {**body, "reason": f"{body['reason']}. {upload_handoff.SPENT_REMEDY}"}
+        body = {**body, "reason": upload_handoff.say_ticket(body["reason"], usable=restored)}
     return JSONResponse(body, status_code=status)
 
 
-def _record_send_outcome(vault_root: Path, key: str, status: int, body: dict) -> None:
-    """Move a destination ticket's status, named by the ticket's digest `key`, to what its send settled."""
+def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *, restored: bool) -> None:
+    """Move a bound ticket's status record `name` to what its send settled."""
+    details = body.get("diagnostics") if isinstance(body.get("diagnostics"), dict) else body
     if status != 201:
-        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"), reason=body.get("reason"))
-    elif (body.get("save") or {}).get("state") == "kept":
-        upload_handoff.update_status(vault_root, key, state="kept", code=body["save"].get("code"),
-                                     kept_as=body["save"].get("kept_as"))
-    elif body.get("save") is not None:
+        if restored:
+            # Nothing was kept and the ticket works again: the status says why the last send was refused.
+            upload_handoff.update_status(vault_root, name, state="not_received", last_refusal=body.get("code"))
+        else:
+            upload_handoff.update_status(vault_root, name, state="refused",
+                                         code=body.get("code"), reason=body.get("reason"))
+    elif (details.get("save") or {}).get("state") == "kept":
+        upload_handoff.update_status(vault_root, name, state="kept", code=details["save"].get("code"),
+                                     kept_as=details["save"].get("kept_as"))
+    elif details.get("save") is not None:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
-        state = "unknown" if body["save"].get("state") == "unknown" else "held"
-        upload_handoff.update_status(vault_root, key, state=state, code=body["save"].get("code"), file=body.get("file"))
+        state = "unknown" if details["save"].get("state") == "unknown" else "held"
+        upload_handoff.update_status(vault_root, name, state=state, code=details["save"].get("code"),
+                                     file=details.get("file"))
     else:
-        upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
+        upload_handoff.update_status(vault_root, name, state="saved", receipt=details.get("receipt", body))
 
 
 async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> tuple[int, dict]:
@@ -1102,16 +1133,16 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
     file = ticket.get("declared_file")
     try:
         async with multipart_upload.form(
-            bounded, vault_root, max_files=1, max_fields=3, max_part_size=_FORM_OVERHEAD_BYTES,
+            bounded, vault_root, max_files=1, max_fields=4, max_part_size=_FORM_OVERHEAD_BYTES,
         ) as form:
             # The ticket-upload protocol fixes these fields; none can select a commit target.
             if (str(form.get("lane") or "") != ticket["lane"]
                     or _flag(str(form.get("hold") or "")) is not True
-                    or set(form) - {"file", "lane", "hold", "filename"}
+                    or set(form) - {"file", "lane", "hold", "filename", "sha256"}
                     or any(len(form.getlist(key)) != 1 for key in form)):
                 return 400, {"code": "INVALID_UPLOAD",
                              "reason": (f"send file, lane={ticket['lane']} and hold=1 once each. "
-                                        "The only optional form field is filename")}
+                                        "The only optional form fields are filename and sha256")}
             upload = form.get("file")
             if not hasattr(upload, "file"):
                 return 400, {"code": "INVALID_UPLOAD", "reason": "multipart field `file` is required"}
@@ -1121,6 +1152,10 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
             filename = held_uploads.upload_filename(str(form.get("filename") or upload.filename or ""))
             if file is not None and (upload.size != file["size_bytes"] or file["filename"] not in (None, filename)):
                 return 400, {"code": "INVALID_UPLOAD", "reason": "send the file with the declared size and name"}
+            digest_field = str(form.get("sha256") or "").strip()
+            if digest_field and upload_sessions._SHA256.fullmatch(digest_field) is None:
+                return 400, {"code": "INVALID_UPLOAD",
+                             "reason": "sha256 names the file's SHA-256 digest as 64 lowercase hex characters"}
             if (answer := await _allowance_refused(
                     vault_root, upload.size, filename, ticket["lane"], before_body=False)) is not None:
                 return answer.status, answer.body
@@ -1130,14 +1165,15 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     lane=ticket["lane"],
                     filename=filename,
                     content_type=upload.content_type, max_bytes=maximum,
-                    expected_sha256=ticket["expected_sha256"],
+                    # A bound ticket that binds no digest takes the send's own; a mismatch keeps nothing.
+                    expected_sha256=digest_field or ticket["expected_sha256"],
                     import_key=ticket.get("import_key"),
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
-                        upload_handoff.status_name(
-                            hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+                        upload_handoff.status_name_of(
+                            ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
                         )
-                        if "destination" in ticket
+                        if "destination" in ticket or "save" in ticket
                         else None
                     ),
                     # An import upload is named again by `imports.file` from the ticket token alone.
@@ -1146,6 +1182,11 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                 )
                 if "destination" in ticket:
                     return 201, await run_in_threadpool(_save_on_arrival, vault_root, held, ticket["destination"])
+                if "save" in ticket:
+                    name = upload_handoff.status_name_of(
+                        ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest())
+                    return 201, await run_in_threadpool(
+                        _save_bound_on_arrival, vault_root, held, ticket["save"], name)
         return 201, held
     except (MultiPartException, HTTPException, ClientDisconnect, ValueError):
         return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit or is malformed"}
@@ -1242,6 +1283,8 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
             result = preserve(
                 scope=destination["scope"], category=destination["category"],
                 files=[handle], description=destination.get("description"),
+                **{key: destination[key] for key in ("sensitivity", "raw_protection")
+                   if destination.get(key) is not None},
             )
             return dict(result["files"][0])
         except OpError as exc:
@@ -1291,6 +1334,69 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
                 "next": "save_evidence with this `file` in `files` keeps it before the hold expires"}
     row.pop("file_id", None)
     return {**row, "lane": held["lane"]}
+
+
+def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> dict:
+    """Save a just-held Source upload with the exact arguments its bound `save_source` call validated.
+
+    Runs under the ticket's principal, which owns the hold, with the same command `save_source` runs. A save
+    that fails leaves the hold in place, so the reply carries the held handle and the refusal, and the agent
+    can still redeem it with `save_source`.
+    """
+    from . import commands, schema
+    from .cli_ops import OpError
+    from .vault_store import media as store_media
+    from .writer_lease import invoke_command
+
+    def capture(**kwargs: Any) -> dict:
+        if not store_media.off_store_thread(vault_root):
+            return commands.op_capture_source(
+                vault_root, schema.load_source_schema(vault_root), **kwargs)
+        command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "capture_source")
+        return invoke_command(command, vault_root, response_detail="full",
+                              source_schema=schema.load_source_schema(vault_root), **kwargs)
+
+    try:
+        result = capture(files=[held["file"]], **arguments)
+        rows = [row for row in (result.get("files") or []) if isinstance(row, dict)]
+        row = rows[0] if rows else {}
+        if (row.get("outcome") or row.get("state")) in ("stored", "replayed", "already_stored"):
+            return row
+        return {**held, "save": {"state": "failed",
+                                 "code": row.get("code") or row.get("outcome") or "SAVE_FAILED",
+                                 "reason": row.get("reason") or "the save refused the file"}}
+    except OpError as exc:
+        kept = getattr(exc, "kept", None)
+        if isinstance(kept, dict) and kept.get("ref"):
+            return {"save": {"state": "kept", "code": exc.code, "reason": exc.message[:300],
+                             "kept_as": kept["ref"]}}
+        state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
+        return {**held, "save": {"state": state, "code": exc.code, "reason": exc.message[:300]}}
+    except (ValueError, OSError) as exc:
+        return {**held, "save": {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}}
+
+
+def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str) -> dict:
+    """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
+    if save["command"] == "preserve_artifacts":
+        row = _save_on_arrival(vault_root, held, save["arguments"])
+    else:
+        row = _save_source_on_arrival(vault_root, held, save["arguments"])
+    refusal = row.get("save")
+    if refusal is not None:
+        tool = "save_source" if held["lane"] == "source" else "save_evidence"
+        if refusal.get("state") == "kept":
+            outcome = f"The file is kept with {refusal['kept_as']}."
+        elif refusal.get("state") == "unknown":
+            outcome = "Whether it was saved is not known yet."
+        else:
+            outcome = (f"Not kept: {refusal.get('reason') or 'the save refused it'} "
+                       f"The file is held for a while; `{tool}` with this `file` in `files` keeps it.")
+        return {"outcome": outcome,
+                "diagnostics": {"save": refusal, "status": name,
+                                **({"file": row.get("file")} if row.get("file") else {})}}
+    label = row.get("title") or row.get("stored_path") or held["file"]["file_name"]
+    return {"outcome": f"Saved {label}.", "diagnostics": {"receipt": row, "status": name}}
 
 
 def _handoff_unavailable() -> JSONResponse:
@@ -1527,6 +1633,50 @@ def register_transfer_routes(
             ):
                 return True
         return False
+
+    @mcp_app.custom_route(upload_handoff.CLAIM_PATH, methods=["POST"])
+    async def _upload_claim(request: Request) -> Response:
+        """Exchange one save-bound claim and the file's measured size for the ticket that send needs.
+
+        The answer arrives only in response headers (token, kind, send target), so the served line reads
+        them with `curl -D` and parses no body. A refusal is a JSON body whose `outcome` the line prints;
+        a refused issue puts the claim back, so the line can be run again.
+        """
+        from .cli_ops import OpError, error_dict, http_status_for
+
+        try:
+            async with multipart_upload.form(request, vault_root, max_files=0, max_fields=2,
+                                             max_part_size=_FORM_OVERHEAD_BYTES) as form:
+                claim = str(form.get("claim") or "")
+                size_text = str(form.get("size_bytes") or "")
+        except (MultiPartException, HTTPException, ClientDisconnect, ValueError):
+            claim, size_text = "", ""
+        if upload_handoff.parse_ticket(claim, claim=True) is None or not size_text.isdigit():
+            return JSONResponse({"outcome": "Not sent: this claim cannot be exchanged. Nothing was kept.",
+                                 "code": "UPLOAD_HANDOFF_UNAVAILABLE"}, status_code=401)
+        try:
+            issued = await run_in_threadpool(
+                upload_handoff.exchange_claim, vault_root, claim, size_bytes=int(size_text))
+        except upload_handoff.SourceOriginBusy:
+            return JSONResponse({"outcome": "Not sent: the issuing login cannot be checked yet. "
+                                          "Nothing was kept; the claim still works.",
+                                 "code": "UPLOAD_ORIGIN_BUSY"}, status_code=503)
+        except OpError as exc:
+            error = error_dict(exc)
+            return JSONResponse({"outcome": f"Not sent: {error['message']} Nothing was kept; the claim still works.",
+                                 "code": exc.code}, status_code=http_status_for(exc.code))
+        except ValueError as exc:
+            error = error_dict(exc)
+            status_code = http_status_for(str(exc).split(":", 1)[0].split()[-1]) if ":" in str(exc) else 503
+            return JSONResponse({"outcome": f"Not sent: {error.get('message') or str(exc)} "
+                                           "Nothing was kept; the claim still works.",
+                                 "code": error.get("code") or "UPLOAD_HANDOFF_UNAVAILABLE"},
+                                status_code=status_code if status_code >= 400 else 503)
+        return Response(status_code=201, headers={
+            upload_handoff.EXCHANGE_TOKEN_HEADER: issued["token"],
+            upload_handoff.EXCHANGE_KIND_HEADER: issued["kind"],
+            upload_handoff.EXCHANGE_TARGET_HEADER: issued["target"],
+        })
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _upload(request: Request) -> JSONResponse:
@@ -1975,17 +2125,33 @@ def register_transfer_routes(
                             filename=target["filename"], raw_protection=False,
                         )
                         preserve_module.admit_destination(vault_root, artifact)
+                    if held and ticket_record.get("filename") is not None:
+                        # A bound ticket's file name is fixed at mint: a session that names another is no send of it.
+                        if target["filename"] != ticket_record["filename"]:
+                            raise upload_sessions.SessionError(
+                                "INVALID_UPLOAD", "send the file with the declared name", 400)
+                    if held and (bound_save := ticket_record.get("save")) is not None \
+                            and bound_save["command"] == "preserve_artifacts":
+                        args = bound_save["arguments"]
+                        artifact, _ = preserve_module.evidence_artifact(
+                            vault_root, scope=args["scope"], category=args["category"],
+                            filename=target["filename"], raw_protection=False,
+                        )
+                        preserve_module.admit_destination(vault_root, artifact)
                 except (OpError, ValueError) as exc:
                     error = error_dict(exc)
                     raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
             if held:
                 # What the held session's commit needs beyond the hold: the save on arrival, or the import identity.
-                target.update({key: ticket_record[key] for key in ("destination", "import_key") if key in ticket_record})
+                target.update({key: ticket_record[key] for key in ("destination", "import_key", "save")
+                               if key in ticket_record})
 
         async def refused(code: str, reason: str, status: int, **extra: str) -> JSONResponse:
-            # Once the claim has spent the ticket, a refusal says so and settles the ticket's destination status.
+            # Once the claim has spent the ticket, a refusal says so and settles the ticket's bound status.
             if ticket is not None:
-                await run_in_threadpool(upload_handoff.end_arrival, vault_root, ticket["source_handoff"]["ticket_sha256"],
+                handoff = ticket["source_handoff"]
+                name = handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])
+                await run_in_threadpool(upload_handoff.end_arrival, vault_root, name,
                                         state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
 

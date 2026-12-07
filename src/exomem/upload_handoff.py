@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from filelock import FileLock
@@ -35,6 +36,15 @@ from .governance import principal, raw_protection
 
 TOKEN_PREFIX = "exomem-upload:"
 RESUMABLE_PREFIX = "exomem-upload-resumable:"
+#: A save call's own credential on a personal server: it carries no send right, only the right to be
+#: measured and exchanged for a ticket through `prepare_upload`, once.
+CLAIM_PREFIX = "exomem-upload-claim:"
+#: The route a claim's served line posts its claim and the file's measured size to.
+CLAIM_PATH = "/upload/claim"
+#: The exchange answer's response headers; the served line reads them with `curl -D` and parses no body.
+EXCHANGE_TOKEN_HEADER = "x-exomem-upload-token"
+EXCHANGE_KIND_HEADER = "x-exomem-upload-kind"
+EXCHANGE_TARGET_HEADER = "x-exomem-upload-target"
 #: Lanes a ticket may name. The import lane is a ticket's alone: bearer tokens and `exomem attach` stay on the two lanes.
 HANDOFF_LANES = (*upload_tokens.UPLOAD_LANES, held_uploads.IMPORT_LANE)
 _TICKET_BYTES = 32
@@ -46,6 +56,10 @@ UNAVAILABLE_REASON = "no usable upload handoff"
 TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
 #: A claimed ticket is spent whatever the send's outcome, so every refusal after the claim says so.
 SPENT_REMEDY = "This upload is used now; a retry needs a new one from upload_files."
+#: Sends one ticket still answers after a refusal that kept nothing; a fresh claim re-mints it.
+MAX_SENDS = 5
+#: The remedy of a refused send that kept nothing: the same upload takes the file again.
+RETRY_REMEDY = "Nothing was kept and this upload still works: fix the cause and send the file again."
 #: The private store of per-ticket status records. It is never the ticket store: `claim_upload`
 #: deletes a ticket record to spend it, while its status lives on to the record's `expires`.
 STATUS_STORE_DIRNAME = "upload-status"
@@ -67,9 +81,9 @@ def _unavailable() -> ValueError:
     return ValueError("UPLOAD_HANDOFF_UNAVAILABLE: " + UNAVAILABLE_REASON)
 
 
-def parse_ticket(value: object, *, resumable: bool = False) -> str | None:
-    """Return the canonical nonce from an upload ticket, or None for any other shape."""
-    prefix = RESUMABLE_PREFIX if resumable else TOKEN_PREFIX
+def parse_ticket(value: object, *, resumable: bool = False, claim: bool = False) -> str | None:
+    """Return the canonical nonce from an upload ticket or claim, or None for any other shape."""
+    prefix = CLAIM_PREFIX if claim else (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX)
     if not isinstance(value, str) or not value.startswith(prefix):
         return None
     nonce = value[len(prefix):]
@@ -189,10 +203,16 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
         pass
 
 
-def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
-    """Merge fields into the status record a ticket left, when one exists.
+def status_name_of(record: Mapping, ticket_key: str) -> str:
+    """The status record's name: the name a claim passed to its minted ticket, else the ticket digest's."""
+    stored = record.get("status")
+    return stored if isinstance(stored, str) else status_name(ticket_key)
 
-    Only a personal destination ticket records a status, so the claim, refusal and receipt
+
+def update_status(vault_root: Path, name: str, **fields: object) -> None:
+    """Merge fields into the status record `name`, when one exists.
+
+    Only a bound ticket or a claim records a status, so the claim, refusal and receipt
     writes all no-op on every other ticket shape.
     """
     if fields.get("state") == "held":
@@ -208,16 +228,16 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
             record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         return {**record, **fields}
 
-    _change_status(vault_root, status_name(ticket_key), merged)
+    _change_status(vault_root, name, merged)
 
 
-def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
+def extend_status(vault_root: Path, name: str, until: float) -> None:
     """Keep a ticket's status record to at least `until`: an upload in parts can outlast the ticket's window."""
-    _change_status(vault_root, status_name(ticket_key),
+    _change_status(vault_root, name,
                    lambda record: {**record, "expires": until} if float(record.get("expires", 0)) < until else None)
 
 
-def end_arrival(vault_root: Path, ticket_key: str, *, state: str, code: str, reason: str) -> None:
+def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
     """Settle a status that still reads arriving or waiting when its upload in parts ends with nothing kept.
 
     A status that already names an outcome keeps it, so a late cancellation never hides a saved file.
@@ -228,10 +248,10 @@ def end_arrival(vault_root: Path, ticket_key: str, *, state: str, code: str, rea
         kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         return {**kept, "state": state, "code": code, "reason": reason}
 
-    _change_status(vault_root, status_name(ticket_key), settled)
+    _change_status(vault_root, name, settled)
 
 
-def wait_for_save(vault_root: Path, ticket_key: str, *, code: str, reason: str) -> None:
+def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> None:
     """Say on a status that every byte of its upload in parts arrived and the save waits, with why and what retries it.
 
     The retry wording follows the session's own: a read of the session retries a parked save, and the server
@@ -241,7 +261,7 @@ def wait_for_save(vault_root: Path, ticket_key: str, *, code: str, reason: str) 
              "it." if upload_sessions.retries_itself(code) else
              "Run the `check` step to retry the save once its reason is resolved; the server keeps every byte "
              "until the upload expires.")
-    _change_status(vault_root, status_name(ticket_key), lambda record: (
+    _change_status(vault_root, name, lambda record: (
         {**record, "state": "waiting", "code": code, "reason": reason, "retry": retry}
         if record.get("state") in _UNSETTLED else None))
 
@@ -303,6 +323,140 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
                  f"and {placeholder} with its path. A refused send also uses up this upload."),
         "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
                   f"-F 'file=@{placeholder}'{literal} {shlex.quote(endpoint)}"),
+    }
+
+
+#: The sentences a served send line prints; the first one a failure leads with.
+_SENT_FILE = "Not sent: the file could not be read. Nothing was kept."
+_SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
+_SENT_UNKNOWN = "Whether it was saved is not known yet."
+
+
+def _header_read(name: str, source: str = '"$D/h"') -> str:
+    """One header's value from a `curl -D` dump, for the served line's `$(...)`."""
+    return f'awk \'tolower($1)=="{name}:"{{sub(/\\r$/,"",$2);print $2}}\' {source}'
+
+
+def _bound_line(
+    lane: str, endpoint: str, filename: str, status: str, kind: str, cap: int, *,
+    credential: str, exchange: bool, cloud: bool,
+) -> str:
+    """The one shell line a bound upload reply serves: measure, exchange when asked, send, print the reply.
+
+    `kind` is `send` or `session` for a ticket, and `claim` for the claim a sizeless call leaves on a
+    personal server: its line measures the file, exchanges claim plus size for the ticket, then sends.
+    Every network call has a timeout, the line prints no progress, and a failure exits with one plain
+    sentence — the server's own reply when one was served.
+    """
+    over = (f"Not sent: the file is $s bytes; Evermatter Cloud keeps one file of at most {cap:,} bytes in a "
+            "call, so it cannot be kept on Cloud yet. Nothing was kept." if cloud else
+            f"Not sent: the file is $s bytes and this upload holds at most {cap:,} bytes. Nothing was kept.")
+    blocks = [
+        # The file's measured size and digest; `wc` on an unreadable file prints nothing.
+        'f=\'<file>\'; s=$(wc -c <"$f" 2>/dev/null | tr -d \' \\n\'); '
+        f'[ -n "$s" ] || {{ echo \'{_SENT_FILE}\'; exit 1; }}; '
+        'h=$(sha256sum "$f" 2>/dev/null | cut -d\' \' -f1); '
+        '[ -n "$h" ] || h=$(shasum -a 256 "$f" 2>/dev/null | cut -d\' \' -f1); '
+        f'[ "$s" -le {cap} ] || {{ echo "{over}"; exit 1; }}',
+    ]
+    unknown = f"{{ echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'; exit 1; }}"
+    send = (
+        'curl -sS -m 600 -H "Authorization: Bearer $T" -F lane=' + shlex.quote(lane) + ' -F hold=1 '
+        f'--form-string {shlex.quote("filename=" + filename)} '
+        '${h:+-F sha256=$h} -F "file=@$f" "$u" || ' + unknown
+    )
+    state_dir = (
+        f'D="${{TMPDIR:-/tmp}}/exomem-upload-{status}"; mkdir -m 0700 -p "$D" || '
+        f'{{ echo \'{_SENT_FILE}\'; exit 1; }}'
+    )
+    if exchange or kind == "session":
+        blocks.append(state_dir)
+    if exchange:
+        base = endpoint.removesuffix("/upload")
+        blocks.append(
+            # The claim spends once; its answer's headers carry the send's token, kind and target.
+            f'curl -sS -m 60 -D "$D/h" -o "$D/r" --form-string "claim={credential}" '
+            f'--form-string "size_bytes=$s" {shlex.quote(base + CLAIM_PATH)} || '
+            f'{{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
+            f'T=$({_header_read(EXCHANGE_TOKEN_HEADER)}); '
+            f'k=$({_header_read(EXCHANGE_KIND_HEADER)}); '
+            f'u=$({_header_read(EXCHANGE_TARGET_HEADER)}); '
+            '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { cat "$D/r"; exit 1; }'
+        )
+        blocks.append('if [ "$k" = session ]; then ' + _parts_send(base, filename, status, unknown)
+                      + '; else ' + send + '; fi')
+    else:
+        base = endpoint.removesuffix("/upload")
+        target = base + upload_sessions.SESSIONS_PATH if kind == "session" else endpoint
+        blocks.append(f'T={shlex.quote(credential)}; u={shlex.quote(target)}')
+        blocks.append(_parts_send(base, filename, status, unknown) if kind == "session" else send)
+    return "; ".join(blocks)
+
+
+def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
+    """Resume-or-open the session, send the file in parts, then read the server's outcome.
+
+    The state file under a private `${TMPDIR:-/tmp}` folder is named after the upload's status name; it
+    lets the same line resume after a cut, holds the measured size and digest across runs, and is
+    deleted once the upload commits.
+    """
+    tus = upload_sessions.TUS_VERSION
+    secret_header = upload_sessions.SECRET_HEADER
+    return (
+        'if [ -f "$D/state" ]; then loc=$(sed -n 1p "$D/state"); sec=$(sed -n 2p "$D/state"); '
+        's=$(sed -n 3p "$D/state"); h=$(sed -n 4p "$D/state"); else '
+        f'curl -sS -m 60 -D "$D/o" -o "$D/c" -X POST -H "Authorization: Bearer $T" '
+        f'-H \'Tus-Resumable: {tus}\' -H "Upload-Length: $s" '
+        f'-H "Upload-Metadata: filename $(printf %s {shlex.quote(filename)} | base64 | tr -d \'\\n\'),'
+        f'sha256 $(printf %s "$h" | base64 | tr -d \'\\n\')" "$u" || {{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
+        'loc=$(awk \'tolower($1)=="location:"{sub(/\\r$/,"",$2);print $2}\' "$D/o"); '
+        f'case "$loc" in /*) loc={shlex.quote(base)}"$loc";; esac; '
+        f'sec=$({_header_read(secret_header.lower(), chr(34) + "$D/o" + chr(34))}); '
+        '[ -n "$loc" ] && [ -n "$sec" ] || { cat "$D/c"; exit 1; }; '
+        'printf \'%s\\n%s\\n%s\\n%s\\n\' "$loc" "$sec" "$s" "$h" > "$D/state"; chmod 600 "$D/state"; fi; '
+        'o=$(curl -sS -m 30 -D - -o "$D/n" -X HEAD '
+        f'-H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc" | '
+        'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
+        f'[ -n "$o" ] || {{ if [ -s "$D/n" ]; then cat "$D/n"; else echo \'{_SENT_UNKNOWN}\'; fi; exit 1; }}; '
+        f'while [ "$o" -lt "$s" ]; do p=$o; '
+        f'r=$(tail -c +$((o+1)) "$f" | head -c {upload_sessions.PART_BYTES} | '
+        f'curl -sS -m 600 -D - -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
+        '-H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' --data-binary @- "$loc") '
+        f'|| {unknown}; '
+        'o=$(printf %s "$r" | awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
+        '[ "${o:-$p}" -gt "$p" ] || { cat "$D/p"; exit 1; }; done; '
+        '[ "$o" -eq "$s" ] || { cat "$D/p"; exit 1; }; '
+        'v=""; i=0; while [ "$i" -lt 60 ]; do '
+        f'v=$(curl -sS -m 30 -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || {unknown}; '
+        'case "$v" in *\'"state": "committed"\'*|*\'"state": "failed"\'*|*\'"state": "retryable"\'*) break;; esac; '
+        'sleep 2; i=$((i+1)); done; printf \'%s\\n\' "$v"; '
+        'case "$v" in *\'"state": "committed"\'*) rm -f "$D/state";; esac'
+    )
+
+
+def _bound_reply(
+    lane: str, endpoint: str, filename: str, status: str, kind: str, cap: int, ttl: int, *,
+    credential: str, exchange: bool, cloud: bool,
+) -> dict:
+    """A bound upload's reply: the plain outcome first, the run instruction and line in `send`, the rest in diagnostics."""
+    line = _bound_line(lane, endpoint, filename, status, kind, cap,
+                       credential=credential, exchange=exchange, cloud=cloud)
+    run = ("Run this one line in a shell, replacing <file> with the file's path. It sends the file once and "
+           "prints what was kept.")
+    return {
+        "outcome": "The file is not kept yet.",
+        "send": {"run": run, "shell": line},
+        "next": [{"step": "send", "text": run, "shell": line}, _status_step(status)],
+        "status": status, "upload_url": endpoint, "ttl_seconds": ttl,
+        "handoff_status": "handoff_prepared", "committed": False, "lane": lane,
+        "max_bytes": cap, "hold": True,
+        "diagnostics": {
+            "claim" if exchange else "token": credential, "status": status,
+            **({"kind": kind, "target": endpoint.removesuffix("/upload") + upload_sessions.SESSIONS_PATH
+                if kind == "session" else endpoint} if not exchange else
+               {"exchange": endpoint.removesuffix("/upload") + CLAIM_PATH}),
+        },
+        "if_transfer_fails": TRANSFER_FAILURE,
     }
 
 
@@ -491,12 +645,19 @@ def prepare_upload(
     base_url: str | None = None, max_bytes: int | None = None, import_identity: str | None = None,
     size_bytes: int | None = None, filename: str | None = None, held_only: bool = False,
     destination: Mapping[str, str | None] | None = None,
+    save: Mapping[str, Any] | None = None, status: str | None = None,
 ) -> dict:
     """Issue one upload handoff; the caller's current session owns its result.
 
     A `destination` (`scope`, `category` and an optional `description`) makes an evidence ticket save on
     arrival: the send stores the file there and returns its receipt, so no second call redeems a hold. Such
     a ticket may omit `expected_sha256`, because a person who picks the file on a page has no digest to give.
+
+    A `save` (`{"command", "arguments"}`, the validated arguments of one save call) binds the ticket to that
+    save: the arrival runs the same command the caller ran, under the ticket's principal. A bound call with
+    no `size_bytes` on a personal server issues no ticket but a claim, which its served line exchanges for
+    one; on a Cloud cell the one-request ticket is issued at once, capped at the cell's cap. `status` is the
+    status record's name, passed by the exchange so the claim's status name survives onto the minted ticket.
     """
     async def prepare():
         from . import source_imports
@@ -504,7 +665,17 @@ def prepare_upload(
         from .source_capture import validate_sha256
 
         saved_to, destination_warnings = _destination(lane, destination)
-        expected = None if expected_sha256 is None and saved_to is not None else validate_sha256(expected_sha256)
+        bound_save = None
+        if save is not None:
+            if saved_to is not None:
+                raise ValueError("INVALID_UPLOAD_HANDOFF: a handoff carries destination or save, not both")
+            command = save.get("command") if isinstance(save, Mapping) else None
+            arguments = save.get("arguments") if isinstance(save, Mapping) else None
+            if not isinstance(command, str) or not command or not isinstance(arguments, Mapping):
+                raise ValueError("INVALID_UPLOAD_HANDOFF: a bound save needs a `command` and its `arguments`")
+            bound_save = {"command": command, "arguments": dict(arguments)}
+        bound = saved_to is not None or bound_save is not None
+        expected = None if expected_sha256 is None and bound else validate_sha256(expected_sha256)
         import_key = None
         if import_identity is not None:
             if lane != "source":
@@ -533,12 +704,16 @@ def prepare_upload(
             raise _unavailable()
         if size_bytes is not None and (type(size_bytes) is not int or size_bytes < 0):
             raise ValueError("INVALID_UPLOAD_HANDOFF: size_bytes must be a nonnegative file size")
-        # The literal name must fit one shell command when the handoff names it.
-        if filename is not None and (size_bytes is None or not isinstance(filename, str) or not filename
+        # The literal name must fit one shell command when the handoff names it. A bound call names it
+        # without size_bytes: the served line measures the file itself, or its claim exchange declares it.
+        if filename is not None and ((size_bytes is None and bound_save is None)
+                                     or not filename
                                      or filename != held_uploads.upload_filename(filename)
                                      or filename.splitlines() != [filename] or "\0" in filename):
-            raise ValueError("INVALID_UPLOAD_HANDOFF: give size_bytes with a single-line filename without folders or "
+            raise ValueError("INVALID_UPLOAD_HANDOFF: give a single-line filename without folders or "
                              "surrounding spaces, or omit both fields")
+        if bound_save is not None and filename is None:
+            raise ValueError("INVALID_UPLOAD_HANDOFF: an upload call needs the file's `filename`")
         if lane == held_uploads.IMPORT_LANE and size_bytes is not None:
             from .import_upload import too_large_to_import
 
@@ -549,7 +724,11 @@ def prepare_upload(
         resumable = size_bytes is not None and size_bytes > limit and not cloud and max_bytes is None
         # A held session ends as a held handle that the lane's save redeems, as a one-shot send does. Only a
         # Source without a hold or an import identity commits itself, with the fields its session names.
-        resumable_hold = resumable and (held_only or lane != "source" or import_key is not None)
+        resumable_hold = resumable and (held_only or lane != "source" or import_key is not None
+                                        or bound_save is not None)
+        # A bound call with no declared size on a personal server issues a claim, which the served line
+        # exchanges for the ticket its measured size needs; a Cloud cell mints the capped ticket at once.
+        claim = bound and size_bytes is None and not cloud
         if resumable:
             try:
                 await _check_source_authority(vault_root, who)
@@ -570,7 +749,7 @@ def prepare_upload(
                 raise ValueError(f"TOO_LARGE: this handoff holds at most {limit:,} bytes")
             if size_bytes > upload_sessions.max_bytes_from_env():
                 raise ValueError(upload_sessions.too_large(size_bytes))
-            if expected is None:
+            if expected is None and bound_save is None:
                 raise ValueError(
                     f"INVALID_UPLOAD_HANDOFF: the send page takes a file of at most {limit:,} bytes. A larger file is "
                     "sent in parts, which needs its expected_sha256: send it from a sandbox with expected_sha256, or "
@@ -611,12 +790,19 @@ def prepare_upload(
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
-        if route is not None:
+        key = hashlib.sha256(secret.encode("ascii")).hexdigest()
+        name = (status or status_name(key)) if bound else None
+        if claim:
+            token = CLAIM_PREFIX + secret
+        elif route is not None:
             token = cloud_origin.handoff_token(route, secret)
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
-        if resumable:
+        if bound:
+            # A bound reply carries its own outcome and one served line; the claim's kind resolves at exchange.
+            steps = []
+        elif resumable:
             # A file above one request is kept by a background commit as its last part arrives. Only a hold that a
             # later call names keeps it waiting: imports.file, or a save that takes fields this ticket does not carry.
             arrival = ""
@@ -662,6 +848,7 @@ def prepare_upload(
                     if float(record["expires"]) <= now:
                         private_state.remove(path)
                     elif record.get("binding") == binding:
+                        # A claim holds a seat like a ticket: both count against the login's live handoffs.
                         count += 1
                 except (OSError, ValueError, KeyError, TypeError):
                     private_state.remove(path)
@@ -673,8 +860,8 @@ def prepare_upload(
                 if ttl < 1:
                     raise _unavailable()
             expires = now + ttl
-            key = hashlib.sha256(secret.encode("ascii")).hexdigest()
             private_state.write_record(store, key, {
+                **({"claim": True} if claim else {}),
                 "principal": asdict(who), "binding": binding,
                 "deployment": artifact_recovery.deployment(vault_root),
                 "expires": expires, "lane": lane,
@@ -682,17 +869,29 @@ def prepare_upload(
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"size_bytes": size_bytes} if resumable else {}),
                 **({"hold": True} if resumable_hold else {}),
+                **({"filename": filename} if bound else {}),
                 **({"declared_file": {"size_bytes": size_bytes, "filename": filename}}
-                   if size_bytes is not None and not resumable else {}),
+                   if size_bytes is not None and not resumable and not bound else {}),
                 **({"destination": saved_to} if saved_to is not None else {}),
+                **({"save": bound_save} if bound_save is not None else {}),
+                **({"status": name} if name is not None else {}),
             }, temp_suffix=".part")
-        # Only a personal destination ticket records a status; a Cloud cell's send never reaches one.
-        name = status_name(key) if saved_to is not None and route is None else None
+        # A bound ticket or claim records a status wherever it was issued; the exchange writes the minted
+        # ticket's expiry under the claim's name, so the status read survives the exchange.
         if name is not None:
             _write_status(vault_root, name, {
                 "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
                 "ticket_expires": expires, "state": "not_received",
             })
+        if bound:
+            kind = "session" if resumable else "send"
+            cap = upload_sessions.max_bytes_from_env() if claim else limit
+            reply = _bound_reply(lane, endpoint, filename, name, kind, cap, ttl,
+                                 credential=token, exchange=claim, cloud=cloud)
+            reply["expected_sha256"] = expected
+            if destination_warnings:
+                reply["warnings"] = destination_warnings
+            return reply
         return {
             "token": token, "upload_url": endpoint,
             "ttl_seconds": ttl, "hold": resumable_hold or not resumable, "lane": lane,
@@ -748,13 +947,13 @@ def page_endpoint(upload_url: str) -> str:
 async def claim_upload(
     vault_root: Path, token: str, *, resumable: bool = False, size_bytes: int | None = None, sha256: str | None = None,
     admit: Callable[[principal.RequestPrincipal, dict], Awaitable[None]] | None = None,
-    admit_ticket: Callable[[str, dict | None], Awaitable[None]] | None = None,
+    admit_ticket: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Consume the ticket before byte receipt, after delegated admission if supplied.
 
-    `admit_ticket` is a plain ticket's admission, called with the ticket's lane and its declared file (or None)
-    after its checks and before the ticket is spent, so that what it raises leaves the ticket usable. It raises
-    no `ValueError`, which the routes answer as an unusable ticket.
+    `admit_ticket` is a plain ticket's admission, called with the whole ticket record under the ticket's
+    principal after its checks and before the ticket is spent, so that what it raises leaves the ticket
+    usable. It raises no `ValueError`, which the routes answer as an unusable ticket.
     """
     secret = parse_ticket(token, resumable=resumable)
     if secret is None:
@@ -768,13 +967,16 @@ async def claim_upload(
 
             record = json.loads(path.read_text(encoding="utf-8"))
             who = upload_tokens._principal_from_values(dict(record["principal"]))
-            # Only a ticket that saves on arrival may go without a digest: a person picks its file on a page.
-            if record["expected_sha256"] is not None or "destination" not in record:
+            # Only a ticket that saves on arrival may go without a digest: a person picks its file on a page,
+            # or the send's own `sha256` field or `Upload-Metadata` carries it.
+            bound_to_save = "destination" in record or "save" in record
+            if record["expected_sha256"] is not None or not bound_to_save:
                 validate_sha256(record["expected_sha256"])
             bound_size = record["max_bytes"]
             if resumable:
                 if (record["size_bytes"] != bound_size or size_bytes != bound_size
-                        or sha256 != record["expected_sha256"] or not raw_protection.is_owner(who)):
+                        or (record["expected_sha256"] is not None and sha256 != record["expected_sha256"])
+                        or not raw_protection.is_owner(who)):
                     raise _unavailable()
             elif "size_bytes" in record:
                 raise _unavailable()
@@ -782,6 +984,7 @@ async def claim_upload(
                     or record["deployment"] != artifact_recovery.deployment(vault_root)
                     or record["binding"] != held_uploads.principal_binding(who)
                     or record["lane"] not in HANDOFF_LANES
+                    or record.get("claim") is True
                     or type(bound_size) is not int
                     or not 0 < bound_size <= upload_sessions.max_bytes_from_env()):
                 raise _unavailable()
@@ -794,7 +997,8 @@ async def claim_upload(
     elif not await _active(vault_root, who):
         raise _unavailable()
     elif admit_ticket is not None:
-        await admit_ticket(record["lane"], record.get("declared_file"))
+        with principal.request_scope(who):
+            await admit_ticket(record)
     with FileLock(store / ".lock"):
         try:
             if json.loads(path.read_text(encoding="utf-8")) != record or float(record["expires"]) <= _now():
@@ -810,11 +1014,86 @@ async def claim_upload(
             if resumable:
                 raise SourceTicketSpent(TICKET_UNUSABLE_REASON) from None
             raise _unavailable() from None
-    # The ticket is spent; its destination status record, when one exists, moves to arriving.
-    update_status(vault_root, key, state="arriving")
-    return {**record, "principal": who, "nonce": secret,
+    # The ticket is spent; its bound status record, when one exists, moves to arriving.
+    update_status(vault_root, status_name_of(record, key), state="arriving")
+    return {**record, "principal": who, "nonce": secret, "issued": record,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
-                                  "deployment": record["deployment"], "ticket_sha256": key}} if resumable else {})}
+                                  "deployment": record["deployment"], "ticket_sha256": key,
+                                  "status": status_name_of(record, key)}} if resumable else {})}
+
+
+def restore_ticket(vault_root: Path, ticket: dict, *, resumable: bool = False) -> bool:
+    """Put a spent ticket's send back, up to `MAX_SENDS`, when its send kept nothing and the record still holds.
+
+    A send that kept nothing leaves the ticket usable, so `issued` (the stored record) goes back with a send
+    count that bounds how many refusals one ticket absorbs. A live record of the same key — a fresh claim
+    exchange wrote one — stops the restore.
+    """
+    issued = ticket.get("issued")
+    nonce = ticket.get("nonce")
+    if not isinstance(issued, dict) or not isinstance(nonce, str):
+        return False
+    store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
+    key = hashlib.sha256(nonce.encode("ascii")).hexdigest()
+    try:
+        with FileLock(store / ".lock"):
+            sends = int(issued.get("sends", 0))
+            if (sends >= MAX_SENDS or not math.isfinite(float(issued["expires"]))
+                    or float(issued["expires"]) <= _now() or (store / f"{key}.json").exists()):
+                return False
+            private_state.write_record(store, key, {**issued, "sends": sends + 1}, temp_suffix=".part")
+            private_state.sync_directory(store)
+            return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def say_ticket(reason: str, *, usable: bool) -> str:
+    """The refused send's plain next step: send again when nothing was kept, else ask for a new upload."""
+    return reason.rstrip() + (" " if reason.rstrip().endswith(".") else ". ") + (
+        RETRY_REMEDY if usable else SPENT_REMEDY)
+
+
+def exchange_claim(vault_root: Path, token: object, *, size_bytes: int) -> dict:
+    """Consume a save-bound claim for the send its measured size needs; restore the claim when issue is refused.
+
+    The claim spends under the ticket store's lock before `prepare_upload` runs, as `claim_upload` spends a
+    ticket, so two exchanges of one claim cannot both mint. A refused issue writes the claim back.
+    """
+    secret = parse_ticket(token, claim=True)
+    if secret is None or type(size_bytes) is not int or size_bytes < 0:
+        raise _unavailable()
+    store = private_state.store(vault_root, STORE_DIRNAME)
+    key = hashlib.sha256(secret.encode("ascii")).hexdigest()
+    path = store / f"{key}.json"
+    with FileLock(store / ".lock"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            who = upload_tokens._principal_from_values(dict(record["principal"]))
+            if (record.get("claim") is not True or record["lane"] not in HANDOFF_LANES
+                    or not math.isfinite(float(record["expires"])) or float(record["expires"]) <= _now()
+                    or record["deployment"] != artifact_recovery.deployment(vault_root)
+                    or record["binding"] != held_uploads.principal_binding(who)):
+                raise _unavailable()
+            path.unlink()
+            private_state.sync_directory(store)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise _unavailable() from None
+    try:
+        with principal.request_scope(who):
+            reply = prepare_upload(
+                vault_root, lane=record["lane"], expected_sha256=record.get("expected_sha256"),
+                size_bytes=size_bytes, filename=record.get("filename"),
+                save=record.get("save"), status=record.get("status"),
+            )
+    except BaseException:
+        with FileLock(store / ".lock"):
+            private_state.write_record(store, key, record, temp_suffix=".part")
+            private_state.sync_directory(store)
+        raise
+    diagnostics = reply.get("diagnostics") or {}
+    return {"token": diagnostics.get("token"), "kind": diagnostics.get("kind") or "send",
+            "target": diagnostics.get("target") or reply.get("upload_url"), "status": reply.get("status")}
 
 
 def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincipal:
