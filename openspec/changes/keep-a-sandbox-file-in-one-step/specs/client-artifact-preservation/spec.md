@@ -91,6 +91,25 @@ A save-bound claim SHALL carry no send rights, and no send route SHALL accept on
 - **WHEN** a claim is exchanged for a ticket
 - **THEN** the session's admission and the Evidence allowance are checked before the ticket is written
 
+### Requirement: The exchange takes the claim before it issues the ticket
+
+The exchange SHALL remove the claim under the ticket store's lock before it runs the issue path, so the claim never counts against its own exchange. A refused issue SHALL put the claim back, usable as before. Two exchanges of one claim SHALL yield one ticket.
+
+#### Scenario: An exchange at the limit succeeds
+
+- **WHEN** a login holds one ticket fewer than its live-ticket limit, plus the claim, and exchanges the claim
+- **THEN** the exchange issues the ticket
+
+#### Scenario: Concurrent exchanges yield one ticket
+
+- **WHEN** the served line runs twice and both runs exchange the same claim at once
+- **THEN** one exchange returns a ticket and the other is refused, and one save results
+
+#### Scenario: A refused issue keeps the claim
+
+- **WHEN** the issue path refuses an exchange
+- **THEN** the claim is back in the store and a later exchange can use it
+
 ### Requirement: The claim exchange answers in response headers
 
 The claim exchange SHALL answer in response headers that carry the token, its kind and the send target. The served line SHALL read them with `curl -D` and SHALL parse no reply body. An exchange refusal SHALL lead with the plain sentence the line prints.
