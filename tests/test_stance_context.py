@@ -623,6 +623,36 @@ def test_unattributed_read_stays_unknown_and_recording_does_not_change_heat(stan
     assert renamed["current_resolution"][0]["state"] == "absent"
 
 
+def test_a_memory_ref_that_names_no_page_now_reads_as_absent_beside_the_rest(stance_vault):
+    packet = _packet()
+    gone = "exomem://memory/00000000-0000-4000-8000-000000000000"
+    packet["stance"]["items"].append({"ref": gone, "text": "A page deleted since."})
+    (stance_vault / "example.md").write_text("current page", encoding="utf-8")
+    identifier = served_context.append(stance_vault, packet)
+
+    record = served_context.read(stance_vault, served_context_id=identifier)
+
+    states = {item["ref"]: item["state"] for item in record["current_resolution"]}
+    assert states[gone] == "absent"
+    assert states["example.md#unit"] == "resolved"
+
+
+def test_a_failed_identity_census_leaves_every_ref_unavailable_and_the_readout_whole(stance_vault, monkeypatch):
+    from exomem import memory_refs
+
+    identifier = served_context.append(stance_vault, _packet())
+
+    def refused(*_args, **_kwargs):
+        raise RuntimeError("the store refused a backlog")
+
+    monkeypatch.setattr(memory_refs, "identifier_resolver_read_only", refused)
+    record = served_context.read(stance_vault, served_context_id=identifier)
+
+    assert record["state"] == "ready"
+    assert record["record"]["stance_refs"] == ["example.md#unit"]
+    assert {item["state"] for item in record["current_resolution"]} == {"unavailable"}
+
+
 def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch, capsys):
     import asyncio
 

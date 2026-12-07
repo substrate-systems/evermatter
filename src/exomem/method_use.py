@@ -187,26 +187,12 @@ def _state(events: _Events, start: float, targets: Sequence[str], now: float, *,
 def _resolve_paths(root: Path, references: Iterable[str]) -> dict[str, str | None]:
     """The current page path of each reference, resolved together; None for one that names no page now.
 
-    The memory refs among them share one identity census (`memory_refs.identifier_resolver_read_only`), where the
-    lookup once ran per reference. A census that fails, as on a store backlog refusal, leaves every reference it held
-    unresolved, and the evidence for those pages `unknown`.
+    `memory_refs.current_pages_read_only` resolves them over one identity census. A census that fails, as on a store
+    backlog refusal, leaves every reference unresolved, and the evidence for those pages `unknown`.
     """
     from . import memory_refs
 
-    wanted = {reference: reference.split("#", 1)[0] for reference in dict.fromkeys(references) if reference}
-    try:
-        resolve = memory_refs.identifier_resolver_read_only(root, wanted.values())
-    except Exception:  # noqa: BLE001 - the evidence is advisory: an unavailable census leaves these references unresolved
-        log.warning("method use references unresolved", exc_info=True)
-        return dict.fromkeys(wanted)
-    paths: dict[str, str | None] = {}
-    for reference, spelled in wanted.items():
-        try:
-            path = resolve(spelled)
-        except (OSError, ValueError, memory_refs.ReferenceError):
-            path = None
-        paths[reference] = path if path and (root / path).is_file() else None
-    return paths
+    return {reference: path for reference, (_, path) in memory_refs.current_pages_read_only(root, references).items()}
 
 
 def _linked_skill_paths(root: Path, paths: Iterable[str], caller: Any) -> dict[str, list[str]]:

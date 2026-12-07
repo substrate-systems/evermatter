@@ -1541,6 +1541,43 @@ def identifier_resolver_read_only(
     return resolve
 
 
+def current_pages_read_only(
+    vault_root: Path, references: Iterable[str]
+) -> dict[str, tuple[str, str | None]]:
+    """Where each reference (a `#fragment` ignored) points now, over one identity census.
+
+    Each reference is `resolved` with its page path, else `absent` or `unavailable`. A ref or
+    path that names no page now is `absent`. An ambiguous or malformed one is `unavailable`,
+    and so is every reference when the census itself fails, as while pending custody warms
+    or the store refuses a backlog.
+    """
+    root = Path(vault_root)
+    wanted = {
+        reference: reference.split("#", 1)[0]
+        for reference in dict.fromkeys(references)
+        if reference
+    }
+    try:
+        resolve = identifier_resolver_read_only(root, wanted.values())
+    except Exception:  # noqa: BLE001 - where a ref points now is advisory; a failed census is unknown
+        log.warning("current pages unresolved", exc_info=True)
+        return dict.fromkeys(wanted, ("unavailable", None))
+    pages: dict[str, tuple[str, str | None]] = {}
+    for reference, spelled in wanted.items():
+        try:
+            path = resolve(spelled)
+        except ReferenceError as error:
+            missing = error.code == "REFERENCE_NOT_FOUND"
+            pages[reference] = ("absent" if missing else "unavailable", None)
+            continue
+        except (OSError, ValueError):
+            pages[reference] = ("unavailable", None)
+            continue
+        found = bool(path) and (root / path).is_file()
+        pages[reference] = ("resolved", path) if found else ("absent", None)
+    return pages
+
+
 def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str, str]:
     """Add an identity without reserializing or reordering existing frontmatter."""
     fm, _body, fm_text = vault_module.parse_frontmatter(markdown)
