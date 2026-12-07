@@ -275,6 +275,25 @@ def test_install_hook_removes_the_superseded_exomem_layout(tmp_path: Path) -> No
     assert sum("evermatter-retrieve-nudge" in c for c in _ups_cmds(data)) == 1
 
 
+def test_install_hook_keeps_superseded_scripts_when_the_settings_merge_fails(
+    tmp_path: Path,
+) -> None:
+    # The superseded-name cleanup must run only after the settings merge
+    # succeeds: a merge that raises must not leave settings pointing at script
+    # names the cleanup already deleted.
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    hd.mkdir()
+    for name in ("exomem_capture_nudge.py", "exomem-capture-nudge.sh"):
+        (hd / name).write_text("old deployed copy", encoding="utf-8")
+    sp.write_text("{ not valid json", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid hook config"):
+        hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    assert (hd / "exomem_capture_nudge.py").exists()
+    assert (hd / "exomem-capture-nudge.sh").exists()
+
+
 def test_install_hook_codex_migrates_old_kb_entries_and_preserves_other_hooks(
     tmp_path: Path,
 ) -> None:

@@ -184,10 +184,10 @@ def _check(
 
 
 def _setting_spelling(canonical: str) -> str:
-    """The environment spelling user-facing text should name for `EXOMEM_X`.
+    """The environment spelling user-facing text should name for `EVERMATTER_X`.
 
-    Code reads only `EXOMEM_X`, but a deployment may set the `EVERMATTER_X` or
-    `KB_MCP_X` alias instead; promotion renames the aliases into `EXOMEM_X` at
+    Code reads only `EVERMATTER_X`, but a deployment may set the `EXOMEM_X` or
+    `KB_MCP_X` alias instead; promotion renames the aliases into `EVERMATTER_X` at
     import, so the spelling actually set survives only in the inherited view.
     Name that spelling (highest precedence first), falling back to the name a
     writer persists.
@@ -917,7 +917,7 @@ def _check_lexical(vault_root: Path | None) -> DoctorCheck:
     from . import lexstore
 
     if lexstore.backend() == "python":
-        variable = _setting_spelling("EXOMEM_LEXICAL_BACKEND")
+        variable = _setting_spelling("EVERMATTER_LEXICAL_BACKEND")
         return _check(
             "dep.fts5-lexical",
             "warn",
@@ -1504,7 +1504,7 @@ def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
                 "graph_sync.state",
                 "warn",
                 "The graph is disabled, so the store serves no graph rows.",
-                f"Unset {_setting_spelling('EXOMEM_DISABLE_GRAPH_INDEX')} and restart the "
+                f"Unset {_setting_spelling('EVERMATTER_DISABLE_GRAPH_INDEX')} and restart the "
                 "service to serve the graph.",
                 details=details,
             )
@@ -2036,7 +2036,7 @@ def _check_write_path_env_flags(vault_root: Path | None) -> DoctorCheck:
         if total > 0:
             command = f'evermatter index --vault "{vault_root}" --scope vault'
             level: Status = "fail" if total >= _DEFERRED_BACKLOG_FAIL_TOTAL else "warn"
-            variable = _setting_spelling("EXOMEM_DISABLE_EVENT_INDEXES")
+            variable = _setting_spelling("EVERMATTER_DISABLE_EVENT_INDEXES")
             return _check(
                 "write_path.env_flags",
                 level,
@@ -2051,17 +2051,17 @@ def _check_write_path_env_flags(vault_root: Path | None) -> DoctorCheck:
     notes = []
     if not corpus_cache:
         notes.append(
-            f"{_setting_spelling('EXOMEM_DISABLE_CORPUS_CACHE')} is set (corpus-context cache off)."
+            f"{_setting_spelling('EVERMATTER_DISABLE_CORPUS_CACHE')} is set (corpus-context cache off)."
         )
     if not event_indexes:
         notes.append(
-            f"{_setting_spelling('EXOMEM_DISABLE_EVENT_INDEXES')} is set (no periodic drain)."
+            f"{_setting_spelling('EVERMATTER_DISABLE_EVENT_INDEXES')} is set (no periodic drain)."
         )
     if unreadable is not None:
         notes.append(f"The queued index work was not inspected: the vault's mode could not be read ({unreadable}).")
     if not graph_scheduling:
         notes.append(
-            f"{_setting_spelling('EXOMEM_DISABLE_GRAPH_SCHEDULING')} is set (no new graph work)."
+            f"{_setting_spelling('EVERMATTER_DISABLE_GRAPH_SCHEDULING')} is set (no new graph work)."
         )
     if notes:
         return _check(
@@ -2143,7 +2143,7 @@ def _check_frozen_verifier() -> DoctorCheck:
         ),
         ignored_fix
         or (
-            f"Either unset {_setting_spelling('EXOMEM_CLAIM_POLARITY_NLI')}, or install `uv sync --extra nli` "
+            f"Either unset {_setting_spelling('EVERMATTER_CLAIM_POLARITY_NLI')}, or install `uv sync --extra nli` "
             "and make the resident weights match a pin in the repository registry. "
             "A pin is only ever added in a reviewed diff."
         ),
@@ -2974,8 +2974,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
                 "embeddings.reembed",
                 "warn",
                 f"This cell encodes with {recall} and refuses its {serving['model']} sidecar; "
-                f"dense recall is off and {_setting_spelling('EXOMEM_RECALL_REEMBED')}=off keeps it off.",
-                f"Unset {_setting_spelling('EXOMEM_RECALL_REEMBED')} to let the cell re-embed and cut over.",
+                f"dense recall is off and {_setting_spelling('EVERMATTER_RECALL_REEMBED')}=off keeps it off.",
+                f"Unset {_setting_spelling('EVERMATTER_RECALL_REEMBED')} to let the cell re-embed and cut over.",
                 details=state,
             )
         return _check(
@@ -3002,8 +3002,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
             "warn",
             f"Recall serves {serving['model']} vectors while a sidecar for {building['model']} "
             f"is partly built ({building['paths_done']}/{state['paths_total']} pages); "
-            f"{_setting_spelling('EXOMEM_RECALL_REEMBED')}=off keeps it from finishing.",
-            f"Unset {_setting_spelling('EXOMEM_RECALL_REEMBED')} to let the service finish and cut over.",
+            f"{_setting_spelling('EVERMATTER_RECALL_REEMBED')}=off keeps it from finishing.",
+            f"Unset {_setting_spelling('EVERMATTER_RECALL_REEMBED')} to let the service finish and cut over.",
             details=state,
         )
     return _check(

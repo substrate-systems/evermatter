@@ -1,5 +1,5 @@
 ---
-name: exomem
+name: evermatter
 description: Minimal public sample schema for Evermatter smoke tests.
 version: 0.1.1
 ---

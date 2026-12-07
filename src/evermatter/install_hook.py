@@ -2054,17 +2054,11 @@ def install_hook(
         installed.append(
             _nudge_item(py_name, sh_name, event, hook_dir, client, home, activation_mode, timeout)
         )
-    superseded: list[dict] = []
     if specs is _HOOK_SPECS:
         _deploy_file(_HOOK_DIR_SRC / _LOCAL_CREDENTIAL_SCRIPT, hook_dir / _LOCAL_CREDENTIAL_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_SCRIPT, hook_dir / _CONTINUATION_SCRIPT)
         _deploy_file(_HOOK_DIR_SRC / _CONTINUATION_WRAPPER, hook_dir / _CONTINUATION_WRAPPER)
         installed.extend(_continuation_items(hook_dir, client, home, activation_mode))
-        # Upgrade cleanup: copies deployed under the pre-rename names would
-        # otherwise stay live beside the new ones.
-        superseded = _remove_deployed_scripts(
-            hook_dir, names=_SUPERSEDED_DEPLOYED_NAMES
-        )
 
     if metadata is not None:
         safe.write_nudge_file(
@@ -2112,7 +2106,7 @@ def install_hook(
         "config_changed": False,
         "backup": None,
         "alternates": [],
-        "superseded": superseded,
+        "superseded": [],
     }
     if wire:
         sp = (
@@ -2140,6 +2134,14 @@ def install_hook(
             for source in _alternate_sources(sp)
             if source.name != written
         ]
+        if specs is _HOOK_SPECS:
+            # Upgrade cleanup: copies deployed under the pre-rename names would
+            # otherwise stay live beside the new ones. Runs only after the settings
+            # merge succeeds: a failed merge must never leave settings pointing at
+            # script names this cleanup already deleted.
+            result["superseded"] = _remove_deployed_scripts(
+                hook_dir, names=_SUPERSEDED_DEPLOYED_NAMES
+            )
         result["stamp"] = _record_stamp(hook_dir, sp, client, activation_mode, home)
     return result
 
@@ -2287,9 +2289,11 @@ def discover_wired_profiles(
 ) -> list[dict]:
     """Local Claude Code profiles already wired to the retrieve nudge hook.
 
-    Only a profile whose settings already point at `evermatter-retrieve-nudge.sh`
-    is returned: a managed upgrade refreshes hooks a profile already wired,
-    never one that never asked for them.
+    Only a profile whose settings already point at the retrieve hook is
+    returned — under any name it has deployed as, matched through
+    `_RETRIEVE_HOOK_MARKERS` (`evermatter-retrieve-nudge.sh` and the pre-rename
+    `exomem-*` spellings): a managed upgrade refreshes hooks a profile already
+    wired, never one that never asked for them.
     """
     try:
         resolved_home = Path(home).expanduser() if home is not None else Path.home()
@@ -2373,9 +2377,11 @@ def refresh_wired_profiles(
     activation/profile bindings are retained only within the discovered home.
     """
     if os.environ.get("EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH"):
+        from .doctor import _setting_spelling
+
         report = {
             "skipped": True,
-            "reason": "EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH is set",
+            "reason": f"{_setting_spelling('EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH')} is set",
             "profiles": [],
             "success": True,
         }
