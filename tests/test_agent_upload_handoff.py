@@ -149,10 +149,10 @@ def test_cli_handoff_holds_exact_bytes_for_only_the_issuing_session(upload_env, 
 
 
 def test_upload_files_selects_a_resumable_handoff_for_a_large_source(upload_env):
-    from exomem import commands, public_tools, upload_handoff, upload_sessions
+    from exomem import commands, public_tools, upload_sessions
 
     vault, who, *_ = upload_env
-    size = upload_handoff.MAX_BYTES + 1
+    size = upload_sessions.ticket_request_max_bytes() + 1
     digest = hashlib.sha256(b"sample original").hexdigest()
     wire = public_tools.UploadFiles(lane="source", expected_sha256=digest, size_bytes=size)
     leaf, arguments = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
@@ -167,11 +167,14 @@ def test_upload_files_selects_a_resumable_handoff_for_a_large_source(upload_env)
 
 
 def test_large_source_respects_the_session_limit_and_an_explicit_hold(upload_env, monkeypatch):
-    from exomem import upload_handoff, upload_sessions
+    from exomem import upload_sessions
 
-    limit = upload_handoff.MAX_BYTES + 1
+    limit = upload_sessions.ticket_request_max_bytes() + 1
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(limit))
-    with pytest.raises(ValueError, match=f"TOO_LARGE: a Source session holds at most {limit:,} bytes"):
+    # The refusal names the limit and the one setting that raises it, by the name the operator sets.
+    with pytest.raises(ValueError, match=(
+            f"TOO_LARGE: this file is {limit + 1:,} bytes and this server keeps one file of at most {limit:,} bytes. "
+            "The server's EVERMATTER_UPLOAD_SESSION_MAX_BYTES setting raises that limit")):
         _prepare(upload_env, size_bytes=limit + 1)
     # A held request past the one-shot limit is a resumable session that ends as a held file.
     held = _prepare(upload_env, size_bytes=limit, held_only=True)
@@ -321,11 +324,11 @@ def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vaul
 def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     upload_env, tmp_path, monkeypatch, capsys,
 ):
-    from exomem import reserved_paths, source_imports, upload_handoff, upload_sessions
+    from exomem import reserved_paths, source_imports, upload_sessions
     from exomem.governance import lifecycle
     from test_governance_receipts import _write_restricting_policy
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
     data = b"A complete recording arrives in many parts."
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
@@ -424,9 +427,8 @@ def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     ("protocol", "tus 0.2.0"), ("resend_header", "Authorization"), ("metadata", ["filename"]),
 ])
 def test_attach_checks_the_advertised_source_session_contract(upload_env, monkeypatch, tmp_path, field, value):
-    from exomem import upload_handoff
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
     data = b"exact Source original"
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     descriptor["resumable"][field] = value
@@ -444,9 +446,9 @@ def test_attach_checks_the_advertised_source_session_contract(upload_env, monkey
 
 
 def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload_env, monkeypatch, tmp_path, capsys):
-    from exomem import upload_handoff, upload_sessions
+    from exomem import upload_sessions
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
     data = b"exact Source original"
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     handoff = tmp_path / "contract.json"
@@ -477,9 +479,9 @@ def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload
 
 @pytest.mark.parametrize("revoke_at", [None, "restart", "staging", "owner_binding", "publication"])
 def test_a_complete_source_part_recovers_under_its_issuing_login(upload_env, monkeypatch, revoke_at):
-    from exomem import upload_handoff, upload_sessions, upload_stage
+    from exomem import upload_sessions, upload_stage
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
     data = b"Durable bytes before the state can change."
     digest = hashlib.sha256(data).hexdigest()
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
@@ -1953,11 +1955,11 @@ def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_sto
 ):
     from fastmcp import Client
 
-    from exomem import server, upload_handoff, upload_sessions
+    from exomem import server, upload_sessions
     from exomem.vault import parse_frontmatter
 
     vault, who, *_ = upload_env
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)

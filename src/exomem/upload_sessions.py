@@ -74,8 +74,24 @@ _SWEEP_BATCH_SIZE = 128
 _SWEEP_BATCH_PAUSE_SECONDS = 1.0
 #: Bytes one request may carry: under the proxy edge's 100 MB body cap.
 MAX_PATCH_BYTES = 64 * 1024 * 1024
-DEFAULT_MAX_BYTES = 2 * 1024**3
+#: The part a client sends: half of what one request may carry, the size `evermatter attach` sends.
+PART_BYTES = MAX_PATCH_BYTES // 2
+#: The largest file that one upload may hold, on every upload route of a standalone server.
+#: `max_bytes_from_env` reads the setting; a Cloud cell keeps the gateway's own cap. A session
+#: carries any size in parts and the disk checks bound what it stores, so the default only stops
+#: a mistaken declaration; 10 GiB keeps a long recording.
+DEFAULT_MAX_BYTES = 10 * 1024**3
 MAX_BYTES_ENV = "EXOMEM_UPLOAD_SESSION_MAX_BYTES"
+#: The most that one request through the proxy edge carries: its 100 MB body cap. A ticket sends a
+#: larger file in parts, so a raised single-request setting never routes it into the edge's refusal.
+#: A deployment reached without that proxy may raise it.
+DEFAULT_EDGE_REQUEST_BYTES = 100 * 1024 * 1024
+EDGE_REQUEST_ENV = "EXOMEM_UPLOAD_EDGE_MAX_BYTES"
+#: The most that one plain `/upload` request carries. A larger file goes in parts through a session.
+DEFAULT_SINGLE_REQUEST_BYTES = DEFAULT_EDGE_REQUEST_BYTES
+SINGLE_REQUEST_ENV = "EXOMEM_UPLOAD_MAX_BYTES"
+#: The creation fields of a session that an upload ticket opens; the ticket fixes the rest.
+TICKET_METADATA = ("filename", "sha256")
 #: Sessions one credential binding may keep open at once.
 MAX_LIVE_PER_BINDING = 4
 #: The route a session is created at; a session lives at `<SESSIONS_PATH>/<id>`.
@@ -126,6 +142,11 @@ _REATTEMPT_CODES = frozenset({
 _now = time.time
 
 
+def retries_itself(code: str) -> bool:
+    """Whether the server retries a commit parked with `code` with no read of its session."""
+    return code in _REATTEMPT_CODES
+
+
 class SessionError(Exception):
     """A content-free refusal with the HTTP status the route answers."""
 
@@ -162,15 +183,38 @@ def header_count(value: str) -> int | None:
     return None
 
 
-def max_bytes_from_env() -> int:
-    """The longest session; a malformed setting falls back to the default."""
-    raw = os.environ.get(MAX_BYTES_ENV, "").strip()
+def _positive_setting(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
     if not raw:
-        return DEFAULT_MAX_BYTES
+        return default
     if raw.isascii() and raw.isdigit() and int(raw) > 0:
         return int(raw)
-    log.warning("%s is not a positive integer; using %d", MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
-    return DEFAULT_MAX_BYTES
+    log.warning("%s is not a positive integer; using %d", name, default)
+    return default
+
+
+def max_bytes_from_env() -> int:
+    """The largest file one upload may hold, and so the longest session; a malformed setting falls back to the default."""
+    return _positive_setting(MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
+
+
+def single_request_max_bytes() -> int:
+    """The most one plain `/upload` request carries, never more than one file may hold."""
+    return min(_positive_setting(SINGLE_REQUEST_ENV, DEFAULT_SINGLE_REQUEST_BYTES), max_bytes_from_env())
+
+
+def ticket_request_max_bytes() -> int:
+    """The most that a ticket sends in one request: what the listener takes, within the proxy edge's limit."""
+    return min(single_request_max_bytes(), _positive_setting(EDGE_REQUEST_ENV, DEFAULT_EDGE_REQUEST_BYTES))
+
+
+def too_large(size: int) -> str:
+    """The refusal for a file above the per-file cap: the cap, and the setting that raises it."""
+    from .env_compat import emitted_name
+
+    cap = max_bytes_from_env()
+    return (f"TOO_LARGE: this file is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
+            f"The server's {emitted_name(MAX_BYTES_ENV)} setting raises that limit")
 
 
 def required_metadata(lane: str) -> tuple[str, ...]:
@@ -182,19 +226,21 @@ def required_metadata(lane: str) -> tuple[str, ...]:
     raise ValueError("unsupported upload session lane")
 
 
-def handoff(base_url: str, *, lane: str = LANE) -> dict[str, Any]:
+def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[str, Any]:
     """What an upload handoff tells a client about sessions under `base_url`.
 
     Only what a client needs to open and fill a session; the recipe stays in
-    the docs, because every field here costs every caller's result.
+    the docs, because every field here costs every caller's result. A session
+    that an upload ticket opens takes only `TICKET_METADATA`.
     """
     return {
         "create_url": f"{base_url}{SESSIONS_PATH}",
         "protocol": f"tus {TUS_VERSION}",
         "resend_header": SECRET_HEADER,
         "max_part_bytes": MAX_PATCH_BYTES,
+        "part_bytes": PART_BYTES,
         "max_bytes": max_bytes_from_env(),
-        "metadata": list(required_metadata(lane)),
+        "metadata": list(TICKET_METADATA if ticket else required_metadata(lane)),
         "recipe": RECIPE_URL,
     }
 
@@ -386,7 +432,19 @@ def _expire(store: Path, session_id: str, vault_root: Path | None, now: float) -
         if expiry > now:
             return record
         _drop(store, session_id, vault_root)
+    if record.get("state") in _LIVE:
+        _end_ticket_arrival(record, vault_root, state="failed", **_expiry_outcome(record))
     return None
+
+
+def _expiry_outcome(record: dict) -> dict[str, str]:
+    """The code and reason a ticket's status keeps when its session expires with nothing kept."""
+    if record.get("state") == RECEIVING:
+        return {"code": "UPLOAD_SESSION_EXPIRED", "reason": "the upload expired before every part arrived, so nothing was kept"}
+    reason = "the upload expired before its save finished, so nothing was kept"
+    if record.get("code"):
+        return {"code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
+    return {"code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
 
 
 def sweep(vault_root: Path) -> None:
@@ -748,6 +806,8 @@ def delete(session: Session) -> None:
             _drop(session.store, session.id, session.vault_root)
     except Timeout as exc:
         raise committing from exc
+    _end_ticket_arrival(current or session.record, session.vault_root, state="failed", code="UPLOAD_CANCELLED",
+                        reason="the upload was cancelled before it finished, so nothing was kept")
 
 
 @contextmanager
@@ -762,11 +822,15 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
 
 
 def commit_copy_count(vault_root: Path, target: dict) -> int:
-    """Count the stages that coexist on the vault volume before a normal session installs."""
+    """Count the stages that coexist on the vault volume before a session's commit installs."""
     from . import add, preserve, vault
 
     if target.get("archive") is not None:
         # A member upload meters the actual compressed output and can reuse existing blobs.
+        return 0
+    if target.get("hold") and "destination" not in target:
+        # The commit links the part into the hold store and copies nothing; a hold that must copy instead,
+        # across volumes, checks its own room first, and the later save checks the room for the vault's copy.
         return 0
     if target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")
@@ -879,6 +943,24 @@ Committer = Callable[[Path, dict], dict]
 
 def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | None) -> None:
     _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
+    _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
+
+
+def _ticket_key(record: dict) -> str | None:
+    """The digest of the ticket that opened a session, which names its status record."""
+    key = (record.get("source_handoff") or {}).get("ticket_sha256")
+    return key if isinstance(key, str) else None
+
+
+def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
+    """Settle the status of the ticket that opened a session which ends with nothing kept."""
+    key = _ticket_key(record)
+    if vault_root is None or key is None:
+        return
+    # The ticket's status store belongs to the handoff module, which builds on this one.
+    from . import upload_handoff
+
+    upload_handoff.end_arrival(vault_root, key, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
@@ -1016,6 +1098,10 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
+    if vault_root is not None and (key := _ticket_key(record)) is not None:
+        from . import upload_handoff
+
+        upload_handoff.wait_for_save(vault_root, key, code=code, reason=reason)
 
 
 def _can_start(store: Path, record: dict) -> bool:

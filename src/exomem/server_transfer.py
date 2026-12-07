@@ -53,10 +53,10 @@ from .governance import principal as principal_module
 from .cloud_import_reply import ImportReplyRegistration
 from .vault import VaultPathError
 
-DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
 #: Loopback uploads never cross the Cloudflare edge, whose ~100 MB cap sets the public
-#: default. A request is spooled to temporary storage before the copy-time check, so this
-#: bound is refused early from Content-Length; a whole export fits, a runaway client stops.
+#: single-request limit (`upload_sessions.single_request_max_bytes`). A request is spooled to
+#: temporary storage before the copy-time check, so this bound is refused early from
+#: Content-Length; a whole export fits, a runaway client stops. The per-file cap bounds it.
 DEFAULT_LOCAL_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024
 #: Multipart framing and form fields that ride with the file part. The early Content-Length checks
 #: take it as the most a body carries beyond its file; only a client that pads its fields exceeds it.
@@ -611,10 +611,11 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
     manager = get_manager()
     try:
         lane = target.get("lane", upload_sessions.LANE)
-        if lane not in upload_tokens.UPLOAD_LANES:
-            raise upload_sessions.CommitFailed("INVALID_UPLOAD", "the upload session lane is invalid")
-        if target.get("hold"):
+        # Only a ticket's session holds, and a ticket may name the import lane too.
+        if target.get("hold") and lane in upload_handoff.HANDOFF_LANES:
             return _commit_held_session(vault_root, part, record)
+        if lane not in upload_tokens.UPLOAD_LANES or target.get("hold"):
+            raise upload_sessions.CommitFailed("INVALID_UPLOAD", "the upload session lane is invalid")
         if lane == "source":
             receipt = _commit_source_session(vault_root, part, record)
         else:
@@ -639,28 +640,52 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
 def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     """Hold a verified session's bytes for the issuing session and return the file handle.
 
-    The commit runs under the issuing session's principal, so `save_source` in that session redeems the handle.
+    The commit runs under the issuing session's principal, so the lane's save in that session redeems the handle.
     A repeated commit finds its hold already named, so the quota counts the bytes once. The hold's limit is the
     session maximum: a session's held total may not pass its largest single hold, so one session-sized file fits.
+    A ticket that names its destination then saves the hold there, as its one-shot send does, and an import
+    ticket's hold takes the name that `imports.file` derives from the ticket token. The hold links the verified
+    part rather than copying it, so the file stays one copy on disk until a save makes the vault's copy.
     """
     from . import held_uploads
 
     target = record["target"]
-    secret = held_uploads.session_secret(record["id"])
-    if (handle := held_uploads.existing(vault_root, secret)) is not None:
-        return handle
+    key = record["source_handoff"]["ticket_sha256"]
+    status = upload_handoff.status_name(key) if "destination" in target else None
+    secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
+    handle = held_uploads.existing(vault_root, secret)
     try:
-        with part.open("rb") as stream:
-            return held_uploads.hold(
-                vault_root, stream, lane=target["lane"], filename=target["filename"],
+        if handle is None:
+            # The session verified the part against its digest before this commit, and writes it no more.
+            handle = held_uploads.hold_verified_file(
+                vault_root, part, sha256=record["sha256"], lane=target["lane"], filename=target["filename"],
                 content_type=target.get("content_type"), max_bytes=upload_sessions.max_bytes_from_env(),
-                expected_sha256=record["sha256"], secret=secret,
+                secret=secret, import_key=target.get("import_key"), status=status,
             )
     except held_uploads.HeldUploadError as exc:
         # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
-        raise upload_sessions.CommitFailed(
-            exc.code, exc.reason, retryable=exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD"),
-        ) from exc
+        # The session's failure settles a destination ticket's status as refused.
+        retryable = exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD")
+        raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=retryable) from exc
+    if status is None:
+        return handle
+    try:
+        saved = _save_on_arrival(vault_root, handle, target["destination"])
+    except BaseException:
+        # The save may have committed before the break, so its status is unknown, as for a one-shot send.
+        upload_handoff.update_status(vault_root, key, state="unknown", code="UPLOAD_SEND_FAILED")
+        raise
+    _record_send_outcome(vault_root, key, 201, saved)
+    return saved
+
+
+def _keep_status_with_session(vault_root: Path, record: dict) -> None:
+    """Keep a destination ticket's status record while its session lives, and through the hold its commit makes."""
+    from . import held_uploads
+
+    if "destination" in record.get("target", {}) and isinstance(record.get("source_handoff"), dict):
+        upload_handoff.extend_status(vault_root, record["source_handoff"]["ticket_sha256"],
+                                     float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
 
 
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
@@ -758,9 +783,7 @@ class TransferConfig:
 def load_transfer_config() -> TransferConfig:
     """Read upload/download auth and sizing config from the environment."""
     upload_token = os.environ.get("EXOMEM_UPLOAD_TOKEN", "").strip() or None
-    upload_max_bytes = int(
-        os.environ.get("EXOMEM_UPLOAD_MAX_BYTES", str(DEFAULT_UPLOAD_MAX_BYTES))
-    )
+    upload_max_bytes = upload_sessions.single_request_max_bytes()
     large_upload_base = (
         os.environ.get("EXOMEM_LARGE_UPLOAD_BASE_URL", "").strip().rstrip("/") or None
     )
@@ -777,9 +800,9 @@ def load_transfer_config() -> TransferConfig:
         principal_signing_root=upload_tokens.private_signing_root(
             upload_token, os.environ.get("EXOMEM_JWT_SIGNING_KEY"),
         ),
-        local_upload_max_bytes=int(
+        local_upload_max_bytes=min(int(
             os.environ.get("EXOMEM_LOCAL_UPLOAD_MAX_BYTES", str(DEFAULT_LOCAL_UPLOAD_MAX_BYTES))
-        ),
+        ), upload_sessions.max_bytes_from_env()),
     )
 
 
@@ -1030,18 +1053,17 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
                 state="unknown", code="UPLOAD_SEND_FAILED")
         raise
     if "destination" in ticket:
-        _record_send_outcome(vault_root, ticket, status, body)
+        _record_send_outcome(vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(), status, body)
     if status != 201:
         # The claim spent the ticket, so a refusal must say that a retry needs a new upload.
         body = {**body, "reason": f"{body['reason']}. {upload_handoff.SPENT_REMEDY}"}
     return JSONResponse(body, status_code=status)
 
 
-def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict) -> None:
-    """Move a destination ticket's status to what its one send settled: refused, held or saved."""
-    key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+def _record_send_outcome(vault_root: Path, key: str, status: int, body: dict) -> None:
+    """Move a destination ticket's status, named by the ticket's digest `key`, to what its send settled."""
     if status != 201:
-        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
+        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"), reason=body.get("reason"))
     elif (body.get("save") or {}).get("state") == "kept":
         upload_handoff.update_status(vault_root, key, state="kept", code=body["save"].get("code"),
                                      kept_as=body["save"].get("kept_as"))
@@ -1075,7 +1097,7 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
     bounded = Request(request.scope, receive=bounded_receive)
     declared = _header_count(request.headers.get("content-length", ""))
     if declared is not None and declared > maximum + _FORM_OVERHEAD_BYTES:
-        return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit"}
+        return 413, {"code": "TOO_LARGE", "reason": upload_handoff.over_ticket(maximum, ticket["principal"])}
     # The allowance's before-body check ran in `claim_upload`, before the ticket was spent (`_ticket_admission`).
     file = ticket.get("declared_file")
     try:
@@ -1197,15 +1219,6 @@ SEND_PAGE_HEADERS = {
 }
 
 
-def _same_bytes(path: Path, sha256: str) -> bool:
-    """Whether the file already at `path` holds these bytes, so a resend is a repeat, not a second photo."""
-    try:
-        with path.open("rb") as handle:
-            return hashlib.file_digest(handle, "sha256").hexdigest() == sha256
-    except OSError:
-        return False
-
-
 def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """Save a just-held evidence upload where its ticket says, with the same command `save_evidence` runs.
 
@@ -1242,17 +1255,30 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
         except (ValueError, OSError) as exc:
             return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
 
-    row = save(held["file"])
-    from . import preserve as preserve_module
+    def stored(filename: str) -> dict | None:
+        # A repeat of a save that landed, as after a crash, finds its file by its bytes, pooled or not, even
+        # where the duplicate index cannot answer.
+        from . import client_artifacts
+        from . import preserve as preserve_module
 
-    name, _protected = preserve_module._artifact_name(
-        vault_root, destination["scope"], destination["category"], str(held["file"]["file_name"]), raw_protection=False,
-    )
-    taken = preserve_module.evidence_folder(vault_root, destination["scope"], destination["category"]) / name
-    if row.get("code") == "ARTIFACT_EXISTS" and not _same_bytes(taken, held["hash"]):
-        # Phones name many photos alike (`image.jpg`); other bytes under the same name get the digest in theirs.
-        name = Path(str(held["file"]["file_name"]))
-        row = save({**held["file"], "file_name": f"{name.stem}-{held['hash'][:12]}{name.suffix}"})
+        found = preserve_module.stored_artifact(
+            vault_root, scope=destination["scope"], category=destination["category"], filename=filename,
+            sha256=held["hash"],
+        )
+        if found is None:
+            return None
+        row = found.receipt(size=held["size"], content_type=held["content_type"])
+        client_artifacts._add_citation(row, found.sidecar_path)
+        return row
+
+    name = Path(str(held["file"]["file_name"]))
+    # Phones name many photos alike (`image.jpg`); other bytes under the same name get the digest in theirs.
+    renamed = f"{name.stem}-{held['hash'][:12]}{name.suffix}"
+    row = save(held["file"])
+    if row.get("code") == "ARTIFACT_EXISTS":
+        row = stored(str(name)) or save({**held["file"], "file_name": renamed})
+    if row.get("code") == "ARTIFACT_EXISTS":
+        row = stored(renamed) or row
     if row.get("state") == "kept":
         return {
             "lane": held["lane"],
@@ -1540,7 +1566,8 @@ def register_transfer_routes(
         if declared is not None and declared > max_bytes + _FORM_OVERHEAD_BYTES:
             # Refuse before the multipart parser spools the whole body to disk.
             return JSONResponse(
-                {"code": "TOO_LARGE", "reason": f"upload exceeds the {max_bytes:,}-byte limit"},
+                {"code": "TOO_LARGE", "reason": f"upload exceeds the {max_bytes:,}-byte limit of one request; "
+                 f"send a larger file in parts through {upload_sessions.SESSIONS_PATH}"},
                 status_code=413,
             )
         try:
@@ -1831,17 +1858,17 @@ def register_transfer_routes(
             return _tus_refusal(
                 "INVALID_UPLOAD", "`Upload-Length` and a well-formed `Upload-Metadata` are required", 400
             )
-        # The keys an upload handoff advertises: one list, so the two never disagree.
-        lane = "source" if delegated else _upload_lane(request)
-        missing = [key for key in upload_sessions.required_metadata(lane) if not metadata.get(key, "").strip()]
+        # The keys an upload handoff advertises: one list, so the two never disagree. A ticket fixes its lane,
+        # which the claim below reads, and the rest of the target.
+        lane = None if delegated else _upload_lane(request)
+        required = upload_sessions.TICKET_METADATA if lane is None else upload_sessions.required_metadata(lane)
+        missing = [key for key in required if not metadata.get(key, "").strip()]
         if missing:
             return _tus_refusal(
                 "INVALID_UPLOAD", f"`Upload-Metadata` lacks {', '.join(missing)}", 400
             )
-        if delegated and metadata.get("lane", "source") != "source":
-            return _tus_refusal("INVALID_UPLOAD", "a Source ticket cannot select another lane", 400)
         preserve_module = _preserve_module()
-        from . import add
+        from . import add, held_uploads
         from .cli_ops import OpError, error_dict
 
         raw_protection, members, flag_refusal = _upload_flags(
@@ -1924,19 +1951,43 @@ def register_transfer_routes(
                 raise _AllowanceSessionError(answer)
 
         async def admit_source(who: principal_module.RequestPrincipal, ticket_record: dict) -> None:
+            nonlocal lane
             if declared > session_max_bytes:
                 raise upload_sessions.SessionError("TOO_LARGE", f"a session holds at most {session_max_bytes:,} bytes", 413)
+            lane = ticket_record["lane"]
+            if metadata.get("lane", lane) != lane:
+                raise upload_sessions.SessionError("INVALID_UPLOAD", f"a {lane} ticket cannot select another lane", 400)
+            if members:
+                raise upload_sessions.SessionError("INVALID_UPLOAD", "archive=members preserves Evidence directly", 400)
             held = ticket_record.get("hold") is True
             if held and (raw_protection or diarize is not None):
-                # As the one-shot hold route refuses them: the redeeming `save_source` call sets both.
+                # As the one-shot hold route refuses them: the save that redeems the hold sets them.
                 raise upload_sessions.SessionError(
-                    "INVALID_UPLOAD", "a held upload takes raw_protection and diarize when save_source redeems it", 400)
+                    "INVALID_UPLOAD", "a held upload takes raw_protection and diarize when its save redeems it", 400)
             with principal_module.request_scope(who):
                 try:
                     await check_destination(held)
+                    if held and (destination := ticket_record.get("destination")) is not None:
+                        # A save on arrival is decided at open, not after every part has arrived. Its name is not
+                        # checked for existence: the save renames a file that clashes.
+                        artifact, _ = preserve_module.evidence_artifact(
+                            vault_root, scope=destination["scope"], category=destination["category"],
+                            filename=target["filename"], raw_protection=False,
+                        )
+                        preserve_module.admit_destination(vault_root, artifact)
                 except (OpError, ValueError) as exc:
                     error = error_dict(exc)
                     raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
+            if held:
+                # What the held session's commit needs beyond the hold: the save on arrival, or the import identity.
+                target.update({key: ticket_record[key] for key in ("destination", "import_key") if key in ticket_record})
+
+        async def refused(code: str, reason: str, status: int, **extra: str) -> JSONResponse:
+            # Once the claim has spent the ticket, a refusal says so and settles the ticket's destination status.
+            if ticket is not None:
+                await run_in_threadpool(upload_handoff.end_arrival, vault_root, ticket["source_handoff"]["ticket_sha256"],
+                                        state="refused", code=code, reason=reason)
+            return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
 
         try:
             if delegated:
@@ -1953,6 +2004,9 @@ def register_transfer_routes(
                     return _tus_refusal("UPLOAD_HANDOFF_UNAVAILABLE", upload_handoff.TICKET_UNUSABLE_REASON, 401)
             else:
                 await check_destination()
+            if ticket is not None and ticket["lane"] == held_uploads.IMPORT_LANE:
+                # `imports.file` names the hold from the ticket token alone, as for a one-shot send.
+                target["hold_secret"] = upload_handoff.hold_secret(ticket["nonce"])
             session, secret = await run_in_threadpool(
                 upload_sessions.create,
                 vault_root,
@@ -1964,20 +2018,19 @@ def register_transfer_routes(
                 source_handoff=ticket["source_handoff"] if ticket is not None else None,
             )
         except preserve_module.PreserveError as exc:
-            return _tus_refusal(exc.code, exc.reason, 400)
+            return await refused(exc.code, exc.reason, 400)
         except (OpError, ValueError) as exc:
             error = error_dict(exc)
-            return _tus_refusal(error["code"], error["message"], 400)
+            return await refused(error["code"], error["message"], 400)
         except add.AddError as exc:
-            return _tus_refusal(exc.code, exc.reason, 400)
+            return await refused(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return _tus_refusal(exc.code, exc.reason, exc.status, handoff_spent=ticket is not None,
-                                **getattr(exc, "headers", {}))
+            return await refused(exc.code, exc.reason, exc.status, **getattr(exc, "headers", {}))
         except OSError:
             if ticket is None:
                 raise
             log.exception("could not create a delegated upload session")
-            return _tus_refusal("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503, handoff_spent=True)
+            return await refused("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503)
         await run_in_threadpool(upload_sessions.start_commit, session, commit)
         return Response(
             status_code=201,
@@ -2083,6 +2136,8 @@ def register_transfer_routes(
             refusal = exc
         finally:
             new_offset, complete = await run_in_threadpool(patch.close)
+        if new_offset > offset:
+            await run_in_threadpool(_keep_status_with_session, vault_root, session.record)
         if refusal is not None:
             return _tus_refusal(
                 refusal.code, refusal.reason, refusal.status, **{"Upload-Offset": str(new_offset)}

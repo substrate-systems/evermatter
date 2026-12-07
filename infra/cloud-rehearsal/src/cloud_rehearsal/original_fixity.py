@@ -75,7 +75,9 @@ SEED = """
 import io, json, os, random, sys
 from pathlib import Path
 from exomem.governance.principal import library_scope
-from exomem.preserve import MAX_UPLOAD_BYTES, preserve_stream
+from exomem.preserve import preserve_stream
+# The largest drawn original: one request's limit, which every release's preserve accepts.
+MAX_ORIGINAL_BYTES = 100 * 1024 * 1024
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
 start, stop, mean, category = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 count, total = 0, 0
@@ -83,7 +85,7 @@ with library_scope():
     for index in range(start, stop):
         # Seeded by index, so every run draws the same sizes; index 0 is exactly the mean.
         drawn = mean if index == 0 else round(random.Random(index).expovariate(1 / mean))
-        size = min(MAX_UPLOAD_BYTES, max(1, drawn))  # preserve refuses a larger upload
+        size = min(MAX_ORIGINAL_BYTES, max(1, drawn))
         result = preserve_stream(vault, scope='rehearsal', category=category, filename=f'original-{index:05d}.bin',
                                  stream=io.BytesIO(os.urandom(size)), content_type='application/octet-stream')
         count += 1
