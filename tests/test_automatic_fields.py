@@ -510,3 +510,79 @@ def test_a_file_collection_of_a_served_store_vault_takes_new_fields_in_process(s
     rows_now = served_call(service.root, "record_memory", action="query", collection="Notebook")["rows"]
     assert receipt["added_fields"] == {"outside_claim": "string"}
     assert [(row["title"], row["outside_claim"]) for row in rows_now] == [("first", "the maker says 40 g")]
+
+
+def refused_update_of_an_undeclared_field(vault) -> tuple[dict, str]:
+    """A ledger with one row, and the held candidate that an update naming a field it lacks leaves: the row and the held id."""
+    file_create(vault, "Ledger")
+    commands.op_record_memory(vault, "append", collection="Ledger", item={"title": "first"}, why=WHY)
+    row = rows(vault)[0]
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(
+            vault, "update", collection="Ledger", item_id=row["id"], changes={"reader_note": "worth a second look"}, why=WHY,
+        )
+    assert refused.value.code == "SCHEMA_UNKNOWN_FIELD"
+    return row, refused.value.details["held"]["held_id"]
+
+
+def test_an_agent_resumes_a_held_edit_with_no_changes_and_new_fields_for_the_held_field(build, vault):
+    async def scenario(client):
+        await _call(client, "add_record", FIRST_ROW)
+        row = (await _call(client, "query_records", {"collection": "Ledger"}))["rows"][0]
+        edit = {"collection": "Ledger", "record": row["id"], "why": WHY}
+        refusal = await _call(client, "edit_record", {**edit, "changes": {"reader_note": "worth a second look"}})
+        # What the agent sent: the held candidate resumed, nothing overridden, the field it carries named in new_fields.
+        resumed = await _call(client, "edit_record", {
+            **edit, "changes": {}, "held": refusal["error"]["retry"]["arguments"]["held"],
+            "options": {"new_fields": ["reader_note"]},
+        })
+        return refusal, resumed
+
+    refusal, resumed = _session(build(), scenario)
+
+    assert refusal["error"]["code"] == "SCHEMA_UNKNOWN_FIELD"
+    assert resumed["operation"] == "update" and resumed["added_fields"] == {"reader_note": "string"}
+    assert rows(vault)[0]["reader_note"] == "worth a second look"
+
+
+def test_resuming_a_held_update_still_refuses_a_new_field_that_neither_the_call_nor_the_held_candidate_carries(file_vault):
+    row, held = refused_update_of_an_undeclared_field(file_vault)
+
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(
+            file_vault, "update", collection="Ledger", item_id=row["id"], changes={}, why=WHY, held=held,
+            new_fields=["checked_on"],
+        )
+
+    assert refused.value.code == "INVALID_RECORD_ARGUMENTS"
+    assert "new_fields names fields that changes does not carry" in refused.value.message
+    assert "checked_on" not in declared(file_vault)
+
+
+def test_a_resumed_update_that_is_refused_again_for_the_held_field_offers_new_fields_with_the_held_id(file_vault):
+    row, held = refused_update_of_an_undeclared_field(file_vault)
+
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(
+            file_vault, "update", collection="Ledger", item_id=row["id"], changes={}, why=WHY, held=held,
+        )
+
+    assert refused.value.code == "SCHEMA_UNKNOWN_FIELD"
+    assert refused.value.details["retry_with"] == {"new_fields": ["reader_note"], "held": held}
+
+
+def test_resuming_a_held_append_on_a_served_store_vault_adds_the_field_the_held_candidate_carries(service):
+    with pytest.raises(OpError) as refused:
+        served_call(
+            service.root, "record_memory", action="append", collection=CID,
+            item={"title": "second", "outside_claim": "the maker says 40 g"}, why=WHY,
+        )
+    held = refused.value.details["held"]["held_id"]
+
+    receipt = served_call(
+        service.root, "record_memory", action="append", collection=CID, held=held, why=WHY, new_fields=["outside_claim"],
+    )
+
+    stored = served_call(service.root, "record_memory", action="query", collection=CID)["rows"]
+    assert receipt["operation"] == "append" and receipt["added_fields"] == {"outside_claim": "string"}
+    assert {row["title"]: row.get("outside_claim") for row in stored} == {"Canonical": None, "second": "the maker says 40 g"}

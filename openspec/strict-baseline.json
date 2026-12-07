@@ -1188,7 +1188,6 @@
     "too-long spec/epistemic-utility-regression :: Harm and efficiency are explicit",
     "too-long spec/epistemic-utility-regression :: Outcome actors and judges are isolated",
     "too-long spec/epistemic-utility-regression :: Outcome suites measure task outcome over sessions",
-    "too-long spec/existing-edit-review-handshake :: Review Intent Is Non-Circular During Validation",
     "too-long spec/existing-vault-onboarding :: Existing-vault onboarding is documented",
     "too-long spec/find-recall-efficiency :: A hit on a long Source is one hit with its matched passage",
     "too-long spec/find-recall-efficiency :: A managed recall never loads the corpus matrix on its request thread",

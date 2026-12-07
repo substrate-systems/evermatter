@@ -111,6 +111,8 @@ class Custody:
         """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
 
         A call like that stated no version, so its redeem can write none: the agent names the row's current id.
+        A call that names no row at all, neither by id nor by a locator the guard replaces, is not one:
+        its refusal names what is missing.
         """
         if not any(guard.reading == "item_ref" for guard in self.guard):
             return False
@@ -119,6 +121,10 @@ class Custody:
             if guard.reading == "as_sent" and value is not None:
                 return False
             if guard.reading == "item_ref" and _states_version(value):
+                return False
+            if guard.reading == "item_ref" and value is None and all(
+                _value_at(arguments, _path(name)) is None for name in guard.replaces
+            ):
                 return False
         return True
 

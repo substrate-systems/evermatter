@@ -997,6 +997,9 @@ class CreationPreflight:
     #: Whether the caller named a validated draft. A call that did commits in one
     #: call: the review hash it would copy from the validate result is the server's.
     draft_bound: bool = True
+    #: Whether the previewed call already carried a reviewed-none decision. A creation preview's contract
+    #: result never counts it, so the preview must not ask for it again.
+    decision_sent: bool = False
 
     #: A profile page's creation needs no relation review while it is a draft, so its preview names the
     #: exact source it would write instead of a review draft; see `require_profile_preview`.
@@ -1052,7 +1055,10 @@ class CreationPreflight:
             value["placement"] = self.placement
         if fields := self.review_fields.as_dict():
             value["relation_review_fields"] = fields
-        if next_action := _review_next_action(self.profile, self.weak_relations):
+        blocked = self.contract_result is not None and self.contract_result.blocks_on_relation_decision
+        if next_action := _review_next_action(
+            self.profile, self.weak_relations, blocked and not self.decision_sent
+        ):
             value["next_action"] = next_action
             value["review_token"] = creation_review(self.draft_id, self.draft_hash, self.draft_token)
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
@@ -1218,7 +1224,8 @@ class ExistingPreflight:
             value["draft_token"] = self.transition_token
         if fields := relation_review.ReviewFieldCheck(ignored=self.ignored_review_fields).as_dict():
             value["relation_review_fields"] = fields
-        if next_action := _review_next_action(self.profile, self.weak_relations):
+        blocked = self.contract_result is not None and self.contract_result.blocks_on_relation_decision
+        if next_action := _review_next_action(self.profile, self.weak_relations, blocked):
             value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
@@ -1956,11 +1963,24 @@ def creation_review_fields(review: str) -> tuple[str, str, str] | None:
     return fields[0], fields[1], fields[2]
 
 
-def _review_next_action(profile: bool, weak: Sequence[relation_barrier.WeakEdge]) -> str | None:
-    """What a preview tells the agent to do before a commit: the profile step, the weak-relation step, or both."""
+def _review_next_action(
+    profile: bool,
+    weak: Sequence[relation_barrier.WeakEdge],
+    needs_decision: bool,
+) -> str | None:
+    """What a preview tells the agent to do before a commit: the profile step, the weak-relation step, or both.
+
+    A page that links nowhere also needs its reason with the `review`, so a preview that names `review`
+    says so; a commit that carries the review alone is refused.
+    """
     steps = [PROFILE_PREVIEW_NEXT_ACTION] if profile else []
     if weak:
         steps.append(relation_barrier.weak_preview_next_action(weak))
+    if steps and needs_decision:
+        steps.append(
+            "This page also links to no other page, so send "
+            f"{semantic_contract.relation_decision_arguments()} in that same call, or link a related page."
+        )
     return " ".join(steps) or None
 
 
@@ -2476,9 +2496,8 @@ def _preflight_existing(
     requested_decision: relation_review.LifecycleDecision | None = None
     # A reviewed-none request records a decision only when the page needs one, judged at the
     # contract evaluation below: a page already in force (carried, or reviewed earlier) records
-    # none, so repeating the request writes no new file. A call that names no validated
-    # transition has no validate result to copy a hash from; the server's own `transition_hash`
-    # stands in for it.
+    # none, so repeating the request writes no new file. The decision binds the server's own
+    # `transition_hash`; a caller that sends a hash only repeats it.
     review_requested: semantic_contract.RelationReviewState | None = None
     ignored_review_fields: tuple[str, ...] = ()
     if applicability != "full":
@@ -2494,15 +2513,9 @@ def _preflight_existing(
         ).ignored
         relation_disposition = None
     if relation_disposition == "reviewed_none":
-        if not validate_only and relation_review_hash is None:
-            if transition_token is not None:
-                absent = relation_review.missing_review_fields_error(
-                    ("relation_review_hash",),
-                    validated="transition_token",
-                    hash_source="semantic.relation_review_hash in the validate_only result",
-                )
-                raise SemanticWriteError(absent.code, absent.reason, missing=absent.missing)
-        elif not validate_only and relation_review_hash != transition_hash:
+        # The hash is derived from the transition token, so a caller that sent the token proves
+        # nothing more by sending the hash too; a hash that is sent must still be that one.
+        if not validate_only and relation_review_hash not in (None, transition_hash):
             raise SemanticWriteError(
                 "LIFECYCLE_TRANSITION_REVIEW_MISMATCH",
                 "review hash does not match the validated transition",
@@ -6053,6 +6066,7 @@ def _preflight_creation(
                 relation_review.review_applies(validation.relation_disposition),
             ),
             draft_bound=draft_bound,
+            decision_sent=relation_disposition == "reviewed_none",
             profile=_is_profile(root, state.page_type),
             after_corpus=after_corpus,
             weak_relations=verdict.weak,

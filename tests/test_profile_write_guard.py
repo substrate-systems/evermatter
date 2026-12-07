@@ -224,3 +224,138 @@ def test_a_connected_agent_cannot_promote_a_note_to_a_profile_by_superseding_it(
 
     assert refusal["code"] == "PROFILE_SUPERSESSION_REFUSED"
     assert _bytes(pages, NOTE) == before
+
+
+UNLINKED = "No other page fits this preference."
+LINE = {"category": "rule", "text": "Prefer short sessions."}
+
+
+@pytest.fixture
+def unlinked_profile(pages: Path, mcp) -> str:
+    """A profile page created after the vault's first governed call: it is not grandfathered and links nowhere."""
+    # The first governed commit installs the activation manifest, which grandfathers the pages that exist then.
+    assert "error" not in _public(mcp, "add_observation", note=NOTE, **LINE)
+    path = f"{KB}/Notes/Profiles/new-games.md"
+    (pages / path).write_text(
+        "---\ntitle: New games\ntype: profile\nstatus: active\ntopics: [games]\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000501\n---\n\n# New games\n\n## Observations\n\n"
+        f"{CHEAP}\n## Relations\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_connected_agent_saves_a_line_on_a_profile_page_that_links_nowhere(
+    pages: Path, mcp, unlinked_profile: str
+) -> None:
+    # The review proves the preview; the reason says the page stands alone. Both come from the agent's own call.
+    line = {"note": unlinked_profile, **LINE}
+    review = _public(mcp, "add_observation", **line, preview=True)["semantic"]["review_token"]
+
+    saved = _public(mcp, "add_observation", **line, review=review, unlinked_reason=UNLINKED)
+
+    assert "error" not in saved
+    assert b"Prefer short sessions." in _bytes(pages, unlinked_profile)
+
+
+def _follow(mcp, tool: str, call: dict, refusal: dict) -> dict:
+    """Send the retry a refusal carries: it changes the refused call, or it is another tool's whole call."""
+    retry = refusal["retry"]
+    arguments = {**call, **retry["arguments"]} if retry["tool"] == tool else retry["arguments"]
+    # A placeholder in angle brackets stands for text the agent writes.
+    written = {key: UNLINKED if str(value).startswith("<") else value for key, value in arguments.items()}
+    return _public(mcp, retry["tool"], **written)
+
+
+def test_a_review_sent_without_the_reason_is_refused_with_a_retry_that_saves(
+    pages: Path, mcp, unlinked_profile: str
+) -> None:
+    # The refusal must name a call the agent can send; one that names a field the tool lacks leaves it stuck.
+    line = {"note": unlinked_profile, **LINE}
+    review = _public(mcp, "add_observation", **line, preview=True)["semantic"]["review_token"]
+    call = {**line, "review": review}
+    refusal = _public(mcp, "add_observation", **call)["error"]
+    assert refusal["code"] == "RELATION_DISPOSITION_MISSING"
+
+    saved = _follow(mcp, "add_observation", call, refusal)
+
+    assert "error" not in saved
+    assert b"Prefer short sessions." in _bytes(pages, unlinked_profile)
+
+
+def test_a_preview_of_a_line_on_a_page_that_links_nowhere_tells_the_agent_to_send_the_reason_with_review(
+    mcp, unlinked_profile: str
+) -> None:
+    # The agent sends the review the preview names; with no reason beside it the save is refused.
+    preview = _public(mcp, "add_observation", note=unlinked_profile, **LINE, preview=True)
+
+    assert "unlinked_reason" in preview["semantic"]["next_action"]
+
+
+def test_a_preview_of_a_line_on_a_page_that_needs_no_reason_does_not_ask_for_one(pages: Path, mcp) -> None:
+    # A page that stands without a decision ignores a reason and warns, so asking for one only misleads.
+    preview = _public(mcp, "add_observation", note=PROFILE, **LINE, preview=True)
+
+    assert "unlinked_reason" not in preview["semantic"]["next_action"]
+
+
+def test_a_connected_agent_saves_an_edit_on_a_profile_page_that_links_nowhere(pages: Path, mcp, unlinked_profile: str) -> None:
+    # edit_note shares the review path of add_observation: the reason must not need a hash the tool cannot take.
+    edit = {"note": unlinked_profile, "why": "change a rule", "action": "replace_text", "old_text": "Tactical", "new_text": "Slow"}
+    review = _public(mcp, "edit_note", **edit, preview=True)["semantic"]["review_token"]
+
+    saved = _public(mcp, "edit_note", **edit, review=review, unlinked_reason=UNLINKED)
+
+    assert "error" not in saved
+    assert b"Slow cooperative play only." in _bytes(pages, unlinked_profile)
+
+
+def test_a_door_insert_that_asks_for_a_preview_is_sent_to_the_preview_that_saves(pages: Path, mcp) -> None:
+    # manage_memory has no preview operation, so a refusal that names one leaves the agent with no call to make.
+    line = {"path": PROFILE, "content": LINE["text"], "category": LINE["category"]}
+    refused = _public(
+        mcp, "manage_memory", operation="observations.insert", arguments={**line, "validate_only": True}
+    )["error"]
+    assert refused["code"] == "INVALID_OBSERVE_INPUT"
+
+    preview = _follow(mcp, "manage_memory", line, refused)
+
+    call = {key: value for key, value in refused["retry"]["arguments"].items() if key != "preview"}
+    saved = _public(mcp, refused["retry"]["tool"], **call, review=preview["semantic"]["review_token"])
+    assert "error" not in saved
+    assert b"Prefer short sessions." in _bytes(pages, PROFILE)
+
+
+def test_a_door_insert_at_a_position_is_told_it_has_no_preview_instead_of_a_retry_that_drops_the_position(
+    pages: Path, mcp
+) -> None:
+    # A preview that names a unit previews an update, so the add preview is not this call's retry.
+    line = {"path": PROFILE, "content": LINE["text"], "category": LINE["category"], "unit": "coop"}
+
+    refused = _public(
+        mcp, "manage_memory", operation="observations.insert", arguments={**line, "validate_only": True}
+    )["error"]
+
+    assert "retry" not in refused and "unit_ref" in refused["message"]
+    # The page is not read before this refusal, so it also names the plain insert another page takes.
+    assert "without validate_only" in refused["message"]
+
+
+def test_a_review_sent_to_edit_note_for_an_observation_without_the_reason_is_refused_with_a_retry_that_saves(
+    pages: Path, mcp, unlinked_profile: str
+) -> None:
+    # A unit edit spells its retry through a field map, so a call that carries a review token must be in it.
+    (unit,) = _public(mcp, "read_page", page=unlinked_profile, part="units")["units"]
+    edit = {
+        "note": unlinked_profile, "why": "change a rule", "action": "edit_observation",
+        "observation": unit["id"], "category": "rule", "text": "Slow cooperative play only.",
+    }
+    review = _public(mcp, "edit_note", **edit, preview=True)["semantic"]["review_token"]
+    call = {**edit, "review": review}
+    refusal = _public(mcp, "edit_note", **call)["error"]
+    assert refusal["code"] == "RELATION_DISPOSITION_MISSING"
+
+    saved = _follow(mcp, "edit_note", call, refusal)
+
+    assert "error" not in saved
+    assert b"Slow cooperative play only." in _bytes(pages, unlinked_profile)

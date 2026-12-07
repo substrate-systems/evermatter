@@ -735,6 +735,8 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         wire["preview"] = True
     if operation.get("relation_disposition") == "reviewed_none":
         wire["unlinked_reason"] = operation.get("relation_review_reason")
+    if operation.get("transition_token") is not None:
+        wire["review"] = operation["transition_token"]
     if kind == "replace_string":
         wire.update(_given({"old_text": operation.get("old_string"), "new_text": operation.get("new_string"),
                             "replace_all": operation.get("replace_all")}))
@@ -1343,7 +1345,7 @@ _NOTE_INVERSE = {"validate_only": "preview", "response_detail": "detail"}
 # The closed field spellings shared by existing-unit edits and their previews.
 _OBSERVATION_EDIT_INVERSE = {
     "path": "note", "unit": "observation", "unit_ref": "observation",
-    "content": "text", "reason": "why", **_NOTE_INVERSE,
+    "content": "text", "reason": "why", "transition_token": "review", **_NOTE_INVERSE,
 }
 
 TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict -- the closed set of typed tool names the surface lists.
@@ -1371,7 +1373,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "Add one line (an observation) to an existing note.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
-                 inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
+                 inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links",
+                          "transition_token": "review", **_NOTE_INVERSE}),
            Route("observe_memory", when={"operation": "validate"}, add={"preview": True},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE})],
           example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
@@ -1389,7 +1392,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  inverse=_OBSERVATION_EDIT_INVERSE,
                  derived=frozenset({"expected_hash"})),
            Route("observe_memory", when={"operation": "remove"}, add={"action": "remove_observation"},
-                 inverse={"path": "note", "unit": "observation", "unit_ref": "observation", "reason": "why", **_NOTE_INVERSE},
+                 inverse={"path": "note", "unit": "observation", "unit_ref": "observation", "reason": "why",
+                          "transition_token": "review", **_NOTE_INVERSE},
                  derived=frozenset({"expected_hash"})),
            Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_claim_edit),
            Route("observe_memory", when={"operation": "assess"}, reverse=_spell_claim_edit)],
