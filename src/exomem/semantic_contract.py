@@ -5233,6 +5233,13 @@ _ENRICHMENT_OWNED_FIELDS = frozenset(
     }
 )
 
+#: The ``SemanticPageState`` field names ``_same_raw_state`` compares — every
+#: field the enrichment does not own, resolved once instead of per page pair.
+_RAW_COMPARED_FIELDS = tuple(
+    raw.name for raw in dataclass_fields(SemanticPageState)
+    if raw.name not in _ENRICHMENT_OWNED_FIELDS
+)
+
 
 def _same_raw_state(previous: SemanticPageState | None, state: SemanticPageState) -> bool:
     """Whether the memo's earlier raw state stands for this one as enrichment's input.
@@ -5243,11 +5250,7 @@ def _same_raw_state(previous: SemanticPageState | None, state: SemanticPageState
     """
     if previous is None or previous.source_hash != state.source_hash:
         return False
-    return all(
-        getattr(previous, raw.name) == getattr(state, raw.name)
-        for raw in dataclass_fields(SemanticPageState)
-        if raw.name not in _ENRICHMENT_OWNED_FIELDS
-    )
+    return all(getattr(previous, raw) == getattr(state, raw) for raw in _RAW_COMPARED_FIELDS)
 
 
 def build_corpus_context_with_census(
