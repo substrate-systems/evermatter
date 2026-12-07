@@ -16,6 +16,7 @@ layout the web uploaders expect.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tomllib
@@ -232,14 +233,25 @@ def _core_payload(vault: Path | None, release: str | None = None) -> dict[str, s
     return payload
 
 
-def _workflow_payload(name: str, release: str | None = None) -> dict[str, str]:
+# Rewrites a generated relative path, `references/<name>.md`, to the core skill's copy; it
+# matches a closed path shape and does not interpret the text around it.
+_REFERENCE_PATH = re.compile(
+    r"(?<![\w./-])references/(?=[\w-]+\.md\b)"
+)  # nosemgrep: ep-word-search, ep-lexical-intent -- generated path shape, not a vocabulary.
+
+
+def _workflow_payload(
+    name: str, release: str | None = None, *, shared_references: bool = False
+) -> dict[str, str]:
     source = workflow_skills.source_dir(name)
     workflow_skills.validate_contract_projection(name, source)
-    payload = {
-        "SKILL.md": render_shipped_markdown(
-            (source / "SKILL.md").read_text(encoding="utf-8"), release
-        )
-    }
+    text = render_shipped_markdown((source / "SKILL.md").read_text(encoding="utf-8"), release)
+    if shared_references:
+        # The directory edition carries one copy of the references, in the core skill, so a
+        # workflow skill links there and ships none of its own.
+        text = _REFERENCE_PATH.sub(f"../{workflow_skills.CORE_SKILL_NAME}/references/", text)
+        return {"SKILL.md": text}
+    payload = {"SKILL.md": text}
     for reference in sorted((_SKILL_SRC / "references").glob("*.md")):
         payload[f"references/{reference.name}"] = render_shipped_markdown(
             reference.read_text(encoding="utf-8"), release
@@ -248,13 +260,21 @@ def _workflow_payload(name: str, release: str | None = None) -> dict[str, str]:
 
 
 def skill_payload(
-    name: str, *, vault: Path | None = None, release: str | None = None
+    name: str,
+    *,
+    vault: Path | None = None,
+    release: str | None = None,
+    shared_references: bool = False,
 ) -> dict[str, str]:
-    """Return the complete canonical payload for a core or workflow skill."""
+    """Return the complete canonical payload for a core or workflow skill.
+
+    `shared_references` makes a workflow skill link the core skill's references instead of
+    carrying its own copy; the core skill is unchanged.
+    """
     return (
         _core_payload(vault, release)
         if name == workflow_skills.CORE_SKILL_NAME
-        else _workflow_payload(name, release)
+        else _workflow_payload(name, release, shared_references=shared_references)
     )
 
 
