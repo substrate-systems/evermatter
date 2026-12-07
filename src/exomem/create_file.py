@@ -164,6 +164,13 @@ def create_file(
             ),
         )
 
+    # The commit refuses a path that differs only by case from a stored one, so a validation reads the same
+    # keys. A stored path of this spelling is an edit, which the commit never checks.
+    from .vault_store import read as store_read
+
+    if (collision := store_read.case_refusal(vault_root, rel_path)) is not None:
+        raise CreateFileError(code=collision.code, reason=collision.message)
+
     existing_text: str | None = None
     existing_guard: vault_module.PathGuard | None = None
     existing_file = abs_path.exists()
@@ -384,8 +391,6 @@ def create_file(
         auxiliary: list[PlannedWrite] = []
         derived_auxiliaries: list[tuple[str, PlannedWrite]] = []
         top_index = kb_root(vault_root) / "index.md"
-        from .vault_store import read as store_read
-
         # A store-mode top index is a stored page that may have no file yet, so the store answers first.
         if (
             store_read.holds_file(vault_root, relative_posix(top_index, vault_root))

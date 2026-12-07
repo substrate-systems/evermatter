@@ -275,6 +275,17 @@ def cutover_components() -> dict[str, str]:
     return components
 
 
+def cutover_applies() -> bool:
+    """Whether this process has a cutover to report: it warms as a standby or was promoted from one.
+
+    A standalone process, such as a Cloud cell or a cold-started worker, never hands over to a
+    replacement, so it has nothing to report here. Its warm-up shows in readiness ``reasons`` and
+    ``retrieval``.
+    """
+    with _lock:
+        return _standby or _promoted
+
+
 def cutover_ready() -> bool:
     """Whether this process could be promoted without a cold start."""
     return all(state == "ready" for state in cutover_components().values())
@@ -290,10 +301,14 @@ def waiting_component() -> str | None:
 
 def readiness_payload(vault_root: Path | None = None) -> dict[str, Any]:
     """The ``cutover`` block published beside the serving readiness status."""
-    components = cutover_components()
+    applicable = cutover_applies()
+    # Empty without a cutover: a component that no standby will finish reads as a stalled hand-over, and an empty
+    # set also leaves every supervisor release's waiting-component reader with nothing to name.
+    components = cutover_components() if applicable else {}
     payload = {
+        "applicable": applicable,
         "components": components,
-        "cutover_ready": all(state == "ready" for state in components.values()),
+        "cutover_ready": applicable and all(state == "ready" for state in components.values()),
         "standby": in_standby(),
         # An adoption that succeeded but owes a bounded drain is not the same
         # event as a clean one, and the operator needs to see which happened.
