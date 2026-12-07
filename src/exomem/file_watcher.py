@@ -2946,29 +2946,33 @@ class FileWatcher:
         # Seed immediately (off the boot path — this is the watcher's own
         # daemon thread), then re-walk every RECONCILE_INTERVAL to bound drift.
         succeeded = False
-        try:
-            succeeded = self._reconcile_once(seed=True)
-            carried = self._current_startup_graph()
-            if succeeded and carried is not None:
-                carried.bind(self._vault_root)
-        except Exception:  # noqa: BLE001 - completion must unblock activation
-            log.exception("file watcher: startup freshness seed failed")
-        finally:
-            self._seed_succeeded = succeeded
-            self._seed_published.set()
-            if not self._dispatch_waits_for_seed:
-                self._seed_complete.set()
-        if self._importer is not None and succeeded and not self._stop.is_set():
-            self._recover_bindings()  # after the seed is published, so a rebuild never delays activation
-        while self._wait_interval():
-            self._reconcile_once(seed=False)
+        # A pass is the scope's unit, as a request is: its media recover and
+        # offload scan answer each placement question once, not once per file.
+        with state_paths.resolution_scope():
             try:
-                from . import brief_watermarks, served_context
+                succeeded = self._reconcile_once(seed=True)
+                carried = self._current_startup_graph()
+                if succeeded and carried is not None:
+                    carried.bind(self._vault_root)
+            except Exception:  # noqa: BLE001 - completion must unblock activation
+                log.exception("file watcher: startup freshness seed failed")
+            finally:
+                self._seed_succeeded = succeeded
+                self._seed_published.set()
+                if not self._dispatch_waits_for_seed:
+                    self._seed_complete.set()
+            if self._importer is not None and succeeded and not self._stop.is_set():
+                self._recover_bindings()  # after the seed is published, so a rebuild never delays activation
+        while self._wait_interval():
+            with state_paths.resolution_scope():  # a pass is the scope's unit, as a request is
+                self._reconcile_once(seed=False)
+                try:
+                    from . import brief_watermarks, served_context
 
-                served_context.sweep(self._vault_root)
-                brief_watermarks.sweep(self._vault_root)
-            except Exception:  # noqa: BLE001 - private-record retention never stops watcher convergence
-                log.debug("served context retention unavailable")
+                    served_context.sweep(self._vault_root)
+                    brief_watermarks.sweep(self._vault_root)
+                except Exception:  # noqa: BLE001 - private-record retention never stops watcher convergence
+                    log.debug("served context retention unavailable")
         self._reconcile_stopped_cleanly = True
 
     @property
