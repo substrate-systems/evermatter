@@ -290,8 +290,8 @@ def continuation_enabled(decoding: dict) -> bool:
 def decoding_revision(decoding: dict) -> int:
     """The revision label of the decoding under its switches.
 
-    With the single-timestamp continuation switched off the decoding is the one before it was added,
-    and its label is `revision_without_continuation`.
+    With the single-timestamp continuation switched off the label is `revision_without_continuation`,
+    the decoding without that mechanism.
     """
     return decoding["revision"] if continuation_enabled(decoding) else decoding["revision_without_continuation"]
 
@@ -692,7 +692,11 @@ class OnnxWhisperBackend:
                     detected_vad = next(self._vad.segment_batch(padded[None], np.array([len(padded)]), rate))
                     advance = length
                     # VAD skips non-speech but leaves spoken windows unchanged.
-                    if next(detected_vad, None) is not None:
+                    speech = next(detected_vad, None)
+                    if speech is not None and speech[0] > 0:
+                        # A window that opens on noise starts at the speech's onset: a decode over the noise wrote words never said.
+                        advance = min(int(speech[0]), length)
+                    elif speech is not None:
                         lang_arg = requested if requested is not None else (previous if not per_window else None)
                         (
                             chosen,
