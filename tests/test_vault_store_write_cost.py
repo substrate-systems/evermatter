@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from collections import Counter
 from contextlib import closing, contextmanager
+from dataclasses import replace
 
 import pytest
 import test_vault_store_read_write as read_write
@@ -384,6 +385,42 @@ class SaveCounts:
         return taken
 
 
+class EnrichmentTrace:
+    """Which pages a measured save enriches, and where: ``corpus`` is ``(path, build index,
+    supplied slot)`` for every enrichment a ``build_corpus_context_with_census`` loop runs, and
+    ``page_states`` the paths enriched beside one — a save's own before/after/candidate states,
+    which pay their parse whatever the memo says. The assertion message gets both lists whole,
+    so a CI failure names every enriched path and the build that enriched it."""
+
+    def __init__(self, monkeypatch):
+        self.builds: list[bool] = []
+        self.corpus: list[tuple[str, int, bool]] = []
+        self.page_states: list[str] = []
+        self._inside = 0
+        build = semantic_contract.build_corpus_context_with_census
+        enrich = semantic_contract.enrich_page_state
+
+        def traced_build(*args, **kwargs):
+            self.builds.append(
+                kwargs.get("registry") is not None or kwargs.get("language_registry") is not None
+            )
+            self._inside = len(self.builds)
+            try:
+                return build(*args, **kwargs)
+            finally:
+                self._inside = 0
+
+        def traced_enrich(root, state, *args, **kwargs):
+            if self._inside:
+                self.corpus.append((state.path, self._inside, self.builds[self._inside - 1]))
+            else:
+                self.page_states.append(state.path)
+            return enrich(root, state, *args, **kwargs)
+
+        monkeypatch.setattr(semantic_contract, "build_corpus_context_with_census", traced_build)
+        monkeypatch.setattr(semantic_contract, "enrich_page_state", traced_enrich)
+
+
 @pytest.mark.timeout(300)
 def test_a_store_writes_corpus_derivation_does_not_grow_with_the_pages(
     served, writer, corpus_cache_on, monkeypatch  # noqa: F811
@@ -614,3 +651,97 @@ def test_a_store_creation_judges_its_page_again_only_when_the_store_or_its_polic
     seen[during] = _commit_reviewed_draft(served, len(cases), lambda: None, while_validating=commit_other)
     expected[during] = (2, "revalidated")
     assert seen == expected, "(corpus builds, outcome) for each event between the preflight and the commit"
+
+
+@pytest.mark.timeout(300)
+def test_a_store_save_after_a_full_corpus_rebuild_enriches_only_the_pages_that_changed(
+    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the background corpus builder republishes the resident corpus with
+    every page a fresh object, so a save after one finds no page it knows by identity and enriches
+    the vault again — the preflight stall measured on a real deployment. The saves that surround a
+    republish enrich only the pages that the commits changed, whatever the republish re-parsed."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    grow(writer, 1, 40, on_disk=served)
+    edit(served, create(served, "Warm-up"))
+    counts = SaveCounts(monkeypatch)
+    counts.take()
+    path = create(served, "First probe")
+    counts.take()
+    grow(writer, 100, 1, on_disk=served)
+    # What the background builder leaves when it republishes: the resident context re-parsed whole,
+    # every page's state a new object. The enrichment memo is not the publish's to drop.
+    cache_key = semantic_contract._corpus_cache_key(served)
+    with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
+        semantic_contract._CORPUS_CONTEXT_CACHE.pop(cache_key, None)
+    assert semantic_contract.publish_store_corpus(served, wait=True)
+    counts.take()
+    trace = EnrichmentTrace(monkeypatch)
+    edit(served, path)
+    counts.take()
+    # The measured save re-enriches only the pages the commits since the memo's context changed:
+    # the note it targets and the entity committed beside it, plus the navigation and log pages
+    # the intervening create rewrote — never a page the republish merely re-parsed. The save's
+    # own before/after states enrich beside the corpus builds, whatever the memo says.
+    assert {rel for rel, _build, _slot in trace.corpus} == {
+        path,
+        "Knowledge Base/Entities/People/Person 100.md",
+        "Knowledge Base/index.md",
+        "Knowledge Base/log.md",
+        "Knowledge Base/Notes/index.md",
+    }, (trace.corpus, trace.page_states)
+    assert set(trace.page_states) == {path}, (trace.corpus, trace.page_states)
+
+
+@pytest.mark.timeout(300)
+def test_a_store_save_keeps_its_enrichment_memo_when_the_resident_corpus_moved_mid_build(
+    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a commit or derivation batch that replaces the resident corpus while
+    a save's enrichment build is running made the write gate drop the finished memo, so the next save
+    enriched every page again. The memo is kept — its exact-hit check still keys it to the context
+    the build started from — and the next save reuses what that context shares with the new one."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    grow(writer, 1, 40, on_disk=served)
+    edit(served, create(served, "Warm-up"))
+    cache_key = semantic_contract._corpus_cache_key(served)
+    # A detached rebuild's corpus: every page a fresh object, the content the publish path leaves.
+    built = semantic_contract.collect_store_corpus(served)
+    assert built is not None
+    # No memo may reach the measured save except the one the mid-build-swapped save writes: a
+    # warm-up memo would let value reuse answer the save without the write gate ever mattering.
+    semantic_contract._ENRICHED_CONTEXT_MEMO.clear()
+    semantic_contract._PREPARED_ENRICHMENT.clear()
+    enrich_page_state = semantic_contract.enrich_page_state
+    moves = []
+
+    def advance_resident_during_enrich(root, state, *args, **kwargs):
+        # Each enrichment the build finishes is one the resident moved under: install another
+        # fresh context object, the object a commit or a publish would have left.
+        with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
+            moves.append(semantic_contract._CORPUS_CONTEXT_CACHE[cache_key][1])
+            semantic_contract._CORPUS_CONTEXT_CACHE[cache_key] = (
+                built.census, replace(built.context),
+            )
+            semantic_contract._CORPUS_CONTEXT_LANGUAGE_HASHES[cache_key] = built.language_hash
+        return enrich_page_state(root, state, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "enrich_page_state", advance_resident_during_enrich)
+    counts = SaveCounts(monkeypatch)
+    counts.take()
+    path = create(served, "Probe")
+    assert moves, "the save enriched no page, so no build ran over a replaced resident corpus"
+    counts.take()
+    trace = EnrichmentTrace(monkeypatch)
+    edit(served, path)
+    counts.take()
+    # Only what the probe's own commit wrote — the note plus its navigation and log updates —
+    # may enrich: the memo the swapped save kept is the only one this save can stand on, and it
+    # covers every other page's bytes.
+    assert {rel for rel, _build, _slot in trace.corpus} == {
+        path,
+        "Knowledge Base/index.md",
+        "Knowledge Base/log.md",
+        "Knowledge Base/Notes/index.md",
+    }, (trace.corpus, trace.page_states)
+    assert set(trace.page_states) == {path}, (trace.corpus, trace.page_states)
