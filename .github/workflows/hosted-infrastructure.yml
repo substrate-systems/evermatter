@@ -251,7 +251,8 @@ jobs:
   image-admission-runtime:
     name: Scoped image admission runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The release verifier cases build its image and run real gh Jobs in the cluster, so this job needs a longer limit than the other K3s jobs.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5

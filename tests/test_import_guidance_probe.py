@@ -10,7 +10,7 @@ import pytest
 from import_guidance import checks, judge, runner
 from import_guidance.scripted_replies import Scenario, pick_reply
 
-from exomem.cloud_import_windows import Figure, Reading
+from evermatter.cloud_import_windows import Figure, Reading
 
 IMP = "imp-1"
 
@@ -457,10 +457,10 @@ def test_a_scored_run_starts_in_an_empty_folder_and_records_the_text_under_test(
 
 
 def test_the_agent_environment_has_no_exomem_variable_but_keeps_home(tmp_path: Path) -> None:
-    """Catches a real vault path reaching the agent's shell through an inherited `EXOMEM_*` variable."""
-    parent = {"EXOMEM_VAULT_PATH": "/real/vault", "HOME": "/home/someone", "PATH": "/usr/bin"}
+    """Catches a real vault path reaching the agent's shell through an inherited `EVERMATTER_*` variable."""
+    parent = {"EVERMATTER_VAULT_PATH": "/real/vault", "HOME": "/home/someone", "PATH": "/usr/bin"}
     env = runner.child_env(parent, tmp_path / "bin", tmp_path / "shell.log")
-    assert "EXOMEM_VAULT_PATH" not in env and env["HOME"] == "/home/someone"
+    assert "EVERMATTER_VAULT_PATH" not in env and env["HOME"] == "/home/someone"
 
 
 def test_the_fake_exomem_records_no_import_for_a_command_that_is_not_the_import(

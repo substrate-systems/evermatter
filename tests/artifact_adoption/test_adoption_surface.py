@@ -67,7 +67,7 @@ def _stage_evidence_receipt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, object]:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"selected exact bytes"
 
@@ -109,7 +109,7 @@ def _stage_source_receipt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, object]:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     data = b"selected source bytes"
 
@@ -180,7 +180,7 @@ def test_public_source_and_evidence_commands_forward_the_closed_adoption_envelop
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, commands
+    from evermatter import client_artifacts, commands
 
     source_calls: list[dict[str, object]] = []
     evidence_calls: list[dict[str, object]] = []
@@ -234,7 +234,7 @@ def test_public_source_and_evidence_commands_forward_the_closed_adoption_envelop
 
 
 def test_compact_projection_preserves_approved_bounded_adoption_outcomes() -> None:
-    from exomem.mutation_terminal import _artifact_receipt_projection
+    from evermatter.mutation_terminal import _artifact_receipt_projection
 
     receipt = {
         "version": 1,
@@ -284,7 +284,7 @@ def test_compact_projection_preserves_approved_bounded_adoption_outcomes() -> No
 
 def test_compact_projection_reports_a_repeat_hand_over_as_already_stored() -> None:
     """A repeat hand-over must not read as nothing stored and nothing failed."""
-    from exomem.mutation_terminal import _artifact_receipt_projection
+    from evermatter.mutation_terminal import _artifact_receipt_projection
 
     existing = "Knowledge Base/Evidence/project/deliverables/final.png"
     result = {
@@ -321,7 +321,7 @@ def test_compact_projection_reports_a_repeat_hand_over_as_already_stored() -> No
 
 def test_compact_projection_preserves_logical_counts_when_malformed_rows_are_bounded() -> None:
     """Detail repair must not rewrite the core's logical overflow summary."""
-    from exomem.mutation_terminal import _artifact_receipt_projection
+    from evermatter.mutation_terminal import _artifact_receipt_projection
 
     result = {
         "files": [
@@ -347,7 +347,7 @@ def test_compact_projection_preserves_logical_counts_when_malformed_rows_are_bou
 
 
 def test_public_adoption_and_delivery_schemas_are_closed() -> None:
-    from exomem import commands
+    from evermatter import commands
 
     source = inspect.signature(commands.op_capture_source).parameters["adoption"].annotation
     evidence = inspect.signature(commands.op_preserve_artifacts).parameters["adoption"].annotation
@@ -369,7 +369,7 @@ def test_public_adoption_trigger_schema_matches_runtime_bound(
     length: int,
     accepted: bool,
 ) -> None:
-    from exomem import client_artifacts, commands, media_processing
+    from evermatter import client_artifacts, commands, media_processing
 
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "preserve_artifacts")
     schema = next(item for item in command.params if item.name == "adoption").schema
@@ -427,16 +427,16 @@ def test_registry_mcp_rest_openapi_and_cli_share_closed_adoption_contract(
     monkeypatch: pytest.MonkeyPatch,
     capsys,
 ) -> None:
-    from exomem import commands, server
-    from exomem.__main__ import main
-    from exomem.governance import principal
+    from evermatter import commands, server
+    from evermatter.__main__ import main
+    from evermatter.governance import principal
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-key")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-key")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
     mcp = server.build_server(require_auth=False)
 
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "preserve_artifacts")
@@ -522,14 +522,14 @@ def test_delivery_registry_mcp_and_openapi_close_nested_platform_proof(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import commands, server
+    from evermatter import commands, server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-key")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-key")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
     mcp = server.build_server(require_auth=False)
     document = TestClient(mcp.http_app()).get("/api/openapi.json").json()
     openapi_delivery = document["paths"]["/api/record_memory"]["post"]["requestBody"][
@@ -556,8 +556,8 @@ def test_delivery_registry_mcp_and_openapi_close_nested_platform_proof(
 
 
 def test_record_memory_delivery_argument_is_append_only(tmp_path: Path) -> None:
-    from exomem import record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError) as raised:
         record_memory.record_memory(
@@ -580,10 +580,10 @@ def test_upload_capability_is_an_explicit_non_committing_handoff(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "synthetic-secret")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://memory.example")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "synthetic-secret")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example")
 
     result = commands.op_transfer_artifact(tmp_path, operation="upload", lane="evidence")
 
@@ -594,8 +594,8 @@ def test_upload_capability_is_an_explicit_non_committing_handoff(
 
 
 def test_record_delivery_requires_existing_collection_before_any_write(tmp_path: Path) -> None:
-    from exomem import record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError) as raised:
         record_memory.record_memory(
@@ -627,7 +627,7 @@ def test_existing_compatible_records_collection_accepts_reported_delivery_after_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import record_memory
+    from evermatter import record_memory
 
     collection = _setup_delivery_collection(vault)
     receipt = _stage_evidence_receipt(vault, tmp_path, monkeypatch)
@@ -655,7 +655,7 @@ def test_matching_platform_proof_is_required_for_verified_remote_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import record_memory
+    from evermatter import record_memory
 
     collection = _setup_delivery_collection(vault)
     receipt = _stage_evidence_receipt(vault, tmp_path, monkeypatch)
@@ -694,8 +694,8 @@ def test_invalid_delivery_writes_no_record(
     case: str,
     expected_code: str,
 ) -> None:
-    from exomem import record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
 
     collection = _setup_delivery_collection(
         vault, link_type="string" if case == "incompatible-link" else "link"
@@ -737,8 +737,8 @@ def test_delivery_envelope_rejects_unknown_fields_before_record_write(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
 
     collection = _setup_delivery_collection(vault)
     receipt = _stage_evidence_receipt(vault, tmp_path, monkeypatch)
@@ -767,8 +767,8 @@ def test_source_adoption_receipt_cannot_authorize_evidence_delivery(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
 
     collection = _setup_delivery_collection(vault)
     receipt = _stage_source_receipt(vault, source_schema, tmp_path, monkeypatch)
@@ -793,8 +793,8 @@ def test_missing_mapped_link_field_is_machine_readable_and_writes_nothing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
 
     collection = _setup_delivery_collection(vault)
     receipt = _stage_evidence_receipt(vault, tmp_path, monkeypatch)
@@ -826,8 +826,8 @@ def test_delivery_rechecks_receipt_at_record_commit_boundary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import record_governance, record_memory
-    from exomem.cli_ops import OpError
+    from evermatter import record_governance, record_memory
+    from evermatter.cli_ops import OpError
 
     collection = _setup_delivery_collection(vault)
     receipt = _stage_evidence_receipt(vault, tmp_path, monkeypatch)

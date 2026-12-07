@@ -1,4 +1,4 @@
-"""Fixture-data unit tests for `exomem.eval_report` — model-free and fast.
+"""Fixture-data unit tests for `evermatter.eval_report` — model-free and fast.
 
 These run in the lean (embedding-free) pytest job like any other test: the
 module under test is pure (no torch, no live vault/model access), so the corpus
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from exomem import eval_report
+from evermatter import eval_report
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GOLDEN = Path(__file__).resolve().parent / "golden" / "queries.yaml"

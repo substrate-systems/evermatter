@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from record_presentation_fixtures import ITEM_KEY, setup_collection, values
 
-from exomem import record_formats, records, vault
-from exomem import structured_collections as collections
+from evermatter import record_formats, records, vault
+from evermatter import structured_collections as collections
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])

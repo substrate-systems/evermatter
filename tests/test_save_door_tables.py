@@ -13,9 +13,9 @@ import json
 import pytest
 from test_write_intake_files import _local_session
 
-from exomem import held_uploads
-from exomem import server as server_module
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import held_uploads
+from evermatter import server as server_module
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 EXPORT = b"id,name,size\n" + b"".join(b"%d,alder %d,%d\n" % (n, n, n % 4) for n in range(1, 13))
 
@@ -23,8 +23,8 @@ EXPORT = b"id,name,size\n" + b"".join(b"%d,alder %d,%d\n" % (n, n, n % 4) for n 
 @pytest.fixture
 def mcp(vault, monkeypatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     return server_module.build_server(require_auth=False)
 
 
@@ -58,7 +58,7 @@ def test_a_source_whose_original_is_pooled_names_its_table(vault, mcp, monkeypat
     """A vault that keeps originals in its shared pool holds no file at the Source's path, so the door reads the stage."""
     import os
 
-    from exomem import artifact_lifecycle, original_pool
+    from evermatter import artifact_lifecycle, original_pool
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -85,7 +85,7 @@ def test_evidence_saved_from_text_with_a_data_file_name_names_its_table(vault, m
 
 def test_a_source_sent_to_the_upload_route_names_its_table(vault):
     """The receipt of a direct or resumable Source upload, which `exomem attach` hands back to the agent."""
-    from exomem import add, schema, server_transfer
+    from evermatter import add, schema, server_transfer
 
     with request_scope(local_owner_principal(surface="mcp")):
         receipt = server_transfer._capture_source_under_guard(  # noqa: SLF001 - the upload route's own commit
@@ -128,7 +128,7 @@ def test_a_source_handed_over_by_the_client_names_its_table(vault, mcp, tmp_path
     """Defect: a file that the person handed to the client, saved as a Source through its handle, named no table."""
     import hashlib
 
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     def staged(file, _budget, **_kwargs):
         path = tmp_path / "handed-over.csv"

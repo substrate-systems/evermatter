@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, lexstore, tag_variants, vault, writer_lease
+from evermatter import commands, lexstore, tag_variants, vault, writer_lease
 
 
 @pytest.fixture(autouse=True)
@@ -178,10 +178,10 @@ _UNIT = "## Observations\n- [operating constraint] Keep retries bounded #reliabi
 
 
 def test_maximal_write_keeps_the_authored_tags(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     _fake_catalogue(monkeypatch, _rows(*[["failures"]] * 3))
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "remember")
-    from exomem import note as note_module
+    from evermatter import note as note_module
 
     captured = {}
     original = note_module._render_note
@@ -203,9 +203,9 @@ def test_maximal_write_keeps_the_authored_tags(tmp_path, monkeypatch):
 
 
 def test_add_surfaces_tag_advice(vault, source_schema, monkeypatch):
-    from exomem import add as add_module
+    from evermatter import add as add_module
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     _fake_catalogue(monkeypatch, _rows(*[["failures"]] * 3))
     result = add_module.add(
         vault,
@@ -216,7 +216,7 @@ def test_add_surfaces_tag_advice(vault, source_schema, monkeypatch):
         url="https://example.com/failure",
         tags=["failure"],
     )
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     written = vault / result.path
     assert vault_module.parse_frontmatter(written.read_text(encoding="utf-8"))[0]["tags"] == [
@@ -226,10 +226,10 @@ def test_add_surfaces_tag_advice(vault, source_schema, monkeypatch):
 
 
 def test_edit_never_rewrites_authored_tags(vault, monkeypatch):
-    from exomem import edit as edit_module
-    from exomem import vault as vault_module
+    from evermatter import edit as edit_module
+    from evermatter import vault as vault_module
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     _fake_catalogue(monkeypatch, _rows(*[["failures"]] * 3))
     target = _page(vault, "Notes/Insights/tagged.md", "tags: [keep]")
     rel = target.relative_to(vault).as_posix()
@@ -240,10 +240,10 @@ def test_edit_never_rewrites_authored_tags(vault, monkeypatch):
 
 
 def test_link_surfaces_tag_advice(vault, monkeypatch):
-    from exomem import link as link_module
-    from exomem import vault as vault_module
+    from evermatter import link as link_module
+    from evermatter import vault as vault_module
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     _fake_catalogue(monkeypatch, _rows(*[["failures"]] * 3))
     result = link_module.link(
         vault,
@@ -258,10 +258,10 @@ def test_link_surfaces_tag_advice(vault, monkeypatch):
 
 
 def test_balanced_write_keeps_the_authored_tag_and_advises(tmp_path, monkeypatch):
-    from exomem import mutation_terminal, vocabulary_delivery
-    from exomem.governance.principal import library_scope
+    from evermatter import mutation_terminal, vocabulary_delivery
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     _fake_catalogue(monkeypatch, _rows(*[["failures"]] * 3))
     path = _page(tmp_path, "Notes/new.md", "tags: [failure]", _UNIT)
     rel = path.relative_to(tmp_path).as_posix()
@@ -279,10 +279,10 @@ def test_balanced_write_keeps_the_authored_tag_and_advises(tmp_path, monkeypatch
 
 
 def test_tag_advisory_respects_an_off_envelope(tmp_path, monkeypatch):
-    from exomem import mutation_terminal, vocabulary_delivery
-    from exomem.governance.principal import library_scope
+    from evermatter import mutation_terminal, vocabulary_delivery
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "off")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
     _fake_catalogue(monkeypatch, _rows(*[["failures"]] * 3))
     path = _page(tmp_path, "Notes/quiet.md", "tags: [failure]", _UNIT)
     terminal = mutation_terminal.committed_terminal(
@@ -295,7 +295,7 @@ def test_tag_advisory_respects_an_off_envelope(tmp_path, monkeypatch):
 
 
 def test_relation_review_notice_keeps_the_single_advisory_slot():
-    from exomem import vocabulary_delivery
+    from evermatter import vocabulary_delivery
 
     tag_notice = tag_variants.advisory("failure", "failures", 3)
     merged = vocabulary_delivery._with_tag_advisory(
@@ -687,8 +687,8 @@ def test_maintenance_skips_every_tree_another_subsystem_owns(tmp_path):
 
 
 def test_remote_surface_admits_the_plan_gated_mode(tmp_path):
-    from exomem import capabilities
-    from exomem.commands import product_commands_for
+    from evermatter import capabilities
+    from evermatter.commands import product_commands_for
 
     _variant_vault(tmp_path)
     command = next(item for item in product_commands_for("mcp") if item.name == "maintain_memory")
@@ -712,7 +712,7 @@ def test_remote_surface_admits_the_plan_gated_mode(tmp_path):
 
 
 def _clear_governance_memos() -> None:
-    from exomem.governance import egress, membership, policy
+    from evermatter.governance import egress, membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -736,7 +736,7 @@ _LEAF_KEYS = (
 def test_withheld_pages_count_exactly_like_absent_ones(tmp_path):
     from test_governance_egress import _external
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     seen = {}
     for name in ("withheld", "absent"):
@@ -768,7 +768,7 @@ def test_withheld_pages_count_exactly_like_absent_ones(tmp_path):
 def test_apply_answers_a_withheld_batch_page_like_an_absent_one(tmp_path):
     from test_governance_egress import _external
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     outcomes = {}
     for name in ("withheld", "absent"):
@@ -793,7 +793,7 @@ def test_apply_answers_a_withheld_batch_page_like_an_absent_one(tmp_path):
 
 
 def test_apply_refuses_a_batch_page_withheld_inside_the_guard(tmp_path, monkeypatch):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _variant_vault(tmp_path)
     plan_id = tag_variants.preview(tmp_path)["plan_id"]
@@ -955,7 +955,7 @@ def _served_vault(root: Path) -> None:
 
 @pytest.mark.parametrize("level", ["maximal", "balanced"])
 def test_a_served_write_gives_the_tag_advice_once(tmp_path, monkeypatch, level):
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     _served_vault(tmp_path)
     result = _edit_tags(tmp_path, f"edit-{level}", ["failure", "keep"])
     warned = [warning for warning in result.get("warnings", []) if "'failures'" in warning]
@@ -970,9 +970,9 @@ def test_a_restricted_write_builds_its_tag_index_once(tmp_path, tmp_path_factory
     from granted_writer import grant_writer
     from test_governance_egress import SCOPE_ID
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     initialize_vault_state_offline(tmp_path, source="tag variants")  # arming needs ready state
     _served_vault(tmp_path)
     _govern(tmp_path, "Notes/Patterns/**")
@@ -995,10 +995,10 @@ def test_a_restricted_write_builds_its_tag_index_once(tmp_path, tmp_path_factory
 def test_post_commit_advice_runs_with_the_request_principal_bound(tmp_path, monkeypatch):
     from test_governance_egress import _external
 
-    from exomem.governance import principal as principal_module
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import principal as principal_module
+    from evermatter.governance.principal import request_scope
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     _served_vault(tmp_path)
     seen = []
     original = tag_variants.advisory_for_page

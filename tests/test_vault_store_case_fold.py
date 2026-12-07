@@ -20,7 +20,7 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, stor
 from test_vault_store_read_write import put, rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     create_file,
     delete_directory,
     delete_file,
@@ -29,13 +29,13 @@ from exomem import (
     preserve,
     recover_from_trash,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, schema
-from exomem.collection_store.writer import CollectionWriter
-from exomem.create_file import CreateFileError
-from exomem.vault_portability import PortabilityError, case_twins, check_path_collisions
-from exomem.vault_store import case_check, held, importer, mode, path_keys, projector, read, write
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, schema
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.create_file import CreateFileError
+from evermatter.vault_portability import PortabilityError, case_twins, check_path_collisions
+from evermatter.vault_store import case_check, held, importer, mode, path_keys, projector, read, write
 
 NOTES = "Knowledge Base/Notes"
 SPLIT_UPPER, SPLIT_LOWER = f"{NOTES}/Garden/a.md", f"{NOTES}/garden/b.md"
@@ -457,7 +457,7 @@ def test_a_case_only_rename_of_one_file_imports_as_a_move_where_the_volume_folds
     A hard link stands for them here: the old name still opens the file, which a gone path would not.
     """
     needs_two_spellings(stored)
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "1")
     renamed = f"{NOTES}/alpha.md"
     os.link(stored / ALPHA, stored / renamed)
 
@@ -471,7 +471,7 @@ def test_a_case_only_rename_then_an_edit_imports_as_an_edit_and_a_new_page_where
     """A rename pairs only while the one file holds the stored bytes. An edit before the import breaks that:
     the stored page takes the edit, the new name becomes a page of its own, and the pair is counted."""
     needs_two_spellings(stored)
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "1")
     renamed = f"{NOTES}/alpha.md"
     os.link(stored / ALPHA, stored / renamed)
     with open(stored / renamed, "ab") as edit:
@@ -490,7 +490,7 @@ def test_a_case_only_rename_then_an_edit_imports_as_an_edit_and_a_new_page_where
 def test_a_same_named_copy_is_a_page_of_its_own_where_the_volume_keeps_case(stored, writer, monkeypatch):  # noqa: F811
     """A copy that differs by case is another file on a volume that keeps case, so it is no rename."""
     needs_two_spellings(stored)
-    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "0")
+    monkeypatch.setenv("EVERMATTER_CASEFOLD_PATHS", "0")
     copied = f"{NOTES}/alpha.md"
     os.link(stored / ALPHA, stored / copied)
 

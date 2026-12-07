@@ -75,7 +75,7 @@ import managed_recall  # noqa: E402
 import records_live_acceptance  # noqa: E402
 import yaml  # noqa: E402
 
-from exomem import (  # noqa: E402
+from evermatter import (  # noqa: E402
     call_spans,
     commands,
     deferred_index,
@@ -90,10 +90,10 @@ from exomem import (  # noqa: E402
     vault,
     writer_lease,
 )
-from exomem import find as find_module  # noqa: E402
-from exomem.cli_ops import OpError  # noqa: E402
-from exomem.collection_store import ownership  # noqa: E402
-from exomem.collection_store import runtime as store_runtime  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
+from evermatter.cli_ops import OpError  # noqa: E402
+from evermatter.collection_store import ownership  # noqa: E402
+from evermatter.collection_store import runtime as store_runtime  # noqa: E402
 
 #: The design's installed-product numbers. Not this script's to tune.
 P50_MS = 3_000.0
@@ -152,7 +152,7 @@ def _remember_content(title: str, marker: str, relation_target: str | None) -> s
 def _load_contract(path: Path | None = None) -> tuple[request_latency_contract.LatencyContract, str]:
     if path is None:
         contract = request_latency_contract.load_contract()
-        source = importlib.resources.files("exomem").joinpath("request_latency_contract.json").read_bytes()
+        source = importlib.resources.files("evermatter").joinpath("request_latency_contract.json").read_bytes()
     else:
         source = path.read_bytes()
         contract = request_latency_contract.LatencyContract.model_validate_json(source)
@@ -176,19 +176,19 @@ def _require_disposable_environment(vault_root: Path, state_dir: Path) -> None:
     temporary = Path(tempfile.gettempdir()).resolve()
     if not vault_root.resolve().is_relative_to(temporary) or not state_dir.resolve().is_relative_to(temporary):
         raise SystemExit("write acceptance requires disposable vault and state paths under the temporary directory")
-    ambient = os.environ.get("EXOMEM_VAULT_PATH")
+    ambient = os.environ.get("EVERMATTER_VAULT_PATH")
     if ambient and Path(ambient).resolve() != vault_root.resolve():
         raise SystemExit("write acceptance refuses a conflicting ambient vault")
-    for key in ("EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR"):
+    for key in ("EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR"):
         value = os.environ.get(key)
         if value and not Path(value).resolve().is_relative_to(temporary):
             raise SystemExit("write acceptance refuses non-temporary ambient state")
-    if not os.environ.get("EXOMEM_STATE_ROOT"):
-        os.environ["EXOMEM_STATE_ROOT"] = str(state_dir / "product")
-    if not os.environ.get("EXOMEM_WRITER_LEASE_STATE_DIR"):
-        os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"] = str(state_dir)
-    if not os.environ.get("EXOMEM_CONFIG_PATH"):
-        os.environ["EXOMEM_CONFIG_PATH"] = str(state_dir / "no-config.json")
+    if not os.environ.get("EVERMATTER_STATE_ROOT"):
+        os.environ["EVERMATTER_STATE_ROOT"] = str(state_dir / "product")
+    if not os.environ.get("EVERMATTER_WRITER_LEASE_STATE_DIR"):
+        os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"] = str(state_dir)
+    if not os.environ.get("EVERMATTER_CONFIG_PATH"):
+        os.environ["EVERMATTER_CONFIG_PATH"] = str(state_dir / "no-config.json")
 
 
 def _require_disposable_connector(
@@ -223,15 +223,15 @@ def _require_disposable_connector(
         raise SystemExit("connector and observer require the same loopback-only network namespace, distinct from the host anchor")
     # These are the fixed environment fields that bind the disposable runtime.
     expected = {
-        "EXOMEM_VAULT_PATH": str(vault_root.resolve()),
-        "EXOMEM_STATE_ROOT": str(Path(os.environ["EXOMEM_STATE_ROOT"]).resolve()),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state_dir.resolve()),
+        "EVERMATTER_VAULT_PATH": str(vault_root.resolve()),
+        "EVERMATTER_STATE_ROOT": str(Path(os.environ["EVERMATTER_STATE_ROOT"]).resolve()),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state_dir.resolve()),
     }
     if any(environment.get(key) != value for key, value in expected.items()):
         raise SystemExit("connector initial environment does not match the explicit disposable vault and state")
-    instance = environment.get("EXOMEM_INSTANCE_ID", "").strip()
+    instance = environment.get("EVERMATTER_INSTANCE_ID", "").strip()
     if not instance:
-        raise SystemExit("connector initial environment requires EXOMEM_INSTANCE_ID")
+        raise SystemExit("connector initial environment requires EVERMATTER_INSTANCE_ID")
     try:
         request = Request(f"http://127.0.0.1:{port}/health/ready", method="GET")
         try:
@@ -286,9 +286,9 @@ def _start_lease_coordinator(
     url = f"http://127.0.0.1:{port}"
     environment = {
         key: value for key, value in os.environ.items()
-        if key != "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"
+        if key != "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
     }
-    environment["EXOMEM_LEASE_COORDINATOR_TOKEN"] = token
+    environment["EVERMATTER_LEASE_COORDINATOR_TOKEN"] = token
     if package_mode == "source":
         environment["PYTHONPATH"] = os.pathsep.join(
             part for part in (str(SRC), environment.get("PYTHONPATH")) if part
@@ -297,7 +297,7 @@ def _start_lease_coordinator(
     reservation.close()
     with log.open("w", encoding="utf-8") as handle:
         process = subprocess.Popen(
-            [sys.executable, "-m", "exomem.lease_coordinator", "--host", "127.0.0.1",
+            [sys.executable, "-m", "evermatter.lease_coordinator", "--host", "127.0.0.1",
              "--port", str(port), "--database", str(state_dir / LEASE_DATABASE_NAME)],
             env=environment, stdout=handle, stderr=subprocess.STDOUT, text=True,
         )
@@ -352,12 +352,12 @@ def _served_store(
     coordinator, url = _start_lease_coordinator(state_dir, token, package_mode)
     try:
         with mock.patch.dict(os.environ, {
-            "EXOMEM_VAULT_PATH": str(vault_root),
-            "EXOMEM_WRITER_LEASE_URL": url, "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-            "EXOMEM_WRITER_LEASE_VAULT_ID": LEASE_VAULT_ID,
-            "EXOMEM_WRITER_LEASE_REPLICA_ID": LEASE_REPLICA_ID,
-            "EXOMEM_WRITER_LEASE_TOKEN": token, "EXOMEM_WRITER_LEASE_STATE_DIR": str(state_dir),
-            "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+            "EVERMATTER_VAULT_PATH": str(vault_root),
+            "EVERMATTER_WRITER_LEASE_URL": url, "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+            "EVERMATTER_WRITER_LEASE_VAULT_ID": LEASE_VAULT_ID,
+            "EVERMATTER_WRITER_LEASE_REPLICA_ID": LEASE_REPLICA_ID,
+            "EVERMATTER_WRITER_LEASE_TOKEN": token, "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state_dir),
+            "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
         }):
             manager = writer_lease.start_server_lifecycle()
             try:
@@ -748,7 +748,7 @@ def _converge(
     A pass claims `derived_drain.progress_limit()` -- whatever the scheduler's
     own allowance for this cell's mode is, which is what a served drain would
     use. That is a per-machine number, not a constant: `mode.resolve_mode()`
-    reads `EXOMEM_MODE`, then `~/.exomem/config.json` (or `EXOMEM_CONFIG_PATH`),
+    reads `EVERMATTER_MODE`, then `~/.exomem/config.json` (or `EVERMATTER_CONFIG_PATH`),
     so a box configured `performance` claims 32 and a default one claims 16.
     Both the mode and the limit are reported, because a convergence number
     measured at 32 and a convergence number measured at 16 are not comparable
@@ -902,7 +902,7 @@ def measure(
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     if transport == "direct":
-        os.environ["EXOMEM_FAST_DURABLE_ACK"] = "1"
+        os.environ["EVERMATTER_FAST_DURABLE_ACK"] = "1"
     durations: dict[str, list[float]] = {name: [] for name in OPERATIONS}
     cases: list[dict[str, Any]] = []
     outcomes = {"exact": 0, "warming": 0, "stale": 0, "unknown": 0}
@@ -1284,11 +1284,11 @@ def main(argv: list[str] | None = None) -> int:
             "live write acceptance requires an explicit --vault naming a "
             "disposable vault"
         )
-    connector_url = args.connector_url or os.environ.get("EXOMEM_CONNECTOR_URL")
+    connector_url = args.connector_url or os.environ.get("EVERMATTER_CONNECTOR_URL")
     if args.transport == "connector" and not connector_url:
         raise SystemExit(
             "live write acceptance failed: connector transport requires a "
-            "--connector-url or EXOMEM_CONNECTOR_URL"
+            "--connector-url or EVERMATTER_CONNECTOR_URL"
         )
 
     report = measure(
@@ -1297,7 +1297,7 @@ def main(argv: list[str] | None = None) -> int:
         samples_per_operation=args.samples_per_operation,
         state_dir=args.state_dir or (args.vault.parent / "acceptance-state"),
         connector_url=connector_url,
-        connector_token=os.environ.get("EXOMEM_CONNECTOR_TOKEN"),
+        connector_token=os.environ.get("EVERMATTER_CONNECTOR_TOKEN"),
         connector_pid=args.connector_pid,
         host_network_namespace=args.host_network_namespace,
         convergence_bound_seconds=args.convergence_bound,

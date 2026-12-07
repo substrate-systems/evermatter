@@ -3,7 +3,7 @@ rules:
     languages: [python]
     severity: ERROR
     message: >-
-      Reach the managed root through the managed_* helpers in src/exomem/kbdir.py (managed_join,
+      Reach the managed root through the managed_* helpers in src/evermatter/kbdir.py (managed_join,
       managed_split, managed_split_parts, managed_root, managed_root_rel, and the others), never through
       kb_dirname() or kb_prefix(). A site that builds or compares the wrapper folder name itself
       breaks when the managed root layout changes. If no helper fits, extend kbdir.py.
@@ -14,9 +14,9 @@ rules:
       - pattern: $MODULE.kb_prefix()
     paths:
       include:
-        - src/exomem
+        - src/evermatter
       exclude:
-        - src/exomem/kbdir.py
+        - src/evermatter/kbdir.py
 
   - id: managed-root-default-name-literal
     languages: [python]
@@ -24,7 +24,7 @@ rules:
     message: >-
       Do not spell the default managed-root folder name in code. Build a managed-root path with
       managed_join, and compare a path with managed_split, managed_split_parts, is_managed_root_name or
-      is_in_managed_root (src/exomem/kbdir.py). A literal breaks when the managed root layout changes.
+      is_in_managed_root (src/evermatter/kbdir.py). A literal breaks when the managed root layout changes.
       A string that only describes the folder to a person, never joins or compares a path, keeps
       `# nosemgrep: managed-root-default-name-literal -- <reason>`.
     # A line that only uses a constant spelled elsewhere in the file is not a new spelling.
@@ -40,6 +40,6 @@ rules:
           regex: '^(.*/)?Knowledge Base(/|$)'
     paths:
       include:
-        - src/exomem
+        - src/evermatter
       exclude:
-        - src/exomem/kbdir.py
+        - src/evermatter/kbdir.py

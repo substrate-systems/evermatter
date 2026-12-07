@@ -21,12 +21,12 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import _evidence
 
-from exomem import call_spans, record_governance
-from exomem import structured_collections as collections
-from exomem.collection_store import reader, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter import call_spans, record_governance
+from evermatter import structured_collections as collections
+from evermatter.collection_store import reader, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 FIELDS = "    count: {type: integer}\n    date: {type: date}\n    note: {type: string}\n"
 

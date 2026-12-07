@@ -16,7 +16,7 @@ from test_context_catalogue import _built, _seed, _write
 from test_context_views import _world
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import context_views, freshness, request_budget, working_set_index
+from evermatter import context_views, freshness, request_budget, working_set_index
 
 PLANNING_PATH = "Knowledge Base/Planning/Corridor/_collection.md"
 

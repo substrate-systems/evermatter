@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import audit as audit_module
-from exomem import cli_ops, source_closure
-from exomem import create_file as create_file_module
-from exomem import edit as edit_module
-from exomem import note as note_module
-from exomem import schema as schema_module
-from exomem import set_frontmatter_field as set_frontmatter_module
-from exomem import vault as vault_module
+from evermatter import add as add_module
+from evermatter import audit as audit_module
+from evermatter import cli_ops, source_closure
+from evermatter import create_file as create_file_module
+from evermatter import edit as edit_module
+from evermatter import note as note_module
+from evermatter import schema as schema_module
+from evermatter import set_frontmatter_field as set_frontmatter_module
+from evermatter import vault as vault_module
 
 
 def _compiled(*sources: str, include_field: bool = True) -> str:
@@ -186,7 +186,7 @@ def test_cite_before_capture_refuses_without_partial_state(vault: Path) -> None:
 
 def _save_reply_before_the_resolver_catches_up(vault: Path, source_schema, monkeypatch, **save) -> dict:
     """A save's compact reply, with the resolver a following write uses still at the vault before the save."""
-    from exomem import commands, find, mutation_terminal
+    from evermatter import commands, find, mutation_terminal
 
     stale = find.writer_resolver_snapshot(vault)
     saved = commands.op_capture_source(vault, source_schema, **save)

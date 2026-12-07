@@ -28,12 +28,12 @@ from typing import get_args
 import pytest
 from granted_writer import grant_writer
 
-from exomem import commands, curation, episode_workflow, provenance, record_formats, records
-from exomem import episode_model as model
-from exomem import schema as schema_module
-from exomem import structured_collections as collections
-from exomem.governance import egress
-from exomem.governance.principal import (
+from evermatter import commands, curation, episode_workflow, provenance, record_formats, records
+from evermatter import episode_model as model
+from evermatter import schema as schema_module
+from evermatter import structured_collections as collections
+from evermatter.governance import egress
+from evermatter.governance.principal import (
     OWNER_AUDIENCE,
     RequestPrincipal,
     owner_principal,
@@ -177,7 +177,7 @@ def _entries(vault: Path, path: str = COLLECTION) -> list[Path]:
 def _correction(
     vault: Path, temperature: int, *, key: str = "correct", collection: str = COLLECTION
 ) -> dict:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     (entry,) = _entries(vault, collection)
     frontmatter, _body, _raw = parse_frontmatter(entry.read_text(encoding="utf-8"))
@@ -507,8 +507,8 @@ def test_record_origin_preparation_and_receipt_bind_the_same_rendered_effect(
 
 def test_record_origin_unit_fingerprint_matches_the_final_rendered_body(vault: Path, owner) -> None:
     """Moving a new carrier out of its unit must avoid binding its own fingerprint."""
-    from exomem.semantic_units import parse_semantic_units
-    from exomem.vault import parse_frontmatter
+    from evermatter.semantic_units import parse_semantic_units
+    from evermatter.vault import parse_frontmatter
 
     _collection(vault)
     manifest_path = vault / COLLECTION
@@ -556,7 +556,7 @@ def test_sealed_record_origin_recovers_after_the_writer_committed(
     vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A lost episode reconciliation must reuse the normalized Records receipt once."""
-    from exomem.episode_store import EpisodeStore
+    from evermatter.episode_store import EpisodeStore
 
     _collection(vault)
     _record(vault)
@@ -605,7 +605,7 @@ def test_record_origin_retry_replays_the_original_body_without_recertifying_inpu
     """A lost append acknowledgement must replay even after its input is withheld."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _collection(vault)
     body = _origin_reading_body(vault)
@@ -669,7 +669,7 @@ def test_attaching_origin_changes_no_authored_byte(
     vault: Path, owner, authored: str, plain: str
 ) -> None:
     """Removing the carrier's line must give back exactly what the author wrote without it."""
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _collection(vault)
     body = _origin_reading_body(vault)
@@ -817,13 +817,13 @@ def test_record_origin_refuses_current_source_narrowing_without_an_append(
     """Preparation and both atomic checkpoints must reacquire Source permission."""
     from test_episode_recovery import _write_source_rule
 
-    from exomem import record_governance
-    from exomem import vault as vault_module
+    from evermatter import record_governance
+    from evermatter import vault as vault_module
 
     _collection(vault)
     body = _origin_reading_body(vault)
     if catalogue:
-        from exomem import generated_fragment_store, writer_lease
+        from evermatter import generated_fragment_store, writer_lease
 
         with request_scope(owner_principal(surface="mcp")), writer_lease.active_manager().mutation_guard(vault):
             store = generated_fragment_store.GeneratedFragmentStore(vault)
@@ -967,7 +967,7 @@ def test_correction_refuses_a_log_collection(vault: Path, owner) -> None:
 def test_interrupted_correction_requires_its_exact_audit_receipt_and_never_reexecutes(
     vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch, proof: str
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _collection(vault)
     commands.op_record_memory(vault, action="append", **_leaf(vault)["args"])
@@ -1045,7 +1045,7 @@ def _withhold_records_from(vault: Path, audience: str) -> None:
         encoding="utf-8",
     )
     egress.clear_decision_memo()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     membership.clear_memo()
     policy._CACHE.clear()  # noqa: SLF001
@@ -1155,7 +1155,7 @@ def test_a_leaf_its_writer_refuses_after_approval_answers_with_its_own_code_unco
     """Defect: the approval written before the leaf ran marked the command committed, so
     a leaf its writer refused after approval answered `committed: true` although nothing
     was written, and a retry with the same identity could not get the refusal back."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _collection(vault)
     _record(vault)

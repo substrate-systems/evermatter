@@ -16,8 +16,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from exomem import note_types
-from exomem.structured_filters import (
+from evermatter import note_types
+from evermatter.structured_filters import (
     FilterShortcuts,
     compile_filter,
     evaluate_filter,
@@ -158,7 +158,7 @@ def test_a_page_without_a_recorded_date_is_excluded_not_marked() -> None:
 
 def test_find_marks_boundary_day_hits_and_leaves_decided_ones_clean(vault) -> None:
     """The flag has to reach the caller, or the ambiguity is still hidden."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     pages = {
         "day-only": "2026-08-05",
@@ -187,7 +187,7 @@ def test_find_marks_boundary_day_hits_and_leaves_decided_ones_clean(vault) -> No
 
 
 def test_find_payload_carries_the_flag_only_when_earned(vault) -> None:
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     path = vault / "Knowledge Base/Notes/Insights/payload-probe.md"
     path.parent.mkdir(parents=True, exist_ok=True)

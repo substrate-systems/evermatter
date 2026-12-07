@@ -17,10 +17,10 @@ from test_personal_store_upload_floor import derive_again, queued
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_write_path import served, stored, writer  # noqa: F401
 
-from exomem import media_capacity, originals, preserve
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
-from exomem.vault_store import derivation, read, relationships, write
+from evermatter import media_capacity, originals, preserve
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import derivation, read, relationships, write
 
 MiB = 1024**2
 GiB = 1024**3
@@ -116,7 +116,7 @@ def configure_floor(served, tmp_path, monkeypatch, *, free):  # noqa: F811
     """Give a served store vault the upload floor; the returned list holds the free bytes it reports."""
     config = tmp_path / "media.json"
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": UPLOAD_FLOOR}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     reported = [free]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=reported[0], total=VOLUME))
     return reported

@@ -6,8 +6,8 @@ import random
 
 import pytest
 
-from exomem import item_keys
-from exomem import structured_collections as collections
+from evermatter import item_keys
+from evermatter import structured_collections as collections
 
 # One row per field type and edge. The hex is the stored key; it is the contract, not a snapshot of output.
 VECTORS = [

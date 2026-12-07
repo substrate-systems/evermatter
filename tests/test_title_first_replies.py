@@ -14,9 +14,9 @@ import pytest
 from _public_call import public_call
 from fastmcp import Client
 
-from exomem import call_ledger, find, freshness, writer_lease
-from exomem import server as server_module
-from exomem.vault import walk_vault_md
+from evermatter import call_ledger, find, freshness, writer_lease
+from evermatter import server as server_module
+from evermatter.vault import walk_vault_md
 
 ENTITY_NAME = "Brûlerie Ötzberg"
 ENTITY_PATH_FORM = "Knowledge Base/Entities/Organizations/Brûlerie Ötzberg"
@@ -25,10 +25,10 @@ ENTITY_PATH_FORM = "Knowledge Base/Entities/Organizations/Brûlerie Ötzberg"
 @pytest.fixture
 def build(vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_MCP_TOOL_SHAPE", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()

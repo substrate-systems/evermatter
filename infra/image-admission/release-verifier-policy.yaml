@@ -1,0 +1,29 @@
+# The record policy (qualification-record.yaml) lets the release verifier append any ghcr.io image. This policy
+# narrows that: the verifier may append an image only from a repository that the object
+# CellImageRepositorySet `current` lists. The record policy keeps no parameter, so the floor rules and an
+# administrator's floor raise never depend on this object.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: exomem-release-verifier-repositories
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: release.exomem.io/v1alpha1
+    kind: CellImageRepositorySet
+  matchConstraints:
+    resourceRules:
+      # The verifier only updates the record; the record policy refuses its create.
+      - apiGroups: [release.exomem.io]
+        apiVersions: [v1alpha1]
+        operations: [UPDATE]
+        resources: [cellimagequalifications]
+  matchConditions:
+    - name: release-verifier
+      expression: request.userInfo.username == 'system:serviceaccount:exomem-release-policy:release-verifier'
+  validations:
+    # An entry that the old record holds is unchanged, which the record policy checks. Only a new key is judged here.
+    - expression: >-
+        object.spec.images.all(image, image in oldObject.spec.images ||
+          params.spec.repositories.exists(repository, image.startsWith(repository + '@')))
+      message: The release verifier can append an image only from a repository listed in the CellImageRepositorySet current.

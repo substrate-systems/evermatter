@@ -14,8 +14,8 @@ import pytest
 from test_context_catalogue import _page
 from test_context_views import OWNER
 
-from exomem import context_task, context_views, request_budget, semantic_index
-from exomem.governance import egress, principal
+from evermatter import context_task, context_views, request_budget, semantic_index
+from evermatter.governance import egress, principal
 
 
 def test_a_projection_whose_selection_spends_the_budget_asks_the_store_nothing_more(

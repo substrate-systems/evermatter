@@ -29,7 +29,7 @@ from test_working_set_carry import CARRY_PAGE, CARRY_TURN, _seed_carry_pages
 from test_working_set_hot_projection import _live, _one_old_tick
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     commands,
     freshness,
     lexstore,
@@ -60,7 +60,7 @@ def cvault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -368,7 +368,7 @@ def test_round7_conversation_footprint_preserves_the_ordinary_budget(cvault: Pat
     _assert_bounded_conversation(carried, "Ottilie Marsh", limit)
     named = _activate(cvault, "which one should we review for Ottilie Marsh", max_chars=limit)
     assert named["generation"].get("carried_by") != "conversation"
-    from exomem import read_next_action
+    from evermatter import read_next_action
 
     # Required move prose has its own reserve; ordinary material exceeds the conversation share.
     assert _carry_cost(named) > (limit - read_next_action.MAX_CHARS) // 3
@@ -377,7 +377,7 @@ def test_round7_conversation_footprint_preserves_the_ordinary_budget(cvault: Pat
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 def test_round7_the_rest_of_the_budget_keeps_unresolved_recent_context(cvault: Path, monkeypatch) -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     recent = ({"title": "Recent work", "statement": "A recent detail. " * 20},)
     monkeypatch.setattr(working_set, "_recent_context", lambda *args, **kwargs: recent)
@@ -531,7 +531,7 @@ def _carried(turns, earlier, *, subject_title: str = "") -> list[str]:
     """The licence seam; callers supply the selected subject's actual title.
     Earlier text is retained for identical before/after case inputs but is
     deliberately not passed as licensing evidence."""
-    from exomem import working_set_conversation
+    from evermatter import working_set_conversation
 
     return [turn for turn in turns if working_set_conversation.may_carry(
         analyze(turn), subject_title=subject_title,

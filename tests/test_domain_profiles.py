@@ -25,7 +25,7 @@ from test_episode_nudge import _as_mcp_caller
 from test_governance_egress import _external, _gov_dir, _reset_caches
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     capture_sweep,
     commands,
@@ -38,7 +38,7 @@ from exomem import (
     episode_nudge,
     lexstore,
     note_types,
-    profile_selection,
+    domain_profile_selection,
     ranking_config,
     readiness,
     recall_policy,
@@ -50,11 +50,11 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.cli_ops import OpError
-from exomem.collection_store import ownership
-from exomem.governance import egress, principal
-from exomem.writer_lease import invoke_command
+from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import ownership
+from evermatter.governance import egress, principal
+from evermatter.writer_lease import invoke_command
 
 KB = "Knowledge Base"
 PROFILES = f"{KB}/Notes/Profiles"
@@ -208,7 +208,7 @@ def _seed_profiles(root: Path) -> None:
 
 @pytest.fixture
 def profiles_vault(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _seed_profiles(tmp_path)
     _set_budgets(tmp_path)
     initialize_vault_state_offline(tmp_path, source="domain profiles fixture")
@@ -219,7 +219,7 @@ def profiles_vault(tmp_path, monkeypatch):
 
 def _encoder_present(monkeypatch) -> None:
     """A resident activation encoder that maps every turn to the same unit vector, `AXIS`; passages are random."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "embed_activation_passages", _passages)
     monkeypatch.setattr(embeddings, "embed_activation_passages_if_loaded", _passages)
     monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: FINGERPRINT)
@@ -257,7 +257,7 @@ def semantic_vault(vault, monkeypatch):
     The turn vector is planted (a real encoder is out of the loop); the vault, the catalogue, the recall matrix,
     the lexical index, the anchor lane and egress are real. The vault keeps the shipped selection limits.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _planted_vault(vault, monkeypatch, {})
     _seed_profiles(vault)
     assert _plant_profile_chunks(vault) >= ranking_config.DEFAULT_RANKING.working_set_semantic_min_population
@@ -268,8 +268,8 @@ def semantic_vault(vault, monkeypatch):
 @pytest.fixture
 def small_semantic_vault(tmp_path, monkeypatch):
     """The same planted encoder over a catalogue under the slice's anchor minimum, so the slice encodes nothing."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
     embeddings.clear_embedding_indexes()
     _encoder_present(monkeypatch)
     _seed_profiles(tmp_path)
@@ -331,7 +331,7 @@ def test_replacement_query_count_stays_fixed_across_profile_ancestors(profiles_v
     _write(profiles_vault, f"{KB}/_Schema/source-taxonomy.yaml", yaml.safe_dump({"schema_version": 1, "domains": domains}))
     _refresh(profiles_vault)
     taxonomy = source_taxonomy.load_taxonomy(profiles_vault)
-    reading = domain_profiles.Reading(taxonomy, tuple(pages), ("depth-11",), profile_selection.LEXICAL)
+    reading = domain_profiles.Reading(taxonomy, tuple(pages), ("depth-11",), domain_profile_selection.LEXICAL)
     assert len(reading.domains()) == 12
 
     statements = []
@@ -583,7 +583,7 @@ def test_an_edited_profile_is_sent_again_under_a_new_generation(profiles_vault) 
 
 def test_profiles_leave_the_turns_allowance_whole(profiles_vault, monkeypatch) -> None:
     on = _activate(profiles_vault, GAMES_TURN, max_chars=700)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PROFILES", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     working_set_runtime.reset_caches_for_tests()
     off = _activate(profiles_vault, GAMES_TURN, max_chars=700)
 
@@ -736,7 +736,7 @@ def test_selecting_profiles_encodes_the_turn_no_more_often_than_without_them(req
     monkeypatch.setattr(embeddings, "embed_activation_query_if_loaded", lambda text: calls.append(text) or original(text))
     _activate(root, PARAPHRASE_TURN)
     with_profiles = len(calls)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PROFILES", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     calls.clear()
     _activate(root, PARAPHRASE_TURN)
 
@@ -746,7 +746,7 @@ def test_selecting_profiles_encodes_the_turn_no_more_often_than_without_them(req
 def test_without_a_turn_vector_the_paraphrase_selects_nothing_and_the_block_says_it_read_words_only(
     semantic_vault, monkeypatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     packet = _activate(semantic_vault, PARAPHRASE_TURN)
 
@@ -783,7 +783,7 @@ def test_selecting_profiles_walks_the_vault_no_more_often_than_without_them(prof
     walks.clear()
     packet = _activate(profiles_vault, GAMES_TURN)
     with_profiles = len(walks)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PROFILES", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     walks.clear()
     _activate(profiles_vault, GAMES_TURN)
 
@@ -804,7 +804,7 @@ def test_a_keyword_reading_that_does_not_run_with_no_turn_vector_leaves_the_prof
     profiles_vault, monkeypatch, keyword_reading,
 ) -> None:
     # Only the profile selection's own reading fails; the turn slice and task context keep theirs.
-    monkeypatch.setattr(profile_selection, "lexstore", _keyword_lexstore(keyword_reading))
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(keyword_reading))
 
     packet = _activate(profiles_vault, GAMES_TURN)
 
@@ -830,7 +830,7 @@ def test_the_profile_keyword_query_runs_where_the_budget_can_stop_it_and_names_t
         scopes.append(lexstore.budget_scope() is not None)
         return lexstore.CatalogQueryResult(None, lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "auto"))
 
-    monkeypatch.setattr(profile_selection, "lexstore", _keyword_lexstore(deadline_reached))
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(deadline_reached))
     budget = request_budget.RequestBudget(seconds=50)
     token = request_budget.set_current(budget)
     try:
@@ -852,20 +852,20 @@ def test_the_profile_keyword_query_does_not_start_with_less_than_a_stage_reserve
     def never_asked(*args, **kwargs):
         started.append("keyword query")
 
-    monkeypatch.setattr(profile_selection, "lexstore", _keyword_lexstore(never_asked))
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(never_asked))
     budget = request_budget.RequestBudget(seconds=0.5)
     token = request_budget.set_current(budget)
     try:
-        selection = profile_selection.select(
+        selection = domain_profile_selection.select(
             profiles_vault, ["Knowledge Base/Profiles/games.md"], GAMES_TURN, None,
             semantic_floor=0.0, lexical_floor=0.0, restricted=False,
-            lexical=profile_selection.LexicalBasis((), object()),
+            lexical=domain_profile_selection.LexicalBasis((), object()),
         )
     finally:
         request_budget.reset_current(token)
 
     assert started == []
-    assert selection.evidence == profile_selection.NONE
+    assert selection.evidence == domain_profile_selection.NONE
     assert "working_set.profiles" in budget.truncated
 
 
@@ -884,7 +884,7 @@ def test_a_follow_up_without_content_words_still_needs_a_snapshot_to_read_profil
 def test_the_hook_renders_each_served_profile_line_whole_beside_an_unchanged_working_set(profiles_vault, monkeypatch) -> None:
     """A real packet: a profile that took the hook's room would cut the map or the slice, and a cut line is lost."""
     on = _activate(profiles_vault, GAMES_TURN)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PROFILES", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     working_set_runtime.reset_caches_for_tests()
     off = _activate(profiles_vault, GAMES_TURN)
     # A ceiling the working set just fits: a profile charged to it would have to push the map or the slice out.

@@ -19,11 +19,11 @@ import httpx
 import pytest
 from key_value.aio.stores.memory import MemoryStore
 
-from exomem import command_surface, server
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.governance import principal as principal_module
-from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter import command_surface, server
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.governance import principal as principal_module
+from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 ISSUER = "https://memory.example"
 AUDIENCE = f"{ISSUER}/mcp"
@@ -67,9 +67,9 @@ def _probe_app(vault: Path, *, auth: Any) -> Any:
 
 @pytest.fixture
 def bound_host(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(BOUND_ID))
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(BOUND_ID))
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     return monkeypatch
 
 
@@ -198,7 +198,7 @@ async def test_session_for_another_id_stays_a_separate_principal(
 async def test_unset_binding_keeps_the_bound_account_a_separate_principal(
     oauth_harness: _Harness, bound_host: pytest.MonkeyPatch
 ) -> None:
-    bound_host.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+    bound_host.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
     token = await _issue(oauth_harness, BOUND_ID)
     async with _client(oauth_harness) as client:
         seen = await _call(client, token, 3)
@@ -214,7 +214,7 @@ async def test_removing_the_binding_applies_to_the_next_request_of_a_live_sessio
     token = await _issue(oauth_harness, BOUND_ID)
     async with _client(oauth_harness) as client:
         before = await _call(client, token, 4)
-        bound_host.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+        bound_host.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
         after = await _call(client, token, 5)
 
     assert before["principal_kind"] == "owner-oauth"

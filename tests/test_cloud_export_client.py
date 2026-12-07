@@ -13,9 +13,9 @@ import zipfile
 import httpx2
 import pytest
 
-from exomem import cloud_export_client, mutation_lock
-from exomem.cloud_export_client import CloudExportError
-from exomem.cloud_import_client import CloudImportClientConfig
+from evermatter import cloud_export_client, mutation_lock
+from evermatter.cloud_export_client import CloudExportError
+from evermatter.cloud_import_client import CloudImportClientConfig
 
 EXPORT_ID = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 ARCHIVE = b"PK-archive-bytes" * 64
@@ -206,7 +206,7 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
         pytest.skip("real encrypted export verification requires age and age-keygen")
     state_dir = tmp_path / "local-state"
     out_dir = tmp_path / "out"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
     identity_path = cloud_export_client._identity_path(CONFIG.api_base_url, EXPORT_ID)
     with cloud_export_client._private_directory(identity_path.parent, create=True):
         # An interrupted previous attempt left only the old staging name.
@@ -280,7 +280,7 @@ def test_export_refuses_an_existing_shared_identity_directory_before_requesting(
     shared = state_dir / "cloud-export-keys"
     shared.mkdir(parents=True)
     shared.chmod(0o755)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
 
     def api(_request):
         pytest.fail("the owner request used an unqualified key directory")

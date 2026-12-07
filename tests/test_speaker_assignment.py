@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from exomem.speaker_assignment import Turn, assign_span, assign_spans, label_transcript, overlap
+from evermatter.speaker_assignment import Turn, assign_span, assign_spans, label_transcript, overlap
 
 
 def test_overlap_basic_and_disjoint():

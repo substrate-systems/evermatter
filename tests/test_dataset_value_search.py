@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 from test_context_task_context import _clock_at
 
-from exomem import commands, dataset_values, find, freshness, lexstore, preserve, request_budget
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, local_owner_principal, request_scope
+from evermatter import commands, dataset_values, find, freshness, lexstore, preserve, request_budget
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 
 ACCOUNT = "EE81 7700 1234 5678 9012"
 PROFILE = json.dumps(
@@ -111,7 +111,7 @@ def test_governed_reader_at_full_level_finds_the_value(vault):
 @pytest.mark.parametrize("pooled", [False, True])
 def test_raw_protected_dataset_stays_private_after_owner_warms_value_search(vault, monkeypatch, pooled):
     """An owner's warmed shared object must not grant metadata, query or stream access to another reader."""
-    from exomem import (
+    from evermatter import (
         artifact_lifecycle,
         artifact_recovery,
         held_fs,
@@ -302,7 +302,7 @@ def test_a_card_unreadable_while_the_service_starts_is_found_once_it_reads(vault
     # A starting file-mode service reads cards through the private-identity inventory, and a
     # read that waits out its budget on the inventory build gives no page. That dataset must be
     # found once reads work, not hidden for the life of the process.
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     original_read = reserved_paths.read_generic_bytes
@@ -329,7 +329,7 @@ def test_a_card_unreadable_while_the_service_starts_is_found_once_it_reads(vault
 def test_a_card_unreadable_once_the_service_has_started_is_not_read_on_every_search(vault, monkeypatch):
     # With the private-identity inventory built, no start-up wait explains a card that reads
     # nothing (a linked or refused file). Reading it again on every search would be cost without end.
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     original_read = reserved_paths.read_generic_bytes
@@ -365,7 +365,7 @@ def test_a_card_unreadable_once_the_service_has_started_is_not_read_on_every_sea
 def test_a_reply_that_could_not_read_an_original_while_the_service_starts_says_so(vault, monkeypatch):
     # The original's read also waits on the private-identity inventory. A search that misses
     # the dataset for that reason says that its results may be incomplete.
-    from exomem import media_store, reserved_paths
+    from evermatter import media_store, reserved_paths
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     original_read = media_store.read_original_bytes
@@ -622,8 +622,8 @@ def test_a_stale_value_terms_index_is_dropped_on_rebuild(vault, tmp_path):
 def test_a_write_to_another_page_makes_the_next_search_read_no_dataset_card(vault, monkeypatch):
     # Every write moves the projection key. Reading all of a vault's cards again after each one
     # cost the first search after a write more than a second on an installed service.
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     first = _preserve(vault, "supplier-profile.json", PROFILE)
     _preserve(vault, "carrier-profile.json", PROFILE.replace(b"Brightwater", b"Northgate"))  # a card no write touches
@@ -665,8 +665,8 @@ def test_a_card_that_failed_to_read_once_is_found_after_the_next_write(vault, mo
     # A started service can still fail one card read (a sharing violation, a full descriptor
     # table). The registry never names that card again, because it did not change, so the next
     # write must still read it, or its dataset stays hidden until the process restarts.
-    from exomem import freshness, reserved_paths
-    from exomem import vault as vault_module
+    from evermatter import freshness, reserved_paths
+    from evermatter import vault as vault_module
 
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     for scope, paths in (

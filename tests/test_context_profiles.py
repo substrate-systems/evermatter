@@ -31,7 +31,7 @@ from test_governance_egress import _external, write_rule
 from test_latency_gate import _seed_freshness_live
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     commands,
     context_roles,
     file_watcher,
@@ -42,13 +42,13 @@ from exomem import (
     working_set,
     working_set_resolve,
 )
-from exomem import context_catalogue as cc
-from exomem import context_views as cv
-from exomem import reconcile as reconcile_module
-from exomem import vault as vault_module
-from exomem.activation_result import INDEX_WARMING
-from exomem.governance import egress, principal
-from exomem.writer_lease import invoke_command
+from evermatter import context_catalogue as cc
+from evermatter import context_views as cv
+from evermatter import reconcile as reconcile_module
+from evermatter import vault as vault_module
+from evermatter.activation_result import INDEX_WARMING
+from evermatter.governance import egress, principal
+from evermatter.writer_lease import invoke_command
 
 HUB = f"{INSIGHTS}/harbour-hub.md"
 
@@ -83,8 +83,8 @@ def test_a_reseed_keeps_current_profile_rows_usable_after_a_governed_write(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reseed: str
 ) -> None:
     """A new registry baseline must not strand already-current lexical rows."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     _seed_profile(vault, with_w=False, live=True)
     ref = cv.anchor_profile_ref(HUB)
     assert _ask(vault, ref)["items"]
@@ -375,8 +375,8 @@ def test_a_captured_decision_reaches_the_anchor_profile_after_derived_sync(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A completed catalogue receipt must invalidate a warmed anchor profile and retain the decision's own date."""
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     pending_recall.reset()
     _seed_profile(vault, with_w=False, live=live)
     assert freshness.recall_is_live(vault, "kb") is live

@@ -1,7 +1,7 @@
 """Track D: multi-step product workflow journeys for the membench benchmark.
 
-Each journey drives ``python -m exomem <product_command> ... --json``
-subprocesses against a fresh isolated vault (EXOMEM_VAULT_PATH always a
+Each journey drives ``python -m evermatter <product_command> ... --json``
+subprocesses against a fresh isolated vault (EVERMATTER_VAULT_PATH always a
 benchmark temp dir; lexical/deterministic profile env) and applies
 deterministic checks — no model calls, no network, no manual interventions.
 
