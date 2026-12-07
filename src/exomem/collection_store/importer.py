@@ -3482,7 +3482,7 @@ def _transaction(root: Path, writer, work) -> None:
         with writer._mutation():
             work()
 
-    _mutate(root, import_job_settlement, _holder_kind="background")
+    _mutate(root, import_job_settlement)
 
 
 def _settle_alone(root: Path, writer, job: _Job, batch: Batch, guards, **settled) -> str:
@@ -3816,6 +3816,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
                                     version=version)
             _timed(writer, job.id, batch, held, mutation_lock.last_mutation_timing(boundary))
             return outcome
+        # Held as a command, not "background": a machine hold publishes no holder metadata, so a writer
+        # waiting beside the filer could not see the hold turn overdue and would wait out its whole bound.
         _mutate(
             root,
             _holding(writer, job, writer.bulk_upsert_records),
@@ -3827,7 +3829,6 @@ def _batch(root: Path, writer, job: _Job) -> str:
             on_reject="skip" if plan.on_invalid == "skip" else "abort",
             request_id=f"import:{job.id}:{sequence}",
             _import=_Settlement(job, batch, kept, superseded, plan, proof, guards, prepared, version, manifest=manifest),
-            _holder_kind="background",
         )
         _timed(writer, job.id, batch, held, mutation_lock.last_mutation_timing(boundary))
         return "batch"
