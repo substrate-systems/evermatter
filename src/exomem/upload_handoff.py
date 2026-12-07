@@ -436,7 +436,7 @@ def _bound_line(
     # and a spent ticket's 401 reports the upload's status name rather than claiming nothing was kept.
     send = (
         f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}} %{{size_upload}}\' '
-        f'-H "Authorization: Bearer $T" -F lane={shlex.quote(lane)} -F hold=1 '
+        f'-H @"$D/a" -F lane={shlex.quote(lane)} -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
         '${h:+-F sha256=$h} -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
         + '; case "${c%% *}" in 2*) cat "$D/r"; '
@@ -468,13 +468,15 @@ def _bound_line(
             f'{_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_EXCHANGE)}; exit 1; }}; '
             'printf \'%s\\n%s\\n%s\\n\' "$T" "$k" "$u" > "$D/x"; chmod 600 "$D/x";; '
             f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; '
-            'esac; fi'
+            # The ticket reaches curl through a header file, so it never sits in a process list.
+            'esac; fi; printf \'Authorization: Bearer %s\\n\' "$T" > "$D/a"; chmod 600 "$D/a"'
         )
         blocks.append(f'if [ "$k" = {EXCHANGE_SESSION_KIND} ]; then '
                       + _parts_send(base, filename, status) + '; else ' + send + '; fi')
     else:
         target = base + upload_sessions.SESSIONS_PATH if kind == "session" else endpoint
-        blocks.append(f'T={shlex.quote(credential)}; u={shlex.quote(target)}')
+        blocks.append(f'T={shlex.quote(credential)}; u={shlex.quote(target)}; '
+                      'printf \'Authorization: Bearer %s\\n\' "$T" > "$D/a"; chmod 600 "$D/a"')
         blocks.append(_parts_send(base, filename, status) if kind == "session" else send)
     return "; ".join(blocks)
 
@@ -498,7 +500,7 @@ def _parts_send(base: str, filename: str, status: str) -> str:
     return (
         'if [ -f "$D/state" ]; then loc=$(sed -n 1p "$D/state"); sec=$(sed -n 2p "$D/state"); '
         's=$(sed -n 3p "$D/state"); h=$(sed -n 4p "$D/state"); else '
-        f'c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w \'%{{http_code}}\' -X POST -H "Authorization: Bearer $T" '
+        f'c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w \'%{{http_code}}\' -X POST -H @"$D/a" '
         f'-H \'Tus-Resumable: {tus}\' -H "Upload-Length: $s" '
         f'-H "Upload-Metadata: filename $(printf %s {shlex.quote(filename)} | base64 | tr -d \'[:space:]\'),'
         f'sha256 $(printf %s "$h" | base64 | tr -d \'[:space:]\')" "$u") || ' + _curl_failed(status)
@@ -509,13 +511,15 @@ def _parts_send(base: str, filename: str, status: str) -> str:
         f'[ -n "$loc" ] && [ -n "$sec" ] || {{ echo \'{_SENT_OPEN}\'; '
         'echo "diagnostics: $(cat "$D/c" 2>/dev/null)"; exit 1; }; '
         'printf \'%s\\n%s\\n%s\\n%s\\n\' "$loc" "$sec" "$s" "$h" > "$D/state"; chmod 600 "$D/state"; fi; '
+        # The session secret reaches curl through a header file, so it never sits in a process list.
+        f'printf \'%s: %s\\n\' {shlex.quote(secret_header)} "$sec" > "$D/sh"; chmod 600 "$D/sh"; '
         f'c=$(curl -s -m 30 -I -D "$D/y" -o /dev/null -w \'%{{http_code}}\' '
-        f'-H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || ' + _curl_failed(status)
+        f'-H \'Tus-Resumable: {tus}\' -H @"$D/sh" "$loc") || ' + _curl_failed(status)
         + f'; case "$c" in 2*) ;; *) {_unknown(status)};; esac; '
         f'o=$({offset} "$D/y"); [ -n "$o" ] || {_unknown(status)}; '
         f'while [ "$o" -lt "$s" ]; do p=$o; '
         f'tail -c +$((o+1)) "$f" | head -c {upload_sessions.PART_BYTES} | '
-        f'curl -s -m 600 -D "$D/y" -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
+        f'curl -s -m 600 -D "$D/y" -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H @"$D/sh" '
         '-H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' --data-binary @- "$loc" '
         f'|| {_curl_failed(status, part=True, file_bytes=True)}; '
         f'o=$({offset} "$D/y"); '
@@ -523,7 +527,7 @@ def _parts_send(base: str, filename: str, status: str) -> str:
         f'[ "$o" -eq "$s" ] || {refused}; '
         'st=""; i=0; while [ "$i" -lt 60 ]; do '
         f'c=$(curl -s -m 30 -D "$D/v" -o "$D/g" -w \'%{{http_code}}\' -H \'Tus-Resumable: {tus}\' '
-        f'-H "{secret_header}: $sec" "$loc") || ' + _curl_failed(status)
+        f'-H @"$D/sh" "$loc") || ' + _curl_failed(status)
         + f'; case "$c" in 2*) ;; *) {_body_outcome(chr(34) + "$D/g" + chr(34), _SENT_UNKNOWN)}; exit 1;; esac; '
         f'st=$({_header_read(state_header, chr(34) + "$D/v" + chr(34))}); '
         'case "$st" in committed|failed|retryable) break;; esac; '
