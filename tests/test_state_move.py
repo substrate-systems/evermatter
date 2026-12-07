@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import importlib.util
 import os
+import plistlib
 import pwd
 import shutil
 import signal
@@ -22,7 +23,16 @@ from pathlib import Path
 import pytest
 
 from evermatter import __main__ as cli
-from evermatter import local_import, logging_config, machine_paths, mode, service_state_binding, state_move, state_paths
+from evermatter import (
+    env_compat,
+    local_import,
+    logging_config,
+    machine_paths,
+    mode,
+    service_state_binding,
+    state_move,
+    state_paths,
+)
 from evermatter.governance import authorization_custody
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the POSIX layout; Windows needs its own host")
@@ -130,6 +140,27 @@ def test_move_leaves_links_that_reach_the_moved_data_and_undo_restores_the_old_l
     ):
         assert new_name.is_symlink()
         assert os.path.realpath(new_name) == os.path.realpath(old_name)
+
+
+def test_an_old_name_export_of_the_state_root_is_told_to_change_to_the_new_name(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Setting only EVERMATTER_STATE_ROOT would leave the old export holding a different value, which the next run refuses."""
+    _install_old_layout(machine)
+    old_state = str(machine.old()["state"])
+    # Package import already renamed the shell's EXOMEM_STATE_ROOT into the new name and kept the original.
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", old_state)
+    monkeypatch.setattr(env_compat, "_inherited", {**os.environ, "EXOMEM_STATE_ROOT": old_state})
+    monkeypatch.delitem(env_compat._inherited, "EVERMATTER_STATE_ROOT")
+
+    assert cli.main(["move-state"]) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        f"EXOMEM_STATE_ROOT in this environment names {old_state}; replace it with "
+        f"EVERMATTER_STATE_ROOT={machine.new()['state']} and unset EXOMEM_STATE_ROOT"
+    ) in out
+    assert "EVERMATTER_STATE_ROOT in this environment" not in out
 
 
 def test_an_unmoved_machine_keeps_every_old_location_when_an_import_creates_its_journal_folder(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -983,16 +1014,15 @@ def test_the_name_decision_still_runs_when_no_home_directory_resolves(
     assert state_paths.platform_default_state_root() == machine.old()["state"]
 
 
-def test_it_refuses_when_the_mode_config_is_a_home_rooted_vaults_infrastructure_tree(
-    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_it_refuses_when_the_mode_config_directory_holds_more_than_the_config_file(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A vault rooted at `~` keeps its `.exomem` infrastructure tree at `~/.exomem`: the mode config cannot move."""
+    """A `~/.exomem` that holds anything but `config.json` may be a home-rooted vault's `.exomem` tree."""
     _install_old_layout(machine)
-    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(machine.home))
+    (machine.home / ".exomem" / "schema").mkdir()  # a vault rooted at `~` keeps its schema dir here
 
     assert cli.main(["move-state"]) == 2
     refusal = capsys.readouterr().err
-    assert str(machine.home) in refusal
     assert ".exomem" in refusal and "infrastructure tree" in refusal
     assert _readers() == machine.old()
     assert not os.path.lexists(machine.state_home_base / "evermatter")
@@ -1255,3 +1285,264 @@ def test_a_pinless_windows_service_runs_as_local_system_and_is_left_alone(
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     assert all("watcher-svc" not in call for call in calls)  # never queried, stopped or started
     assert (local / "evermatter" / "state").is_dir()
+
+
+def test_a_unit_stuck_on_a_restart_delay_never_counts_as_started(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`ActiveState=activating` with `auto-restart` and no pid is a crash loop between tries, not 'started again'."""
+    _install_old_layout(machine)
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    # `show` reports `active` before the move and `activating`/`auto-restart` with no pid after the start.
+    state_file = tmp_path / "exomem.state"
+    state_file.write_text("active", encoding="utf-8")
+    shim = tmp_path / "systemctl"
+    shim.write_text(
+        f"""#!/bin/bash
+state="$(cat '{state_file}' 2>/dev/null || echo inactive)"
+case "$*" in
+  *" show "*) printf 'ActiveState=%s\\nMainPID=0\\nSubState=auto-restart\\n' "$state" ;;
+  *" stop "*) echo inactive > '{state_file}' ;;
+  *" start "*) echo activating > '{state_file}' ;;
+esac
+exit 0
+""",
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    monkeypatch.setattr(state_move, "_START_STABLE_SECONDS", 0.05)
+    monkeypatch.setattr(state_move, "_START_DEADLINE_SECONDS", 0.3)
+
+    assert cli.main(["move-state"]) == 1
+    report = capsys.readouterr().out
+
+    assert "did NOT start again" in report and "did not stay up" in report
+    assert _readers() == machine.new()  # the move itself landed; only the restart failed
+
+
+def test_the_env_file_pin_wins_over_a_different_environment_pin(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """systemd's `EnvironmentFile=` overrides `Environment=`: the file's pin is the one the service uses."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    # The merged `Environment=` pins another path entirely; at run time the env file wins, so the unit's store moves.
+    monkeypatch.setattr(
+        state_move,
+        "_unit_show",
+        lambda service_id: {
+            "Environment": [f"EXOMEM_STATE_ROOT={tmp_path / 'elsewhere' / 'state'}"],
+            "EnvironmentFiles": [f"{env_file} (ignore_errors=no)"],
+            "ExecStart": ["{ path=/bin/true ; argv[]=/bin/true ; }"],
+        },
+    )
+    worker_pid = _spawn_worker()
+    (tmp_path / "worker-exomem.pid").write_text(str(worker_pid), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    restarted = 0
+    try:
+        assert cli.main(["move-state"]) == 0
+        out = capsys.readouterr().out
+        calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()
+        restarted = int((tmp_path / "worker-exomem.pid").read_text(encoding="utf-8"))
+    finally:
+        for pid in {worker_pid, restarted} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    # The file pin moves, so the service is stopped for it — the stale `Environment=` pin never decides.
+    verbs = {
+        verb: next(i for i, c in enumerate(calls) if c.split() == ["--user", verb, "exomem"])
+        for verb in ("stop", "start")
+    }
+    assert verbs["stop"] < verbs["start"]
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert "is left alone" not in out
+
+
+def test_an_unrelated_unit_with_an_unreadable_env_file_is_left_alone(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A foreign unit's unreadable env file proves nothing: it is left alone, and the report says so."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_dir = tmp_path / "syncthing.env"
+    env_dir.mkdir()  # a directory fails any read, like an env file nobody can read
+    (unit_dir / "syncthing.service").write_text(
+        f"[Service]\nEnvironmentFile={env_dir}\nExecStart=/usr/bin/syncthing serve\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(state_move, "_unit_show", lambda service_id: {})  # the merged view adds nothing
+
+    assert cli.main(["move-state"]) == 0
+    out = capsys.readouterr().out
+    assert "service: syncthing is left alone" in out and str(env_dir) in out
+    assert _readers() == machine.new()
+
+
+def test_the_product_names_come_from_the_installed_distribution(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Console scripts are read from the distribution: `kb` and `kb_mcp` count; `kb-mcp` never shipped."""
+    names = state_move._product_entry_names()
+    assert {"evermatter", "exomem", "kb", "kb_mcp"} <= set(names)
+    assert "kb-mcp" not in names
+
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_file = tmp_path / "legacy.env"
+    env_file.write_text("OTHER=yes\n", encoding="utf-8")
+    (unit_dir / "legacy-kb.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/venv/bin/kb-mcp serve\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(state_move, "_unit_show", lambda service_id: {})
+
+    assert cli.main(["move-state"]) == 0
+    out = capsys.readouterr().out
+    assert "service: legacy-kb is left alone" in out
+    assert _readers() == machine.new()
+
+
+def test_nssm_app_parameters_split_like_a_windows_command_line() -> None:
+    """`AppParameters` is one command line: a quoted path with spaces stays a single argument."""
+    split = state_move._windows_args
+    assert split('--database "state store\\leases.sqlite" --quiet') == [
+        "--database",
+        "state store\\leases.sqlite",
+        "--quiet",
+    ]
+    assert split("-m kb_mcp") == ["-m", "kb_mcp"]
+    assert split('"a path" "b"') == ["a path", "b"]
+    assert split('say \\"hi\\"') == ["say", '"hi"']
+    assert split("trail\\") == ["trail\\"]
+    assert split("") == []
+
+
+def test_an_environment_file_under_a_path_with_spaces_is_read(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`EnvironmentFiles=` marks each entry with ` (ignore_errors=...)`: a space in the path is not a cut."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    spaced = tmp_path / "dir with space"
+    spaced.mkdir()
+    env_file = spaced / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    # A drop-in provides the env file, so only the merged EnvironmentFiles names it.
+    (unit_dir / "exomem.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+    monkeypatch.setattr(
+        state_move,
+        "_unit_show",
+        lambda service_id: {
+            "EnvironmentFiles": [f"{env_file} (ignore_errors=no)"],
+            "ExecStart": ["{ path=/bin/true ; argv[]=/bin/true ; }"],
+        },
+    )
+    worker_pid = _spawn_worker()
+    (tmp_path / "worker-exomem.pid").write_text(str(worker_pid), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    restarted = 0
+    try:
+        assert cli.main(["move-state"]) == 0
+        restarted = int((tmp_path / "worker-exomem.pid").read_text(encoding="utf-8"))
+    finally:
+        for pid in {worker_pid, restarted} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert restarted not in (0, worker_pid)
+
+
+def test_a_unit_with_only_an_environment_pin_refuses_once(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The env-pin refusal already says it all: having no EnvironmentFile adds no second line."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "custom-pin.service").write_text("[Service]\nExecStart=/usr/bin/other\n", encoding="utf-8")
+    pin = str(machine.old()["state"])
+    monkeypatch.setattr(
+        state_move,
+        "_unit_show",
+        lambda service_id: {
+            "Environment": [f"EXOMEM_STATE_ROOT={pin}"],
+            "ExecStart": ["{ path=/usr/bin/other ; argv[]=/usr/bin/other ; }"],
+        },
+    )
+
+    assert cli.main(["move-state"]) == 2
+    refusal = capsys.readouterr().err
+    assert refusal.startswith("Nothing moved.")
+    lines = [line for line in refusal.splitlines() if "custom-pin" in line]
+    assert len(lines) == 1 and "environment pins" in lines[0]
+    assert _readers() == machine.old()
+
+
+def test_an_idle_launchd_job_is_not_running_and_never_booted_out(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A loaded job with no `pid =` line is idle: its pin still moves, but nothing stops or starts it."""
+    monkeypatch.setattr(machine_paths, "system", lambda: "macos")
+    monkeypatch.setattr(state_move, "_users", lambda moves: [])
+    _install_old_layout(machine)
+    agents = machine.home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    plist = agents / "com.exomem.test.plist"
+    plist.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "com.exomem.test",
+                "ProgramArguments": ["/venv/bin/exomem", "--serve"],
+                "EnvironmentVariables": {"EVERMATTER_STATE_ROOT": str(machine.old()["state"])},
+            }
+        )
+    )
+    log = tmp_path / "launchctl.log"
+    launchctl = tmp_path / "launchctl"
+    launchctl.write_text(
+        f"""#!/bin/bash
+echo "$*" >> '{log}'
+case "$*" in
+  print\\ *) printf '%s\\n' 'com.exomem.test = {{' ' state = not running' '}}' ;;
+esac
+exit 0
+""",
+        encoding="utf-8",
+    )
+    launchctl.chmod(launchctl.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("launchctl") == str(launchctl)  # the shim, never the real service manager
+
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls == [call for call in calls if call.startswith("print ")]  # print only: no bootout or start
+    payload = plistlib.loads(plist.read_bytes())
+    assert payload["EnvironmentVariables"]["EVERMATTER_STATE_ROOT"] == str(machine.new()["state"])
