@@ -24,8 +24,8 @@ import yaml
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import activation_conventions as ac
-from exomem import commands, context_roles, registry_history, vault
+from evermatter import activation_conventions as ac
+from evermatter import commands, context_roles, registry_history, vault
 
 
 @pytest.fixture
@@ -424,23 +424,23 @@ def test_validate_matches_across_mcp_cli_and_rest(
     """
     from conftest import initialize_vault_state_offline
 
-    from exomem import server as server_module
-    from exomem.__main__ import main
-    from exomem.init import init_vault
+    from evermatter import server as server_module
+    from evermatter.__main__ import main
+    from evermatter.init import init_vault
 
     bare = tmp_path / "vault"
     init_vault(bare)
     initialize_vault_state_offline(bare, source="schema_memory governance parity")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(bare))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(bare))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
 
     direct = commands.op_schema_memory(bare, **request_kwargs)
     mcp = server_module.build_server(require_auth=False)
@@ -503,7 +503,7 @@ def _governed_save(root: Path, subject: str, value: str, why: str) -> dict:
 
 
 def _history(root: Path, subject: str) -> list[dict]:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         return commands.op_schema_memory(root, subject=subject, operation="history")["versions"]
@@ -514,7 +514,7 @@ def _history(root: Path, subject: str) -> list[dict]:
 def test_history_does_not_use_an_aliased_current_override(
     bare_vault: Path, tmp_path: Path, subject: str, alias: str
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     module = context_roles if subject == "context-roles" else ac
     shipped_hash = _SUBJECTS[subject][2](bare_vault)
@@ -545,7 +545,7 @@ def test_history_does_not_use_an_aliased_current_override(
 def test_history_refuses_a_current_fifo_without_waiting_for_a_writer(
     bare_vault: Path, subject: str
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     module = context_roles if subject == "context-roles" else ac
     shipped_hash = _SUBJECTS[subject][2](bare_vault)
@@ -563,8 +563,8 @@ def test_history_refuses_a_current_fifo_without_waiting_for_a_writer(
 def test_role_history_refuses_an_aliased_semantic_dependency(
     bare_vault: Path, tmp_path: Path
 ) -> None:
-    from exomem import semantic_language_registry
-    from exomem.governance.principal import library_scope
+    from evermatter import semantic_language_registry
+    from evermatter.governance.principal import library_scope
 
     outside = tmp_path / "outside.yaml"
     original = b"schema_version: 1\ncategories:\n  extra_fact:\n    description: A test category.\n"
@@ -583,7 +583,7 @@ def test_role_history_refuses_an_aliased_semantic_dependency(
 def test_registry_restore_keeps_crlf_bytes_and_the_effective_hash(
     bare_vault: Path, subject: str
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     module = context_roles if subject == "context-roles" else ac
     path = module.override_path(bare_vault)
@@ -611,7 +611,7 @@ def test_registry_restore_keeps_crlf_bytes_and_the_effective_hash(
 
 @pytest.mark.parametrize("subject", sorted(_SUBJECTS))
 def test_first_save_snapshots_a_restorable_empty_override(bare_vault: Path, subject: str) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     before_roles = context_roles.load_roles(bare_vault).roles
     before_conventions = ac.load_conventions(bare_vault).conventions
@@ -661,7 +661,7 @@ def test_a_governed_save_logs_its_why_and_hashes(vault: Path, subject: str) -> N
 
 @pytest.mark.parametrize("subject", sorted(_SUBJECTS))
 def test_restore_returns_a_registry_to_a_previous_version(vault: Path, subject: str) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     context_roles.clear_cache()
     ac.clear_cache()
@@ -692,7 +692,7 @@ def test_restore_returns_a_registry_to_a_previous_version(vault: Path, subject: 
 
 
 def test_restore_refuses_a_stale_hash(bare_vault: Path) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     _governed_save(bare_vault, "activation-conventions", "Vorlagen", "first")
     version = _history(bare_vault, "activation-conventions")[0]["version"]

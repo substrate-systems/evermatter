@@ -13,9 +13,9 @@ import zipfile
 import httpx2
 import pytest
 
-from exomem import cloud_export_client, mutation_lock
-from exomem.cloud_export_client import CloudExportError
-from exomem.cloud_import_client import CloudImportClientConfig
+from evermatter import cloud_export_client, mutation_lock
+from evermatter.cloud_export_client import CloudExportError
+from evermatter.cloud_import_client import CloudImportClientConfig
 
 EXPORT_ID = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 ARCHIVE = b"PK-archive-bytes" * 64
@@ -206,7 +206,7 @@ def test_retry_of_an_encrypted_request_preserves_its_locally_generated_key(tmp_p
         pytest.skip("real encrypted export verification requires age and age-keygen")
     state_dir = tmp_path / "local-state"
     out_dir = tmp_path / "out"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
     identity_path = cloud_export_client._identity_path(CONFIG.api_base_url, EXPORT_ID)
     with cloud_export_client._private_directory(identity_path.parent, create=True):
         # An interrupted previous attempt left only the old staging name.
@@ -280,7 +280,7 @@ def test_export_refuses_an_existing_shared_identity_directory_before_requesting(
     shared = state_dir / "cloud-export-keys"
     shared.mkdir(parents=True)
     shared.chmod(0o755)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
 
     def api(_request):
         pytest.fail("the owner request used an unqualified key directory")
@@ -384,7 +384,7 @@ OTHER_EXPORT_ID = "33333333-4444-4555-8666-777777777777"
 
 def _seeded_identity(tmp_path, monkeypatch, export_id):
     """A managed key file already on this machine, as an earlier request left it."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
     path = cloud_export_client._identity_path(CONFIG.api_base_url, export_id)
     with cloud_export_client._private_directory(path.parent, create=True):
         path.write_bytes(b"AGE-SECRET-KEY-seeded")
@@ -461,7 +461,7 @@ def test_replacing_an_export_without_its_key_downloads_the_new_one(tmp_path, mon
 
 def test_replace_with_the_same_export_id_is_refused_before_any_work(tmp_path, monkeypatch, capsys):
     """`--replace R --export-id R` names no new export, so it is refused before any key or request."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
 
     async def forbidden(*args, **kwargs):
         pytest.fail("the colliding ids must be refused before download_export runs")
@@ -484,7 +484,7 @@ def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     state_dir = tmp_path / "local-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
     calls = []
 
     def api(request):
@@ -511,7 +511,7 @@ def test_request_with_a_failed_protected_export_posts_nothing(tmp_path, monkeypa
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     state_dir = tmp_path / "local-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
     calls = []
 
     def api(request):
@@ -539,7 +539,7 @@ def test_request_with_a_lost_first_get_mints_no_key(tmp_path, monkeypatch):
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     state_dir = tmp_path / "local-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir))
 
     def api(request):
         raise httpx2.ConnectError("connection lost", request=request)
@@ -581,7 +581,7 @@ def test_request_supersedes_an_expired_protected_export_without_asking(tmp_path,
     """An expired protected export is named as the predecessor without a confirmation."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
     posts = []
     polls = {"n": 0}
 
@@ -619,7 +619,7 @@ def test_request_redecides_once_when_a_race_refuses_the_first_post(tmp_path, mon
     """A first EXPORT_IN_PROGRESS or EXPORT_CONFLICT triggers one fresh GET and the decision once more."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
     posts = []
     gets = {"n": 0}
 
@@ -770,9 +770,9 @@ def test_suggested_commands_carry_the_endpoint_flags_the_owner_typed(tmp_path, m
             return await real_download(config, out, api=client, **kwargs)
 
     monkeypatch.setattr(cloud_export_client, "download_export", wrapped)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
-    monkeypatch.setenv("EXOMEM_CLOUD_API_BASE_URL", "https://env.example")
-    monkeypatch.setenv("EXOMEM_CLOUD_MCP_URL", "https://env.example/mcp")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "local-state"))
+    monkeypatch.setenv("EVERMATTER_CLOUD_API_BASE_URL", "https://env.example")
+    monkeypatch.setenv("EVERMATTER_CLOUD_MCP_URL", "https://env.example/mcp")
 
     status = cloud_export_client.main(["--out", str(tmp_path / "out"),
                                        "--api-base-url", CONFIG.api_base_url,

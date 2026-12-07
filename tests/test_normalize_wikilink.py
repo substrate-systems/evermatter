@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.vault import (
+from evermatter.vault import (
     AmbiguousWikilinkError,
     UnresolvedWikilinkError,
     WikilinkResolver,
@@ -26,7 +26,7 @@ from exomem.vault import (
 
 def test_incomplete_single_owner_proof_never_falls_through_to_a_unique_lower_precedence():
     """A partly admitted path bucket cannot masquerade as missing or unique under a complement."""
-    from exomem.vault import WikilinkCandidate, WikilinkMatches, select_wikilink
+    from evermatter.vault import WikilinkCandidate, WikilinkMatches, select_wikilink
 
     candidate = WikilinkCandidate("Knowledge Base/Notes/Alpha.md", None)
     selected = select_wikilink("Alpha", lambda axis, key: WikilinkMatches((candidate,), False))
@@ -231,8 +231,8 @@ def test_pending_path_resolves_before_disk_write(vault: Path) -> None:
 def test_colliding_extension_keys_keep_each_pages_title_visibility_and_physical_path(
     tmp_path: Path,
 ) -> None:
-    from exomem import semantic_contract
-    from exomem.governance import egress
+    from evermatter import semantic_contract
+    from evermatter.governance import egress
 
     single = "Knowledge Base/Notes/plan.MD"
     double = single + ".md"
@@ -324,7 +324,7 @@ def test_retitle_and_delete_preserve_the_other_owner_of_a_colliding_extension_ke
 def test_normalizer_keeps_stem_priority_while_semantic_references_union_title_matches(
     tmp_path: Path,
 ) -> None:
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
     for path, title in (("topic.md", "Other title"), ("other.md", "topic")):
         (tmp_path / path).write_text(f"---\ntitle: {title}\n---\nBody\n", encoding="utf-8")

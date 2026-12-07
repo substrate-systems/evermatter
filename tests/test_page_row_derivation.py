@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     entity_recurrence,
     entity_types,
@@ -27,8 +27,8 @@ from exomem import (
     semantic_index,
     vault,
 )
-from exomem.vault import WikilinkResolver
-from exomem.vault_store import name_mention_pass
+from evermatter.vault import WikilinkResolver
+from evermatter.vault_store import name_mention_pass
 
 ALPHA = "Knowledge Base/Notes/alpha.md"
 BETA = "Knowledge Base/Notes/beta.md"

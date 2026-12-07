@@ -26,9 +26,9 @@ import pytest
 from epistemic.memory_loop import supplier_chain as sc
 from epistemic.memory_loop.contract import read_state
 
-from exomem import commands, entity_candidates, relation_registry, writer_lease
-from exomem.governance.principal import library_scope
-from exomem.vault import content_hash, read_log_entries
+from evermatter import commands, entity_candidates, relation_registry, writer_lease
+from evermatter.governance.principal import library_scope
+from evermatter.vault import content_hash, read_log_entries
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -48,7 +48,7 @@ def _world(worlds, episode_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     source, world = worlds[episode_id]
     root = tmp_path / "vault"
     shutil.copytree(source, root)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     return root, world, read_state(root)
 
 

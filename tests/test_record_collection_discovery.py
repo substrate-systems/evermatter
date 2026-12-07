@@ -23,7 +23,7 @@ def _files(vault: Path) -> dict[str, bytes]:
 def test_generic_client_can_discover_validate_create_inspect_and_append_from_empty_vault(
     tmp_path: Path,
 ) -> None:
-    from exomem.commands import op_bootstrap, op_record_memory
+    from evermatter.commands import op_bootstrap, op_record_memory
 
     _empty_vault(tmp_path)
 
@@ -163,8 +163,8 @@ def test_generic_client_can_discover_validate_create_inspect_and_append_from_emp
 def test_describe_examples_are_generic_parseable_and_cover_nested_laboratory_values(
     tmp_path: Path,
 ) -> None:
-    from exomem.commands import op_record_memory
-    from exomem.structured_collections import assign_missing_id, parse_manifest_bytes
+    from evermatter.commands import op_record_memory
+    from evermatter.structured_collections import assign_missing_id, parse_manifest_bytes
 
     _empty_vault(tmp_path)
     described = op_record_memory(tmp_path, action="describe")
@@ -204,8 +204,8 @@ def test_describe_examples_are_generic_parseable_and_cover_nested_laboratory_val
 def test_validate_is_read_only_requires_no_reason_and_rejects_mutation_arguments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_memory as subject
-    from exomem.cli_ops import OpError
+    from evermatter import record_memory as subject
+    from evermatter.cli_ops import OpError
 
     _empty_vault(tmp_path)
     example = subject.record_memory(tmp_path, action="describe")["examples"]["minimal"]
@@ -274,8 +274,8 @@ def test_manifest_closed_value_errors_are_actionable(
     allowed: list[object],
     example: str,
 ) -> None:
-    from exomem.cli_ops import OpError, error_dict
-    from exomem.commands import op_record_memory
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     described = op_record_memory(tmp_path, action="describe")
@@ -311,8 +311,8 @@ def test_manifest_closed_value_errors_are_actionable(
 def test_actionable_error_details_remain_json_serializable_for_yaml_dates(
     tmp_path: Path,
 ) -> None:
-    from exomem.cli_ops import OpError, error_dict
-    from exomem.commands import op_record_memory
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     example = op_record_memory(tmp_path, action="describe")["examples"]["minimal"]
@@ -335,8 +335,8 @@ def test_actionable_error_details_remain_json_serializable_for_yaml_dates(
 def test_validate_rejects_markdown_log_heading_fields_missing_from_item_schema(
     tmp_path: Path,
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.commands import op_record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     manifest_path = "Knowledge Base/Records/Examples/Training/_collection.md"
@@ -362,8 +362,8 @@ def test_manifest_json_schema_does_not_reject_parser_accepted_extension_fields(
     import yaml
     from jsonschema import validate
 
-    from exomem.commands import op_record_memory
-    from exomem.structured_collections import assign_missing_id, parse_manifest_bytes
+    from evermatter.commands import op_record_memory
+    from evermatter.structured_collections import assign_missing_id, parse_manifest_bytes
 
     _empty_vault(tmp_path)
     described = op_record_memory(tmp_path, action="describe")
@@ -381,7 +381,7 @@ def test_manifest_json_schema_does_not_reject_parser_accepted_extension_fields(
 def test_collectionless_inspect_inventories_first_class_and_legacy_without_item_contents(
     tmp_path: Path,
 ) -> None:
-    from exomem.commands import op_record_memory
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     described = op_record_memory(tmp_path, action="describe")
@@ -412,8 +412,8 @@ def test_collectionless_inspect_inventories_first_class_and_legacy_without_item_
 def test_collectionless_inspect_authorizes_candidates_before_parsing_or_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import record_governance
-    from exomem.commands import op_record_memory
+    from evermatter import record_governance
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     example = op_record_memory(tmp_path, action="describe")["examples"]["minimal"]
@@ -456,8 +456,8 @@ def test_collectionless_inspect_authorizes_candidates_before_parsing_or_projecti
 def test_inventory_inspects_a_non_item_page_beside_a_collections_items_for_legacy_trackers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import structured_collections as collections
-    from exomem.commands import op_record_memory
+    from evermatter import structured_collections as collections
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     example = op_record_memory(tmp_path, action="describe")["examples"]["minimal"]
@@ -503,7 +503,7 @@ def test_inventory_inspects_a_non_item_page_beside_a_collections_items_for_legac
 def test_inventory_still_lists_a_tracker_typed_log_source_as_a_legacy_tracker(tmp_path: Path) -> None:
     from record_fixtures import copy_x3_fixture
 
-    from exomem.commands import op_record_memory
+    from evermatter.commands import op_record_memory
 
     _empty_vault(tmp_path)
     log_collection = copy_x3_fixture(tmp_path)
@@ -517,7 +517,7 @@ def test_inventory_still_lists_a_tracker_typed_log_source_as_a_legacy_tracker(tm
     assert source in [tracker["path"] for tracker in inventory["legacy_trackers"]]
 
 def test_denied_manifests_do_not_trip_authorized_discovery_limit(tmp_path: Path) -> None:
-    from exomem.structured_collections import discover_collections
+    from evermatter.structured_collections import discover_collections
 
     _empty_vault(tmp_path)
     for index in range(3):

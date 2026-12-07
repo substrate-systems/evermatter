@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     activation,
     activation_manifest,
     adopt,

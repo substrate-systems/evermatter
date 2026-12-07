@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import schema as schema_module
-from exomem import source_taxonomy as st
-from exomem.vault import ContentHashMismatchError, content_hash
+from evermatter import add as add_module
+from evermatter import schema as schema_module
+from evermatter import source_taxonomy as st
+from evermatter.vault import ContentHashMismatchError, content_hash
 
 TODAY = dt.datetime(2026, 5, 18, 9, 12, 33, tzinfo=dt.UTC)
 KEY = "ep-" + "a1" * 16
@@ -329,7 +329,7 @@ EPISODES = "Knowledge Base/Sources/Episodes"
 
 
 def _move(vault: Path, door: str, old_path: str, new_path: str, **extra: object) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     if door == "move_file":
         return commands.op_move_file(vault, old_path=old_path, new_path=new_path, **extra)

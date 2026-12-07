@@ -21,7 +21,7 @@ import pytest
 from test_media_store import _offload
 from test_media_store import selected_store as selected_store
 
-from exomem import (
+from evermatter import (
     adopt,
     archive_members,
     attention,
@@ -34,7 +34,7 @@ from exomem import (
     reserved_paths,
     runtime_readiness,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 TRANSCRIPT = b"Field recording, side A: the river gauge read 2.4 m at dawn.\n"
 DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # same size, other bytes
@@ -42,7 +42,7 @@ DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # s
 
 @pytest.fixture(autouse=True)
 def _fixity_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
     # Local import journals live in the user's state folder; a test reads only its own.
     monkeypatch.setattr(local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
 
@@ -335,7 +335,7 @@ def test_a_file_that_appears_at_a_missing_original_s_path_before_the_restore_is_
 def test_a_missing_original_whose_companion_was_retired_refuses_the_kept_copy_and_writes_nothing(
         vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A retired companion files nothing: bytes written at its path would revive a deletion."""
-    from exomem import trash_metadata
+    from evermatter import trash_metadata
 
     original = _stored(vault, "Recordings")
     original_fixity.walk(vault)
@@ -669,7 +669,7 @@ def test_the_retry_after_a_failed_trash_move_reads_the_kept_copy_and_downloads_n
 
 def test_a_busy_restore_reuses_the_verified_download(
         vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     original = _stored(vault, "Recordings")
     _offload(vault, original)
@@ -892,7 +892,7 @@ def test_status_reads_unknown_until_the_first_pass_when_stale_and_off_with_the_s
     assert (original_fixity.status(vault), original_fixity.readiness(vault)) == (stale, stale)
     assert original_fixity.attention_findings(vault) == ([], "unknown")
 
-    monkeypatch.setenv("EXOMEM_DISABLE_ORIGINAL_FIXITY", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", "1")
     assert original_fixity.status(vault) == {"state": "off"}
     assert original_fixity.readiness(vault) == {"state": "off"}
     assert original_fixity.attention_findings(vault) == ([], "unknown")
@@ -967,7 +967,7 @@ def test_a_stopped_pass_marks_its_counts_partial(vault: Path) -> None:
 def test_another_audience_never_receives_the_path_of_a_copy_outside_the_vault(vault: Path) -> None:
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     page = _text_source(vault)
     original_fixity.walk(vault)

@@ -17,8 +17,8 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="native Windows idempote
 def test_sidecar_delete_pending_preserves_runtime_trust_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe_replacement: bool, pending_errno: int
 ) -> None:
-    from exomem import mutation_lock
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import mutation_lock
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     sidecar = store.path.with_name(f"{store.path.name}-shm")
@@ -76,8 +76,8 @@ def test_sidecar_delete_pending_preserves_runtime_trust_checks(
 
 
 def test_persistent_sidecar_access_denial_still_refuses(tmp_path: Path) -> None:
-    from exomem import mutation_lock
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import mutation_lock
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     sidecar = store.path.with_name(f"{store.path.name}-shm")
@@ -95,8 +95,8 @@ def test_persistent_sidecar_access_denial_still_refuses(tmp_path: Path) -> None:
 
 
 def test_dpapi_receipt_envelope_round_trips_with_exact_header(tmp_path: Path) -> None:
-    from exomem import writer_lease
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import writer_lease
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     digest = "a" * 64
@@ -120,8 +120,8 @@ def test_dpapi_receipt_envelope_round_trips_with_exact_header(tmp_path: Path) ->
 def test_unsafe_database_ace_is_refused_before_sqlite_or_pickle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import mutation_lock, writer_lease
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import mutation_lock, writer_lease
+    from evermatter.writer_lease import IdempotencyStore
 
     database = tmp_path / "state" / "idempotency.sqlite"
     IdempotencyStore(database)
@@ -144,8 +144,8 @@ def test_unsafe_database_ace_is_refused_before_sqlite_or_pickle(
 def test_unsafe_initialization_lock_ace_is_refused_before_sqlite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import mutation_lock, writer_lease
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import mutation_lock, writer_lease
+    from evermatter.writer_lease import IdempotencyStore
 
     database = tmp_path / "state" / "idempotency.sqlite"
     IdempotencyStore(database)
@@ -165,8 +165,8 @@ def test_unsafe_initialization_lock_ace_is_refused_before_sqlite(
 def test_reparse_initialization_lock_is_refused_before_sqlite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import writer_lease
+    from evermatter.writer_lease import IdempotencyStore
 
     database = tmp_path / "state" / "idempotency.sqlite"
     IdempotencyStore(database)
@@ -189,8 +189,8 @@ def test_reparse_initialization_lock_is_refused_before_sqlite(
 
 
 def test_reparse_runtime_directory_is_refused_before_sqlite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import writer_lease
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import writer_lease
+    from evermatter.writer_lease import IdempotencyStore
 
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -214,8 +214,8 @@ def test_reparse_runtime_directory_is_refused_before_sqlite(tmp_path: Path, monk
 
 
 def test_reparse_ancestor_is_refused_before_sqlite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import writer_lease
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter import writer_lease
+    from evermatter.writer_lease import IdempotencyStore
 
     outside = tmp_path / "outside"
     outside.mkdir()

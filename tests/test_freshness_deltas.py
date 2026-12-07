@@ -34,8 +34,8 @@ from typing import Any
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness, lexstore
+from evermatter import find as find_module
+from evermatter import freshness, lexstore
 
 needs_fts5 = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"
@@ -827,7 +827,7 @@ def test_a_projection_identity_change_is_not_revived_by_a_later_seed(
     in what that branch forgets to do, so a hand-written wipe would be testing
     the test.
     """
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     identity = {"fingerprint": "fingerprint-before"}
     real_identity = recall_policy.recall_policy_identity

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     freshness,
@@ -28,11 +28,11 @@ from exomem import (
     semantic_contract,
     semantic_writes,
 )
-from exomem import audit as audit_module
-from exomem import delete_file as delete_module
-from exomem import find as find_module
-from exomem import reconcile as reconcile_module
-from exomem import (
+from evermatter import audit as audit_module
+from evermatter import delete_file as delete_module
+from evermatter import find as find_module
+from evermatter import reconcile as reconcile_module
+from evermatter import (
     vault as vault_module,
 )
 
@@ -1003,7 +1003,7 @@ def test_reconcile_reports_noncleanable_lifecycle_issues(
 
 
 def test_reconcile_reports_embeddings_disabled_in_test_env(vault: Path) -> None:
-    """The suite runs with EXOMEM_DISABLE_EMBEDDINGS=1, so reconcile reports the
+    """The suite runs with EVERMATTER_DISABLE_EMBEDDINGS=1, so reconcile reports the
     embedding pass as disabled (no sidecar touched) rather than failing."""
     rep = reconcile_module.reconcile(vault)
     assert rep.embeddings_status == "disabled"
@@ -1094,11 +1094,11 @@ def test_an_ordinary_write_commits_between_two_holds_of_a_cli_reconcile(
     """
     import threading
 
-    from exomem import maintenance_jobs, writer_lease
-    from exomem.__main__ import main
+    from evermatter import maintenance_jobs, writer_lease
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "1.0")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease"))
     writer_lease.reset_managers_for_tests()
     top = vault / "Knowledge Base" / "index.md"
     top.write_text(
@@ -1165,12 +1165,12 @@ def test_a_second_reconcile_is_refused_while_one_runs(
     """
     import threading
 
-    from exomem import maintenance_jobs, writer_lease
-    from exomem.__main__ import main
-    from exomem.cli_ops import OpError
-    from exomem.commands import commands_for
+    from evermatter import maintenance_jobs, writer_lease
+    from evermatter.__main__ import main
+    from evermatter.cli_ops import OpError
+    from evermatter.commands import commands_for
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease"))
     writer_lease.reset_managers_for_tests()
     reconcile_command = next(command for command in commands_for("mcp") if command.name == "reconcile")
     second_outcomes: list[object] = []
@@ -1234,7 +1234,7 @@ def test_reconcile_rebuild_graph_forwards_the_opt_in_flag(
 def test_reconcile_rebuild_graph_refuses_an_active_direct_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     monkeypatch.setattr(writer_lease, "active_mutation_request_id", lambda: None)
     monkeypatch.setattr(
@@ -1314,13 +1314,13 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
     vault: Path, monkeypatch, service: bool
 ) -> None:
     if service:
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-        monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     index_sync.clear_deferred_work(vault)
 
-    from exomem import find, lexstore
+    from evermatter import find, lexstore
 
     monkeypatch.setattr(lexstore, "upsert_after_write", lambda root, paths: None)
     monkeypatch.setattr(
@@ -1336,7 +1336,7 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
 
     calls: list[list[Path]] = []
     monkeypatch.setattr(
-        "exomem.embeddings.upsert_after_write",
+        "evermatter.embeddings.upsert_after_write",
         lambda root, paths: calls.append(list(paths)),
     )
     monkeypatch.setattr(
@@ -1358,7 +1358,7 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
         "compute_subindex_writes",
         lambda root, top_index_text: ([], top_index_text),
     )
-    monkeypatch.setattr("exomem.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
 
     rep = reconcile_module.reconcile(vault)
 
@@ -1370,11 +1370,11 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
 def test_reconcile_preserves_deferred_work_after_embedding_failure(
     vault: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     index_sync.clear_deferred_work(vault)
 
-    from exomem import find, lexstore
+    from evermatter import find, lexstore
 
     monkeypatch.setattr(lexstore, "upsert_after_write", lambda root, paths: None)
     monkeypatch.setattr(find, "on_resolver_files_changed", lambda root, changed, deleted: None)
@@ -1383,7 +1383,7 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
     target.write_text("# reconcile retry\n", encoding="utf-8", newline="\n")
     index_sync.upsert_after_write(vault, [target])
 
-    monkeypatch.setattr("exomem.embeddings.upsert_after_write", lambda root, paths: False)
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write", lambda root, paths: False)
     monkeypatch.setattr(
         audit_module,
         "_check_embedding_drift",
@@ -1399,7 +1399,7 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
         "compute_subindex_writes",
         lambda root, top_index_text: ([], top_index_text),
     )
-    monkeypatch.setattr("exomem.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
 
     rep = reconcile_module.reconcile(vault)
 
@@ -1410,9 +1410,9 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
 
 def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: Path, monkeypatch) -> None:
     """A batch that fails ends the phase, and the report still counts the batches that were refreshed."""
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    from exomem import find, lexstore, maintenance_jobs, writer_lease
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    from evermatter import find, lexstore, maintenance_jobs, writer_lease
 
     # A run under the writer lease takes its holds in batches; outside it, one call applies every page.
     monkeypatch.setattr(writer_lease, "active_mutation_request_id", lambda: "reconcile-run")
@@ -1429,7 +1429,7 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
         refreshes.append(list(paths))
         return None if len(refreshes) == 1 else False  # the second batch fails
 
-    monkeypatch.setattr("exomem.embeddings.upsert_after_write", refresh)
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write", refresh)
     monkeypatch.setattr(
         audit_module, "_check_embedding_drift", lambda root: [SimpleNamespace(path=rel) for rel in rels]
     )
@@ -1437,7 +1437,7 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
     monkeypatch.setattr(
         reconcile_module.indexes, "compute_subindex_writes", lambda root, top_index_text: ([], top_index_text)
     )
-    monkeypatch.setattr("exomem.lexstore.ensure_fresh", lambda root: None)
+    monkeypatch.setattr("evermatter.lexstore.ensure_fresh", lambda root: None)
 
     rep = reconcile_module.reconcile(vault)
 

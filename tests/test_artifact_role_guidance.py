@@ -1,4 +1,4 @@
-from exomem import commands, workflow_skills
+from evermatter import commands, workflow_skills
 
 
 def test_bootstrap_teaches_role_state_authority_and_coverage(vault):

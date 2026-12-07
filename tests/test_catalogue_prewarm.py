@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import catalogue_prewarm as prewarm
-from exomem import freshness, lexstore, privacy_log, reserved_paths, source_custody
-from exomem.log_events import JsonLinesFormatter
+from evermatter import catalogue_prewarm as prewarm
+from evermatter import freshness, lexstore, privacy_log, reserved_paths, source_custody
+from evermatter.log_events import JsonLinesFormatter
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_cli_build_leaves_every_unrelated_shared_file_byte_identical(vault):
     conn.close()
     before_vault, before_state = _tree(vault), _tree(store.path.parent)
     run = subprocess.run(
-        [sys.executable, "-m", "exomem.catalogue_prewarm", "--vault", str(vault)],
+        [sys.executable, "-m", "evermatter.catalogue_prewarm", "--vault", str(vault)],
         capture_output=True, text=True, timeout=60,
     )
     assert run.returncode == 0, run.stderr
@@ -93,7 +93,7 @@ def test_repeated_build_keeps_complete_copy_and_live_identity_gate_avoids_parsin
 
 def test_adoption_and_catalogue_route_survive_the_cloud_cells_log_redaction(vault, monkeypatch, caplog):
     """A cloud cell blanks every plain log line, so these events are the only log evidence of adoption and of a full parse."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     privacy_log.install_hosted_log_redaction()
     caplog.set_level(logging.INFO)
     _stage(vault)
@@ -114,7 +114,7 @@ def test_second_process_declines_without_replacing_stable_build_lock(vault):
         lock = store.path.parent / reserved_paths.LEXICAL_STAGED_LOCK
         inode = lock.stat().st_ino
         run = subprocess.run(
-            [sys.executable, "-m", "exomem.catalogue_prewarm", "--vault", str(vault)],
+            [sys.executable, "-m", "evermatter.catalogue_prewarm", "--vault", str(vault)],
             capture_output=True, text=True, timeout=30,
         )
         assert run.returncode == 0, run.stderr
@@ -128,8 +128,8 @@ def test_store_mode_entrypoint_changes_no_shared_file(vault):
     """A store-mode cell must not create a file catalogue or run another store's migrations."""
     from conftest import initialize_vault_state_offline
 
-    from exomem import state_migration
-    from exomem.collection_store import connection
+    from evermatter import state_migration
+    from evermatter.collection_store import connection
 
     initialize_vault_state_offline(vault, source="prewarm store-mode fixture")
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as writer:
@@ -284,7 +284,7 @@ def test_killed_build_never_leaves_a_torn_adoptable_copy(vault):
 
     code = """import sys, time
 from pathlib import Path
-from exomem import catalogue_prewarm, lexstore
+from evermatter import catalogue_prewarm, lexstore
 original = lexstore.LexicalStore._insert_page
 def pause(self, *args, **kwargs):
     original(self, *args, **kwargs)

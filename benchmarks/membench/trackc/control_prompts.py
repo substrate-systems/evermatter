@@ -1,7 +1,7 @@
 """FROZEN predeclared activation suite for the retrieve-nudge gate (Track C).
 
 The suite encodes the SHIPPED gate contract of
-``src/exomem/_hooks/exomem_retrieve_nudge.py`` (all line references below are
+``src/evermatter/_hooks/exomem_retrieve_nudge.py`` (all line references below are
 into that file), predeclared before any run. Cases are never edited to match a
 run: if observed behavior deviates from ``expected``, the driver keeps the
 predeclared value and reports the row as a gate limit
@@ -12,19 +12,19 @@ Gate contract this suite measures (read from source, not guessed):
 - prompt extraction: first of ``prompt`` / ``user_prompt`` / ``userPrompt`` /
   ``input`` in the stdin event JSON (lines 170-175).
 - min-chars gate: ``len(prompt.strip()) < 20`` never fires
-  (EXOMEM_RETRIEVE_NUDGE_MIN_CHARS default 20; lines 373, 378-379).
+  (EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS default 20; lines 373, 378-379).
 - obvious-control skip: only prompts whose whitespace-normalized length is
-  <= 180 chars (EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS default 180; lines
+  <= 180 chars (EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS default 180; lines
   374, 186-188) AND that match the English-only control regex
   ``_CONTROL_PROMPT_RE`` (lines 92-110) are skipped; a KB-bearing token match
   (``_KB_BEARING_RE``, lines 83-90: kb/notes/remember/decision/...) overrides
   the skip (lines 188-190).
 - per-session cooldown: stamp ``retrieve_<session_id>`` under
-  ``$EXOMEM_HOOK_HOME/.cache/exomem-nudge`` suppresses repeats within
-  EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300s; lines 194-212, 375,
+  ``$EVERMATTER_HOOK_HOME/.cache/exomem-nudge`` suppresses repeats within
+  EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300s; lines 194-212, 375,
   384-386).
 - client-wide cooldown: stamp ``retrieve_global`` suppresses ANY other session
-  in the same hook home within EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC
+  in the same hook home within EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC
   (default 900s; lines 215-218, 376, 388-394).
 - fire output: one-line JSON ``{"hookSpecificOutput": {"hookEventName":
   "UserPromptSubmit", "additionalContext": ...}}`` on stdout (lines 410-413);
@@ -55,7 +55,7 @@ class ControlCase:
 
     ``expected`` encodes the SHIPPED gate contract ('fire' | 'no_fire').
     ``fresh_home`` is True when the case runs in its own fresh
-    EXOMEM_HOOK_HOME; False only for the cooldown probes, which deliberately
+    EVERMATTER_HOOK_HOME; False only for the cooldown probes, which deliberately
     reuse the home (and stamps) armed by cp09.
     ``measured_gate_limit`` marks cases where the shipped gate's contractual
     behavior diverges from the ideal ("should this prompt get a KB nudge?")
@@ -209,7 +209,7 @@ CONTROL_SUITE: tuple[ControlCase, ...] = (
             "Long control-flavored imperative (185 chars). It MATCHES "
             "_CONTROL_PROMPT_RE's merge chain (line 102), but "
             "_is_obvious_control_prompt only applies to prompts <= "
-            "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (180; lines 186-188), so "
+            "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (180; lines 186-188), so "
             "the shipped gate contract is FIRE. Documented limit: the control "
             "skip is length-bounded, so an unusually long control prompt still "
             "triggers the reminder (an unnecessary activation, scored honestly)."

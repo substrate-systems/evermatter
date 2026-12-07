@@ -23,9 +23,9 @@ from lifecycle_fixtures import (
     settle_item,
 )
 
-from exomem import audit as audit_module
-from exomem import due_state as due_state_module
-from exomem import review_state as review_state_module
+from evermatter import audit as audit_module
+from evermatter import due_state as due_state_module
+from evermatter import review_state as review_state_module
 
 FAMILY = "unreflected_outcomes"
 
@@ -80,7 +80,7 @@ def test_a_completed_item_produces_nothing(tmp_path: Path) -> None:
 
 
 def test_an_archived_item_produces_nothing(tmp_path: Path) -> None:
-    from exomem import planning
+    from evermatter import planning
 
     seed_vault(tmp_path)
     added = queue_item(tmp_path, "Batch 1")
@@ -124,7 +124,7 @@ def test_an_unresolvable_binding_is_reported_as_unevaluated_not_skipped(
 
 
 def test_the_family_is_registered_in_every_category_surface() -> None:
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     assert FAMILY in audit_module.ALL_CATEGORIES
     assert FAMILY in attention_module.DEFAULT_ATTENTION_CATEGORIES
@@ -142,7 +142,7 @@ def _fingerprint(vault_root: Path) -> str:
     refs = review_state_module.refs_for_paths(
         vault_root, [finding.path, *(finding.paths or [])]
     )
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     return review_state_module.component_fingerprint(
         target_ref=refs[finding.path],
@@ -181,7 +181,7 @@ def test_removing_the_second_record_restores_the_first_fingerprint(tmp_path: Pat
 
 
 def test_a_dismissed_item_resurfaces_when_a_new_event_lands(tmp_path: Path) -> None:
-    from exomem.commands import op_triage_memory
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Batch 1")
@@ -212,7 +212,7 @@ def test_a_dismissed_item_resurfaces_when_a_new_event_lands(tmp_path: Path) -> N
 
 
 def test_the_family_can_be_quieted_through_the_existing_surface(tmp_path: Path) -> None:
-    from exomem.commands import op_triage_memory
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Batch 1")
@@ -291,7 +291,7 @@ def _quiet_emission_state() -> None:
 
 
 def _command(name: str):
-    from exomem import commands
+    from evermatter import commands
 
     return next(command for command in commands.PRODUCT_COMMANDS if command.name == name)
 
@@ -307,7 +307,7 @@ def _append_through_the_dispatcher(
     terminal the dispatcher owns. A test that calls the writer directly asserts
     against a dispatcher it re-implemented, and cannot see any of it.
     """
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     return writer_lease.invoke_command(
         _command("record_memory"),
@@ -366,8 +366,8 @@ def test_twelve_dispatched_appends_in_one_batch_scope_emit_once(tmp_path: Path) 
 
 
 def test_a_plan_triage_carries_the_cleared_state(tmp_path: Path) -> None:
-    from exomem import record_formats, records, writer_lease
-    from exomem import structured_collections as collections
+    from evermatter import record_formats, records, writer_lease
+    from evermatter import structured_collections as collections
 
     seed_vault(tmp_path)
     added = queue_item(tmp_path, "Batch 1")
@@ -412,7 +412,7 @@ def test_twelve_appends_in_one_batch_scope_count_without_a_block(tmp_path: Path)
 
 
 def test_a_quiet_family_removes_the_block(tmp_path: Path) -> None:
-    from exomem.commands import op_triage_memory
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Batch 1")
@@ -478,7 +478,7 @@ def _write_release_rules(vault: Path, *, hidden: str) -> None:
 
 def test_a_withheld_record_contributes_nothing_to_the_finding(tmp_path: Path) -> None:
     """The served view must equal the vault with the withheld record absent."""
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Batch 1")
@@ -494,7 +494,7 @@ def test_a_withheld_record_contributes_nothing_to_the_finding(tmp_path: Path) ->
 
 
 def test_a_withheld_plan_item_contributes_nothing_to_the_finding(tmp_path: Path) -> None:
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Batch 1")
@@ -665,7 +665,7 @@ def test_a_projection_built_internally_serves_the_external_truth(tmp_path: Path)
     finding built out of a record that reader may not see -- both the count and a
     review ref pointing at evidence that, for them, does not exist.
     """
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     internal = RequestPrincipal(audience_id="internal", surface="mcp")
     external = RequestPrincipal(audience_id="external", surface="mcp")
@@ -708,7 +708,7 @@ def test_a_partly_withheld_finding_serves_the_surviving_records_fingerprint(
     over-report; the served identity has to be the one a fresh audit under that
     audience produces, or dismissing it there dismisses a different finding.
     """
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     external = RequestPrincipal(audience_id="external", surface="mcp")
     seed_vault(tmp_path)
@@ -756,8 +756,8 @@ def test_the_advisory_runs_outside_the_mutation_guard(
     """
     import contextlib
 
-    from exomem import records as records_module
-    from exomem import writer_lease
+    from evermatter import records as records_module
+    from evermatter import writer_lease
 
     seed_vault(tmp_path)
     queue_item(tmp_path, "Batch 1")
@@ -795,8 +795,8 @@ def test_the_advisory_runs_outside_the_mutation_guard(
 def _update_record(
     vault_root: Path, key: str, changes: dict, *, collection: str = RECORDS_PATH
 ) -> dict:
-    from exomem import record_formats, records
-    from exomem import structured_collections as collections
+    from evermatter import record_formats, records
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(vault_root, vault_root / collection)
     snapshot = record_formats.load_adapter(vault_root, manifest).read()
@@ -816,7 +816,7 @@ class _DeltaReads:
     """Adapter reads performed by the write-time delta, and by nothing else."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from exomem import record_formats
+        from evermatter import record_formats
 
         self.paths: list[str] = []
         self._inside = False
@@ -888,8 +888,8 @@ def test_an_update_of_a_non_join_field_reads_nothing(
     before = _projection(tmp_path)
     reads = _DeltaReads(monkeypatch)
 
-    from exomem import planning, record_formats, records
-    from exomem import structured_collections as collections
+    from evermatter import planning, record_formats, records
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(tmp_path, tmp_path / PLANNING_PATH)
     snapshot = record_formats.load_adapter(tmp_path, manifest).read()
@@ -939,7 +939,7 @@ def test_a_newly_bound_records_collection_registers_its_binding_on_first_append(
     next `reconcile` -- the record side resolving and registering it is what
     keeps that walk-free.
     """
-    from exomem import records as records_module
+    from evermatter import records as records_module
 
     second = "Knowledge Base/Records/Late/_collection.md"
     seed_vault(tmp_path)
@@ -982,7 +982,7 @@ def _two_bindings(vault_root: Path) -> None:
     plan -- and the audit reports it as two findings, one per binding, because a
     binding is what the finding is about.
     """
-    from exomem import records as records_module
+    from evermatter import records as records_module
 
     records_module.create_collection(
         vault_root,
@@ -1034,8 +1034,8 @@ def test_a_dismissal_binds_to_both_bindings_and_each_resurfaces_alone(
     fingerprints and the projection compared against a third. The count carried
     on as if nothing had been triaged.
     """
-    from exomem import attention as attention_module
-    from exomem.commands import op_triage_memory
+    from evermatter import attention as attention_module
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     _two_bindings(tmp_path)

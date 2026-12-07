@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import freshness, lexstore, readiness, warmup
+from evermatter import freshness, lexstore, readiness, warmup
 
 
 @pytest.fixture(autouse=True)
@@ -116,9 +116,9 @@ def test_warm_all_finishes_the_required_warm_before_any_model_preload(
     monkeypatch.setattr(warmup, "model_preload_allowed", lambda *_a, **_k: True)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
     monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_RANKING", raising=False)
-    from exomem import embeddings, semantic_contract
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
+    from evermatter import embeddings, semantic_contract
 
     monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda _root: None)
     monkeypatch.setattr(embeddings, "get_model", lambda *_a, **_k: seen.append(
@@ -137,12 +137,12 @@ def test_cloud_service_warms_core_independent_of_stored_quiet(
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem import embedding_backend, embeddings, recall_migration, semantic_contract
+    from evermatter import embedding_backend, embeddings, recall_migration, semantic_contract
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
     monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
     monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda _root: None)
@@ -167,11 +167,11 @@ def test_cloud_service_warms_core_independent_of_stored_quiet(
 
 
 def test_service_profile_respects_explicitly_disabled_embeddings(tmp_path, monkeypatch):
-    from exomem import embeddings, semantic_contract
+    from evermatter import embeddings, semantic_contract
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
     monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
     monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda _root: None)
@@ -185,11 +185,11 @@ def test_service_profile_respects_explicitly_disabled_embeddings(tmp_path, monke
 def test_service_core_is_unready_when_its_serving_space_cannot_preload(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from exomem import embeddings, recall_migration, resource_status, semantic_contract
+    from evermatter import embeddings, recall_migration, resource_status, semantic_contract
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
     monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
     monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda _root: None)
@@ -214,7 +214,7 @@ def test_the_readiness_probe_does_not_block_the_event_loop(
     httpx = pytest.importorskip("httpx")
     from fastmcp import FastMCP
 
-    from exomem import runtime_readiness, server_assets
+    from evermatter import runtime_readiness, server_assets
 
     started = threading.Event()
 
@@ -298,7 +298,7 @@ def test_concurrent_readiness_probes_share_the_in_flight_proof(
     httpx = pytest.importorskip("httpx")
     from fastmcp import FastMCP
 
-    from exomem import runtime_readiness, server_assets
+    from evermatter import runtime_readiness, server_assets
 
     calls: list[str] = []
 

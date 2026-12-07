@@ -30,7 +30,7 @@ from fastmcp import Client
 from test_import_yields_to_interactive_writes import NOTE, _busy_total, _journal
 from test_upload_sessions import _client, _create, _patch, _wait_for
 
-from exomem import server, upload_sessions, upload_tokens, writer_lease
+from evermatter import server, upload_sessions, upload_tokens, writer_lease
 
 ITEMS = 60
 UNIT_SECONDS = 0.1
@@ -41,7 +41,7 @@ BOUNDARY_ATTEMPT_SECONDS = 2
 
 def _foreign_maintenance_phase(vault_root: str, applied_path: str, started, items: int) -> None:
     """A reconcile phase of a maintenance job, as the CLI runs it in its own process."""
-    from exomem import maintenance_jobs
+    from evermatter import maintenance_jobs
 
     # A job names its holds `maintenance-job` through its run id, and a hold ends for a waiting writer.
     maintenance_jobs.current_run_id = lambda: "foreign-run"
@@ -62,9 +62,9 @@ def test_a_write_behind_a_drain_thread_commits_while_a_job_in_another_process_ho
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", str(CAPTURE_WAIT_SECONDS))
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", str(BOUNDARY_ATTEMPT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", str(CAPTURE_WAIT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", str(BOUNDARY_ATTEMPT_SECONDS))
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     writer_lease.reset_managers_for_tests()
     applied_path = tmp_path / "applied.txt"
@@ -148,11 +148,11 @@ def held_elsewhere(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     Everything the clients read from the environment is set before the holder starts, because it inherits it.
     """
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", str(KEYED_WAIT_SECONDS))
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", str(ACQUIRE_ATTEMPT_SECONDS))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", str(KEYED_WAIT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", str(ACQUIRE_ATTEMPT_SECONDS))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     writer_lease.reset_managers_for_tests()
     context = multiprocessing.get_context("spawn")
@@ -218,7 +218,7 @@ def _write_from_studio(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[st
 
 def _write_from_the_cli(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     cli = subprocess.run(
-        [sys.executable, "-m", "exomem", "create_note", "--json",
+        [sys.executable, "-m", "evermatter", "create_note", "--json",
          "--title", "Cli write beside a foreign holder", "--content", NOTE.format(name="CLI")],
         env={**os.environ, "PYTHONPATH": str(Path(server.__file__).parents[1])},
         capture_output=True, text=True, timeout=120,

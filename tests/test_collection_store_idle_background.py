@@ -16,18 +16,18 @@ from test_collection_store_service import (
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 
-from exomem import writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import capability, connection, edit_back, runtime
-from exomem.collection_store.writer import CollectionWriter
+from evermatter import writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import capability, connection, edit_back, runtime
+from evermatter.collection_store.writer import CollectionWriter
 
 
 @pytest.fixture
 def idle_service(tmp_path, monkeypatch):
     """The managed service as a non-preferred holder, which idle-releases, with views on and quick ticks."""
     root = _served_vault(tmp_path, monkeypatch)
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_PREFERRED")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")  # the lease loop wakes every second
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_PREFERRED")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")  # the lease loop wakes every second
     monkeypatch.setattr(capability, "RELEASED", ON | {capability.COLLECTION_VIEWS_V1})
     monkeypatch.setattr(runtime, "IMPORT_IDLE_SECONDS", 0.05)
     monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.2)
@@ -258,7 +258,7 @@ def test_an_index_build_on_a_released_store_keeps_its_lists_and_takes_no_lease(i
     writer authority from the one that is. Failing instead would stop the whole index until a writer opened."""
     from test_collection_store_service import _built_on_a_thread_of_its_own
 
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     root, manager = idle_service.root, idle_service.manager
     # The manager reports admission before the store thread has opened its writer, which a read beside needs.

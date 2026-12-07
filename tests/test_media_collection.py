@@ -23,7 +23,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem import (
+from evermatter import (
     delete_file,
     media_collect,
     media_edge_store,
@@ -34,12 +34,12 @@ from exomem import (
     originals,
     preserve,
 )
-from exomem.governance.principal import library_scope
-from exomem.kbdir import kb_dirname
-from exomem.media_edge_b2 import B2
-from exomem.media_edge_protocol import COLLECTOR_AUDIENCE
-from exomem.media_edge_store import CREDENTIAL_FILE_ENV, URL_ENV
-from exomem.trash_metadata import TRASH_SUBPATH
+from evermatter.governance.principal import library_scope
+from evermatter.kbdir import kb_dirname
+from evermatter.media_edge_b2 import B2
+from evermatter.media_edge_protocol import COLLECTOR_AUDIENCE
+from evermatter.media_edge_store import CREDENTIAL_FILE_ENV, URL_ENV
+from evermatter.trash_metadata import TRASH_SUBPATH
 from tests.fake_b2 import FakeB2
 from tests.test_media_edge import CELL_A, Harness
 from tests.test_media_store import _offload, selected_store  # noqa: F401
@@ -363,9 +363,11 @@ def _cellctl_constant(module: str, name: str) -> object:
 
 def test_cellctl_signs_and_places_the_collector_credential_where_the_cell_reads_it():
     """A difference refuses every condemn or finds no credential, and only the Job's log would say so."""
+    from evermatter.env_compat import emitted_name  # cellctl renders the old spelling until the infra step
+
     assert _cellctl_constant("media_edge.py", "COLLECTOR_AUDIENCE") == COLLECTOR_AUDIENCE
-    assert _cellctl_constant("manifests.py", "MEDIA_COLLECTOR_CREDENTIAL_ENV") == media_collect.COLLECTOR_CREDENTIAL_FILE_ENV
-    assert _cellctl_constant("manifests.py", "MEDIA_EDGE_URL_ENV") == URL_ENV
+    assert emitted_name(_cellctl_constant("manifests.py", "MEDIA_COLLECTOR_CREDENTIAL_ENV")) == media_collect.COLLECTOR_CREDENTIAL_FILE_ENV
+    assert emitted_name(_cellctl_constant("manifests.py", "MEDIA_EDGE_URL_ENV")) == URL_ENV
 
 
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="the read-only mount needs bubblewrap, which Linux CI installs")
@@ -382,12 +384,12 @@ def test_the_backup_jobs_own_commands_reach_the_cells_manifest_and_collector(cel
     cell.discard(path)
     tools, written = tmp_path / "image", tmp_path / "written-manifest.json"
     tools.mkdir()
-    (tools / "exomem").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m exomem "$@"\n', encoding="utf-8")
+    (tools / "exomem").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m evermatter "$@"\n', encoding="utf-8")
     (tools / "exomem").chmod(0o755)
     shell = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
 
     manifest = job.media_manifest_command().replace("/data/vault", str(cell.vault))
-    state = os.environ["EXOMEM_STATE_ROOT"]
+    state = os.environ["EVERMATTER_STATE_ROOT"]
     read_only = ["bwrap", "--dev-bind", "/", "/", "--ro-bind", str(cell.vault), str(cell.vault), "--ro-bind", state, state]
     subprocess.run([*read_only, "sh", "-c", manifest.replace(job.MEDIA_MANIFEST_PATH, str(written))],
                    check=True, env=shell)

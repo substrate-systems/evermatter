@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem.collection_store import derived_rows, native_layout, rollups, typed_storage
-from exomem.collection_store.native_operands import FileRole, register_native_operands
-from exomem.collection_store.native_projections import NativeProjectionPlan
-from exomem.collection_store.query_indexes import build_projection_plan
-from exomem.query_engine.indexes import IndexKey, IndexSpec
-from exomem.structured_collections import FieldSpec
+from evermatter.collection_store import derived_rows, native_layout, rollups, typed_storage
+from evermatter.collection_store.native_operands import FileRole, register_native_operands
+from evermatter.collection_store.native_projections import NativeProjectionPlan
+from evermatter.collection_store.query_indexes import build_projection_plan
+from evermatter.query_engine.indexes import IndexKey, IndexSpec
+from evermatter.structured_collections import FieldSpec
 
 CID = "00000000-0000-4000-8000-000000000001"
 KEY = "00000000-0000-4000-8000-000000000002"
@@ -66,7 +66,7 @@ def test_native_derived_duplicates_and_mixed_updates_keep_source_order_versions_
 
 def test_native_derived_index_failure_rolls_back_and_retries_with_fresh_metadata_and_bounded_ids(indexed):
     """A failed indexed batch cannot leak metadata, and a later large batch must resolve every key in bounded reads."""
-    from exomem.collection_store.native_operands import scalar_operand
+    from evermatter.collection_store.native_operands import scalar_operand
 
     store, goal = indexed
     store.conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 500)

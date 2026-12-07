@@ -16,11 +16,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_projector import projecting  # noqa: F401
 from test_vault_store_write_path import served, stored, writer  # noqa: F401
 
-from exomem import lexstore, media_capacity, move_file, preserve, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.governance.principal import library_scope
-from exomem.vault_store import derivation, read, relationships, write
+from evermatter import lexstore, media_capacity, move_file, preserve, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import derivation, read, relationships, write
 
 
 def queued(writer, rel):  # noqa: F811
@@ -42,7 +42,7 @@ def test_store_original_and_later_projection_each_obey_the_vault_floor(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     database = connection.store_path(served)
     assert database.stat().st_dev == served.stat().st_dev
     unit = media_capacity._allocation_unit(served)
@@ -138,7 +138,7 @@ def test_indexable_original_needs_room_for_its_search_rows(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     free = [floor + 6 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
                         lambda _path: SimpleNamespace(total=128 * floor, free=free[0]))
@@ -185,7 +185,7 @@ def test_public_move_of_a_pending_original_meters_its_lineage_rewrite(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     free = [floor + 32 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
                         lambda _path: SimpleNamespace(total=100 * floor, free=free[0]))
@@ -236,7 +236,7 @@ def test_unindexed_move_reserves_wal_for_retiring_the_source_catalogue(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
     free = [floor + 40 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
@@ -291,7 +291,7 @@ def test_original_reserves_resolved_graph_records_before_writing_them(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
     free = [floor + 4 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
@@ -342,7 +342,7 @@ def test_a_small_note_needs_room_for_itself_not_for_the_whole_store(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     # A large store database: only its page count matters to the reservation.
     writer.connection.execute("CREATE TABLE padding(x BLOB)")
     for _ in range(4):
@@ -367,7 +367,7 @@ def test_a_move_needs_room_for_the_leaves_its_source_records_leave(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
     free = [floor + 1024 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
@@ -409,7 +409,7 @@ def test_an_original_needs_room_for_the_pages_that_link_to_it(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     free = [floor + 1024 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
     for target in ("north-survey", "south-survey"):
@@ -454,7 +454,7 @@ def test_stored_links_to_an_original_resume_with_room_for_each_batch(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     ample = 128 * floor
     free = [ample]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
@@ -512,7 +512,7 @@ def test_an_original_draws_no_room_for_the_other_pages_its_commit_writes(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     # Room for the original's own commit and derived rows, not for the graph rows of the notes.
     free = [floor + 6 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
@@ -550,7 +550,7 @@ def test_a_second_move_needs_room_for_the_pages_that_link_to_its_first_path(
     config = tmp_path / "media.json"
     floor = 1024**2
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": floor}}}))
-    monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_MEDIA_STORE_CONFIG", str(config))
     free = [floor + 1024 * floor]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage",
                         lambda _path: SimpleNamespace(total=4096 * floor, free=free[0]))

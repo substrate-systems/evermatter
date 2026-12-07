@@ -14,8 +14,8 @@ import pytest
 from test_collection_store_service import CID, service  # noqa: F401 - service is a fixture
 from test_connector_boundary import INBOX, PRIVATE, SCOPE, configured_boundary  # noqa: F401 - a fixture
 
-from exomem import cli_ops, commands, writer_lease
-from exomem.governance.principal import request_scope
+from evermatter import cli_ops, commands, writer_lease
+from evermatter.governance.principal import request_scope
 
 NAMES_PRIVATE_PAGE = {"path": PRIVATE}
 

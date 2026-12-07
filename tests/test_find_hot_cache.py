@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
-from exomem import commands, embeddings
-from exomem import find as find_module
+from evermatter import commands, embeddings
+from evermatter import find as find_module
 
 
 def _count_semantic(monkeypatch: pytest.MonkeyPatch) -> dict:
@@ -137,7 +137,7 @@ def test_sidecar_generation_invalidates(vault: Path, monkeypatch, sidecar_name: 
 
 
 def test_cache_disabled_by_env(vault: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     calls = _count_semantic(monkeypatch)
     find_module.find(vault, query="metabolism")
     find_module.find(vault, query="metabolism")
@@ -168,7 +168,7 @@ def test_unload_ram_caches_preserves_freshness(vault: Path) -> None:
     losing either one is silent: the first costs a re-parse of the vault after
     every graph rebuild, the second leaks the largest cache the reaper reclaims.
     """
-    from exomem import freshness
+    from evermatter import freshness
 
     kb = vault / "Knowledge Base"
     freshness.seed(
@@ -229,7 +229,7 @@ def test_the_graph_rebuild_unload_seam_leaves_receipt_covered_pages(
     import inspect
     import re
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     graph_source = inspect.getsource(epistemic_graph)
     call_arguments = re.findall(r"unload_ram_caches\(([^)]*)\)", graph_source)
@@ -278,7 +278,7 @@ def test_explicit_config_objects_keyed_separately(vault: Path, monkeypatch) -> N
 @library_scope()
 def test_a_find_that_read_before_an_erasure_cutoff_does_not_publish_its_result(vault: Path, monkeypatch) -> None:
     """A builder that read a retired Source before its cutoff must not leave that text for later readers."""
-    from exomem import source_custody
+    from evermatter import source_custody
 
     generation = {"value": 0}
     monkeypatch.setattr(source_custody, "retirement_generation", lambda root: generation["value"])
@@ -297,7 +297,7 @@ def test_a_find_that_read_before_an_erasure_cutoff_does_not_publish_its_result(v
 @library_scope()
 def test_a_result_cached_before_an_erasure_cutoff_is_not_served_after_it(vault: Path, monkeypatch) -> None:
     """The page files may change after the cutoff, so a matching freshness key alone cannot serve the old result."""
-    from exomem import source_custody
+    from evermatter import source_custody
 
     calls = _count_semantic(monkeypatch)
     generation = {"value": 0}

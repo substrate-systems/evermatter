@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import overview as overview_module
-from exomem.__main__ import main
+from evermatter import overview as overview_module
+from evermatter.__main__ import main
 
 
 def _build_messy_vault(root: Path) -> None:
@@ -156,7 +156,7 @@ def test_subtree_scan_and_errors(messy: Path) -> None:
 
 
 def test_registry_exposure_survives_tier2_optout() -> None:
-    from exomem.commands import product_commands_for
+    from evermatter.commands import product_commands_for
 
     for surface in ("mcp", "cli", "rest"):
         names = {c.name for c in product_commands_for(surface, expose_tier2=False)}

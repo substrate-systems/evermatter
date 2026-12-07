@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import context_roles, lexstore, lifecycle_statuses, working_set
+from evermatter import context_roles, lexstore, lifecycle_statuses, working_set
 
 
 def _write_unit(root: Path, rel: str, text: str) -> None:
@@ -48,7 +48,7 @@ def test_parent_filter_precedes_unit_limit(tmp_path: Path) -> None:
 
 
 def test_rejected_units_cannot_expand_past_the_activation_cap(tmp_path, monkeypatch):
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     local = "Knowledge Base/Notes/local.md"
     path = tmp_path / local

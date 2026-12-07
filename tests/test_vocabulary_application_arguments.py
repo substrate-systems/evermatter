@@ -2,7 +2,7 @@
 
 import pytest
 
-from exomem import commands
+from evermatter import commands
 
 
 @pytest.mark.parametrize("name", ["schema_memory", "connect_memory", "maintain_memory"])
@@ -39,8 +39,8 @@ def test_partial_binding_refuses_before_entity_write(tmp_path, metadata):
     "vocabulary_ref": None, "vocabulary_fingerprint": None,
 }], ids=["omitted", "adapter-null-defaults"])
 def test_legacy_entity_creation_accepts_absent_correlation(tmp_path, metadata):
-    from exomem import init, writer_lease
-    from exomem.governance.principal import library_scope
+    from evermatter import init, writer_lease
+    from evermatter.governance.principal import library_scope
 
     vault = tmp_path / "vault"
     init.init_vault(vault)

@@ -13,7 +13,7 @@ import test_adoption_paging as paging
 import test_single_purpose_tools_mcp as pilot_mcp
 from test_single_purpose_tools_mcp import _call, _session
 
-from exomem import adoption_run
+from evermatter import adoption_run
 
 build = pilot_mcp.build  # the fixture that serves the tools, as test_adoption_job_routes borrows it
 
@@ -47,9 +47,9 @@ def test_a_compact_apply_names_only_this_pages_committed_paths_and_replays_them(
         changed = next(item for item in items if item["original_path"] == f"{stage}/changed.pdf")
         (vault / changed["original_path"]).write_bytes(paging.PDF + b"X")
         # Obtain a real continuation before the page writes either destination.
-        monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(1 << 50))
+        monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(1 << 50))
         stopped = await _import(client, "apply", run_id=run_id, plan_id=plan_id)
-        monkeypatch.delenv("EXOMEM_IMPORT_RESERVE_BYTES")
+        monkeypatch.delenv("EVERMATTER_IMPORT_RESERVE_BYTES")
         fields = {"run_id": run_id, "plan_id": plan_id, "continuation": stopped["continuation"]}
         applied = await _import(client, "apply", **fields)
         replay = await _call(client, "import_memory", {"operation": {"kind": "apply", **fields}})
@@ -71,7 +71,7 @@ def test_a_compact_apply_names_only_this_pages_committed_paths_and_replays_them(
 def test_a_compact_apply_reply_at_a_space_stop_says_stop_and_marks_apply_blocked(
     vault, build, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_IMPORT_RESERVE_BYTES", str(1 << 50))  # more than any volume holds
+    monkeypatch.setenv("EVERMATTER_IMPORT_RESERVE_BYTES", str(1 << 50))  # more than any volume holds
     stage = large._stage(vault, {f"scans/{n}.bin": bytes([65 + n]) * 4000 for n in range(3)})
 
     async def scenario(client):

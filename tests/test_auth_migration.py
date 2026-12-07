@@ -27,8 +27,8 @@ from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.requests import Request
 
-from exomem.auth_sessions import InvalidRefreshToken
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter.auth_sessions import InvalidRefreshToken
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 
 class Verifier:

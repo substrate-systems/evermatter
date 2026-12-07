@@ -24,8 +24,8 @@ from _nag_governance_helpers import (
     seed_page,
 )
 
-from exomem import attention as attention_module
-from exomem import commands, corpus_aware, review_state
+from evermatter import attention as attention_module
+from evermatter import commands, corpus_aware, review_state
 
 FAMILY_REF = "exomem://review/family/prediction_window"
 
@@ -56,7 +56,7 @@ def _write_advisories(vault: Path) -> list[str]:
 
 def test_no_surface_records_a_first_surfacing_today(vault: Path) -> None:
     """RED-FIRST. Three served surfaces, nothing stamped, nothing exposed."""
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -104,7 +104,7 @@ def test_a_delivered_carrier_block_stamps_the_carrier_surface(vault: Path) -> No
     validation. Stamping at production recorded a first surfacing for references
     nobody was ever shown.
     """
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -121,7 +121,7 @@ def test_a_delivered_carrier_block_stamps_the_carrier_surface(vault: Path) -> No
 
 
 def test_a_block_produced_inside_a_batch_scope_is_never_stamped(vault: Path) -> None:
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -149,7 +149,7 @@ def test_a_resurfacing_signal_keeps_its_original_stamp(vault: Path) -> None:
     make `first_surfaced_at` mean "last seen", and every age computed from it
     would read zero forever.
     """
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -177,8 +177,8 @@ def test_a_write_reply_never_stamps_the_ledger(vault: Path) -> None:
     Driven through `project_terminal` at the compact and legacy detail levels on a leaf that still
     carries a block: neither reply delivers it, so the ledger stays empty.
     """
-    from exomem import due_state as due_state_module
-    from exomem import mutation_terminal
+    from evermatter import due_state as due_state_module
+    from evermatter import mutation_terminal
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -329,8 +329,8 @@ def test_a_withheld_signal_is_never_recorded(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Egress decides before the ledger sees anything, on every audience."""
-    from exomem import due_state as due_state_module
-    from exomem.governance import egress as egress_module
+    from evermatter import due_state as due_state_module
+    from evermatter.governance import egress as egress_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -359,7 +359,7 @@ def test_a_withheld_page_is_never_stamped_by_a_listing(
     row that both leaks the page's existence into a durable file and records a
     surfacing that never happened.
     """
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -378,7 +378,7 @@ def test_removing_the_egress_consult_records_the_withheld_page(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The mechanism-removal pair for `_egress_keep`."""
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -401,7 +401,7 @@ def test_an_undecidable_release_plane_records_nothing(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fail CLOSED: a ledger row is cheap to miss and impossible to unsee."""
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -422,7 +422,7 @@ def _govern(vault: Path) -> None:
     Without a policy `release_walk_filter` takes its empty-policy fast path and
     records nothing, which would make any receipt assertion vacuous.
     """
-    from exomem.governance import egress as egress_module, membership, policy
+    from evermatter.governance import egress as egress_module, membership, policy
 
     gov = vault / "Knowledge Base" / "_Governance"
     (gov / "scopes").mkdir(parents=True, exist_ok=True)
@@ -457,8 +457,8 @@ def test_the_ledgers_egress_consult_stays_out_of_an_enclosing_receipt(
     The A/B is the same shape as the carrier's: the enclosing receipt must be
     the same size whether the surface inside it had items to stamp or not.
     """
-    from exomem.governance import egress as egress_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance import egress as egress_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     _govern(vault)
     assert egress_module.release_walk_filter(vault) is not None, (
@@ -598,8 +598,8 @@ def test_a_ref_carrying_two_fingerprints_stamps_neither(vault: Path) -> None:
     is to say what a person was shown. Dropping the ref leaves a measurement
     gap instead, which is recoverable and honest.
     """
-    from exomem import context_refs
-    from exomem import due_state as due_state_module
+    from evermatter import context_refs
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -644,8 +644,8 @@ def test_a_ref_carrying_two_fingerprints_stamps_neither(vault: Path) -> None:
 @pytest.mark.parametrize("written_scheme", ["exomem", "evermatter"])
 def test_a_projection_row_is_found_by_its_review_ref_in_either_scheme(written_scheme: str) -> None:
     """A later release finds a row by the ref that the release that wrote the projection stored."""
-    from exomem import context_refs
-    from exomem import due_state as due_state_module
+    from evermatter import context_refs
+    from evermatter import due_state as due_state_module
 
     projection = {"categories": {"stale": {"Notes/a.md": {"open": [{
         "ref": f"{written_scheme}://review/0123456789abcdef01234567",

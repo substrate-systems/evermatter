@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from exomem import cloud_restore_permission
+from evermatter import cloud_restore_permission
 
 
 def _worker(tmp_path, monkeypatch, serve):
