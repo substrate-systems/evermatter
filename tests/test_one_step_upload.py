@@ -396,6 +396,7 @@ def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, se
     payload = b"held bytes \x00\xff\n"
     file = tmp_path / "recording.bin"
     file.write_bytes(payload)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch"))
     with _listening(upload_env[-1]) as listener:
         # The loopback listener stands in for the server's public address.
         monkeypatch.setattr(upload_handoff, "upload_endpoint",
@@ -407,6 +408,8 @@ def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, se
     # The reply's body leads with the one plain sentence the agent repeats to the person.
     first = output.splitlines()[0]
     assert first.startswith('{') and f'"outcome":"{sentence}"' in first, output
+    # A committed save also removes the line's private state folder.
+    assert not (tmp_path / "scratch" / f"exomem-upload-{reply['diagnostics']['status']}").exists()
     # The stored original's digest is the file's own.
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()
