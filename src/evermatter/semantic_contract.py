@@ -4399,6 +4399,7 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
             flight.done.wait()
         return _store_resident_entry(root, key, registry, language) is not None
     try:
+        started = time.perf_counter()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             previous = _CORPUS_CONTEXT_CACHE.get(key)
         built = collect_store_corpus(root)
@@ -4423,6 +4424,11 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
                 _CORPUS_CONTEXT_LANGUAGE_HASHES[key] = built.language_hash
                 _drop_corpus_caption_locked(key)
                 _trim_corpus_cache_locked(key)
+        log.info(
+            "semantic store corpus published pages=%d build_ms=%.1f",
+            len(built.context.pages),
+            (time.perf_counter() - started) * 1000.0,
+        )
         flight.result = built.context
         flight.census = built.census
         return True
@@ -4777,8 +4783,12 @@ def advance_corpus_to_audit_point(
     """
     from .vault_store import read
 
-    if not corpus_context_cache_enabled():
+    def declined(reason: str) -> bool:
+        log.info("semantic corpus advance declined reason=%s", reason)
         return False
+
+    if not corpus_context_cache_enabled():
+        return declined("cache_disabled")
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
     moved = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
@@ -4786,23 +4796,27 @@ def advance_corpus_to_audit_point(
         # The walk runs before the update lock, so that a commit's hook never waits for it.
         with _CORPUS_CONTEXT_CACHE_LOCK:
             walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
-        if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
+        if walked is None:
+            # Nothing resident to advance is the routine decline: on threads that cannot build
+            # it fires on every read until a build lands, so it stays out of the INFO log.
             return False
+        if (found := _moved_unowned_pages(root, walked[0])) is None:
+            return declined("census_moved")
         moved = (*moved, *found)
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
         if entry is None or (point := _store_census_point(entry[0])) is None:
-            return False
+            return declined("entry_gone")
         if for_reader and entry is not walked:
-            return False
+            return declined("census_moved")
         relation_definitions = relation_registry.core_registry()
         language = semantic_language_registry.core_registry()
         if language_hash != f"{language.schema_version}:{language.content_hash}" or (
             entry[1].registry.core_version, entry[1].registry.extension_hash,
         ) != (relation_definitions.core_version, relation_definitions.extension_hash):
-            return False
+            return declined("census_moved")
         # A commit's hook reads past its caller's preflight pin, which can predate the commit.
         with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
             named = view.pages_changed_since(point)
@@ -4812,11 +4826,11 @@ def advance_corpus_to_audit_point(
                 or _without_commit_point(config)
                 != _without_commit_point(_stored_config_census(entry[0]))
             ):
-                return False
+                return declined("too_many_audit_rows" if named is None else "census_moved")
             delta = set(named[1])
             delta.update(moved)
             if len(delta) > _PAGE_DELTA_LIMIT:
-                return False
+                return declined("too_many_pages_named")
             changed = tuple(sorted(delta))
             if changed:
                 context = _reconcile_markdown_delta(
@@ -4836,14 +4850,14 @@ def advance_corpus_to_audit_point(
                 if context is entry[1] and config == _stored_config_census(entry[0]):
                     return True
             if context is None:
-                return False
+                return declined("census_moved")
             patched = _patch_markdown_census(
                 root, entry[0], changed_paths=changed, deleted_paths=()
             )
         census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return False
+                return declined("census_moved")
             _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
             # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
             # kept caption always matches and every build would be an event hit that never proves
@@ -5236,6 +5250,13 @@ _ENRICHMENT_OWNED_FIELDS = frozenset(
     }
 )
 
+#: The ``SemanticPageState`` field names ``_same_raw_state`` compares — every
+#: field the enrichment does not own, resolved once instead of per page pair.
+_RAW_COMPARED_FIELDS = tuple(
+    raw.name for raw in dataclass_fields(SemanticPageState)
+    if raw.name not in _ENRICHMENT_OWNED_FIELDS
+)
+
 
 def _same_raw_state(previous: SemanticPageState | None, state: SemanticPageState) -> bool:
     """Whether the memo's earlier raw state stands for this one as enrichment's input.
@@ -5246,11 +5267,7 @@ def _same_raw_state(previous: SemanticPageState | None, state: SemanticPageState
     """
     if previous is None or previous.source_hash != state.source_hash:
         return False
-    return all(
-        getattr(previous, raw.name) == getattr(state, raw.name)
-        for raw in dataclass_fields(SemanticPageState)
-        if raw.name not in _ENRICHMENT_OWNED_FIELDS
-    )
+    return all(getattr(previous, raw) == getattr(state, raw) for raw in _RAW_COMPARED_FIELDS)
 
 
 def build_corpus_context_with_census(
@@ -5568,16 +5585,12 @@ def build_corpus_context_with_census(
             elif cached is not None:
                 # A commit or derivation batch that replaced the resident entry while this build
                 # ran must not discard a valid enrichment: exact hits still key the memo to its
-                # context. An overlapping build may already have left a memo for a newer point;
-                # where the census carries an order, keep the newer one (results are correct
-                # either way — a stale memo only makes the next build re-enrich more).
+                # context. An overlapping build may already have left a memo for another context;
+                # it wins only while that context is the resident one and this build's is not —
+                # a memo on any other context serves only the builds already holding it (a census
+                # point cannot order contexts that different lineages produced).
                 existing = _ENRICHED_CONTEXT_MEMO.get(memo_key)
-                if (
-                    existing is not None
-                    and existing[4] is not None
-                    and result[4] is not None
-                    and existing[4] > result[4]
-                ):
+                if existing is not None and existing[0] is cached[1] and context is not cached[1]:
                     report["kept"] = "superseded"
                 else:
                     _ENRICHED_CONTEXT_MEMO[memo_key] = result

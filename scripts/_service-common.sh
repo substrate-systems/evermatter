@@ -1007,11 +1007,19 @@ PY
 
 # The manifest names ONE service: the one the CLI and TUI route to. Only the
 # default unit, or the service the manifest already names, may rewrite it; a
-# second service on this machine leaves it where it points.
+# second service on this machine leaves it where it points. While the default
+# unit is installed, a second service also leaves an absent manifest absent:
+# the default service writes it at its own next upgrade. With no default unit,
+# the second service is the only one here and may write it.
 exomem_write_owned_managed_manifest() {
     local unit="$1" python="$2" service_version="$3" service_profile="$4" service_target="$5"
-    local vault_root="${6:-}" path current=""
+    local vault_root="${6:-}" path current="" default_unit=""
     path="$(exomem_managed_manifest_path)"
+    if ! exomem_unit_is_default "$unit" && [[ ! -f "$path" ]] \
+        && default_unit="$(exomem_unit_file)" && [[ -f "$default_unit" ]]; then
+        echo "Managed install manifest left absent: $unit is not the default service."
+        return 0
+    fi
     if ! exomem_unit_is_default "$unit" && [[ -f "$path" ]]; then
         # An unreadable manifest is the default service's to repair, not ours to claim.
         current="$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("service_target") or "")' "$path" 2>/dev/null || true)"
