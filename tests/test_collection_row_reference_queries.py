@@ -475,3 +475,16 @@ def test_a_reference_never_changes_planning_state(store):
     assert before == after
     for item in result["rows"]:
         assert item["related"]["plan"]["row"]["title"] == "cycle one"
+
+
+def test_groups_through_a_reference_follow_an_aggregate_order(world):
+    """A grouped reduction that names a reference orders its groups by an aggregate alias, not by key."""
+    result = run(world, {"group_by": [{"field": "leave"}],
+                         "aggregates": {"total": {"op": "sum", "field": "hours"}},
+                         "related": ["site"], "order_by": [{"field": "total", "direction": "desc"}]})
+    totals = [group["total"] for group in result["groups"]]
+    assert totals == sorted(totals, key=lambda total: (total is None, -(total or 0)))
+    ascending = run(world, {"group_by": [{"field": "leave"}],
+                            "aggregates": {"total": {"op": "sum", "field": "hours"}},
+                            "related": ["site"], "order_by": [{"field": "total"}]})
+    assert [group["total"] for group in ascending["groups"]] == list(reversed(totals))

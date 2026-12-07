@@ -1441,7 +1441,7 @@ def bulk_upsert_records(
                     _bulk_reject(
                         index,
                         "INVALID_BULK_ROW",
-                        "a row is an object of item, optional body and source; a source is required on the row or once for the batch",
+                        "each row is an object {\"item\": {<field>: <value>}} with optional body and source; a source is required on the row or once for the batch",
                     )
                 )
                 continue
@@ -1469,7 +1469,8 @@ def bulk_upsert_records(
                         _bulk_reject(
                             index,
                             "SOURCE_NOT_FOUND",
-                            "source is not a preserved Sources or Evidence page",
+                            "source is not a preserved Sources or Evidence page; give that page's vault path, such as "
+                            "Knowledge Base/Sources/<folder>/<name>.md, not its title or a link",
                             source=reference,
                         )
                     )

@@ -234,7 +234,7 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
         if (not isinstance(raw, Mapping) or set(raw) - (records._BULK_ROW_KEYS if settlement else _STORE_ROW_KEYS)
                 or not isinstance(raw.get("item"), Mapping)):
             candidate.error = records._bulk_reject(index, "INVALID_BULK_ROW",
-                "a row is an object of item and optional body, source and effective_at; a source is required on "
+                "each row is an object {\"item\": {<field>: <value>}} with optional body, source and effective_at; a source is required on "
                 "the row or once for the batch")
             continue
         body = raw.get("body")
@@ -257,7 +257,8 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
                         records._resolve_bulk_source(writer.root, reference, writer._operation.allows_file, cache))
             if resolved is None:
                 candidate.error = records._bulk_reject(index, "SOURCE_NOT_FOUND",
-                    "source is not a preserved Sources or Evidence page", source=reference)
+                    "source is not a preserved Sources or Evidence page; give that page's vault path, such as "
+                    "Knowledge Base/Sources/<folder>/<name>.md, not its title or a link", source=reference)
                 continue
             values = (settlement.prepared_row(index, manifest, reference, resolved, raw["item"])
                       if settlement is not None else None)
