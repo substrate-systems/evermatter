@@ -26,6 +26,7 @@
 
 - [ ] 5.1 Rename the import package to `evermatter` in an announced freeze window. Ship the `exomem` alias package with the same module objects and `python -m` entry points, and re-target `kb_mcp`. Move the internal settings names and every in-process writer to `EVERMATTER_X` in the same commit.
 - [ ] 5.2 Add the explicit command that stops the service and renames the state directory, the mode config and the import journals. Make readers fall back to the old paths.
+- [ ] 5.3 Move Windows state: rewrite the managed service's state-root pin in the app directory's `.env`, then rename the state home, the mode config and the journals. Until then, `move-state` refuses on Windows and Windows keeps its current paths.
 
 ## 6. Cloud infrastructure (D7)
 

@@ -578,6 +578,8 @@ _exomem_links_through() {
 # A shell mirror of exomem.machine_paths.name_for, kept in step by tests/test_state_move.py.
 exomem_state_home() {
     local base="${XDG_STATE_HOME:-$HOME/.local/state}" old_location
+    # Python's Path drops a trailing slash; the link-chain comparison below must see the same spelling.
+    while [[ "$base" == */ && "$base" != / ]]; do base="${base%/}"; done
     local -a old_locations=("$HOME/.exomem/config.json")
     if [[ "$(uname -s)" == "Darwin" && -z "${XDG_STATE_HOME:-}" ]]; then
         old_locations+=("$HOME/Library/Application Support/exomem/local-imports"
