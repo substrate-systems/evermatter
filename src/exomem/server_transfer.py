@@ -10,10 +10,10 @@ import mimetypes
 import os
 import secrets
 import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
-from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -48,9 +48,9 @@ from . import (
     upload_stage,
     upload_tokens,
 )
+from .cloud_import_reply import ImportReplyRegistration
 from .governance import egress, lifecycle
 from .governance import principal as principal_module
-from .cloud_import_reply import ImportReplyRegistration
 from .vault import VaultPathError
 
 DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
@@ -1277,11 +1277,13 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     The route requires the gateway's proof for the exact ticket before it
     claims the ticket or reads a body byte.
     """
-    from . import cloud_cell, cloud_origin
+    from . import cloud_cell, cloud_origin, wire_headers
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
-        ticket = request.headers.get(cloud_origin.TICKET_HEADER, "")
+        # Accepted under the `x-evermatter-` spelling too; writers flip in a
+        # later release.
+        ticket = wire_headers.read(request.headers.get, cloud_origin.TICKET_HEADER) or ""
         if upload_handoff.parse_ticket(ticket) is None:
             return _handoff_unavailable()
         request_origin = cloud_origin.verify_request(request.headers, ticket=ticket)

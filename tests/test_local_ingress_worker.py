@@ -413,6 +413,12 @@ async def test_a_forged_stamp_through_the_public_listener_is_stripped_even_with_
         {PROOF: KEY},
         {STAMP: "public", PROOF: KEY},
         {STAMP: "local", PROOF: KEY[:-1]},
+        # The renamed spelling is the same forgeable surface while writers flip.
+        {"x-evermatter-internal-ingress": "local"},
+        {"x-evermatter-internal-ingress": "local",
+         "x-evermatter-internal-ingress-proof": "guessed"},
+        {STAMP: "local", "x-evermatter-internal-ingress": "forged"},
+        {STAMP: "local", PROOF: KEY, "x-evermatter-internal-ingress-proof": "guessed"},
     ],
 )
 async def test_an_unproven_stamp_reaching_the_worker_is_refused(
@@ -425,6 +431,22 @@ async def test_an_unproven_stamp_reaching_the_worker_is_refused(
         proven = await _post_mcp(doors.worker, token, 2, extra={STAMP: "local", PROOF: KEY})
 
     assert refused.status_code == 403
+    assert _seen(proven)["principal_kind"] == "owner-local"
+
+
+@pytest.mark.anyio
+async def test_a_proven_stamp_is_honoured_under_the_renamed_spelling(
+    oauth_worker: _Harness,
+) -> None:
+    """A manager already on the new spelling still proves a request local."""
+    token, _ = await _issue_local(oauth_worker)
+    renamed = {
+        "x-evermatter-internal-ingress": "local",
+        "x-evermatter-internal-ingress-proof": KEY,
+    }
+    async with _doors(oauth_worker) as doors:
+        proven = await _post_mcp(doors.worker, token, extra=renamed)
+
     assert _seen(proven)["principal_kind"] == "owner-local"
 
 

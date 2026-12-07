@@ -24,13 +24,16 @@ from typing import Any
 
 import httpx
 
+from . import wire_headers
+
 ASGIMessage = dict[str, Any]
 Receive = Callable[[], Awaitable[ASGIMessage]]
 Send = Callable[[ASGIMessage], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 
-#: Headers a client may never supply: the manager is their only author.
+#: Headers a client may never supply: the manager is their only author. The
+#: same prefix is stripped under the `x-evermatter-` spelling too.
 INTERNAL_HEADER_PREFIX = b"x-exomem-internal-"
 INGRESS_STAMP_HEADER = b"x-exomem-internal-ingress"
 INGRESS_PROOF_HEADER = b"x-exomem-internal-ingress-proof"
@@ -225,10 +228,12 @@ def _headers(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
 
 
 def _request_headers(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+    # The internal prefix is stripped under both spellings; writers flip in a
+    # later release.
     return [
         (name, value)
         for name, value in _headers(headers)
-        if not name.lower().startswith(INTERNAL_HEADER_PREFIX)
+        if not name.lower().startswith(wire_headers.INTERNAL_HEADER_PREFIXES)
     ]
 
 

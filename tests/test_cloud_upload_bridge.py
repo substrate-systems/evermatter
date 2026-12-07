@@ -516,6 +516,30 @@ def test_a_route_capsule_that_is_present_but_invalid_still_rejects_the_proof(cel
     assert cloud_origin.verify_request(headers) is None
 
 
+def test_the_gateway_headers_verify_under_the_renamed_spelling(cell):
+    """During the rename a gateway on the `x-evermatter-` spelling reaches the cell."""
+    key, _, _ = cell
+    headers = {
+        "x-evermatter-cloud-origin": _mcp_origin(key, LOGIN_A)["x-exomem-cloud-origin"],
+        "x-evermatter-cloud-upload-route": _mcp_origin(key, LOGIN_A)["x-exomem-cloud-upload-route"],
+    }
+
+    origin = cloud_origin.verify_request(headers)
+
+    assert origin is not None
+    assert origin.route is not None
+
+
+@pytest.mark.parametrize("header", ["x-exomem-cloud-origin", "x-exomem-cloud-upload-route"])
+def test_a_conflicting_renamed_spelling_refuses_the_origin(cell, header):
+    """Both spellings present with different values is malformed, not one winning."""
+    key, _, _ = cell
+    renamed = "x-evermatter-" + header.removeprefix("x-exomem-")
+    headers = {**_mcp_origin(key, LOGIN_A), renamed: "forged"}
+
+    assert cloud_origin.verify_request(headers) is None
+
+
 @pytest.mark.parametrize("change", ["expired", "route_audience", "other_cell", "long_life", "extra_claim",
                                     "other_key", "issuer"])
 def test_origin_proof_rejects_each_altered_field(cell, change):

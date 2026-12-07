@@ -42,18 +42,18 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import cell_deletion_grant, held_fs
+from . import cell_deletion_grant, held_fs, wire_headers
 from .cloud_cell import CELL_ID_PATTERN
 from .media_edge_b2 import (
     B2,
     DEFAULT_PART_BYTES,
-    FileInfo,
     MAX_PARTS,
     NONCE_INFO,
+    SHA256_INFO,
+    FileInfo,
     ProviderError,
     ProviderRejected,
     ProviderUncertain,
-    SHA256_INFO,
     stream_body,
 )
 from .media_edge_protocol import (
@@ -543,7 +543,9 @@ class MediaEdge:
     # Writes
 
     def _declared(self, headers: Mapping[str, str]) -> tuple[int, str]:
-        size, sha256 = headers.get(SIZE_HEADER, ""), headers.get(SHA256_HEADER, "")
+        # Each accepts the `x-evermatter-` spelling too; writers flip in a later release.
+        size = wire_headers.read(headers.get, SIZE_HEADER) or ""
+        sha256 = wire_headers.read(headers.get, SHA256_HEADER) or ""
         if not (size.isascii() and size.isdigit()) or not is_sha256(sha256):
             raise Reply(400, "MEDIA_EDGE_BAD_REQUEST")
         if int(size) > self.config.max_object_bytes:

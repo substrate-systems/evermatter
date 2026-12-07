@@ -65,6 +65,33 @@ def _fetch(target: str, timeout_seconds: int) -> _Response:
     return opener.open(request, timeout=timeout_seconds)  # noqa: S310
 
 
+def _renamed_spelling(name: str) -> str | None:
+    """The `x-evermatter-` spelling of an `x-exomem-` header name, else None.
+
+    This script runs from a bare checkout and must stay dependency-free, so the
+    rule in `src/exomem/wire_headers.py` is restated rather than imported.
+    """
+    lowered = name.lower()
+    if not lowered.startswith("x-exomem-"):
+        return None
+    return "x-evermatter-" + lowered[len("x-exomem-"):]
+
+
+def _freshness_value(headers: Any, name: str) -> str | None:
+    """The freshness header under either spelling; a conflicting pair reads empty."""
+    value = headers.get(name)
+    alternate_name = _renamed_spelling(name)
+    if alternate_name is None:
+        return value
+    # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
+    alternate = headers.get(alternate_name)
+    if alternate is None:
+        return value
+    if value is None:
+        return alternate
+    return value if value == alternate else ""
+
+
 def _exact_https_target(target: str) -> bool:
     parsed = urlsplit(target)
     return bool(
@@ -100,7 +127,7 @@ def observe(
             ok = status == 200
             reason = "ok" if ok else "unexpected-status"
         if ok and maximum_age_header is not None:
-            raw_age = response.headers.get(maximum_age_header)
+            raw_age = _freshness_value(response.headers, maximum_age_header)
             try:
                 age = int(raw_age)
             except (TypeError, ValueError):
