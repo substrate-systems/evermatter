@@ -44,7 +44,7 @@ GATEWAY_CONTEXT_HEADER = "x-exomem-client-context"
 #: Trusted on the same terms as `GATEWAY_CLIENT_HEADER`, never from clientInfo.
 #: This content-free, owner-private actor metadata grants no authority.
 GATEWAY_APP_ID_HEADER = "x-exomem-app-id"
-#: The gateway passes the operator's current maintenance or incident notice here, as
+#: The gateway passes the current maintenance, incident or account notice here, as
 #: base64url-encoded UTF-8 JSON. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the
 #: gateway refuses every caller header that starts with `x-exomem-`. The cell relays the notice
 #: in its MCP results and never reads it outside cloud mode.

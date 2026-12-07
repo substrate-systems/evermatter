@@ -1,6 +1,6 @@
 """A cloud cell relays the gateway's service notice in its MCP results.
 
-The gateway forwards the current maintenance or incident notice in `x-exomem-service-notice`
+The gateway forwards the current maintenance, incident or account notice in `x-exomem-service-notice`
 as base64url-encoded UTF-8 JSON. These cases send requests the way the gateway forwards them
 and read what the connected assistant would read back.
 """
