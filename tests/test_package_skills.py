@@ -227,6 +227,26 @@ def test_every_authoring_archive_is_standalone(tmp_path: Path) -> None:
             )
 
 
+def test_reference_retargeting_touches_only_markdown_link_targets() -> None:
+    text = (
+        "Read [the contract](references/semantic-authoring.md) and "
+        "[its section](references/writing.md#people-and-the-owners-page); "
+        "the literal path references/notes.md in prose is not a link, "
+        "nor is `[a](references/code.md)` in code. "
+        "An angle form [angle](<references/angle.md>) and an "
+        "[unrelated](guides/other.md) one round it out."
+    )
+
+    retargeted = package_module._retarget_shared_references(text)
+
+    assert "](../evermatter/references/semantic-authoring.md)" in retargeted
+    assert "](../evermatter/references/writing.md#people-and-the-owners-page)" in retargeted
+    assert "](<../evermatter/references/angle.md>)" in retargeted
+    assert "](guides/other.md)" in retargeted
+    assert "path references/notes.md in prose" in retargeted
+    assert "`[a](references/code.md)`" in retargeted
+
+
 def test_packaging_rejects_authoring_workflow_that_only_references_core(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

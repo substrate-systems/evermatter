@@ -24,7 +24,7 @@ import zipfile
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
-from . import client_config, install_info, workflow_skills
+from . import client_config, install_info, markdown_regions, workflow_skills
 from .install_hook import CLAUDE_CONTINUATION_CLIENT_ARG
 from .kbdir import managed_join, managed_root
 
@@ -240,6 +240,25 @@ _REFERENCE_PATH = re.compile(
 )  # nosemgrep: ep-word-search, ep-lexical-intent -- generated path shape, not a vocabulary.
 
 
+def _retarget_shared_references(text: str) -> str:
+    """Point every `references/` Markdown link target at the core skill's shared copies.
+
+    Only a link or image destination is rewritten; a `references/` path in prose or
+    code is not a link into the sibling directory and keeps its meaning.
+    """
+    shared = f"../{workflow_skills.CORE_SKILL_NAME}/references/"
+    pieces, cursor = [], 0
+    for start, _end in markdown_regions.inline_destination_spans(text):
+        match = _REFERENCE_PATH.match(text, start)
+        if match is None:
+            continue
+        pieces.append(text[cursor:start])
+        pieces.append(shared)
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
 def _workflow_payload(
     name: str, release: str | None = None, *, shared_references: bool = False
 ) -> dict[str, str]:
@@ -249,7 +268,7 @@ def _workflow_payload(
     if shared_references:
         # The directory edition carries one copy of the references, in the core skill, so a
         # workflow skill links there and ships none of its own.
-        text = _REFERENCE_PATH.sub(f"../{workflow_skills.CORE_SKILL_NAME}/references/", text)
+        text = _retarget_shared_references(text)
         return {"SKILL.md": text}
     payload = {"SKILL.md": text}
     for reference in sorted((_SKILL_SRC / "references").glob("*.md")):
