@@ -578,8 +578,10 @@ def test_a_file_of_the_wrong_size_is_refused_before_any_byte_moves(
                               capture_output=True, text=True, timeout=60)
     output = done.stdout + done.stderr
     assert done.returncode != 0, output
-    assert output.splitlines()[0] == (
-        "Not sent: the file is not the size this save expected. Nothing was kept."), output
+    assert output.splitlines()[:2] == [
+        "Not sent: the file is not the size this save expected. Nothing was kept.",
+        "diagnostics: call the save again without size_bytes, or with the file's exact size",
+    ], output
     # The refusal is terminal for that file, so the state folder is gone; the unspent ticket saves
     # a file of the size the save declared.
     assert not list(scratch.glob("exomem-upload-*")), output

@@ -358,6 +358,8 @@ _SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
 _SENT_EXCHANGE = "Not sent: the claim could not be exchanged. Nothing was kept."
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
 _SENT_SIZE = "Not sent: the file is not the size this save expected. Nothing was kept."
+#: The size refusal's diagnostics name the save's correction, as every refusal names what to change.
+_SENT_SIZE_FIX = "call the save again without size_bytes, or with the file's exact size"
 _SENT_NO_DIGEST = ("Not sent: this sandbox has no sha256sum or shasum, which a large file needs. "
                    "Nothing was kept.")
 #: A rerun whose credential was spent: the line says the upload may have been saved; the status read
@@ -453,7 +455,8 @@ def _bound_line(
         # The save bound a size: a file of another size can never satisfy it, so refuse before any
         # byte moves and clear the state folder, as on every failure the send cannot resume.
         blocks.append(
-            f'[ "$s" -eq {declared} ] || {{ echo {shlex.quote(_SENT_SIZE)}; rm -rf "$D"; exit 1; }}')
+            f'[ "$s" -eq {declared} ] || {{ echo {shlex.quote(_SENT_SIZE)}; '
+            f'echo "diagnostics: {_SENT_SIZE_FIX}"; rm -rf "$D"; exit 1; }}')
     # Once bytes moved, the send's only certain answers are 2xx and a 4xx whose body leads with the
     # server's own `outcome`; every other answer — a 5xx, a gateway's own body, an empty one — is
     # unknown, with the status read. A 4xx answered before any byte moved keeps the refused fallback,
