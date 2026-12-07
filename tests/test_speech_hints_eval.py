@@ -367,6 +367,19 @@ def test_distractor_seeds_decode_each_draw_and_the_score_averages_per_case(tmp_p
     assert summary["term_error_vs_none"]["clustered"]["clusters"] == 1
 
 
+def test_the_call_clustered_interval_widens_with_few_calls() -> None:
+    # Two calls, three excerpts each. A case-level interval would treat six cases as independent; the clustered
+    # one has one degree of freedom, so it must be wide. Mean 2; CR1 variance 2/1 * (3^2 + 3^2) / 6^2 = 1.
+    pairs = [("call-a", 1.0), ("call-a", 1.0), ("call-a", 1.0), ("call-b", 3.0), ("call-b", 3.0), ("call-b", 3.0)]
+
+    interval = hints_score.cluster_interval(pairs)
+
+    assert interval["clusters"] == 2 and interval["n"] == 6
+    assert interval["mean"] == pytest.approx(2.0)
+    assert interval["lo"] == pytest.approx(2.0 - 12.706, abs=1e-3)
+    assert interval["hi"] == pytest.approx(2.0 + 12.706, abs=1e-3)
+
+
 def test_held_out_build_refuses_without_the_protocol_file(tmp_path: Path) -> None:
     heldout = tmp_path / "hints-heldout.json"
     heldout.write_text(json.dumps({"split": "heldout"}), encoding="utf-8")

@@ -270,8 +270,8 @@ over each vault's whole catalogue; windows that reach the generation limit, per 
 error rate where the region's language differs from the terms'; wrong-language share; main-window languages
 (these must not change); continuation-window language changes (reported). `score` writes per-case rows and
 per-arm summaries with Wilson intervals and paired differences against the no-hints arm. Where a check's
-cases cluster by call, a call-clustered bootstrap interval sits beside the case-level one: resample calls
-with replacement, mean over their cases, 95% percentile, `run.py`'s fixed seed and resamples. With more than
+cases cluster by call, a call-clustered interval sits beside the case-level one: the mean over cases with a
+cluster-robust (CR1) standard error and Student-t on calls - 1 degrees of freedom. With more than
 one distractor seed the score averages each case's draws and reports the spread between them. It decides
 nothing. A failed, skipped or missing decode keeps its own state in the rows and never counts as zero.
 

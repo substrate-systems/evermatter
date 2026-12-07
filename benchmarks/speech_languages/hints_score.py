@@ -2,8 +2,8 @@
 
 Engine-free: it reads run files and the case directory, and decides nothing. Gates belong to the protocol.
 Intervals reuse run.py's: Student-t under 20 cases and the fixed-seed bootstrap above, Wilson for proportions.
-Paired checks on the Earnings-21 cases add a call-clustered bootstrap beside the case-level one: resample calls
-with replacement, mean over their cases, 95% percentile, the fixed seed and resamples of run.py.
+Paired checks on the Earnings-21 cases add a call-clustered interval beside the case-level one: the mean over
+cases with a cluster-robust (CR1) standard error and Student-t on calls - 1 degrees of freedom.
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
 import run
+from scipy import stats
 
 BASELINE = "none"  # the arm every other arm is paired against
 _NO_TWIN = object()
@@ -203,30 +203,29 @@ def _rate(numerator: int, denominator: int) -> float | None:
 
 
 def cluster_interval(pairs: list[tuple[str, float]]) -> dict:
-    """Call-clustered bootstrap of a paired difference: resample calls with replacement, take the mean of the
-    drawn calls' per-case differences, 95% percentile (the protocol's method: run.py's fixed seed and resamples)."""
+    """95% call-clustered interval of a paired difference: the mean over cases, a cluster-robust (CR1) standard
+    error over calls, and Student-t on calls - 1 degrees of freedom. A percentile bootstrap over a handful of calls
+    under-covers and makes a non-inferiority check too easy to pass, so it is not used here."""
     by_call: dict[str, list[float]] = {}
     for cluster, value in pairs:
         by_call.setdefault(cluster, []).append(value)
     if not by_call:
-        return {"clusters": 0, "n": 0, "mean": None, "lo": None, "hi": None, "method": "cluster-bootstrap"}
+        return {"clusters": 0, "n": 0, "mean": None, "lo": None, "hi": None, "method": "cluster-t"}
     per_call = [by_call[call] for call in sorted(by_call)]
-    n, mean = sum(len(v) for v in per_call), sum(v for values in per_call for v in values) / sum(len(v) for v in per_call)
-    if len(per_call) == 1:
-        return {"clusters": 1, "n": n, "mean": mean, "lo": None, "hi": None, "method": "cluster-bootstrap"}
-    rng = np.random.default_rng(run.BOOTSTRAP_SEED)
-    resampled = np.array([
-        np.concatenate([per_call[i] for i in draw]).mean()
-        for draw in rng.integers(0, len(per_call), size=(run.BOOTSTRAP_RESAMPLES, len(per_call)))
-    ])
-    lo, hi = np.percentile(resampled, [2.5, 97.5])
-    return {"clusters": len(per_call), "n": n, "mean": float(mean),
-            "lo": float(lo), "hi": float(hi), "method": "cluster-bootstrap"}
+    clusters = len(per_call)
+    n = sum(len(values) for values in per_call)
+    mean = sum(sum(values) for values in per_call) / n
+    if clusters == 1:
+        return {"clusters": 1, "n": n, "mean": mean, "lo": None, "hi": None, "method": "cluster-t"}
+    residuals = [sum(values) - len(values) * mean for values in per_call]
+    variance = clusters / (clusters - 1) * sum(r * r for r in residuals) / (n * n)
+    half = float(stats.t.ppf(0.975, clusters - 1)) * variance ** 0.5
+    return {"clusters": clusters, "n": n, "mean": mean, "lo": mean - half, "hi": mean + half, "method": "cluster-t"}
 
 
 def _paired(rows: dict[str, list[dict]], base: dict[str, list[dict]], difference) -> dict:
     """Mean over cases of `difference(arm row, no-hints row)` — a case's seed draws average first — with run.py's
-    case interval and, where the cases cluster by call, the call-clustered bootstrap beside it."""
+    case interval and, where the cases cluster by call, the call-clustered interval beside it."""
     diffs, clusters = [], []
     for case_id, instances in rows.items():
         twin = base.get(case_id)
