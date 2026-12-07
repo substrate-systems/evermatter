@@ -7,13 +7,14 @@ discovery of Records and Planning manifests when no index pass has published the
 from __future__ import annotations
 
 import time
+from datetime import date
 from pathlib import Path
 
 import pytest
 from test_activate_context_maps import _activate, _topic_titles
-from test_context_catalogue import _built, _seed
+from test_context_catalogue import _built, _seed, _write
 from test_context_views import _world
-from test_working_set_index import _seed_planning
+from test_working_set_index import _seed_planning, _seed_structure
 
 from exomem import context_views, freshness, request_budget, working_set_index
 
@@ -117,4 +118,59 @@ def test_manifests_that_the_deadline_cut_off_are_not_published_as_the_vaults_set
         request_budget.reset_current(token)
 
     assert working_set_index.published_collection_manifests(vault, 1) is None
+
+
+def _depot_stock_item(packet: dict) -> dict:
+    return next(item for item in packet["map"]["items"] if item["kind"] == "collection")
+
+
+def test_a_state_read_the_deadline_cut_is_not_cached_as_no_state(vault: Path, monkeypatch) -> None:
+    """A manifest read the budget cut reports unknown, not "no state": the owner map must not keep a
+    `state: None` it never proved, or the next unbudgeted activation serves the false answer."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _world(vault, with_w=True)
+    _seed_structure(vault)
+    _write(
+        vault,
+        "Knowledge Base/Records/Depot Stock/Items/observation.md",
+        "---\n"
+        "type: record\n"
+        "collection_id: 6f0f2b4c-1d3f-4a71-9c3d-2f9b5d2a7c11\n"
+        "record_id: 2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e\n"
+        "schema_version: 1\n"
+        f"observed_on: {date.today().isoformat()}\n"
+        "asset: Cargo Sled\n"
+        "state: serviced\n"
+        "---\n\nA stock observation.\n",
+    )
+    _built(vault).close()
+    working_set_index.reset_collection_manifests_for_tests()
+    budget = request_budget.RequestBudget(seconds=50)
+    armed = []
+    anchor_states = context_views._anchor_states
+
+    def spend_at_the_state_read(*args, **kwargs):
+        # The map's state stage starts with under a stage reserve left, as a loaded host reaches it, and
+        # no index pass has published this generation's manifests: the read must pay its own discovery.
+        if not armed:
+            armed.append(True)
+            working_set_index.reset_collection_manifests_for_tests()
+            budget.deadline = time.monotonic()
+        return anchor_states(*args, **kwargs)
+
+    monkeypatch.setattr(context_views, "_anchor_states", spend_at_the_state_read)
+    token = request_budget.set_current(budget)
+    try:
+        cut = _activate(vault, turn="", max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    assert "working_set.collection_manifests" in budget.truncated
+    assert _depot_stock_item(cut).get("state") is None
+    assert cut["map"].get("state_available") is False, "the map claimed states it only failed to read"
+
+    after = _activate(vault, turn="", max_chars=8000)
+    assert "serviced" in _depot_stock_item(after)["state"]["statement"], (
+        "the cut read was cached as 'no state': the unbudgeted activation served it again"
+    )
 

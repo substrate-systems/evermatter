@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from test_context_task_context import _clock_at
 
-from exomem import commands, dataset_values, find, lexstore, preserve, request_budget
+from exomem import commands, dataset_values, find, freshness, lexstore, preserve, request_budget
 from exomem.governance import egress, membership, policy
 from exomem.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 
@@ -740,32 +740,39 @@ def test_a_value_search_stops_inside_its_match_when_the_deadline_arrives(vault, 
 
 
 def test_a_catalogue_read_the_deadline_stops_cuts_the_value_lane_and_raises_nothing(vault, monkeypatch):
-    """The lane reads inside the search's budget scope, where a stopped catalogue read is signalled as an error."""
+    """The lane reads inside the search's budget scope, where a stopped catalogue read arrives as the
+    search's deadline refusal — the handler `_load_recall_projection` converts `CatalogUnavailable` in.
+    The lane is cut there, so the call keeps its page hits and the budget names the lane."""
     result = _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
-    assert result.path in _paths(_find(vault, LANE_QUERY))
+    _note(vault, "Notes/shared/ledger.md", f"Shared ledger {ACCOUNT}", updated="2026-11-01", number=2)
+    assert "Knowledge Base/Notes/shared/ledger.md" in _paths(_find(vault, ACCOUNT))
     budget = request_budget.RequestBudget(seconds=50)
     armed = []
     real_find = find.find
 
     def arm_after_find(*args, **kwargs):
         found = real_find(*args, **kwargs)
-        armed.append(True)
+        if request_budget.current() is not None:
+            armed.append(True)  # only inside the budgeted call's value lane, so the warm find works
         return found
 
     monkeypatch.setattr(find, "find", arm_after_find)
+    real_live = freshness.recall_is_live
 
-    def deadline_stopped_read(self, scope):
+    def deadline_stopped_read(root, scope):
         if armed:
             raise lexstore.CatalogUnavailable(lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "sqlite"))
-        return real_paths(self, scope)
+        return real_live(root, scope)
 
-    real_paths = find.FreshnessSnapshot.recall_paths
-    monkeypatch.setattr(find.FreshnessSnapshot, "recall_paths", deadline_stopped_read)
+    monkeypatch.setattr(freshness, "recall_is_live", deadline_stopped_read)
     unbind = _bound(budget)
     try:
-        hits = _find(vault, LANE_QUERY)
+        response = commands.op_find(vault, query=ACCOUNT, mode="keyword", graph=False, limit=15)
     finally:
         unbind()
 
     assert dataset_values.LANE in budget.truncated
-    assert result.path not in _paths(hits), "only the value lane finds this dataset"
+    assert "recall_projection" not in budget.truncated
+    hits = _paths(response["hits"])
+    assert "Knowledge Base/Notes/shared/ledger.md" in hits, "the lane's stop cost the page hits the call held"
+    assert result.path not in hits, "only the value lane finds this dataset"

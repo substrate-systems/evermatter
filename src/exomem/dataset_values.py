@@ -921,23 +921,32 @@ def search(
 
     if not lexstore.fts5_available():
         return Lane(failed=(LANE,))
+    from . import find as find_module
+
     try:
-        # Read once, before any read: an inventory that finishes during the reads explains them.
-        settled = reserved_paths.identity_catalogue_ready(vault_root)
-        cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
-        missed = False
-        if cards:
-            conn = _connect(vault_root)
-            try:
-                indexed, unindexed, missed = _reconcile(conn, vault_root, cards, projected, prefix)
-                matches = _match(conn, groups, needles, indexed)
-            finally:
-                conn.close()
-        if not cards:
-            return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
+        # This lane answers nothing the search needs, so its deadline stop names the lane and ends it
+        # alone (`_optional_lane`), exactly as `_widening_allowed_paths` declines its widening.
+        with find_module._optional_lane(LANE):
+            # Read once, before any read: an inventory that finishes during the reads explains them.
+            settled = reserved_paths.identity_catalogue_ready(vault_root)
+            cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
+            missed = False
+            if cards:
+                conn = _connect(vault_root)
+                try:
+                    indexed, unindexed, missed = _reconcile(conn, vault_root, cards, projected, prefix)
+                    matches = _match(conn, groups, needles, indexed)
+                finally:
+                    conn.close()
+            if not cards:
+                return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
+    except find_module.SearchDeadlineReached:
+        # Inside the search's budget scope a stopped catalogue read arrives already converted, and the
+        # refusal named the lane on the budget (`_optional_lane`): the call keeps its page hits.
+        return Lane()
     except lexstore.CatalogUnavailable as stopped:
-        # Inside the search's budget scope a catalogue read that the deadline stopped arrives as this signal. The
-        # lane is cut, not failed: the call keeps its page hits and the budget names the lane.
+        # Outside a bound_waits scope the same stopped read arrives unconverted. The lane is cut, not
+        # failed: the call keeps its page hits and the budget names the lane.
         if stopped.readiness.status != lexstore.DEADLINE_STATUS:
             raise
         request_budget.note_truncated(LANE)

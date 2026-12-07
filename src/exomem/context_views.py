@@ -750,7 +750,11 @@ def _compile(prepared: _Prepared, *, timings: find_types.FindTimings | None = No
         try:
             with find_types.timing_span(timings, "working_set.map_state"):
                 states = _states(prepared.root, rows, caller)
-        except (egress.ReaderViewUnavailable, lifecycle_statuses.ClassificationUnavailable):
+        except (
+            egress.ReaderViewUnavailable,
+            lifecycle_statuses.ClassificationUnavailable,
+            working_set_index.ManifestReadBudgetExhausted,
+        ):
             states, state_available = {}, False
     # The generation covers every field an item is served, its state included, so a continuation
     # minted before any of them changed is stale. It reads nothing else: a registry edit that
@@ -1110,7 +1114,11 @@ def _select(
                     # A single-row batch stops state work as soon as the budget is full.
                     states.update(_anchor_states(prepared.root, (anchor,), caller, index.token()))
                 states.setdefault(row.entry_id, None)  # read: an entry with no state is not read again
-            except (egress.ReaderViewUnavailable, lifecycle_statuses.ClassificationUnavailable):
+            except (
+                egress.ReaderViewUnavailable,
+                lifecycle_statuses.ClassificationUnavailable,
+                working_set_index.ManifestReadBudgetExhausted,
+            ):
                 states.clear()
                 available = False
         return _map_item(view, row)
@@ -2023,7 +2031,11 @@ def _slice_within(
             anchor = anchors.get(row.entry_id)
             if anchor is not None:
                 states.update(_anchor_states(prepared.root, (anchor,), prepared.caller, index.token()))
-        except (egress.ReaderViewUnavailable, lifecycle_statuses.ClassificationUnavailable):
+        except (
+            egress.ReaderViewUnavailable,
+            lifecycle_statuses.ClassificationUnavailable,
+            working_set_index.ManifestReadBudgetExhausted,
+        ):
             states.clear()
             readable = False
 
