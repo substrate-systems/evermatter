@@ -4517,9 +4517,7 @@ def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypa
     assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()
 
 
-def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_stored(
-    stored, upload_env, monkeypatch
-):  # noqa: F811
+def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
     """Defect: a destination ticket's save committed on the store thread, but releasing its reply
     could not take a terminal read, so the worker answered `{request_id, withheld, committed: true}`.
     The arrival save indexed `result["files"]` on it, the KeyError escaped as HTTP 500 and the
