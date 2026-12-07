@@ -293,10 +293,11 @@ def _recovered_evidence_receipt(
 ) -> dict | None:
     """The receipt of a committed evidence save, recovered at its destination, or None.
 
-    The artifact at the save's own name finds a save that stored its file (`stored`). The
+    The artifact at the save's own name finds a save that stored its file (`stored`); that name
+    lookup reads the save's own destination directly, without a read-admission check. The
     duplicate index's digest lookup finds a save that deduplicated by adding this family to an
-    earlier page (`already_stored`), which the name lookup cannot see. Both lookups keep the
-    caller's read admission, so a page it may not read counts as absent.
+    earlier page (`already_stored`), which the name lookup cannot see; it keeps the caller's
+    read admission, so a page it may not read counts as absent.
     """
     from . import evidence_reuse
 
