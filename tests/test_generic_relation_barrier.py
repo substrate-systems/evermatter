@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from test_relation_endpoints import _entity, _extension, _page_path, _save_extension, _served
 
-from exomem import (
+from evermatter import (
     note,
     relation_barrier,
     relation_registry,

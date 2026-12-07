@@ -16,8 +16,8 @@ from pydantic import AnyUrl
 from starlette.applications import Starlette
 from test_session_oauth import FakeAuthority, FakeRecord, StubVerifier, _verified_identity
 
-from exomem import cli_sign_in
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter import cli_sign_in
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 MCP_URL = "https://memory.example/mcp"
 
@@ -42,7 +42,7 @@ def _service(authority: FakeAuthority) -> tuple[ExomemSessionOAuthProxy, Starlet
 
 @pytest.fixture
 def state_root(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     return tmp_path / "state"
 
 

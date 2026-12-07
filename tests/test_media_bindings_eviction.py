@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 from test_media_store import selected_store  # noqa: F401
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     held_fs,
     media_bindings,
@@ -22,10 +22,10 @@ from exomem import (
     preserve,
     reserved_paths,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 
 @pytest.mark.parametrize("all_recoverable", [False, True])

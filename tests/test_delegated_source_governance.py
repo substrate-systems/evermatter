@@ -17,8 +17,8 @@ import pytest
 from test_agent_upload_handoff import upload_env as upload_env
 from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-from exomem import held_fs, server_transfer, upload_handoff, upload_sessions
-from exomem.governance import (
+from evermatter import held_fs, server_transfer, upload_handoff, upload_sessions
+from evermatter.governance import (
     authorization_custody,
     authorization_session_lifecycle,
     principal,
@@ -81,7 +81,7 @@ def test_governance_read_outage_keeps_a_ticket_and_accepted_bytes_until_authorit
 
     monkeypatch.setattr(authorization_custody, "load_authorization_custody", load_custody)
     monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 30.0)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     original = b"Accepted Source original"
     sha256 = hashlib.sha256(original).hexdigest()
     with principal.request_scope(who):

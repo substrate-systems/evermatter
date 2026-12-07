@@ -19,9 +19,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import embeddings, foreground_priority, lexstore, reserved_paths, writer_lease
-from exomem.cli_ops import OpError
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import embeddings, foreground_priority, lexstore, reserved_paths, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 TIMEOUT_SECONDS = 4.0
 PROMPT_SECONDS = 1.0
@@ -197,7 +197,7 @@ def test_catalogue_samples_wait_for_an_owner_that_advanced_in_another_process(
     hold_and_publish = """
 import sys
 from pathlib import Path
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 state, vault, private, entered = map(Path, sys.argv[1:])
 manager = LeaseManager(LeaseConfig(state_dir=state))
@@ -460,7 +460,7 @@ def test_a_search_connect_to_an_existing_store_does_not_advance_the_identity_gen
 
 def test_a_narrow_command_journals_its_own_vault_boundary_hold(tmp_path: Path, monkeypatch) -> None:
     """A later short hold of another lock must not replace the boundary hold in the row."""
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
     vault = tmp_path / "vault"
     vault.mkdir()

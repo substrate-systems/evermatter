@@ -26,6 +26,9 @@ The lifecycle domains are deliberately split:
 - `key-custodian`: the key custodian, with its own package and image. It creates each cell's
   object-store key and purges a deleted cell's backups. It imports nothing from `cellctl`;
   `cellctl` takes it by path for the cell names, the B2 client and the deletion-grant names.
+- `release-verifier`: the release verifier, with its own package and image. Every five minutes it checks a
+  new release's signed proof and appends that release's cell image to the qualification record. It imports
+  nothing from `cellctl` or the key custodian.
 - `scripts`: non-printing validation, saved-plan, and secret handoff tooling.
 
 Cell controller PostgreSQL tests read the canonical paid-storage migration and grants from the revision in

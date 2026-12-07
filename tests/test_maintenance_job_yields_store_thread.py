@@ -21,11 +21,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import store_thread
 
-from exomem import capabilities, commands, context_refs, maintenance_jobs, schema, writer_lease
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.governance import lifecycle
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import capabilities, commands, context_refs, maintenance_jobs, schema, writer_lease
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(600)
 

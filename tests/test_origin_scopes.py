@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import context_refs, relation_registry, semantic_contract, semantic_language_registry
-from exomem.provenance import OriginError, match_origin_scope
-from exomem.semantic_units import parse_semantic_units
+from evermatter import context_refs, relation_registry, semantic_contract, semantic_language_registry
+from evermatter.provenance import OriginError, match_origin_scope
+from evermatter.semantic_units import parse_semantic_units
 
 _REF = "exomem://memory/00000000-0000-0000-0000-000000000001"
 _PEER = "exomem://memory/00000000-0000-0000-0000-000000000002"

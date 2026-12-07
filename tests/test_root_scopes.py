@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     backfill,
     commands,
@@ -24,13 +24,13 @@ from exomem import (
     vault,
     working_set_index,
 )
-from exomem.governance import policy
-from exomem.governance.principal import library_scope
-from exomem.kbdir import managed_root
-from exomem.reserved_paths import PathDisposition, classify_logical
-from exomem.trash_metadata import is_inside_trash, is_trash_path
-from exomem.vault_store import ownership
-from exomem.vault_store import read as store_read
+from evermatter.governance import policy
+from evermatter.governance.principal import library_scope
+from evermatter.kbdir import managed_root
+from evermatter.reserved_paths import PathDisposition, classify_logical
+from evermatter.trash_metadata import is_inside_trash, is_trash_path
+from evermatter.vault_store import ownership
+from evermatter.vault_store import read as store_read
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"

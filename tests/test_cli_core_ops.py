@@ -1,6 +1,6 @@
 """The registry-driven product CLI operations (`ask_memory`/`read_memory`/`remember` …).
 
-Drives `exomem.__main__.main` in-process with explicit argv against a temp vault,
+Drives `evermatter.__main__.main` in-process with explicit argv against a temp vault,
 asserting the human vs `--json` envelope output and the 0/1/2 exit-code contract.
 """
 
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     commands,
     entity_registry,
     find,
@@ -26,14 +26,14 @@ from exomem import (
     semantic_index,
     writer_lease,
 )
-from exomem.__main__ import main
+from evermatter.__main__ import main
 
 _INSIGHT = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation.md"
 
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state"))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()
@@ -92,8 +92,8 @@ def test_ask_cli_lists_hits_and_summarises_referents_for_cue_queries(
     lexstore.ensure_fresh(vault)
     find.clear_cache()
     entity_registry.clear_entity_registry_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
 
     code, out, err = _run(
         [
@@ -155,8 +155,8 @@ def test_ask_cli_explain_without_json_keeps_explanation_envelope_on_cue_queries(
     lexstore.ensure_fresh(vault)
     find.clear_cache()
     entity_registry.clear_entity_registry_cache()
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
 
     code, out, err = _run(
         [
@@ -611,7 +611,7 @@ def test_field_escape_commands_forward_response_detail_through_real_parser(
 
 
 def test_adopt_human_renderer_prints_compact_terminal_decisively(capsys) -> None:
-    from exomem.__main__ import _print_human
+    from evermatter.__main__ import _print_human
 
     _print_human(
         {
@@ -631,7 +631,7 @@ def test_adopt_human_renderer_reads_the_leaf_of_a_reply_that_acknowledges_derive
     """A committed adoption whose reply acknowledges its derived rows, as a store-mode write does:
     the leaf sits under ``leaf_result``, and a renderer that took ``diagnostics`` as the leaf prints
     an empty scan-only report."""
-    from exomem.__main__ import _print_human
+    from evermatter.__main__ import _print_human
 
     _print_human(
         {
@@ -809,7 +809,7 @@ def test_malformed_field_exits_2(vault: Path, capsys) -> None:
 def test_tier2_op_disabled_emits_unavailable(
     vault: Path, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
     code, _out, err = _run(["query_dataset", "some.csv"], capsys)
     assert code == 2
     assert "Error [UNAVAILABLE]" in err
@@ -971,11 +971,11 @@ def test_legacy_find_lean_cli_skips_missing_model_lanes_without_warnings(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    main_module = importlib.import_module("exomem.__main__")
+    main_module = importlib.import_module("evermatter.__main__")
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_RANKING",
-        "EXOMEM_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_RANKING",
+        "EVERMATTER_DISABLE_CLIP",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(main_module, "_module_available", lambda _name: False)
@@ -985,9 +985,9 @@ def test_legacy_find_lean_cli_skips_missing_model_lanes_without_warnings(
 
     assert code == 0, err
     assert json.loads(out.strip().splitlines()[-1])["data"]["hits"]
-    assert "EXOMEM_DISABLE_EMBEDDINGS" not in os.environ
-    assert "EXOMEM_DISABLE_RANKING" not in os.environ
-    assert "EXOMEM_DISABLE_CLIP" not in os.environ
+    assert "EVERMATTER_DISABLE_EMBEDDINGS" not in os.environ
+    assert "EVERMATTER_DISABLE_RANKING" not in os.environ
+    assert "EVERMATTER_DISABLE_CLIP" not in os.environ
     diagnostics = "\n".join(record.getMessage() for record in caplog.records)
     assert "No module named 'torch'" not in diagnostics
     assert "sentence-transformers not installed" not in diagnostics
@@ -1095,7 +1095,7 @@ def test_simple_review_connect_and_maintain_aliases(vault: Path, capsys) -> None
 def test_simple_maintain_reconcile_forwards_the_graph_reset_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    main_module = importlib.import_module("exomem.__main__")
+    main_module = importlib.import_module("evermatter.__main__")
     captured: list[str] = []
     monkeypatch.setattr(
         main_module,

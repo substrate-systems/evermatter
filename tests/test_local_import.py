@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import __main__ as cli
-from exomem import adoption_run, commands, extraction_parts, import_stage, local_import, state_migration, state_paths
-from exomem.cli_progress import Progress
-from exomem.local_import import LocalImportError, stage
+from evermatter import __main__ as cli
+from evermatter import adoption_run, commands, extraction_parts, import_stage, local_import, state_migration, state_paths
+from evermatter.cli_progress import Progress
+from evermatter.local_import import LocalImportError, stage
 
 TODAY = dt.date(2026, 10, 26)
 not_root = pytest.mark.skipif(
@@ -188,7 +188,7 @@ def test_a_file_that_changes_while_staging_keeps_the_import_open_and_a_rerun_cop
 def test_the_command_exits_with_an_error_and_names_the_rerun_when_a_file_could_not_be_copied(tmp_path, monkeypatch, capsys):
     vault = _vault(tmp_path)
     folder = _folder(tmp_path, {"a.txt": b"first", "z.txt": b"last"})
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
     scan = local_import.import_selection.select
 
     def scan_then_edit(*arguments, **options):
@@ -216,7 +216,7 @@ def test_the_command_exits_with_an_error_and_names_the_rerun_when_a_file_could_n
 def test_a_file_the_vault_refuses_is_left_out_with_its_code_and_the_import_still_finishes(tmp_path, monkeypatch, capsys):
     vault = _vault(tmp_path)
     folder = _folder(tmp_path, {"good.md": b"kept", "a\\b.md": b"a name the vault never accepts"})
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
     status = cli._dispatch_main(["import", str(folder), "--vault", str(vault)])
 
@@ -282,7 +282,7 @@ def test_an_import_into_a_vault_with_unsettled_state_writes_no_record_and_says_a
     """A state folder made before the vault's first start would make that start refuse, so none is made."""
     vault = _vault(tmp_path)
     folder = _folder(tmp_path, {"a.txt": b"kept"})
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
     status = cli._dispatch_main(["import", str(folder), "--vault", str(vault)])
 
@@ -425,7 +425,7 @@ def test_folders_that_cannot_be_staged_are_refused_with_a_code_and_copy_nothing(
 def test_exomem_import_command_prints_the_result_and_the_start_path(tmp_path, monkeypatch, capsys):
     vault = _vault(tmp_path)
     folder = _folder(tmp_path, {"a.txt": b"kept"})
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
     status = cli._dispatch_main(["import", str(folder), "--vault", str(vault)])
 

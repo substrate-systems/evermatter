@@ -18,9 +18,9 @@ import itertools
 import random
 from dataclasses import replace
 
-from exomem import find_policy
-from exomem.find_candidates import RankedCandidates, RankingRows
-from exomem.ranking_config import DEFAULT_RANKING
+from evermatter import find_policy
+from evermatter.find_candidates import RankedCandidates, RankingRows
+from evermatter.ranking_config import DEFAULT_RANKING
 
 COMPILED = "insight"  # gets compiled_boost
 SOURCE = "source"  # gets source_penalty

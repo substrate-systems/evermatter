@@ -17,7 +17,7 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, write_rule
 from test_page_citations import publish
 
-from exomem import (
+from evermatter import (
     dreamer,
     dreamer_families,
     dreamer_store,
@@ -26,10 +26,10 @@ from exomem import (
     memory_refs,
     upkeep,
 )
-from exomem.collection_store import connection
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter.collection_store import connection
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 SERVICES = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1"
 SECRETS = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2"

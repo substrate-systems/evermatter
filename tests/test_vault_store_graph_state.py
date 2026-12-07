@@ -16,8 +16,8 @@ import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     deferred_index,
     doctor,
     graph_sync,
@@ -29,8 +29,8 @@ from exomem import (
     vocabulary_delivery,
     writer_lease,
 )
-from exomem.collection_store import connection
-from exomem.vault_store import graph_state, mode, read, rederive
+from evermatter.collection_store import connection
+from evermatter.vault_store import graph_state, mode, read, rederive
 
 stored = read_write.stored
 
@@ -104,7 +104,7 @@ def test_status_and_doctor_report_a_store_that_cannot_be_read_as_unknown_not_a_c
 
     mode.forget_read_mode(stored)
     monkeypatch.setattr(mode, "_stored_row", unreadable)
-    monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")  # the write-path check reads the queue only then
+    monkeypatch.setenv("EVERMATTER_DISABLE_EVENT_INDEXES", "1")  # the write-path check reads the queue only then
     reason = getattr(error, "code", type(error).__name__)
 
     capsys.readouterr()  # the migration that built the fixture printed its own result

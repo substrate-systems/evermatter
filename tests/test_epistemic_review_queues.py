@@ -30,8 +30,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention as attention_module
-from exomem import audit as audit_module
+from evermatter import attention as attention_module
+from evermatter import audit as audit_module
 
 TODAY = dt.date(2026, 8, 16)
 
@@ -526,7 +526,7 @@ def test_prediction_window_check_writes_nothing(vault: Path) -> None:
 
 
 def test_prediction_finding_is_identified_by_unit_fingerprint(vault: Path) -> None:
-    from exomem import relation_registry, semantic_units
+    from evermatter import relation_registry, semantic_units
 
     rel = _prediction_page(
         vault, "autovacuum", _prediction_block("p1", check_by="2026-08-02")

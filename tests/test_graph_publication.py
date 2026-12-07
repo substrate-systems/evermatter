@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, graph_publication
+from evermatter import epistemic_graph, graph_publication
 
 
 def _put(conn: sqlite3.Connection, table: str, **values: str | int) -> None:

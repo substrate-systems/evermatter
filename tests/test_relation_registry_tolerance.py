@@ -14,10 +14,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import commands, relation_registry
-from exomem import note as note_module
-from exomem.governance.principal import library_scope
-from exomem.vocabulary import registry as vocabulary_registry
+from evermatter import commands, relation_registry
+from evermatter import note as note_module
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary import registry as vocabulary_registry
 
 TODAY = dt.date(2026, 10, 26)
 TARGET = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation"

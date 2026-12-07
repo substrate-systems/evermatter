@@ -22,8 +22,8 @@ from test_collection_store_service import (  # noqa: F401 - the service fixture
 )
 from test_collection_store_writer import CID, manifest_path, manifest_text
 
-from exomem import state_migration
-from exomem.collection_store import capability, connection, runtime
+from evermatter import state_migration
+from evermatter.collection_store import capability, connection, runtime
 
 READINGS = "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a"
 PATH = manifest_path().replace("Work", "Readings")
@@ -226,7 +226,7 @@ def test_a_summary_manifest_that_still_carries_per_item_recipes_is_readable_and_
     converted collection whose manifest kept them becomes unreadable."""
     from pathlib import Path
 
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     text = ROADMAP_TEXT.replace("item_schema:\n", "item_filename:\n  version: 1\n  fields: [title]\n"
                                 "item_presentation:\n  version: 1\n  title: title\nitem_schema:\n")
@@ -263,8 +263,8 @@ def test_plan_memory_create_by_a_caller_without_unrestricted_access_scaffolds_on
     store writer that the request had bound."""
     from test_collection_store_service import OWNER
 
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import request_scope
 
     root = service.root
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "plan_memory")
@@ -298,7 +298,7 @@ def test_a_planning_write_on_a_store_checks_its_hierarchy_without_reading_every_
     """Defect: a Planning write on a store reads every row of its collection to check the hierarchy,
     so the cost of one write grows with the collection; or the bounded check lets an archive through
     that leaves an active child or area member pointing at an archived item."""
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     root = service.root
     call(root, "plan_memory", action="create", manifest_path=ROADMAP_PATH, manifest_text=ROADMAP_TEXT,
@@ -334,7 +334,7 @@ def test_a_planning_hierarchy_query_on_a_store_reads_no_more_rows_than_the_plain
         service, monkeypatch):  # noqa: F811 - the imported fixture, by name
     """Defect: a Planning hierarchy query on a store reads every row of its collection again for the
     hierarchy and again for its sources, beyond the one read its plain query makes."""
-    from exomem.collection_store import reader
+    from evermatter.collection_store import reader
 
     root = service.root
     call(root, "plan_memory", action="create", manifest_path=ROADMAP_PATH, manifest_text=ROADMAP_TEXT,

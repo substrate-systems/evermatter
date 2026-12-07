@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import (
+from evermatter import (
     audit,
     commands,
     epistemic_graph,
@@ -16,8 +16,8 @@ from exomem import (
     semantic_language_registry,
     state_paths,
 )
-from exomem.__main__ import main
-from exomem.governance.principal import library_scope
+from evermatter.__main__ import main
+from evermatter.governance.principal import library_scope
 
 
 def _seed_pages(vault: Path, count: int = 5) -> list[Path]:
@@ -62,7 +62,7 @@ def test_inference_is_conservative_below_five_pages(tmp_path: Path) -> None:
 
 def test_raw_page_does_not_change_guest_schema_frequencies(tmp_path: Path) -> None:
     """A hidden source must not disclose its fields through corpus inference."""
-    from exomem.governance import egress, principal
+    from evermatter.governance import egress, principal
 
     root = tmp_path / "vault"
     _seed_pages(root)
@@ -350,7 +350,7 @@ def test_schema_memory_registry_parity_and_strict_cli_exit(
         pages[0].read_text(encoding="utf-8").replace("status: active\n", ""),
         encoding="utf-8",
     )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
 
     product = next(
         command for command in commands.PRODUCT_COMMANDS if command.name == "schema_memory"
@@ -813,9 +813,9 @@ def test_infer_census_counts_rows_whose_target_is_outside_the_view(tmp_path: Pat
 def test_infer_census_is_refused_to_a_restricted_caller_on_every_path(
     tmp_path: Path,
 ) -> None:
-    from exomem import find as find_module
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter import find as find_module
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     vault = tmp_path / "vault"
     pages = _seed_pages(vault)

@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import pytest
 
-from exomem.collection_store.query_indexes import build_projection_plan
-from exomem.query_engine.indexes import IndexKey, IndexSpec
-from exomem.query_engine.runtime import QueryError
-from exomem.query_engine.typed_sql import compile_rows, text_predicate
-from exomem.query_engine.validation import normalize_query
+from evermatter.collection_store.query_indexes import build_projection_plan
+from evermatter.query_engine.indexes import IndexKey, IndexSpec
+from evermatter.query_engine.runtime import QueryError
+from evermatter.query_engine.typed_sql import compile_rows, text_predicate
+from evermatter.query_engine.validation import normalize_query
 
 CID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 AS_OF = "2024-03-31T00:30:00+01:00"

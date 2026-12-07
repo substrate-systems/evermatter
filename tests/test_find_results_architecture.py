@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem import find, find_results
+from evermatter import find, find_results
 
 
 def test_find_reexports_result_helpers() -> None:

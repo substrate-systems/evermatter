@@ -1,12 +1,12 @@
 [project]
 name = "evermatter"
-version = "0.227.0" # x-release-please-version
+version = "0.228.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "FSL-1.1-ALv2 AND Apache-2.0"
 # The wheel ships the starter skill (`_scaffold`) under Apache-2.0 beside the FSL server.
-license-files = ["LICENSE", "src/exomem/_licenses/Apache-2.0.txt"]
+license-files = ["LICENSE", "src/evermatter/_licenses/Apache-2.0.txt"]
 authors = [{ name = "Hugo Ander", email = "founder@substratesystems.io" }]
 keywords = [
     "mcp",
@@ -112,7 +112,7 @@ link = [
     "yt-dlp>=2026.11.23",
     "av>=11,<19",
 ]
-# The platform executor (`exomem.cloud_executor_service`): its control-database pool and its metrics. The
+# The platform executor (`evermatter.cloud_executor_service`): its control-database pool and its metrics. The
 # service does not ship in a cell, so a cell install never carries these.
 cloud-executor = [
     "asyncpg>=0.30,<1",
@@ -217,8 +217,8 @@ ocr-second-reader = [
     "onnxruntime>=1.20",
 ]
 # Opt-in ASR speaker diarization (KB_MCP_DIARIZE). The pyannote who-spoke-when pipeline does NOT
-# live here: it runs in an ISOLATED sidecar venv (src/exomem/_sidecars/diarizer/, built via
-# python -m exomem.diarizer_sidecar) as a subprocess, because pyannote/torchaudio are fundamentally
+# live here: it runs in an ISOLATED sidecar venv (src/evermatter/_sidecars/diarizer/, built via
+# python -m evermatter.diarizer_sidecar) as a subprocess, because pyannote/torchaudio are fundamentally
 # incompatible with this venv's custom torch-2.12+cu132 build (torchcodec, torchaudio API
 # removals, speechbrain 1.x LazyModule, hf_hub use_auth_token — all VERSION walls, not GPU walls).
 # This `diarization` extra now installs ONLY the named-attribution side that runs in THIS venv:
@@ -271,13 +271,13 @@ tui-dev = [
 [project.scripts]
 # evermatter is the product CLI; exomem stays as the compatibility spelling and
 # kb is the short daily-driver alias.
-# python -m exomem (and the legacy python -m kb_mcp) remain available for
-# source checkouts. Entry points MUST target exomem.__main__ — routing them
-# through the kb_mcp alias made every official CLI invocation print the
-# shim's DeprecationWarning.
-evermatter = "exomem.__main__:main"
-kb = "exomem.__main__:main"
-exomem = "exomem.__main__:main"
+# python -m evermatter, python -m exomem and the legacy python -m kb_mcp remain
+# available for source checkouts. Entry points MUST target evermatter.__main__ —
+# routing them through an alias package loads it on every CLI call, and the
+# kb_mcp shim also prints its DeprecationWarning.
+evermatter = "evermatter.__main__:main"
+kb = "evermatter.__main__:main"
+exomem = "evermatter.__main__:main"
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -286,20 +286,20 @@ build-backend = "hatchling.build"
 [tool.hatch.build]
 # The release build writes this gitignored file into the Cloud cell image's source tree
 # (scripts/user_notes.py generate). Naming it keeps a build that honours .gitignore from dropping it.
-artifacts = ["/src/exomem/user_release_notes.json"]
+artifacts = ["/src/evermatter/user_release_notes.json"]
 # The bundled sample vault ships authored Markdown and schema content, never
 # rebuildable indexes, local worker locks, coordination state, or voice profiles
 # that happen to exist in a dirty source tree.
 exclude = [
-    "/src/exomem/_sample_vault/Knowledge Base/.*.sqlite*",
-    "/src/exomem/_sample_vault/Knowledge Base/.*.lock",
-    "/src/exomem/_sample_vault/Knowledge Base/.graph-coordination/**",
-    "/src/exomem/_sample_vault/Knowledge Base/.voice_profiles.json",
+    "/src/evermatter/_sample_vault/Knowledge Base/.*.sqlite*",
+    "/src/evermatter/_sample_vault/Knowledge Base/.*.lock",
+    "/src/evermatter/_sample_vault/Knowledge Base/.graph-coordination/**",
+    "/src/evermatter/_sample_vault/Knowledge Base/.voice_profiles.json",
 ]
 
 [tool.hatch.build.targets.wheel]
-# exomem is the real package; kb_mcp is the permanent import-compat shim.
-packages = ["src/exomem", "src/kb_mcp"]
+# evermatter is the real package; exomem and kb_mcp are the permanent import-compat aliases.
+packages = ["src/evermatter", "src/exomem", "src/kb_mcp"]
 
 [tool.hatch.build.targets.sdist]
 # Fail closed: Hatch's broad default sdist selection can sweep untracked agent

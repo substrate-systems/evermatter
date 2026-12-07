@@ -1,6 +1,6 @@
 """Every reader of a setting's two names chooses like `env_compat`.
 
-The package reads `EXOMEM_X`, else `EVERMATTER_X`, else `KB_MCP_X`, and refuses a conflict in a
+The package reads `EVERMATTER_X`, else `EXOMEM_X`, else `KB_MCP_X`, and refuses a conflict in a
 setting that picks data. The hooks, the service scripts (bash and PowerShell), cellctl and the
 chart's scheduler cannot import the package, so each carries its own copy of that rule. This
 module settles one sample and one matrix through every copy and compares the answers with the
@@ -25,7 +25,7 @@ from unittest import mock
 
 import pytest
 
-from exomem import env_compat
+from evermatter import env_compat
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMON_SH = ROOT / "scripts" / "_service-common.sh"
@@ -42,20 +42,20 @@ needs_systemd_layout = pytest.mark.skipif(
 # One sample that every copy of the rename rule must settle like `env_compat`: aliases alone,
 # precedence between aliases, agreeing and differing pairs, a silent legacy loss and empty values.
 ALIAS_SAMPLE = {
-    "EVERMATTER_PRODUCT_ONLY": "product",
-    "EVERMATTER_BEATS_LEGACY": "product-wins",
+    "EXOMEM_PRODUCT_ONLY": "product",
+    "EXOMEM_BEATS_LEGACY": "product-wins",
     "KB_MCP_BEATS_LEGACY": "legacy-loses",
     "KB_MCP_LEGACY_ONLY": "legacy",
-    "EVERMATTER_SAME": "same",
     "EXOMEM_SAME": "same",
-    "EVERMATTER_DIFFERS": "alias",
-    "EXOMEM_DIFFERS": "explicit",
+    "EVERMATTER_SAME": "same",
+    "EXOMEM_DIFFERS": "alias",
+    "EVERMATTER_DIFFERS": "explicit",
     "KB_MCP_QUIET": "legacy",
-    "EXOMEM_QUIET": "explicit",
-    "EVERMATTER_EMPTY": "",
-    "EVERMATTER_EMPTY_DIFFERS": "",
-    "EXOMEM_EMPTY_DIFFERS": "explicit",
-    "EXOMEM_UNRELATED": "kept",
+    "EVERMATTER_QUIET": "explicit",
+    "EXOMEM_EMPTY": "",
+    "EXOMEM_EMPTY_DIFFERS": "",
+    "EVERMATTER_EMPTY_DIFFERS": "explicit",
+    "EVERMATTER_UNRELATED": "kept",
     "OTHER_SETTING": "ignored",
 }
 
@@ -71,7 +71,7 @@ def _load_by_path(name: str, relative: str):
 
 def test_each_standalone_hook_renames_like_env_compat() -> None:
     """A hook cannot import env_compat, so it carries a copy of the rule; one sample keeps them alike."""
-    from exomem._hooks import (
+    from evermatter._hooks import (
         exomem_capture_nudge,
         exomem_continuation_checkpoint,
         exomem_local_credentials,
@@ -79,8 +79,8 @@ def test_each_standalone_hook_renames_like_env_compat() -> None:
     )
 
     renamed, conflicts = env_compat.rename_settings(ALIAS_SAMPLE)
-    assert renamed["EXOMEM_PRODUCT_ONLY"] == "product"
-    assert [c.alias for c in conflicts] == ["EVERMATTER_DIFFERS", "EVERMATTER_EMPTY_DIFFERS"]
+    assert renamed["EVERMATTER_PRODUCT_ONLY"] == "product"
+    assert [c.alias for c in conflicts] == ["EXOMEM_DIFFERS", "EXOMEM_EMPTY_DIFFERS"]
 
     for hook in (
         exomem_capture_nudge,
@@ -96,7 +96,7 @@ def test_each_standalone_hook_renames_like_env_compat() -> None:
 
 def test_the_hooks_skip_on_the_package_placement_settings_and_the_hook_home() -> None:
     """The hooks skip a turn only for a setting that picks data, so their closed set must match the package's."""
-    from exomem._hooks import (
+    from evermatter._hooks import (
         exomem_capture_nudge,
         exomem_continuation_checkpoint,
         exomem_retrieve_nudge,
@@ -108,43 +108,59 @@ def test_the_hooks_skip_on_the_package_placement_settings_and_the_hook_home() ->
 
 def test_a_hook_home_conflict_skips_a_turn_only_when_no_flag_decides_the_home() -> None:
     """The failure: a hook told its home by a flag still skipped every turn over an unused HOOK_HOME conflict."""
-    from exomem._hooks import (
+    from evermatter._hooks import (
         exomem_capture_nudge,
         exomem_continuation_checkpoint,
         exomem_retrieve_nudge,
     )
 
     for hook in (exomem_capture_nudge, exomem_retrieve_nudge, exomem_continuation_checkpoint):
-        assert hook._skips_turn(["EVERMATTER_HOOK_HOME"], home_decided=False), hook.__name__
-        assert not hook._skips_turn(["EVERMATTER_HOOK_HOME"], home_decided=True), hook.__name__
+        assert hook._skips_turn(["EXOMEM_HOOK_HOME"], home_decided=False), hook.__name__
+        assert not hook._skips_turn(["EXOMEM_HOOK_HOME"], home_decided=True), hook.__name__
         # A flag decides the hook's home only; a conflict in the vault still skips the turn.
-        assert hook._skips_turn(["EVERMATTER_HOOK_HOME", "EVERMATTER_VAULT_PATH"], home_decided=True), hook.__name__
-        assert not hook._skips_turn(["EVERMATTER_PORT"], home_decided=False), hook.__name__
+        assert hook._skips_turn(["EXOMEM_HOOK_HOME", "EXOMEM_VAULT_PATH"], home_decided=True), hook.__name__
+        assert not hook._skips_turn(["EXOMEM_PORT"], home_decided=False), hook.__name__
+
+
+def _pre_rename(name: str) -> str:
+    """`name` under the prefixes that cellctl and the chart's scheduler still read: EXOMEM_ first, EVERMATTER_ the alias."""
+    for current, earlier in (("EVERMATTER_", "EXOMEM_"), ("EXOMEM_", "EVERMATTER_")):
+        if name.startswith(current):
+            return earlier + name[len(current) :]
+    return name
 
 
 def test_the_cellctl_and_scheduler_readers_choose_like_env_compat(capsys, caplog) -> None:
-    """cellctl and the chart's scheduler cannot import env_compat, so each carries a copy of the rule."""
+    """cellctl and the chart's scheduler cannot import env_compat, so each carries a copy of the rule.
+
+    Both still carry the rule from before the package rename (EXOMEM_X first, EVERMATTER_X the
+    alias), so the package's answers are translated into those names. The step that moves the
+    infra copies to the new rule deletes `_pre_rename`.
+    """
     cellctl = _load_by_path("cellctl_setting_alias", "infra/cellctl/src/cellctl/setting_alias.py")
     scheduler = _load_by_path(
         "scheduler_runtime_alias_probe", "infra/helm/platform/files/scheduler_runtime.py"
     )
     renamed, conflicts = env_compat.rename_settings(ALIAS_SAMPLE)
-    internal_names = sorted(name for name in renamed if name.startswith("EXOMEM_"))
-    warned = {c.alias for c in conflicts}
+    expected = {_pre_rename(name): value for name, value in renamed.items()}
+    internal_names = sorted(name for name in expected if name.startswith("EXOMEM_"))
+    warned = {_pre_rename(c.alias) for c in conflicts}
+    sample = {_pre_rename(name): value for name, value in ALIAS_SAMPLE.items()}
 
     def aliases_in(text: str) -> set[str]:
         return set(re.findall(r"EVERMATTER_\w+", text))
 
-    for name in ALIAS_SAMPLE:
-        assert cellctl.canonical_name(name) == next(iter(env_compat.rename_settings({name: "v"})[0])), name
+    for name in sample:
+        package_name = next(iter(env_compat.rename_settings({_pre_rename(name): "v"})[0]))
+        assert cellctl.canonical_name(name) == _pre_rename(package_name), name
 
-    with mock.patch.dict(os.environ, ALIAS_SAMPLE, clear=True), caplog.at_level(logging.WARNING):
+    with mock.patch.dict(os.environ, sample, clear=True), caplog.at_level(logging.WARNING):
         for name in internal_names:
-            assert cellctl.setting(name) == renamed[name], name
+            assert cellctl.setting(name) == expected[name], name
         assert aliases_in(caplog.text) == warned
         capsys.readouterr()
         for name in internal_names:
-            assert scheduler._setting(name) == renamed[name], name
+            assert scheduler._setting(name) == expected[name], name
         assert aliases_in(capsys.readouterr().err) == warned
 
 
@@ -152,7 +168,7 @@ def test_the_cellctl_and_scheduler_readers_choose_like_env_compat(capsys, caplog
 # is pinned in each copy) and one that does not (PORT), each with every combination of the three
 # names absent, empty, "a" or "b".
 SUFFIXES = (*sorted(env_compat.PLACEMENT_SETTINGS), "PORT")
-PREFIXES = ("EXOMEM_", "EVERMATTER_", "KB_MCP_")
+PREFIXES = ("EVERMATTER_", "EXOMEM_", "KB_MCP_")
 VALUES = (None, "", "a", "b")
 CASES = [
     (suffix, dict(zip(PREFIXES, combination, strict=True)))
@@ -167,7 +183,7 @@ def _expected(suffix: str, names: dict[str, str | None]) -> str:
     renamed, conflicts = env_compat.rename_settings(settings)
     if any(env_compat.is_placement(conflict) for conflict in conflicts):
         return "refused"
-    return f"value:{renamed.get(f'EXOMEM_{suffix}', '')}"
+    return f"value:{renamed.get(f'EVERMATTER_{suffix}', '')}"
 
 
 def _dotenv(path: Path, suffix: str, names: dict[str, str | None]) -> None:
@@ -188,9 +204,9 @@ def test_the_shell_readers_choose_like_env_compat(tmp_path) -> None:
         )
         lines.append(
             f"""
-out="$(exomem_dotenv_file_value "{tmp_path}/{index}.env" EXOMEM_{suffix} 2>/dev/null)"; rc=$?
+out="$(exomem_dotenv_file_value "{tmp_path}/{index}.env" EVERMATTER_{suffix} 2>/dev/null)"; rc=$?
 echo "dotenv|{index}|$rc|$out"
-out="$(env -i {process} "{BASH}" -c '. "{COMMON_SH}"; exomem_process_setting EXOMEM_{suffix}' 2>/dev/null)"; rc=$?
+out="$(env -i {process} "{BASH}" -c '. "{COMMON_SH}"; exomem_process_setting EVERMATTER_{suffix}' 2>/dev/null)"; rc=$?
 echo "process|{index}|$rc|$out"
 """
         )
@@ -219,7 +235,7 @@ def test_the_powershell_readers_choose_like_env_compat(tmp_path) -> None:
         directory = tmp_path / f"d{index}"
         directory.mkdir()
         _dotenv(directory / ".env", suffix, names)
-        rows.append(f"{index} EXOMEM_{suffix}")
+        rows.append(f"{index} EVERMATTER_{suffix}")
     cases_file = tmp_path / "cases.txt"
     cases_file.write_text("\n".join(rows), encoding="utf-8")
     script = f"""
@@ -268,9 +284,9 @@ def _bind(tmp_path: Path, env_lines: list[str], preferred: Path | None) -> subpr
 
 @needs_systemd_layout
 def test_binding_a_state_root_never_writes_the_explicit_name_beside_a_differing_alias(tmp_path) -> None:
-    """The failure: the binder saw no EXOMEM_STATE_ROOT, appended one, and the service exited 2 on the pair."""
+    """The failure: the binder saw no EVERMATTER_STATE_ROOT, appended one, and the service exited 2 on the pair."""
     custom, preferred = tmp_path / "custom", tmp_path / "preferred"
-    lines = [f"EVERMATTER_STATE_ROOT={custom}", f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}"]
+    lines = [f"EXOMEM_STATE_ROOT={custom}", f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}"]
 
     result = _bind(tmp_path, lines, preferred)
 
@@ -282,11 +298,11 @@ def test_binding_a_state_root_never_writes_the_explicit_name_beside_a_differing_
 @needs_systemd_layout
 def test_binding_a_state_root_keeps_the_name_the_env_file_uses(tmp_path) -> None:
     custom = tmp_path / "custom"
-    result = _bind(tmp_path, [f"EVERMATTER_STATE_ROOT={custom}"], custom)
+    result = _bind(tmp_path, [f"EXOMEM_STATE_ROOT={custom}"], custom)
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str(custom)
-    assert (tmp_path / "service.env").read_text() == f"EVERMATTER_STATE_ROOT={custom}\n"
+    assert (tmp_path / "service.env").read_text() == f"EXOMEM_STATE_ROOT={custom}\n"
 
 
 @needs_systemd_layout
@@ -303,12 +319,12 @@ def test_binding_an_empty_state_root_fills_the_name_the_env_file_already_has(tmp
 @needs_systemd_layout
 def test_binding_refuses_two_state_roots_naming_both_variables_and_no_value(tmp_path) -> None:
     result = _bind(
-        tmp_path, [f"EVERMATTER_STATE_ROOT={tmp_path / 'alias-root'}", f"EXOMEM_STATE_ROOT={tmp_path / 'explicit-root'}"],
+        tmp_path, [f"EXOMEM_STATE_ROOT={tmp_path / 'alias-root'}", f"EVERMATTER_STATE_ROOT={tmp_path / 'explicit-root'}"],
         tmp_path / "explicit-root",
     )
 
     assert result.returncode != 0
-    assert "EVERMATTER_STATE_ROOT and EXOMEM_STATE_ROOT" in result.stderr
+    assert "EXOMEM_STATE_ROOT and EVERMATTER_STATE_ROOT" in result.stderr
     assert "alias-root" not in result.stderr and "explicit-root" not in result.stderr
 
 
@@ -316,7 +332,7 @@ def test_binding_refuses_two_state_roots_naming_both_variables_and_no_value(tmp_
 def test_the_powershell_binder_refuses_a_state_root_that_differs_from_the_file_and_writes_nothing(tmp_path) -> None:
     custom, preferred = tmp_path / "custom", tmp_path / "preferred"
     dotenv = tmp_path / ".env"
-    dotenv.write_text(f"EVERMATTER_STATE_ROOT={custom}\n", encoding="utf-8")
+    dotenv.write_text(f"EXOMEM_STATE_ROOT={custom}\n", encoding="utf-8")
     script = f"""
 . '{COMMON_PS1}'
 try {{ Ensure-ExomemDotenvStateRootBinding -AppDirectory '{tmp_path}' -ExpectedStateRoot '{preferred}'; 'bound' }}
@@ -328,17 +344,17 @@ catch {{ 'refused: ' + $_.Exception.Message }}
     )
 
     assert out.stdout.startswith("refused: "), out.stdout + out.stderr
-    assert "EXOMEM_STATE_ROOT" not in dotenv.read_text()
+    assert "EVERMATTER_STATE_ROOT" not in dotenv.read_text()
 
 
-# A script that forces EXOMEM_X must leave no alias for it in the environment of the commands it
+# A script that forces EVERMATTER_X must leave no alias for it in the environment of the commands it
 # starts: the package refuses a process that holds both names with different values.
-CHILD = [sys.executable, "-m", "exomem.catalogue_prewarm"]  # exits 2 on the missing --vault, or 2 on a refusal
+CHILD = [sys.executable, "-m", "evermatter.catalogue_prewarm"]  # exits 2 on the missing --vault, or 2 on a refusal
 CHILD_RAN = "the following arguments are required: --vault"
 
 
 def _child_env(**extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("EVERMATTER_", "EXOMEM_", "KB_MCP_"))}
     env["PYTHONPATH"] = str(ROOT / "src")
     return env | extra
 
@@ -352,14 +368,14 @@ def _bash(tmp_path: Path, body: str, **env: str) -> subprocess.CompletedProcess[
 
 @needs_bash
 def test_a_command_started_after_a_forced_state_root_runs_despite_an_inherited_alias(tmp_path) -> None:
-    """The failure: `export EXOMEM_STATE_ROOT=Y` left an inherited EVERMATTER_STATE_ROOT=X, and `exomem` exited 2."""
-    inherited = {"EVERMATTER_STATE_ROOT": str(tmp_path / "inherited-alias")}
+    """The failure: `export EVERMATTER_STATE_ROOT=Y` left an inherited EXOMEM_STATE_ROOT=X, and `exomem` exited 2."""
+    inherited = {"EXOMEM_STATE_ROOT": str(tmp_path / "inherited-alias")}
     child = " ".join(f'"{part}"' for part in CHILD)
 
-    plain = _bash(tmp_path, f'export EXOMEM_STATE_ROOT="{tmp_path / "forced"}"; {child}', **inherited)
+    plain = _bash(tmp_path, f'export EVERMATTER_STATE_ROOT="{tmp_path / "forced"}"; {child}', **inherited)
     forced = _bash(
         tmp_path,
-        f'exomem_export_setting EXOMEM_STATE_ROOT "{tmp_path / "forced"}"; echo "root=$EXOMEM_STATE_ROOT"; {child}',
+        f'exomem_export_setting EVERMATTER_STATE_ROOT "{tmp_path / "forced"}"; echo "root=$EVERMATTER_STATE_ROOT"; {child}',
         **inherited,
     )
 
@@ -370,7 +386,7 @@ def test_a_command_started_after_a_forced_state_root_runs_despite_an_inherited_a
 
 @needs_bash
 def test_the_installers_process_file_loads_a_dotenv_alias_over_an_inherited_name(tmp_path) -> None:
-    """The failure: sourcing the dotenv's EVERMATTER_VAULT_PATH beside an inherited EXOMEM_VAULT_PATH refused after publishing."""
+    """The failure: sourcing the dotenv's EXOMEM_VAULT_PATH beside an inherited EVERMATTER_VAULT_PATH refused after publishing."""
     script = (ROOT / "scripts" / "install-service.sh").read_text(encoding="utf-8")
     # The regex only cuts the installer's fixed <<'PY' heredocs out of the script; it reads no shell syntax,
     # and the one-element unpacking fails if the renderer block is ever missing or duplicated.
@@ -379,7 +395,7 @@ def test_the_installers_process_file_loads_a_dotenv_alias_over_an_inherited_name
     ]
     dotenv = tmp_path / ".env"
     dotenv.write_text(
-        f"EVERMATTER_VAULT_PATH={tmp_path / 'dotenv-vault'}\nEXOMEM_PORT=1\nKB_MCP_PORT=2\nOTHER_NAME=kept\n",
+        f"EXOMEM_VAULT_PATH={tmp_path / 'dotenv-vault'}\nEVERMATTER_PORT=1\nKB_MCP_PORT=2\nOTHER_NAME=kept\n",
         encoding="utf-8",
     )
     staged, process_file = tmp_path / "service.env", tmp_path / "process.sh"
@@ -390,15 +406,15 @@ def test_the_installers_process_file_loads_a_dotenv_alias_over_an_inherited_name
     )
     assert rendered.returncode == 0, rendered.stderr
     published = staged.read_text(encoding="utf-8")
-    assert f'EVERMATTER_VAULT_PATH="{tmp_path / "dotenv-vault"}"' in published  # service.env keeps the dotenv's own name
+    assert f'EVERMATTER_VAULT_PATH="{tmp_path / "dotenv-vault"}"' in published  # service.env publishes the canonical name
     assert "EXOMEM_VAULT_PATH" not in published
 
     child = " ".join(f'"{part}"' for part in CHILD)
     loaded = _bash(
         tmp_path,
-        f'. "{process_file}"; echo "vault=$(exomem_process_setting EXOMEM_VAULT_PATH)"; '
-        f'echo "port=$EXOMEM_PORT other=$OTHER_NAME"; env | grep -c "^EVERMATTER_\\|^KB_MCP_" || true; {child}',
-        EXOMEM_VAULT_PATH=str(tmp_path / "shell-vault"), EVERMATTER_STATE_ROOT=str(tmp_path / "inherited-alias"),
+        f'. "{process_file}"; echo "vault=$(exomem_process_setting EVERMATTER_VAULT_PATH)"; '
+        f'echo "port=$EVERMATTER_PORT other=$OTHER_NAME"; env | grep -c "^EXOMEM_\\|^KB_MCP_" || true; {child}',
+        EVERMATTER_VAULT_PATH=str(tmp_path / "shell-vault"), EXOMEM_STATE_ROOT=str(tmp_path / "inherited-alias"),
     )
 
     assert f"vault={tmp_path / 'dotenv-vault'}" in loaded.stdout  # the loaded value wins, with no refusal
@@ -412,14 +428,14 @@ def test_a_command_started_after_a_forced_state_root_runs_under_powershell_too(t
     child = " ".join(f"'{part}'" for part in CHILD)
     script = f"""
 . '{COMMON_PS1}'
-$env:EVERMATTER_STATE_ROOT = '{tmp_path / "inherited-alias"}'
-[Environment]::SetEnvironmentVariable('EXOMEM_STATE_ROOT', '{tmp_path / "forced"}', 'Process')
+$env:EXOMEM_STATE_ROOT = '{tmp_path / "inherited-alias"}'
+[Environment]::SetEnvironmentVariable('EVERMATTER_STATE_ROOT', '{tmp_path / "forced"}', 'Process')
 'plain: ' + ((& {child} 2>&1) | Out-String)
-Set-ExomemProcessSetting -Name 'EXOMEM_STATE_ROOT' -Value '{tmp_path / "forced"}'
-'forced: root=' + $env:EXOMEM_STATE_ROOT + ' ' + ((& {child} 2>&1) | Out-String)
-$env:EXOMEM_VAULT_PATH = '{tmp_path / "shell-vault"}'
-Set-ExomemProcessEnvFromMap -Map ([ordered]@{{ EVERMATTER_VAULT_PATH = '{tmp_path / "dotenv-vault"}'; OTHER_NAME = 'kept' }})
-'loaded: ' + $env:EXOMEM_VAULT_PATH + ' ' + $env:OTHER_NAME + ' ' + [string]($null -eq $env:EVERMATTER_VAULT_PATH)
+Set-ExomemProcessSetting -Name 'EVERMATTER_STATE_ROOT' -Value '{tmp_path / "forced"}'
+'forced: root=' + $env:EVERMATTER_STATE_ROOT + ' ' + ((& {child} 2>&1) | Out-String)
+$env:EVERMATTER_VAULT_PATH = '{tmp_path / "shell-vault"}'
+Set-ExomemProcessEnvFromMap -Map ([ordered]@{{ EXOMEM_VAULT_PATH = '{tmp_path / "dotenv-vault"}'; OTHER_NAME = 'kept' }})
+'loaded: ' + $env:EVERMATTER_VAULT_PATH + ' ' + $env:OTHER_NAME + ' ' + [string]($null -eq $env:EXOMEM_VAULT_PATH)
 """
     out = subprocess.run(
         [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -434,8 +450,8 @@ Set-ExomemProcessEnvFromMap -Map ([ordered]@{{ EVERMATTER_VAULT_PATH = '{tmp_pat
     assert loaded.strip() == f"{tmp_path / 'dotenv-vault'} kept True"
 
 
-# The writers publish EVERMATTER_X and never two names for one setting. Each test below fails on the
-# writer that still emitted EXOMEM_X, or kept the file's other spellings beside the one it wrote.
+# The writers publish EXOMEM_X and never two names for one setting. Each test below fails on the
+# writer that still emitted EVERMATTER_X, or kept the file's other spellings beside the one it wrote.
 
 
 def _renderer_source() -> str:
@@ -469,7 +485,7 @@ def test_the_installer_publishes_each_setting_once_as_evermatter_and_keeps_the_p
         assert "EXOMEM_" not in published and "KB_MCP_" not in published
     assert "EVERMATTER_VAULT_PATH=" in staged.read_text(encoding="utf-8")
     # The process file is deleted by the installer after its own shell sources it, so it keeps the internal name.
-    assert f"exomem_export_setting EXOMEM_VAULT_PATH {shlex.quote(str(tmp_path / 'vault'))}\n" in process_file.read_text(
+    assert f"exomem_export_setting EVERMATTER_VAULT_PATH {shlex.quote(str(tmp_path / 'vault'))}\n" in process_file.read_text(
         encoding="utf-8"
     )
 
@@ -492,15 +508,15 @@ def test_binding_a_fresh_state_root_writes_the_public_name_and_leaves_no_other_s
 def test_a_hosted_state_root_conflict_is_refused_before_anything_stops(tmp_path) -> None:
     """The failure: only the first process that read the hosted state root refused, after the service was down."""
     dotenv = tmp_path / ".env"
-    dotenv.write_text("EVERMATTER_HOSTED_STATE_ROOT=/one\nEXOMEM_HOSTED_STATE_ROOT=/two\n", encoding="utf-8")
+    dotenv.write_text("EXOMEM_HOSTED_STATE_ROOT=/one\nEVERMATTER_HOSTED_STATE_ROOT=/two\n", encoding="utf-8")
     agreeing = tmp_path / "agreeing.env"
-    agreeing.write_text("EVERMATTER_HOSTED_STATE_ROOT=/one\nEXOMEM_HOSTED_STATE_ROOT=/one\n", encoding="utf-8")
+    agreeing.write_text("EXOMEM_HOSTED_STATE_ROOT=/one\nEVERMATTER_HOSTED_STATE_ROOT=/one\n", encoding="utf-8")
 
     refused = _bash(tmp_path, f'exomem_refuse_hosted_state_root_conflicts "{dotenv}"')
     accepted = _bash(tmp_path, f'exomem_refuse_hosted_state_root_conflicts "{agreeing}" "{tmp_path / "absent.env"}"')
 
     assert refused.returncode != 0
-    assert "EVERMATTER_HOSTED_STATE_ROOT and EXOMEM_HOSTED_STATE_ROOT" in refused.stderr
+    assert "EXOMEM_HOSTED_STATE_ROOT and EVERMATTER_HOSTED_STATE_ROOT" in refused.stderr
     assert "/one" not in refused.stderr and "/two" not in refused.stderr
     assert accepted.returncode == 0, accepted.stderr
 
@@ -510,25 +526,25 @@ def test_the_shell_dotenv_reader_takes_the_last_duplicate_like_python_dotenv(tmp
     from dotenv import dotenv_values
 
     dotenv = tmp_path / ".env"
-    dotenv.write_text("EXOMEM_PORT=1\nEVERMATTER_PORT=7\nEXOMEM_PORT=2\n", encoding="utf-8")
+    dotenv.write_text("EVERMATTER_PORT=1\nEXOMEM_PORT=7\nEVERMATTER_PORT=2\n", encoding="utf-8")
 
-    read = _bash(tmp_path, f'exomem_dotenv_file_lookup EXOMEM_PORT "{dotenv}"')
+    read = _bash(tmp_path, f'exomem_dotenv_file_lookup EVERMATTER_PORT "{dotenv}"')
 
-    assert read.stdout.strip() == dotenv_values(dotenv)["EXOMEM_PORT"] == "2"
+    assert read.stdout.strip() == dotenv_values(dotenv)["EVERMATTER_PORT"] == "2"
 
 
 def test_the_hook_reads_the_last_duplicate_like_python_dotenv(tmp_path) -> None:
     """The failure: the hook sent the first REST key in service.env while the service read the last one."""
     from dotenv import dotenv_values
 
-    from exomem._hooks import exomem_local_credentials
+    from evermatter._hooks import exomem_local_credentials
 
     service_env = tmp_path / "service.env"
-    service_env.write_text("EVERMATTER_REST_API_KEY=old\nOTHER=x\nEVERMATTER_REST_API_KEY=new\n", encoding="utf-8")
+    service_env.write_text("EXOMEM_REST_API_KEY=old\nOTHER=x\nEXOMEM_REST_API_KEY=new\n", encoding="utf-8")
 
-    read = exomem_local_credentials.service_env_value("EXOMEM_REST_API_KEY", service_env)
+    read = exomem_local_credentials.service_env_value("EVERMATTER_REST_API_KEY", service_env)
 
-    assert read == dotenv_values(service_env)["EVERMATTER_REST_API_KEY"] == "new"
+    assert read == dotenv_values(service_env)["EXOMEM_REST_API_KEY"] == "new"
 
 
 @needs_pwsh
@@ -563,7 +579,7 @@ catch {{ 'hosted: ' + $_.Exception.Message }}
     assert lines["bound"] == f"EVERMATTER_STATE_ROOT={preferred}|OTHER=kept|", out.stdout + out.stderr
     assert lines["dup"] == "2"
     assert lines["published"] == "EVERMATTER_VAULT_PATH=/v,EVERMATTER_PORT=3,OTHER=kept"
-    assert "EVERMATTER_HOSTED_STATE_ROOT and EXOMEM_HOSTED_STATE_ROOT" in lines["hosted"]
+    assert "EXOMEM_HOSTED_STATE_ROOT and EVERMATTER_HOSTED_STATE_ROOT" in lines["hosted"]
     assert "/one" not in lines["hosted"] and "/two" not in lines["hosted"]
 
 

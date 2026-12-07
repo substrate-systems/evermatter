@@ -30,7 +30,7 @@ from test_collection_store_service import (
 from test_collection_store_writer import KEY, manifest_path, manifest_text
 from test_governance_egress import _receipt_records
 
-from exomem import (
+from evermatter import (
     get_page,
     list_directory,
     overview,
@@ -38,8 +38,8 @@ from exomem import (
     vault_portability,
     writer_lease,
 )
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     authority,
     connection,
     owner,
@@ -48,7 +48,7 @@ from exomem.collection_store import (
     runtime,
     schema,
 )
-from exomem.collection_store.preview import preview_store
+from evermatter.collection_store.preview import preview_store
 
 
 @pytest.mark.parametrize("hint", ["older", "absent"])
@@ -149,7 +149,7 @@ def test_first_admission_invalidates_a_whole_overview_without_holding_its_creato
 
 
 def test_first_admission_invalidates_an_owner_listing_after_its_physical_snapshot(tmp_path, monkeypatch):
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root = _served_vault(tmp_path, monkeypatch)
     captured, resume = threading.Event(), threading.Event()
@@ -190,8 +190,8 @@ def test_first_admission_invalidates_an_owner_listing_after_its_physical_snapsho
 def test_first_admission_invalidates_a_standalone_query_before_its_receipt(tmp_path, monkeypatch, profile):
     from test_collection_store_service import A_PATH, B_PATH
 
-    from exomem import planning, record_formats, record_governance
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import planning, record_formats, record_governance
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root = _served_vault(tmp_path, monkeypatch)
     captured, resume = threading.Event(), threading.Event()
@@ -240,8 +240,8 @@ def test_first_admission_invalidates_a_composite_query_before_its_receipt(tmp_pa
     from test_collection_store_service import B_PATH
     from test_record_governance import _write_l6_rule
 
-    from exomem import plan_progress, planning
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import plan_progress, planning
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     root = _served_vault(tmp_path, monkeypatch)
     _write_l6_rule(root, ceiling=6, paths="Planning/**")
@@ -298,9 +298,9 @@ def test_first_admission_rejects_a_standalone_collection_read_before_its_receipt
     from test_collection_store_service import A_PATH
     from test_record_governance import _write_l6_rule
 
-    from exomem import record_governance, record_history
-    from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import record_governance, record_history
+    from evermatter.governance import egress
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     root = _served_vault(tmp_path, monkeypatch)
     _write_l6_rule(root, ceiling=6, paths="Records/**")
@@ -565,8 +565,8 @@ def test_recovery_must_cover_later_collections_before_and_after_a_whole_read(ser
     note.write_text("# Independent\n\nIndependent note.\n")
     sibling = root / "Knowledge Base/Records/Independent.md"
     sibling.write_text("# Ordinary sibling\n\nOrdinary sibling body.\n")
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "fresh-recovery-state"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "fresh-recovery-lease"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "fresh-recovery-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "fresh-recovery-lease"))
     state_migration.reset_state_resolution_cache_for_tests()
     authority.marker_path(root).unlink()
     assert not connection.store_path(root).exists()
@@ -724,7 +724,7 @@ def test_verified_restore_requires_schema_13_before_any_local_store_admission(se
     source = replica.replica_path(root)
     before = source.read_bytes()
     fresh_state = tmp_path / "fresh-restore-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(fresh_state))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(fresh_state))
     assert not connection.store_path(root).exists()
     assert {"collections-store-schema-13", "collections-store-schema-14"} <= set(
         authority.required_state_compatibility_ids(root))
@@ -744,7 +744,7 @@ def test_ownership_trusts_no_store_chain_that_lacks_the_recorded_head(service, m
     import uuid
     from dataclasses import replace
 
-    from exomem.collection_store import ownership
+    from evermatter.collection_store import ownership
 
     root = service.root
     sibling = root / "Knowledge Base/Records/Independent.md"

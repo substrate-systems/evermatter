@@ -15,10 +15,10 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from exomem import commands, reserved_paths
-from exomem.command_surface import Command
-from exomem.governance import store
-from exomem.governance.principal import RequestPrincipal, owner_principal
+from evermatter import commands, reserved_paths
+from evermatter.command_surface import Command
+from evermatter.governance import store
+from evermatter.governance.principal import RequestPrincipal, owner_principal
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
@@ -35,7 +35,7 @@ def _governance_dispatcher_authority():
 def test_recovery_imports_cleanly_before_the_governance_tool() -> None:
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
-        [sys.executable, "-c", "import exomem.governance.recovery"],
+        [sys.executable, "-c", "import evermatter.governance.recovery"],
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(root / "src")},
         text=True,
@@ -51,8 +51,8 @@ def test_recovery_import_does_not_load_the_governance_tool() -> None:
         [
             sys.executable,
             "-c",
-            "import sys; import exomem.governance.recovery; "
-            "raise SystemExit('exomem.governance.tool' in sys.modules)",
+            "import sys; import evermatter.governance.recovery; "
+            "raise SystemExit('evermatter.governance.tool' in sys.modules)",
         ],
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(root / "src")},
@@ -82,7 +82,7 @@ def _proposal_documents(*, ceiling: int = 1) -> dict[str, str]:
 
 
 def _propose(vault: Path, *, ceiling: int = 1) -> dict:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     return op_govern_memory(
         vault,
@@ -97,7 +97,7 @@ def _propose(vault: Path, *, ceiling: int = 1) -> dict:
 
 
 def _command() -> Command:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     return Command(
         name="govern_memory",
@@ -110,7 +110,7 @@ def _command() -> Command:
 
 
 def test_operation_registry_drives_read_write_and_receipt_mapping() -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         OPERATION_SPECS,
         OperationSpec,
         assert_operation_coverage,
@@ -141,7 +141,7 @@ def test_operation_registry_drives_read_write_and_receipt_mapping() -> None:
 def test_standing_variants_are_fully_covered_by_the_single_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import operations
+    from evermatter.governance import operations
 
     assert not hasattr(operations, "_INTERNAL_RECOVERY")
     grant_variants = getattr(operations.OPERATION_SPECS["grant"], "variants", ())
@@ -176,11 +176,11 @@ def test_standing_variants_are_fully_covered_by_the_single_registry(
 def test_registry_dispatches_handlers_and_registered_recovery_strategies(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import operations
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance import operations
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
-    recovery_module = importlib.import_module("exomem.governance.recovery")
+    recovery_module = importlib.import_module("evermatter.governance.recovery")
     standing = operations.operation_variant("grant", "standing")
     assert standing.handler_key == "grant_standing"
     assert standing.authorization == "owner"
@@ -282,9 +282,9 @@ def test_registry_dispatches_handlers_and_registered_recovery_strategies(
 def test_registry_destructive_and_child_receipt_metadata_drive_runtime(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress, operations, receipts, tokens
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import egress, operations, receipts, tokens
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import op_govern_memory
 
     altered = {
         **operations.OPERATION_SPECS,
@@ -338,7 +338,7 @@ def test_authoring_invocations_require_the_writer(operation: str) -> None:
 
 
 def test_unknown_operation_fails_before_creating_sidecar(vault: Path) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     with pytest.raises(GovernanceError, match="UNKNOWN_GOVERNANCE_OPERATION"):
         op_govern_memory(vault, operation="future-operation")
@@ -346,7 +346,7 @@ def test_unknown_operation_fails_before_creating_sidecar(vault: Path) -> None:
 
 
 def test_grant_rejects_unknown_scope_before_creating_sidecar(vault: Path) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     with pytest.raises(GovernanceError) as error:
         op_govern_memory(vault, operation="grant", scope="typo")
@@ -355,8 +355,8 @@ def test_grant_rejects_unknown_scope_before_creating_sidecar(vault: Path) -> Non
 
 
 def test_govern_memory_propose_defaults_to_a_full_committed_terminal(vault: Path) -> None:
-    from exomem.governance.principal import request_scope
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "govern_memory")
     manager = LeaseManager(LeaseConfig(state_dir=vault.parent / "writer-state"))
@@ -423,7 +423,7 @@ def test_govern_memory_propose_defaults_to_a_full_committed_terminal(vault: Path
 
 
 def test_ungoverned_inspection_stays_frictionless_and_noncreating(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     result = op_govern_memory(
         vault,
@@ -436,7 +436,7 @@ def test_ungoverned_inspection_stays_frictionless_and_noncreating(vault: Path) -
 
 def test_a_non_owner_lists_no_policy_ids_while_the_owner_keeps_them(vault: Path) -> None:
     """Rule and grant ids name policy that a non-owner cannot inspect or use."""
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _write_declared_scope_with_a_rule(vault, default_deny=False)
 
@@ -491,7 +491,7 @@ def test_v2_migrates_to_v3_once_and_future_authoring_refuses(vault: Path) -> Non
 
 
 def test_policy_loader_reads_existing_v2_without_migration_or_ddl(vault: Path) -> None:
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     path = store.sidecar_path(vault)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -545,8 +545,8 @@ def test_propose_is_deterministic_private_and_persists_exact_membership(vault: P
 
 
 def test_commit_refuses_membership_or_content_drift_without_intent(vault: Path) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     proposal = _propose(vault)
     added = vault / "Knowledge Base" / "Notes" / "Patterns" / "added-after-propose.md"
@@ -567,7 +567,7 @@ def test_commit_refuses_membership_or_content_drift_without_intent(vault: Path) 
 def test_commit_spends_once_after_terminal_and_uses_distinct_attempt_identity(
     vault: Path,
 ) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         GovernanceError,
         op_govern_memory,
@@ -621,7 +621,7 @@ def test_commit_spends_once_after_terminal_and_uses_distinct_attempt_identity(
 
 
 def test_critical_identity_includes_prepared_digest(vault: Path) -> None:
-    from exomem.governance import receipts
+    from evermatter.governance import receipts
 
     first = receipts.begin_event(
         vault,
@@ -642,7 +642,7 @@ def test_critical_identity_includes_prepared_digest(vault: Path) -> None:
 
 
 def test_commit_direction_is_proven_from_effective_rule_change(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     wider = _propose(vault, ceiling=2)
@@ -664,7 +664,7 @@ def test_commit_direction_is_proven_from_effective_rule_change(vault: Path) -> N
 def test_proposal_direction_treats_equal_level_option_change_as_unknown(
     vault: Path,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     original = _proposal_documents(ceiling=1)
     original["rules/confidential-patterns.yaml"] += (
@@ -712,13 +712,13 @@ def test_proposal_direction_treats_equal_level_option_change_as_unknown(
     ],
 )
 def test_transition_direction_requires_pointwise_proof(before, after, expected) -> None:
-    from exomem.governance.tool import classify_transition_direction
+    from evermatter.governance.tool import classify_transition_direction
 
     assert classify_transition_direction(before, after) == expected
 
 
 def test_transition_direction_requires_equal_disclosure_at_equal_level() -> None:
-    from exomem.governance.tool import classify_transition_direction
+    from evermatter.governance.tool import classify_transition_direction
 
     old = (2, "old-disclosure")
     new = (2, "new-disclosure")
@@ -736,7 +736,7 @@ def _external(session: str | None = "conversation-a") -> RequestPrincipal:
 
 
 def _committed_policy(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     proposal = _propose(vault)
     op_govern_memory(
@@ -751,13 +751,13 @@ def _configure_v4_grant(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[RequestPrincipal, object, str, str, str]:
-    from exomem.governance import (
+    from evermatter.governance import (
         authorization_session_authority,
         authorization_session_lifecycle,
         policy,
         schema_v4,
     )
-    from exomem.governance import tool as governance_tool
+    from evermatter.governance import tool as governance_tool
 
     _committed_policy(vault)
     prospective = policy.compile_prospective(vault, {})
@@ -877,9 +877,9 @@ def _configure_v4_grant(
 def test_grant_compound_receipts_leave_schema_v3_session_grant_inert_until_v4(
     vault: Path,
 ) -> None:
-    from exomem.find_types import Hit
-    from exomem.governance import egress, receipts, tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.find_types import Hit
+    from evermatter.governance import egress, receipts, tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     token = tokens.mint(
@@ -956,8 +956,8 @@ def test_v4_grant_receipt_composite_persists_exact_reviewed_scope_ids(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import op_govern_memory
 
     principal, _context, token, _path, _fingerprint = _configure_v4_grant(
         vault, monkeypatch
@@ -1004,8 +1004,8 @@ def test_v4_grant_crash_recovers_only_the_exact_scope_bound_prepared_state(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import authorization_session_authority
-    from exomem.governance.tool import (
+    from evermatter.governance import authorization_session_authority
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1068,7 +1068,7 @@ def test_v4_grant_scope_tamper_blocks_receipt_recovery(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1099,8 +1099,8 @@ def test_v4_grant_scope_tamper_blocks_receipt_recovery(
 
 
 def test_grant_explicit_session_scope_activates_like_the_omitted_scope(vault: Path) -> None:
-    from exomem.governance import egress, tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import egress, tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     token = tokens.mint(
@@ -1125,7 +1125,7 @@ def test_grant_explicit_session_scope_activates_like_the_omitted_scope(vault: Pa
 
 
 def test_missing_or_foreign_authorization_session_refuses_session_changes(vault: Path) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _committed_policy(vault)
     for principal, handle in [(_external(None), None), (_external("a"), "b")]:
@@ -1141,9 +1141,9 @@ def test_missing_or_foreign_authorization_session_refuses_session_changes(vault:
 
 
 def test_declare_and_revoke_are_self_session_scoped(vault: Path) -> None:
-    from exomem.find_types import Hit
-    from exomem.governance import egress, tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.find_types import Hit
+    from evermatter.governance import egress, tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     declared = op_govern_memory(
@@ -1233,7 +1233,7 @@ def test_declare_and_revoke_are_self_session_scoped(vault: Path) -> None:
 
 
 def test_interrupted_purpose_replacement_keeps_active_purpose(vault: Path) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1278,7 +1278,7 @@ def test_interrupted_purpose_replacement_keeps_active_purpose(vault: Path) -> No
 def test_prepared_purpose_authorization_field_tamper_blocks_recovery(
     vault: Path, column: str, value: object
 ) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1296,8 +1296,8 @@ def test_prepared_purpose_authorization_field_tamper_blocks_recovery(
 
 
 def test_compound_grant_crashes_abort_prior_or_finish_exact_prepared(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1359,8 +1359,8 @@ def test_compound_grant_crashes_abort_prior_or_finish_exact_prepared(vault: Path
 
 
 def test_prepared_token_or_grant_nonstatus_tamper_blocks_recovery(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1407,8 +1407,8 @@ def test_prepared_token_or_grant_nonstatus_tamper_blocks_recovery(vault: Path) -
 def test_prepared_token_or_grant_authorization_field_tamper_blocks_recovery(
     vault: Path, table: str, column: str, value: object
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1434,8 +1434,8 @@ def test_prepared_token_or_grant_authorization_field_tamper_blocks_recovery(
 
 
 def test_pending_rows_are_ttl_pinned_then_retire_after_close(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1479,8 +1479,8 @@ def test_pending_rows_are_ttl_pinned_then_retire_after_close(vault: Path) -> Non
 def test_loader_keeps_warm_last_good_and_blocks_cold_during_partial_yaml(
     vault: Path,
 ) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import GovernanceCrash, op_govern_memory
+    from evermatter.governance import policy
+    from evermatter.governance.tool import GovernanceCrash, op_govern_memory
 
     _committed_policy(vault)
     prior = policy.load(vault)
@@ -1506,8 +1506,8 @@ def test_loader_keeps_warm_last_good_and_blocks_cold_during_partial_yaml(
 def test_exact_prepared_and_marker_removed_boundaries_reconcile_idempotently(
     vault: Path,
 ) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import (
+    from evermatter.governance import policy
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1537,7 +1537,7 @@ def test_exact_prepared_and_marker_removed_boundaries_reconcile_idempotently(
 
 
 def test_partial_third_state_and_final_without_terminal_block(vault: Path) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1573,7 +1573,7 @@ def test_partial_third_state_and_final_without_terminal_block(vault: Path) -> No
 
 
 def test_final_active_sidecar_without_terminal_is_not_accepted(vault: Path) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1604,7 +1604,7 @@ def test_final_active_sidecar_without_terminal_is_not_accepted(vault: Path) -> N
 
 
 def test_prepared_proposal_nonstatus_tamper_blocks_recovery(vault: Path) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1644,7 +1644,7 @@ def test_prepared_proposal_nonstatus_tamper_blocks_recovery(vault: Path) -> None
 def test_prepared_proposal_authorization_field_tamper_blocks_recovery(
     vault: Path, column: str, value: object
 ) -> None:
-    from exomem.governance.tool import (
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1670,8 +1670,8 @@ def test_prepared_proposal_authorization_field_tamper_blocks_recovery(
 
 
 def test_suspend_and_resume_toggle_rule_with_semantic_direction(vault: Path) -> None:
-    from exomem.governance import decisions, policy, receipts
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import decisions, policy, receipts
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     suspended = op_govern_memory(
@@ -1706,8 +1706,8 @@ def test_suspend_and_resume_toggle_rule_with_semantic_direction(vault: Path) -> 
 
 
 def test_undo_restores_archive_and_expires_stale_dependent_grant(vault: Path) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import policy
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     target = vault / "Knowledge Base" / "Notes" / "Patterns" / "undo-target.md"
@@ -1746,7 +1746,7 @@ def test_undo_restores_archive_and_expires_stale_dependent_grant(vault: Path) ->
 
 
 def test_orphan_marker_blocks_without_creating_a_sidecar(vault: Path) -> None:
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     marker = policy.governance_root(vault) / ".policy-mutation.pending.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1784,7 +1784,7 @@ def _write_tagged_page(vault: Path, name: str, tag: str = "confidential") -> Pat
 
 
 def test_propose_derives_exact_membership_from_prospective_tag_policy(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     target = _write_tagged_page(vault, "prospective-tag.md")
     proposal = op_govern_memory(
@@ -1811,7 +1811,7 @@ def test_propose_derives_exact_membership_from_prospective_tag_policy(vault: Pat
 def test_commit_refuses_exact_prospective_membership_drift(
     vault: Path, mutation: str
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     original = _write_tagged_page(vault, "membership-original.md")
     proposal = op_govern_memory(
@@ -1859,7 +1859,7 @@ def test_commit_refuses_exact_prospective_membership_drift(
 def test_propose_refuses_invalid_complete_prospective_policy(
     vault: Path, documents: dict[str, str]
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     with pytest.raises(GovernanceError) as error:
         op_govern_memory(
@@ -1878,8 +1878,8 @@ def test_propose_refuses_invalid_complete_prospective_policy(
 
 
 def test_existing_sidecar_orphan_marker_blocks_reconciliation(vault: Path) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import reconcile_governance_operations
+    from evermatter.governance import policy
+    from evermatter.governance.tool import reconcile_governance_operations
 
     store.open_connection(vault).close()
     marker = policy.governance_root(vault) / ".policy-mutation.pending.json"
@@ -1889,7 +1889,7 @@ def test_existing_sidecar_orphan_marker_blocks_reconciliation(vault: Path) -> No
 
 
 def test_legacy_sparse_open_component_blocks_recovery(vault: Path) -> None:
-    from exomem.governance.tool import reconcile_governance_operations
+    from evermatter.governance.tool import reconcile_governance_operations
 
     conn = store.open_connection(vault)
     try:
@@ -1914,8 +1914,8 @@ def test_legacy_sparse_open_component_blocks_recovery(vault: Path) -> None:
 
 
 def test_missing_marker_cannot_recover_prepared_yaml_without_terminal(vault: Path) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import (
+    from evermatter.governance import policy
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1936,8 +1936,8 @@ def test_missing_marker_cannot_recover_prepared_yaml_without_terminal(vault: Pat
 
 
 def test_mismatched_marker_blocks_reconciliation(vault: Path) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import (
+    from evermatter.governance import policy
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1960,8 +1960,8 @@ def test_mismatched_marker_blocks_reconciliation(vault: Path) -> None:
 
 @pytest.mark.parametrize("mutation", ["extra_field", "symlink"])
 def test_marker_requires_exact_regular_file_schema(vault: Path, mutation: str) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import (
+    from evermatter.governance import policy
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -1996,7 +1996,7 @@ def _purpose_policy_documents() -> dict[str, str]:
 
 
 def _commit_purpose_policy(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     proposal = op_govern_memory(
         vault,
@@ -2017,8 +2017,8 @@ def _commit_purpose_policy(vault: Path) -> None:
 
 
 def test_declared_session_purpose_narrows_prompt_reference_gate(vault: Path) -> None:
-    from exomem.governance import egress
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import egress
+    from evermatter.governance.tool import op_govern_memory
 
     _commit_purpose_policy(vault)
     op_govern_memory(
@@ -2039,9 +2039,9 @@ def test_declared_session_purpose_narrows_prompt_reference_gate(vault: Path) -> 
 
 
 def test_declared_purpose_notice_grants_without_redundant_purpose(vault: Path) -> None:
-    from exomem.find_types import Hit
-    from exomem.governance import egress
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.find_types import Hit
+    from evermatter.governance import egress
+    from evermatter.governance.tool import op_govern_memory
 
     _commit_purpose_policy(vault)
     op_govern_memory(
@@ -2080,8 +2080,8 @@ def test_declared_purpose_notice_grants_without_redundant_purpose(vault: Path) -
 def test_undo_expires_grant_when_restored_selector_membership_changes(
     vault: Path,
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     documents = _proposal_documents(ceiling=1)
@@ -2131,8 +2131,8 @@ def test_undo_expires_grant_when_restored_selector_membership_changes(
 
 
 def test_prepared_dependent_grant_nonstatus_tamper_blocks_recovery(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -2160,7 +2160,7 @@ def test_prepared_dependent_grant_nonstatus_tamper_blocks_recovery(vault: Path) 
 
 
 def test_explain_and_simulate_are_projected_effective_dry_runs(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     restricted = "Knowledge Base/Notes/Patterns/kill-switch-for-risky-releases.md"
@@ -2192,7 +2192,7 @@ def test_explain_and_simulate_are_projected_effective_dry_runs(vault: Path) -> N
 
 
 def test_inspection_requires_and_honours_explicit_audience(vault: Path) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _committed_policy(vault)
     restricted = "Knowledge Base/Notes/Patterns/kill-switch-for-risky-releases.md"
@@ -2222,7 +2222,7 @@ def test_inspection_requires_and_honours_explicit_audience(vault: Path) -> None:
 def test_inspection_refuses_noncanonical_or_symlinked_paths_without_an_oracle(
     vault: Path, operation: str, argument: str, path_value: str
 ) -> None:
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _committed_policy(vault)
     outside = vault.parent / "outside.md"
@@ -2246,8 +2246,8 @@ def test_inspection_refuses_noncanonical_or_symlinked_paths_without_an_oracle(
 def test_revoke_recovery_preserves_the_terminal_revocation_timestamp(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -2271,7 +2271,7 @@ def test_revoke_recovery_preserves_the_terminal_revocation_timestamp(
     def crash_after_terminal(*_args, **_kwargs):
         raise GovernanceCrash("after_terminal")
 
-    monkeypatch.setattr("exomem.governance.tool._activate_event", crash_after_terminal)
+    monkeypatch.setattr("evermatter.governance.tool._activate_event", crash_after_terminal)
     with pytest.raises(GovernanceCrash, match="after_terminal"):
         op_govern_memory(
             vault,
@@ -2291,8 +2291,8 @@ def test_revoke_recovery_preserves_the_terminal_revocation_timestamp(
 
 
 def test_commit_refuses_a_symlinked_policy_parent_before_receipt_or_write(vault: Path) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     proposal = _propose(vault)
     root = policy.governance_root(vault)
@@ -2317,8 +2317,8 @@ def test_commit_refuses_a_symlinked_policy_parent_before_receipt_or_write(vault:
 def test_allocating_journal_pins_expired_proposal_until_exact_prior_recovery(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import op_govern_memory, reconcile_governance_operations
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import op_govern_memory, reconcile_governance_operations
 
     issued = 1_800_000_000
     proposal = op_govern_memory(
@@ -2355,8 +2355,8 @@ def test_allocating_journal_pins_expired_proposal_until_exact_prior_recovery(
 
 
 def test_owner_standing_grant_and_revoke_use_yaml_receipt_transition(vault: Path) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     standing_id = "01ARZ3NDEKTSV4RRFFQ69G5FB1"
@@ -2408,8 +2408,8 @@ def test_owner_standing_grant_and_revoke_use_yaml_receipt_transition(vault: Path
 def test_standing_grant_rejects_noncanonical_id_without_path_escape(
     vault: Path, grant_id: str
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _committed_policy(vault)
     before_events = receipts.event_records(vault)
@@ -2442,8 +2442,8 @@ def test_standing_grant_rejects_noncanonical_id_without_path_escape(
 
 
 def test_standing_grant_valid_id_is_one_direct_grants_child(vault: Path) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import policy
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     grant_id = "01ARZ3NDEKTSV4RRFFQ69G5FB1"
@@ -2472,8 +2472,8 @@ def _journal_count(vault: Path, phase: str = "pending") -> int:
 def test_commit_receipt_failure_keeps_only_allocating_control_row(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import op_govern_memory, reconcile_governance_operations
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import op_govern_memory, reconcile_governance_operations
 
     proposal = _propose(vault)
 
@@ -2506,8 +2506,8 @@ def test_commit_receipt_failure_keeps_only_allocating_control_row(
 def test_orphan_commit_reservation_recovers_exact_prior_and_retries_with_new_identity(
     vault: Path, crash_at: str, intent_expected: bool
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import (
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -2594,8 +2594,8 @@ def test_orphan_commit_reservation_recovers_exact_prior_and_retries_with_new_ide
 def test_malformed_orphan_reservation_identity_blocks_without_mutation_or_receipt(
     vault: Path, column: str, value: object
 ) -> None:
-    from exomem.governance import receipts
-    from exomem.governance.tool import (
+    from evermatter.governance import receipts
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -2647,8 +2647,8 @@ def test_malformed_orphan_reservation_identity_blocks_without_mutation_or_receip
 def test_commit_revalidates_exact_membership_before_persisting_reservation(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     proposal = _propose(vault)
     target = (
@@ -2692,9 +2692,9 @@ def test_commit_revalidates_exact_membership_before_persisting_reservation(
 def test_final_stale_reservation_check_precedes_durable_intent(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import policy, receipts
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     proposal = _propose(vault)
     target = (
@@ -2744,8 +2744,8 @@ def test_final_stale_reservation_check_precedes_durable_intent(
 def test_grant_receipt_failure_leaves_allocating_control_row_and_prior_state(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import receipts, tokens
-    from exomem.governance.tool import op_govern_memory, reconcile_governance_operations
+    from evermatter.governance import receipts, tokens
+    from evermatter.governance.tool import op_govern_memory, reconcile_governance_operations
 
     _committed_policy(vault)
     token = tokens.mint(
@@ -2782,8 +2782,8 @@ def test_grant_receipt_failure_leaves_allocating_control_row_and_prior_state(
 def test_revoke_receipt_failure_leaves_allocating_control_row_and_prior_state(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import receipts, tokens
-    from exomem.governance.tool import op_govern_memory, reconcile_governance_operations
+    from evermatter.governance import receipts, tokens
+    from evermatter.governance.tool import op_govern_memory, reconcile_governance_operations
 
     _committed_policy(vault)
     token = tokens.mint(
@@ -2827,8 +2827,8 @@ def test_revoke_receipt_failure_leaves_allocating_control_row_and_prior_state(
 def test_single_transition_receipt_failure_leaves_allocating_control_row_and_prior_target(
     vault: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import op_govern_memory, reconcile_governance_operations
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import op_govern_memory, reconcile_governance_operations
 
     _committed_policy(vault)
     rule_path = policy.governance_root(vault) / "rules/confidential-patterns.yaml"
@@ -2863,7 +2863,7 @@ def test_single_transition_receipt_failure_leaves_allocating_control_row_and_pri
 
 
 def test_authorization_projection_rejects_reserved_version_field() -> None:
-    from exomem.governance.transaction import GovernanceError, authorization_row
+    from evermatter.governance.transaction import GovernanceError, authorization_row
 
     with pytest.raises(GovernanceError) as error:
         authorization_row(projection_version=2, status="active")
@@ -2871,7 +2871,7 @@ def test_authorization_projection_rejects_reserved_version_field() -> None:
 
 
 def _write_shadow_rule(vault: Path) -> None:
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     target = policy.governance_root(vault) / "rules/shadow.yaml"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -2887,7 +2887,7 @@ def _write_shadow_rule(vault: Path) -> None:
 
 
 def test_effective_direction_treats_shadowed_suspend_as_narrowing(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     _write_shadow_rule(vault)
@@ -2898,7 +2898,7 @@ def test_effective_direction_treats_shadowed_suspend_as_narrowing(vault: Path) -
 
 
 def test_effective_commit_and_undo_match_shadowed_proposal_direction(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     _write_shadow_rule(vault)
@@ -2926,8 +2926,8 @@ def test_effective_commit_and_undo_match_shadowed_proposal_direction(vault: Path
 def test_effective_resume_membership_failure_is_conservatively_widening(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _committed_policy(vault)
     op_govern_memory(vault, operation="suspend", principal=owner_principal(), rule_ids=[RULE_ID])
@@ -2943,7 +2943,7 @@ def test_effective_resume_membership_failure_is_conservatively_widening(
 
 
 def test_proposal_hints_only_add_diagnostics_not_policy_facts(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     baseline = _propose(vault)
     hinted = op_govern_memory(
@@ -2968,8 +2968,8 @@ def test_proposal_hints_only_add_diagnostics_not_policy_facts(vault: Path) -> No
 def test_recovery_validates_every_stored_component_before_classification(
     vault: Path, mutation: str
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3014,8 +3014,8 @@ def test_recovery_validates_every_stored_component_before_classification(
 
 
 def test_recovery_requires_receipt_intent_to_match_journal_binding(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3049,8 +3049,8 @@ def test_recovery_requires_receipt_intent_to_match_journal_binding(vault: Path) 
 
 
 def test_recovery_checks_noncurrent_final_components_before_activation(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3087,8 +3087,8 @@ def test_recovery_checks_noncurrent_final_components_before_activation(vault: Pa
 def test_compound_allocating_recovery_aborts_only_observed_child_intents(
     vault: Path, boundary: str
 ) -> None:
-    from exomem.governance import receipts, tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import receipts, tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3134,8 +3134,8 @@ def test_compound_allocating_recovery_aborts_only_observed_child_intents(
 def test_compound_prepared_recovery_fills_only_missing_terminals_once(
     vault: Path, boundary: str
 ) -> None:
-    from exomem.governance import receipts, tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import receipts, tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3182,8 +3182,8 @@ def test_compound_prepared_recovery_fills_only_missing_terminals_once(
 
 
 def test_compound_exact_prior_with_committed_child_blocks_without_abort(vault: Path) -> None:
-    from exomem.governance import receipts, tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import receipts, tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3251,9 +3251,9 @@ def test_compound_exact_prior_with_committed_child_blocks_without_abort(vault: P
 def test_compound_activation_rolls_back_before_retrying_exact_prepared(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import recovery as recovery_module
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import recovery as recovery_module
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3306,8 +3306,8 @@ def test_compound_activation_rolls_back_before_retrying_exact_prepared(
 
 
 def test_final_proposal_encoding_without_terminal_blocks_recovery(vault: Path) -> None:
-    from exomem.governance import recovery as recovery_module
-    from exomem.governance.tool import (
+    from evermatter.governance import recovery as recovery_module
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3357,9 +3357,9 @@ def test_final_proposal_encoding_without_terminal_blocks_recovery(vault: Path) -
 
 
 def test_after_intent_is_armed_pending_no_marker_exact_prior(vault: Path) -> None:
-    from exomem.governance import policy
-    from exomem.governance import recovery as recovery_module
-    from exomem.governance.tool import (
+    from evermatter.governance import policy
+    from evermatter.governance import recovery as recovery_module
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3389,8 +3389,8 @@ def test_after_intent_is_armed_pending_no_marker_exact_prior(vault: Path) -> Non
 def test_commit_post_intent_membership_drift_aborts_exact_prior_and_retries(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     proposal = _propose(vault)
     target = (
@@ -3449,8 +3449,8 @@ def test_commit_post_intent_membership_drift_aborts_exact_prior_and_retries(
 def test_terminal_commit_membership_guard_blocks_until_exact_corpus_restoration(
     vault: Path, drift: str
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import (
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3496,8 +3496,8 @@ def test_terminal_commit_membership_guard_blocks_until_exact_corpus_restoration(
 
 
 def test_identical_suspend_after_intent_recovers_exact_prior_without_marker(vault: Path) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import (
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3551,8 +3551,8 @@ def test_identical_suspend_after_intent_recovers_exact_prior_without_marker(vaul
 def test_identical_commit_after_terminal_guard_drift_blocks_then_activates(
     vault: Path,
 ) -> None:
-    from exomem.governance import policy, receipts
-    from exomem.governance.tool import (
+    from evermatter.governance import policy, receipts
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3626,9 +3626,9 @@ def test_identical_commit_after_terminal_guard_drift_blocks_then_activates(
 def test_final_guard_comparison_is_the_commit_linearization_point(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import policy
-    from exomem.governance import recovery as recovery_module
-    from exomem.governance.tool import op_govern_memory, reconcile_governance_operations
+    from evermatter.governance import policy
+    from evermatter.governance import recovery as recovery_module
+    from evermatter.governance.tool import op_govern_memory, reconcile_governance_operations
 
     proposal = _propose(vault)
     target = (
@@ -3664,9 +3664,9 @@ def test_final_guard_comparison_is_the_commit_linearization_point(
 def test_undo_recovery_never_replays_membership_resolution(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance import tool as governance_tool
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance import tool as governance_tool
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3717,8 +3717,8 @@ def test_undo_recovery_never_replays_membership_resolution(
 def test_persisted_authorization_components_cover_exact_recovery_projections(
     vault: Path,
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     token = tokens.mint(
@@ -3792,7 +3792,7 @@ def test_persisted_authorization_components_cover_exact_recovery_projections(
 
 
 def test_undo_direction_can_be_widening(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     first = _propose(vault, ceiling=5)
@@ -3807,8 +3807,8 @@ def test_undo_direction_can_be_widening(vault: Path) -> None:
 
 
 def test_declare_direction_can_narrow_or_conservatively_widen(vault: Path) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _commit_purpose_policy(vault)
     narrowed = op_govern_memory(
@@ -3848,8 +3848,8 @@ def test_declare_direction_can_narrow_or_conservatively_widen(vault: Path) -> No
 def test_recovery_rejects_terminal_list_that_does_not_match_required_children(
     vault: Path,
 ) -> None:
-    from exomem.governance import tokens
-    from exomem.governance.tool import (
+    from evermatter.governance import tokens
+    from evermatter.governance.tool import (
         GovernanceCrash,
         op_govern_memory,
         reconcile_governance_operations,
@@ -3882,7 +3882,7 @@ def test_recovery_rejects_terminal_list_that_does_not_match_required_children(
 
 
 def test_empty_complete_membership_proposal_is_private_and_narrowing(vault: Path) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     documents = _proposal_documents()
     documents["scopes/confidential-patterns.yaml"] = (
@@ -3911,8 +3911,8 @@ def test_empty_complete_membership_proposal_is_private_and_narrowing(vault: Path
 def test_multi_grant_revoke_receipt_uses_sorted_component_identity_hashes(
     vault: Path,
 ) -> None:
-    from exomem.governance import receipts, tokens
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance import receipts, tokens
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     for _ in range(2):
@@ -3980,7 +3980,7 @@ def test_explain_names_the_declaring_scope_for_a_default_denial(vault: Path) -> 
     A declared scope with no rules is invisible until someone is denied, so
     `explain` reporting a bare "nothing matched" would leave the owner unable
     to tell a default denial from a missing item."""
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _write_declared_scope(vault)
     explained = op_govern_memory(
@@ -4000,7 +4000,7 @@ def test_explain_names_the_declaring_scope_for_a_default_denial(vault: Path) -> 
 def test_explain_reports_no_declaring_scope_when_a_rule_decided(vault: Path) -> None:
     """The distinguishing half: an authored denial must not be dressed up as a
     default one, or the field means nothing."""
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _committed_policy(vault)
     explained = op_govern_memory(
@@ -4051,7 +4051,7 @@ def test_removing_default_deny_is_classified_as_a_widening(vault: Path) -> None:
     grants alone never evaluates the one whose ceiling moves 0 -> 6. The
     default itself has to be in the compared lattice.
     """
-    from exomem.governance.tool import _effective_transition_direction
+    from evermatter.governance.tool import _effective_transition_direction
 
     _write_declared_scope_with_a_rule(vault, default_deny=True)
 
@@ -4065,7 +4065,7 @@ def test_removing_default_deny_is_classified_as_a_widening(vault: Path) -> None:
 def test_adding_default_deny_is_classified_as_a_narrowing(vault: Path) -> None:
     """The other half of the pair: the declaration is a restriction, and the
     lattice it is measured in must be able to see that."""
-    from exomem.governance.tool import _effective_transition_direction
+    from evermatter.governance.tool import _effective_transition_direction
 
     _write_declared_scope_with_a_rule(vault, default_deny=False)
 
@@ -4079,8 +4079,8 @@ def test_adding_default_deny_is_classified_as_a_narrowing(vault: Path) -> None:
 def test_v4_proposal_analysis_never_calls_release_grant_change_narrowing(
     vault: Path,
 ) -> None:
-    from exomem.governance import policy
-    from exomem.governance.tool import _proposal_analysis
+    from evermatter.governance import policy
+    from evermatter.governance.tool import _proposal_analysis
 
     current = policy.Policy(fingerprint="a" * 64)
     release = policy.ReleaseGrant(
@@ -4110,7 +4110,7 @@ def test_a_proposal_removing_default_deny_counts_the_widened_audience(
 ) -> None:
     """`propose` reports the consequences the owner reviews. A removal that
     reopens every unnamed audience must not read as `widened: 0`."""
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _write_declared_scope_with_a_rule(vault, default_deny=True)
 
@@ -4133,7 +4133,7 @@ def test_a_proposal_removing_default_deny_counts_the_widened_audience(
 def test_a_proposal_adding_default_deny_counts_the_narrowed_audience(
     vault: Path,
 ) -> None:
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _write_declared_scope_with_a_rule(vault, default_deny=False)
 
@@ -4161,7 +4161,7 @@ def test_non_owner_inspection_cannot_distinguish_default_denied_from_missing(
 ) -> None:
     """Same input, varied condition: the caller asks about one path while it
     exists behind a declared default, then asks again after it is deleted."""
-    from exomem.governance.tool import GovernanceError, op_govern_memory
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
 
     _write_declared_scope(vault)
     value: object = DECLARED_RESTRICTED if argument == "path" else [DECLARED_RESTRICTED]
@@ -4195,7 +4195,7 @@ def test_non_owner_inspection_remains_available_when_a_grant_raises_the_default(
     vault: Path,
 ) -> None:
     """The oracle guard applies only while the declared floor remains L0."""
-    from exomem.governance.tool import op_govern_memory
+    from evermatter.governance.tool import op_govern_memory
 
     _write_declared_scope(vault)
     grants = vault / "Knowledge Base" / "_Governance" / "grants"

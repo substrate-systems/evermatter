@@ -41,8 +41,8 @@ from test_vault_store_migration import (  # noqa: F401
 from test_vault_store_read_write import rows
 from test_vault_store_served import store_thread
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     attention,
     capabilities,
     cli_ops,
@@ -54,9 +54,9 @@ from exomem import (
     schema,
     writer_lease,
 )
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     authority,
     capability,
@@ -68,7 +68,7 @@ from exomem.collection_store import (
     runtime,
     served_import,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -123,7 +123,7 @@ def owner(root, tool, **arguments):
     descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="test", tier2_enabled=True, product_commands=(tool,)
     )
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with capabilities.active_surface(descriptor), request_scope(owner_principal(surface="mcp")):
         return writer_lease.invoke_command(command, *injected, **arguments)

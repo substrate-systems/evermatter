@@ -23,7 +23,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from exomem import readiness  # noqa: E402
+from evermatter import readiness  # noqa: E402
 
 
 def enter_managed_recall(
@@ -51,7 +51,7 @@ def enter_managed_recall(
     complete startup, including graph handoff and writer resolver priming.
     Managed warmup owns catalogue proof and repair through its existing repair worker.
 
-    `EXOMEM_EAGER_BOOT` is set for the call because a benchmark needs the
+    `EVERMATTER_EAGER_BOOT` is set for the call because a benchmark needs the
     synchronous contract: without it, an incomplete catalogue is delegated to
     the background repair worker and the function returns False, leaving the
     sampling loop to race a rebuild. With it, the repair is awaited and proven,
@@ -64,11 +64,11 @@ def enter_managed_recall(
     runtime is left managed on purpose, because the phase being measured is the
     one that needs it.
     """
-    from exomem import warmup
+    from evermatter import warmup
 
     readiness.manage_runtime()
-    previous_eager = os.environ.get("EXOMEM_EAGER_BOOT")
-    os.environ["EXOMEM_EAGER_BOOT"] = "1"
+    previous_eager = os.environ.get("EVERMATTER_EAGER_BOOT")
+    os.environ["EVERMATTER_EAGER_BOOT"] = "1"
     readiness.begin_warm()
     try:
         if full_startup:
@@ -78,9 +78,9 @@ def enter_managed_recall(
     finally:
         readiness.finish_warm()
         if previous_eager is None:
-            os.environ.pop("EXOMEM_EAGER_BOOT", None)
+            os.environ.pop("EVERMATTER_EAGER_BOOT", None)
         else:
-            os.environ["EXOMEM_EAGER_BOOT"] = previous_eager
+            os.environ["EVERMATTER_EAGER_BOOT"] = previous_eager
 
     admission = readiness.retrieval_admission(vault_root)
     if not admission.get("admitted"):

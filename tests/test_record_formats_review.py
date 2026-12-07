@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_dataset_fixture, copy_vehicle_maintenance_fixture
 
-from exomem import query_data, record_formats
-from exomem import structured_collections as collections
+from evermatter import query_data, record_formats
+from evermatter import structured_collections as collections
 
 COLLECTION_ID = "9ba8d1cf-d1e7-4309-95ae-cb28d7a6eea8"
 
