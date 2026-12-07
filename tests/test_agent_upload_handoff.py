@@ -786,6 +786,31 @@ def test_hash_mismatch_publishes_no_held_bytes(upload_env):
     assert not list(store.glob("*.json"))
 
 
+def test_a_sends_own_digest_cannot_override_the_bound_one(upload_env):
+    """A ticket bound to digest A holds only A's bytes: sha256 of other bytes refuses, keeping nothing."""
+    other = b"other original"
+    descriptor = _prepare(upload_env)  # bound to sha256 of "exact original"
+    response = _post(upload_env, descriptor, other, sha256=hashlib.sha256(other).hexdigest())
+    assert response.status_code == 400
+    assert response.json()["code"] == "SOURCE_HASH_MISMATCH"
+    store = held_uploads._store(upload_env[0])
+    assert not list(store.glob("*.bin"))
+    assert not list(store.glob("*.json"))
+
+
+def test_a_destination_tickets_bound_digest_refuses_other_bytes_with_their_sha256(upload_env):
+    """The same rule on an evidence destination ticket: its own field loses to the bound digest."""
+    other = b"other original"
+    ticket = _destination_ticket(upload_env)
+    response = _post(upload_env, ticket, other, lane="evidence",
+                     sha256=hashlib.sha256(other).hexdigest())
+    assert response.status_code == 400
+    assert response.json()["code"] == "SOURCE_HASH_MISMATCH"
+    store = held_uploads._store(upload_env[0])
+    assert not list(store.glob("*.bin"))
+    assert not list(store.glob("*.json"))
+
+
 def test_ticket_consumption_must_be_durable_before_the_body_is_accepted(upload_env, monkeypatch):
     """A crash can replay an unflushed ticket and recreate a cancelled upload's identity."""
     from exomem import private_state

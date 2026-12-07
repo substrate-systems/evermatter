@@ -1183,6 +1183,10 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
             if digest_field and upload_sessions._SHA256.fullmatch(digest_field) is None:
                 return 400, {"code": "INVALID_UPLOAD",
                              "reason": "sha256 names the file's SHA-256 digest as 64 lowercase hex characters"}
+            bound_sha256 = ticket["expected_sha256"]
+            if bound_sha256 and digest_field and digest_field != bound_sha256:
+                return 400, {"code": "SOURCE_HASH_MISMATCH",
+                             "reason": "the send's sha256 differs from the digest this upload was bound to"}
             if (answer := await _allowance_refused(
                     vault_root, upload.size, filename, ticket["lane"], before_body=False)) is not None:
                 return answer.status, answer.body
@@ -1192,8 +1196,8 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     lane=ticket["lane"],
                     filename=filename,
                     content_type=upload.content_type, max_bytes=maximum,
-                    # A bound ticket that binds no digest takes the send's own; a mismatch keeps nothing.
-                    expected_sha256=digest_field or ticket["expected_sha256"],
+                    # The ticket's bound digest wins; a send naming a different one is already refused.
+                    expected_sha256=bound_sha256 or digest_field,
                     import_key=ticket.get("import_key"),
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
