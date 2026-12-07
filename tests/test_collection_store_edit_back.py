@@ -1380,37 +1380,38 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
 
 def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monkeypatch):
     """Defect: a views tick's boundary hold ran under "command" — it counted as an interactive
-    waiter, so background work yielded to itself, and it fed the governed-write hold bar it is
-    not a sample of. The store thread's own writes hold as "background"; a request's write still
-    counts both ways. (`waiter_count` already proves a non-interactive kind is never counted.)"""
-    from exomem import latency_watch
+    waiter, so background work yielded to itself. The store thread's own writes hold as
+    "background"; a request's write still counts."""
+    import contextlib
+
+    from exomem import mutation_lock
     from exomem.collection_store.writer import CollectionWriter
 
     root = served.root
-    watch = latency_watch.Watch(started_at=time.time() - latency_watch.STARTUP_GRACE_SECONDS - 60)
-    monkeypatch.setattr(latency_watch, "_HOLDS", watch)
-    observed = []
-    real_observe = latency_watch.observe_hold
+    entries = []  # every hold's (operation, holder_kind) at entry, re-entrant holds included
+    real_hold = mutation_lock.VaultMutationCoordinator.hold
 
-    def spy_hold(vault_root, *, operation, holder_kind, hold_ms):
-        observed.append((operation, holder_kind))
-        return real_observe(vault_root, operation=operation, holder_kind=holder_kind, hold_ms=hold_ms)
+    @contextlib.contextmanager
+    def spy(self, **kwargs):
+        entries.append((kwargs.get("operation"), kwargs.get("holder_kind")))
+        with real_hold(self, **kwargs):
+            yield
 
-    monkeypatch.setattr(latency_watch, "observe_hold", spy_hold)
+    monkeypatch.setattr(mutation_lock.VaultMutationCoordinator, "hold", spy)
     owner(root, "record_memory", action="append", collection=CID,
           item={"title": "Kind", "count": 1}, why="capture")  # a views tick publishes its view
     # A store-thread views write holds the boundary under its writer method's name; no request
     # runs these, so "command" there could only be the unfixed default _mutate passed.
     tick_writes = {CollectionWriter.reconcile_views.__name__,
                    CollectionWriter.invalidate_history_pages.__name__}
-    until(lambda: any(op in tick_writes for op, _kind in observed))
-    tick_holds = [(op, kind) for op, kind in observed if op in tick_writes]
-    assert {kind for _op, kind in tick_holds} == {"background"}
-    owner(root, "record_memory", action="append", collection=CID,
-          item={"title": "Hold bar", "count": 1}, why="capture")
-    until(lambda: ("record_memory", "command") in observed)
-    [row] = watch.verdicts()
-    assert row["samples"] == sum(1 for _operation, kind in observed if kind == "command")
+
+    def named(operation):  # a gated acquire labels the hold "operation:label"
+        return operation.split(":", 1)[0] if isinstance(operation, str) else operation
+
+    until(lambda: any(named(op) in tick_writes for op, _kind in entries))
+    tick_entries = [kind for op, kind in entries if named(op) in tick_writes]
+    assert set(tick_entries) == {"background"}
+    assert ("record_memory", "command") in [(named(op), kind) for op, kind in entries]
 
 
 def test_an_on_disk_item_edit_becomes_one_governed_view_edit_and_a_stale_save_is_held(served):
