@@ -63,8 +63,10 @@ PR_GATE = "required CI gate"
 TITLE_CHECK = "Conventional Commit title"
 #: GitHub refuses the workflow token a push that changes workflow files, and tests
 #: read those files, so such a pull request passes without a queue run and main's
-#: push run tests it.
+#: push run tests it, unless merge-queue.yml pushes with the queue's own App token.
 WORKFLOWS = ".github/workflows/"
+#: merge-queue.yml sets this to "true" when the queue pushes with its App token, which may write workflow files.
+PUSHES_WORKFLOWS = "MERGE_QUEUE_PUSHES_WORKFLOWS"
 #: A batch's cap. A failed batch costs one retest per member.
 BATCH_LIMIT = 4
 #: A queue run takes about 25 minutes. A testing status older than this lost its run.
@@ -548,6 +550,49 @@ def released(sha: str) -> bool:
     return queue_passed(sha) or main_green(sha)
 
 
+def main_state(pulls: list[PullRequest], main: str) -> tuple[bool, frozenset[tuple[str, str]] | None]:
+    """Resolve holds whose base had no CI result, then say whether main is red and on which tests.
+
+    Returns (resolved, red): resolved is True when a hold changed and the queue must read its
+    statuses again; red is None while main is not known to be red.
+    """
+    # A hold posted while main's own CI had not reported resolves now that it has.
+    unknown: dict[str, list[PullRequest]] = {}
+    for pull in pulls:
+        if pull.auto_merge and _is(pull.queue, "pending", HELD_UNKNOWN):
+            unknown.setdefault(pull.queue.target_url, []).append(pull)
+    resolved = False
+    for url, members in unknown.items():
+        base = members[0].queue.description.split()[-1]  # the description's last token is the held base
+        on_main = main_failures(api(f"commits/{base}")["sha"])
+        if on_main is None:
+            continue
+        identifier = run_id(url)
+        failures = run_failures(identifier, api(f"actions/runs/{identifier}")["run_attempt"])
+        cause = MAIN if failures and on_main and failures <= on_main else ""
+        kind = "batch" if len(members) > 1 else "retest"
+        outcome = verdicts(kind, [(pull.number, pull.head) for pull in members], "failure", 2, "", base, "", cause)
+        for head, state, description in outcome:
+            set_status(head, state, description, url)
+        resolved = True
+    if resolved:
+        return True, None
+
+    red = None
+    holds = [pull for pull in pulls if _is(pull.queue, "pending", HELD)]
+    if holds and not released(main):
+        # The queue tests only a fix for main; the failing test ids mark what a fix must touch.
+        failing: set[tuple[str, str]] = set()
+        for url in {pull.queue.target_url for pull in holds}:
+            identifier = run_id(url)
+            failures = run_failures(identifier, api(f"actions/runs/{identifier}")["run_attempt"])
+            if failures:
+                failing |= failures
+        red = frozenset(failing)
+
+    return False, red
+
+
 def advance() -> int:
     now = datetime.now(timezone.utc)
     main, pulls = open_pulls()
@@ -571,40 +616,15 @@ def advance() -> int:
         print(f"Nothing to start: {reason}.")
         return 0
 
-    # A hold posted while main's own CI had not reported resolves now that it has.
-    unknown: dict[str, list[PullRequest]] = {}
-    for pull in pulls:
-        if pull.auto_merge and _is(pull.queue, "pending", HELD_UNKNOWN):
-            unknown.setdefault(pull.queue.target_url, []).append(pull)
-    resolved = False
-    for url, members in unknown.items():
-        base = members[0].queue.description.split()[-1]  # the description's last token is the held base
-        on_main = main_failures(api(f"commits/{base}")["sha"])
-        if on_main is None:
-            continue
-        identifier = run_id(url)
-        failures = run_failures(identifier, api(f"actions/runs/{identifier}")["run_attempt"])
-        cause = MAIN if failures and on_main and failures <= on_main else ""
-        kind = "batch" if len(members) > 1 else "retest"
-        outcome = verdicts(kind, [(pull.number, pull.head) for pull in members], "failure", 2, "", base, "", cause)
-        for head, state, description in outcome:
-            set_status(head, state, description, url)
-        resolved = True
+    try:
+        resolved, red = main_state(pulls, main)
+    except (subprocess.CalledProcessError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as error:
+        # Nothing changes this round; the next wake-up reads main's state again.
+        print(f"Could not read whether main is red: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
+        return 0
     if resolved:
         wake()
         return 0
-
-    red = None
-    holds = [pull for pull in pulls if _is(pull.queue, "pending", HELD)]
-    if holds and not released(main):
-        # The queue tests only a fix for main; the failing test ids mark what a fix must touch.
-        failing: set[tuple[str, str]] = set()
-        for url in {pull.queue.target_url for pull in holds}:
-            identifier = run_id(url)
-            failures = run_failures(identifier, api(f"actions/runs/{identifier}")["run_attempt"])
-            if failures:
-                failing |= failures
-        red = frozenset(failing)
 
     decision = plan(pulls, now, red)
     for pull in decision.held_back:
@@ -636,7 +656,7 @@ def advance() -> int:
         if docs_only(paths):
             # Only docs-marked tests read these paths, and the pull request's own CI ran them.
             bypass = "a docs-only change"
-        elif any(path.startswith(WORKFLOWS) for path in paths):
+        elif os.environ.get(PUSHES_WORKFLOWS) != "true" and any(path.startswith(WORKFLOWS) for path in paths):
             bypass = "it changes workflows, which the queue cannot push; main's push run tests it"
         if bypass:
             set_status(head, "success", f"{PASSED} on main {main[:7]} without a queue run: {bypass}")
