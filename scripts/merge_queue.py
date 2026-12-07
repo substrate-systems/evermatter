@@ -22,10 +22,10 @@ queue's whole state, and main's branch protection requires it:
    request's queue run passed on the same tree, so main's run can skip the core
    and harness shards that would repeat those tests on the same files.
 
-When the failing tests are main's own — the batch's base fails the same tests
-on main's CI — a second failure holds the batch pending instead of splitting
-it into retests: the members did nothing wrong, and retesting them would only
-fail again. While any member is held, the queue tests only a fix for main: a
+When the failures are main's own — the batch's base fails the same tests, or
+the same jobs outside their test steps, on main's CI — a second failure holds
+the batch pending instead of splitting it into retests: the members did
+nothing wrong, and retesting them would only fail again. While any member is held, the queue tests only a fix for main: a
 pull request that changes a failing test's module, or one carrying the
 `merge-queue: fixes main` label, and every other queued pull request waits
 pending. A hold releases once a queue run passed the same tree or main's own
@@ -87,6 +87,9 @@ JUNIT_SUFFIX = "-junit"
 #: A closed protocol token, like the status tokens: the one label that marks a
 #: fix for main that changes only source code.
 FIX_LABEL = "merge-queue: fixes main"
+#: The classname marker for a failed job that is not a test step; no junit
+#: classname can take this form, and fixes_main never matches it.
+JOB_FAILURE = "<job>"
 
 # Status descriptions are this script's own protocol: each starts with one of these
 # tokens, which the next step reads back. A passed status ends with the tested tree.
@@ -436,14 +439,22 @@ def unbuildable(pull: PullRequest, error: subprocess.CalledProcessError) -> None
     print(f"#{pull.number} could not be built: {reason[0]}", file=sys.stderr)
 
 
-def run_failures(run_id: str, attempt: int) -> frozenset[tuple[str, str]] | None:
-    """The test ids that failed in one attempt of a ci.yml run, or None when that is unknown.
+def failed_on_tests(job: dict) -> bool:
+    """A failed job failed its tests only when every failed step ran pytest."""
+    steps = [step for step in job.get("steps") or [] if step["conclusion"] == "failure"]
+    return bool(steps) and all(step["name"].startswith(TEST_STEP) for step in steps)
 
-    Unknown means the failure cannot be attributed to tests: a job still
-    running, a job that failed outside a test step, or a failed test job that
-    left no junit failure (a timeout or a crash).
+
+def run_failures(run_id: str, attempt: int) -> frozenset[tuple[str, str]] | None:
+    """The failure ids of one attempt of a ci.yml run, or None when that is unknown.
+
+    A failed test job contributes its junit test ids; a job that failed outside
+    a test step contributes (JOB_FAILURE, job name). None means a job is still
+    running, was cancelled or timed out, a failed test job left no junit
+    failure (a timeout or a crash), or the run has no failures at all.
     """
     started = _time(api(f"actions/runs/{run_id}/attempts/{attempt}")["run_started_at"])
+    failures: set[tuple[str, str]] = set()
     failed_test_jobs = 0
     for job in api_items(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs"):
         # The gate and the verdict only repeat the real jobs' conclusions, and
@@ -456,11 +467,10 @@ def run_failures(run_id: str, attempt: int) -> frozenset[tuple[str, str]] | None
             continue
         if job["conclusion"] != "failure":
             return None
-        steps = [step for step in job.get("steps") or [] if step["conclusion"] == "failure"]
-        if not steps or any(not step["name"].startswith(TEST_STEP) for step in steps):
-            return None
-        failed_test_jobs += 1
-    failures: set[tuple[str, str]] = set()
+        if failed_on_tests(job):
+            failed_test_jobs += 1
+        else:
+            failures.add((JOB_FAILURE, job["name"]))
     artifacts_with_failures = 0
     for artifact in api_items(f"actions/runs/{run_id}/artifacts?per_page=100", "artifacts"):
         # A rerun uploads each artifact again under the same name, so the
@@ -473,16 +483,17 @@ def run_failures(run_id: str, attempt: int) -> frozenset[tuple[str, str]] | None
         failures |= found
         if found:
             artifacts_with_failures += 1
-    if failed_test_jobs == 0 or artifacts_with_failures != failed_test_jobs:
+    if artifacts_with_failures != failed_test_jobs or not failures:
         return None
     return frozenset(failures)
 
 
 def main_failures(sha: str) -> frozenset[tuple[str, str]] | None:
-    """The union of the test ids main's own ci.yml runs fail at `sha`, or None when unknown.
+    """The union of the failure ids main's own ci.yml runs fail at `sha`, or None when unknown.
 
-    Missing failures on main only make a hold less likely, so there is no
-    completeness check here.
+    Test ids from junit artifacts plus a (JOB_FAILURE, name) id for each job
+    that failed outside a test step. Missing failures on main only make a hold
+    less likely, so there is no completeness check here.
     """
     runs = [
         run_
@@ -507,6 +518,9 @@ def main_failures(sha: str) -> frozenset[tuple[str, str]] | None:
                 continue
             for xml in artifact_xml(artifact["id"]):
                 failures |= junit_failures(xml)
+        for job in api_items(f"actions/runs/{run_['id']}/jobs?filter=latest&per_page=100", "jobs"):
+            if job["name"] not in (PR_GATE, VERDICT_JOB) and job["conclusion"] == "failure" and not failed_on_tests(job):
+                failures.add((JOB_FAILURE, job["name"]))
     return frozenset(failures)
 
 
@@ -548,7 +562,7 @@ def released(sha: str) -> bool:
     return queue_passed(sha) or main_green(sha)
 
 
-def main_state(pulls: list[PullRequest], main: str) -> tuple[bool, frozenset[tuple[str, str]] | None]:
+def main_state(pulls: list[PullRequest], main: str, now: datetime) -> tuple[bool, frozenset[tuple[str, str]] | None]:
     """Resolve holds whose base had no CI result, then say whether main is red and on which tests.
 
     Returns (resolved, red): resolved is True when a hold changed and the queue must read its
@@ -564,6 +578,11 @@ def main_state(pulls: list[PullRequest], main: str) -> tuple[bool, frozenset[tup
         base = members[0].queue.description.split()[-1]  # the description's last token is the held base
         on_main = main_failures(api(f"commits/{base}")["sha"])
         if on_main is None:
+            # main's CI at the held base may never report; a hold must not wait forever.
+            if not main.startswith(base) or now - members[0].queue.created >= TESTING_TIMEOUT:
+                for pull in members:
+                    set_status(pull.head, "pending", f"{QUEUED}: main's CI at {base} gave no result", url)
+                resolved = True
             continue
         identifier = run_id(url)
         failures = run_failures(identifier, api(f"actions/runs/{identifier}")["run_attempt"])
@@ -636,8 +655,8 @@ def advance() -> int:
         return 0
 
     try:
-        resolved, red = main_state(pulls, main)
-    except (subprocess.CalledProcessError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as error:
+        resolved, red = main_state(pulls, main, now)
+    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as error:
         # Nothing changes this round; the next wake-up reads main's state again.
         print(f"Could not read whether main is red: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
         return 0

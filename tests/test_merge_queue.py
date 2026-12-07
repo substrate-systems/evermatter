@@ -398,19 +398,25 @@ def test_run_failures_reads_only_the_attempts_own_artifacts(monkeypatch):
     assert queue.run_failures("42", 2) == frozenset({("tests.test_x", "test_new")})
 
 
-def test_run_failures_is_unknown_when_a_job_failed_outside_a_test_step(monkeypatch):
-    """Catches an install or setup failure being attributed to the tests."""
+def test_run_failures_marks_a_job_that_failed_outside_a_test_step(monkeypatch):
+    """Catches a non-test job failure being dropped, which would leave a red main unheld."""
     _failure_reader(
         monkeypatch,
-        jobs=[
-            _job(
-                "core tests (py3.11, shard 1/1)",
-                "failure",
-                [_step("Install uv", "failure"), _step("Run tests (core tier)")],
-            )
-        ],
-        artifacts=[_junit_artifact(1, "2026-11-23T11:05:00Z")],
-        xml={1: [_junit(("tests.test_x", "test_y", '<failure message="boom"/>'))]},
+        jobs=[_job("product E2E (installed wheel, stdio + HTTP)", "failure", [_step("Install uv", "failure")])],
+        artifacts=[],
+        xml={},
+    )
+
+    assert queue.run_failures("42", 2) == frozenset({(queue.JOB_FAILURE, "product E2E (installed wheel, stdio + HTTP)")})
+
+
+def test_run_failures_is_unknown_when_a_job_was_cancelled(monkeypatch):
+    """Catches a cancelled job's missing results being read as an ordinary failure."""
+    _failure_reader(
+        monkeypatch,
+        jobs=[_job("core tests (py3.11, shard 1/1)", "cancelled")],
+        artifacts=[],
+        xml={},
     )
 
     assert queue.run_failures("42", 2) is None
@@ -438,6 +444,64 @@ def test_run_failures_keeps_a_collection_error_as_its_module(monkeypatch):
     )
 
     assert queue.run_failures("42", 2) == frozenset({("", "tests.test_x")})
+
+
+def test_main_failures_includes_a_job_that_failed_outside_a_test_step(monkeypatch):
+    """Catches a red main from a non-test job holding nothing, because the job is never read."""
+    e2e = "product E2E (installed wheel, stdio + HTTP)"
+    items = {
+        "workflow_runs": [{"id": 7, "conclusion": "failure", "run_started_at": "2026-11-23T10:00:00Z"}],
+        "artifacts": [],
+        "jobs": [
+            _job("required CI gate", "failure"),
+            _job(e2e, "failure", [_step("Build lean image", "failure")]),
+        ],
+    }
+    monkeypatch.setattr(queue, "api_items", lambda path, key: items[key])
+
+    on_main = queue.main_failures("b" * 40)
+
+    # Main's own failure holds a queue run that failed the same job, and only that.
+    assert frozenset({(queue.JOB_FAILURE, e2e)}) <= on_main
+    assert not frozenset({(queue.JOB_FAILURE, "lint + targeted types")}) <= on_main
+
+
+def test_an_unknown_hold_is_requeued_once_main_moved_past_its_base(monkeypatch):
+    """Catches a hold that waits forever because main's CI at the base never reports."""
+    posted = []
+    monkeypatch.setattr(
+        queue, "set_status", lambda sha, state, description, url="": posted.append((sha, state, description, url))
+    )
+    monkeypatch.setattr(queue, "api", lambda *args, **kwargs: {"sha": "d" * 40})
+    # Every ci.yml run at the held base was cancelled, so main's result stays unknown.
+    monkeypatch.setattr(
+        queue, "api_items", lambda path, key: {"workflow_runs": [{"id": 7, "conclusion": "cancelled"}]}[key]
+    )
+    status = queue.Status("pending", "held until main's CI finishes on cccccccccccc", NOW - timedelta(minutes=1), "run/9")
+    held = _pull(1, status=status)
+
+    resolved, red = queue.main_state([held], "d" * 40, NOW)
+
+    assert resolved
+    assert posted == [(held.head, "pending", "queued again: main's CI at cccccccccccc gave no result", "run/9")]
+
+
+def test_a_young_unknown_hold_waits_while_main_is_still_at_its_base(monkeypatch):
+    """Catches a hold requeued before main's CI at the base had any chance to report."""
+    posted = []
+    monkeypatch.setattr(
+        queue, "set_status", lambda sha, state, description, url="": posted.append((sha, state, description, url))
+    )
+    monkeypatch.setattr(queue, "api", lambda *args, **kwargs: {"sha": "c" * 40})
+    monkeypatch.setattr(
+        queue, "api_items", lambda path, key: {"workflow_runs": [{"id": 7, "conclusion": "cancelled"}]}[key]
+    )
+    status = queue.Status("pending", "held until main's CI finishes on cccccccccccc", NOW - timedelta(minutes=1), "run/9")
+    held = _pull(1, status=status)
+
+    resolved, red = queue.main_state([held], "c" * 40, NOW)
+
+    assert not resolved and not posted
 
 
 def test_a_hold_releases_only_on_a_green_main_that_ran_the_core_shards(monkeypatch):
