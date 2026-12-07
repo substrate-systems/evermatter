@@ -396,23 +396,28 @@ class EnrichmentTrace:
         self.builds: list[bool] = []
         self.corpus: list[tuple[str, int, bool]] = []
         self.page_states: list[str] = []
-        self._inside = 0
+        # Which build index the calling thread is inside: builds run on worker threads,
+        # so a shared counter would attribute another thread's enrichments to a build.
+        self._inside = threading.local()
+        self._builds_lock = threading.Lock()
         build = semantic_contract.build_corpus_context_with_census
         enrich = semantic_contract.enrich_page_state
 
         def traced_build(*args, **kwargs):
-            self.builds.append(
-                kwargs.get("registry") is not None or kwargs.get("language_registry") is not None
-            )
-            self._inside = len(self.builds)
+            with self._builds_lock:
+                self.builds.append(
+                    kwargs.get("registry") is not None or kwargs.get("language_registry") is not None
+                )
+                self._inside.index = len(self.builds)
             try:
                 return build(*args, **kwargs)
             finally:
-                self._inside = 0
+                self._inside.index = 0
 
         def traced_enrich(root, state, *args, **kwargs):
-            if self._inside:
-                self.corpus.append((state.path, self._inside, self.builds[self._inside - 1]))
+            inside = getattr(self._inside, "index", 0)
+            if inside:
+                self.corpus.append((state.path, inside, self.builds[inside - 1]))
             else:
                 self.page_states.append(state.path)
             return enrich(root, state, *args, **kwargs)
