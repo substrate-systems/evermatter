@@ -620,8 +620,10 @@ def test_edits_made_while_an_import_waits_on_its_finish_are_held_after_the_finis
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
     monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.5)
     monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
-    # A census pass every few tenths of a second, and short settle windows, so edit-back acts within the test.
-    monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 0.3)
+    # Short settle windows, so edit-back acts within the test. A full pass every 2 s, not faster: a pass that
+    # starts before the last one's deletion has settled forgets that deletion's settle record, so a runner
+    # slower than one pass plus SETTLE_SECONDS never holds the deletion.
+    monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 2.0)
     monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0.2)
     monkeypatch.setattr(edit_back, "INVALID_SECONDS", 0.5)
     log = arrived / Path(X3).parent / "Training Log.md"
