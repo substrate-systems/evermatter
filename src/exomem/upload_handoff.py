@@ -1213,6 +1213,25 @@ def say_ticket(reason: str, *, usable: bool, bound: bool = False) -> str:
     return reason.rstrip() + (" " if reason.rstrip().endswith(".") else ". ") + remedy
 
 
+def refused_ticket(vault_root: Path, token: str) -> dict | None:
+    """The stored record a refused one-send claim leaves: `None` when the ticket is spent or gone.
+
+    `claim_upload` deletes a ticket's record to spend it, so a missing record means the upload was
+    already used or expired. A record that still holds is live but unusable to this sender, or a
+    save's own; `bound_to_save` tells a bound send's rerun from an unbound one.
+    """
+    secret = parse_ticket(token)
+    if secret is None:
+        return {}
+    store = private_state.store(vault_root, STORE_DIRNAME)
+    key = hashlib.sha256(secret.encode("ascii")).hexdigest()
+    try:
+        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else {}
+
+
 def claim_is_live(vault_root: Path, token: object) -> bool:
     """Whether a claim's record is back and still exchangeable — true only when a refused issue restored it."""
     secret = parse_ticket(token, claim=True)
