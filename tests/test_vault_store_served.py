@@ -4517,6 +4517,76 @@ def test_an_http_upload_commits_on_the_store_thread(stored, upload_env, monkeypa
     assert posted.json()["hash"] == hashlib.sha256(LABEL + b" receipt").hexdigest()
 
 
+def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_stored(
+    stored, upload_env, monkeypatch
+):  # noqa: F811
+    """Defect: a destination ticket's save committed on the store thread, but releasing its reply
+    could not take a terminal read, so the worker answered `{request_id, withheld, committed: true}`.
+    The arrival save indexed `result["files"]` on it, the KeyError escaped as HTTP 500 and the
+    ticket's status record read `unknown` — while the file and its page were filed. The save must
+    read the outcome at its destination instead of indexing the reply."""
+    from evermatter import upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, ticket["token"])
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, ticket["status"])
+
+    assert arrived.status_code == 201, arrived.text
+    receipt = arrived.json()
+    assert receipt["state"] == "stored", receipt
+    assert receipt["stored_path"].endswith("Evidence/northwind-hp7/warranty/label.png")
+    assert receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert receipt["derived_sync"] == "pending"
+    assert status["state"] == "saved", status
+    assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
+
+
+def test_a_stored_artifact_is_read_from_the_store_right_after_its_commit(stored, monkeypatch):
+    """`stored_artifact` must find a save's page before the projector writes it.
+
+    In store mode the committed sidecar is a stored page with no file yet, so the disk alone
+    reads it as missing and a committed save recovers as `unknown` instead of `stored`."""
+    from evermatter import preserve as preserve_module
+
+    worker_writes(monkeypatch)
+    content = "Invented label NW7-2611-0042.\n"
+    sha256 = hashlib.sha256(content.encode()).hexdigest()
+    with store_thread(stored):
+        saved = call(
+            stored, "preserve_evidence", scope="northwind-hp7", category="warranty",
+            filename="label.txt", content=content,
+        )
+        saved_path = saved.get("path") or saved.get("stored_path")
+        sidecar_rel = f"{saved_path}.md"
+        sidecar = stored / sidecar_rel
+        found = preserve_module.stored_artifact(
+            stored, scope="northwind-hp7", category="warranty", filename="label.txt", sha256=sha256,
+        )
+
+    assert saved_path, saved
+    assert not sidecar.exists(), "the committed page was projected to a file; the test proves nothing"
+    assert found is not None
+    assert found.hash == sha256
+    assert found.path == saved_path
+    assert found.sidecar_path == sidecar_rel
+    assert isinstance(found.ref, str) and found.ref
+
+
 def test_a_restricted_save_succeeds_beside_a_summary_collection_it_cannot_see(
     stored, tmp_path, monkeypatch
 ):
