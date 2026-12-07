@@ -30,6 +30,7 @@ from exomem import (
     media_processing,
     semantic_contract,
     semantic_writes,
+    state_paths,
 )
 from exomem import find as find_module
 from exomem import reconcile as reconcile_module
@@ -1836,6 +1837,43 @@ def test_reconcile_seed_dispatches_nothing(vault, monkeypatch: pytest.MonkeyPatc
     assert seeded is True
     assert all(freshness.recall_is_live(vault, scope) for scope in freshness.SCOPES)
     assert calls == {"inbound": [], "resolver": [], "upsert": [], "delete": [], "warm": []}
+
+
+def test_a_reconcile_pass_runs_inside_a_resolution_scope(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No scope was open during a pass: every state-path resolution in it re-ran realpath.
+
+    The freshness thread resolved placement per file, so a pass over a vault re-did the
+    same resolutions once per candidate while request threads waited on the interpreter.
+    """
+    file_watcher.clear_self_write_registry()
+    _spy_reconcile_fanout(monkeypatch)
+    watcher = file_watcher.FileWatcher(vault)
+    seen_in_pass: list[bool] = []
+    seen_between: list[bool] = []
+    reconcile_once = watcher._reconcile_once
+    wait_interval = watcher._wait_interval
+
+    def pass_entry(*, seed: bool) -> bool:
+        seen_in_pass.append(state_paths._RESOLUTION_MEMO.get() is not None)
+        result = reconcile_once(seed=seed)
+        if not seed:  # one periodic pass is enough
+            watcher._stop.set()
+        return result
+
+    def between_passes() -> bool:
+        seen_between.append(state_paths._RESOLUTION_MEMO.get() is not None)
+        return wait_interval()
+
+    monkeypatch.setattr(watcher, "_reconcile_once", pass_entry)
+    monkeypatch.setattr(watcher, "_wait_interval", between_passes)
+    monkeypatch.setattr(watcher, "_reconcile_interval_seconds", lambda: 0)
+
+    thread = threading.Thread(target=watcher._run_reconcile, daemon=True)
+    thread.start()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    assert seen_in_pass == [True, True]
+    assert seen_between and not any(seen_between)
 
 
 def test_reconcile_seed_completion_is_observable(vault, monkeypatch: pytest.MonkeyPatch) -> None:
