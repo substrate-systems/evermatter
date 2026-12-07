@@ -1,4 +1,4 @@
 ---
-title: Misheard names stay on file for now
+title: Transcripts spell the names you know
 ---
-You can tell your assistant a name a transcript keeps getting wrong and it keeps the name on file, but the built-in transcriber cannot use names yet and says so instead of promising a fix.
+Recordings come out with names from your notes spelled right, and you can tell your assistant any name a transcript keeps getting wrong, though the lighter built-in transcriber cannot use names yet.
