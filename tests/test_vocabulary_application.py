@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     memory_refs,
     vocabulary_application,
     vocabulary_authority,
@@ -12,10 +12,10 @@ from exomem import (
     vocabulary_review,
     writer_lease,
 )
-from exomem.governance.principal import library_scope
-from exomem.vocabulary_effects import Effect
-from exomem.vocabulary_state import VocabularyState
-from exomem.vocabulary_workflow import Evidence, make_item
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary_effects import Effect
+from evermatter.vocabulary_state import VocabularyState
+from evermatter.vocabulary_workflow import Evidence, make_item
 
 
 def _page(root, path, body):
@@ -236,7 +236,7 @@ def test_bound_operation_only_commits_from_writer_sealed_terminal(tmp_path):
 
 def test_accept_relation_must_recheck_the_current_candidate_and_reviewed_pair(tmp_path, monkeypatch):
     item, source, target = _proposed_relation(tmp_path)
-    from exomem import relation_queue
+    from evermatter import relation_queue
 
     candidate = type("Candidate", (), {
         "fingerprint": "f" * 24,
@@ -305,7 +305,7 @@ def test_explicit_paired_question_binds_the_directed_candidate(tmp_path, monkeyp
     }
     with library_scope():
         store.decide(item, decision, actor="owner")
-    from exomem import relation_queue
+    from evermatter import relation_queue
 
     candidate = type("Candidate", (), {
         "fingerprint": "f" * 24,
@@ -353,7 +353,7 @@ def test_explicit_paired_question_binds_the_directed_candidate(tmp_path, monkeyp
 
 def test_lease_commits_a_reviewed_edge_only_after_the_canonical_source_changes(tmp_path, monkeypatch):
     item, source, target = _proposed_relation(tmp_path)
-    from exomem import relation_queue
+    from evermatter import relation_queue
 
     candidate = type("Candidate", (), {
         "fingerprint": "f" * 24,
@@ -582,7 +582,7 @@ def test_denied_entity_identity_is_exactly_approved_and_retried_with_the_same_ke
         install_unit_session_boundary,
     )
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     install_unit_session_boundary(monkeypatch)
     authority = _store(tmp_path / "vault")
     principal = _principal()
@@ -667,8 +667,8 @@ def test_a_shared_name_create_entity_asks_for_an_identity_decision(tmp_path):
 
 def test_an_unkeyed_cli_application_is_refused_before_it_binds_the_reviewed_decision(vault):
     """In-process writes wait out contention without a key; a reviewed application still needs one."""
-    from exomem import product_invoke
-    from exomem.cli_ops import OpError
+    from evermatter import product_invoke
+    from evermatter.cli_ops import OpError
 
     item = _proposed(vault)
     with pytest.raises(OpError, match="requires a canonical idempotency identity"):

@@ -27,15 +27,15 @@ import httpx
 import pytest
 from held_boundary import held_boundary
 
-from exomem import server, upload_sessions, vocabulary_effects
-from exomem.governance import principal as principal_module
+from evermatter import server, upload_sessions, vocabulary_effects
+from evermatter.governance import principal as principal_module
 
 TUS = {"Tus-Resumable": "1.0.0", "Authorization": "Bearer sekret"}
 
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_state(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
 
 
 class _ASGIClient:
@@ -55,13 +55,13 @@ class _ASGIClient:
 
 def _app(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.delenv("EXOMEM_UPLOAD_MAX_BYTES", raising=False)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    monkeypatch.delenv("EVERMATTER_UPLOAD_MAX_BYTES", raising=False)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
     return server.build_server(require_auth=False).http_app()
 
 
 def _client(vault: Path, monkeypatch: pytest.MonkeyPatch) -> _ASGIClient:
-    from exomem import server_transfer
+    from evermatter import server_transfer
 
     async def inline_threadpool(function, *args, **kwargs):
         return function(*args, **kwargs)
@@ -180,7 +180,7 @@ def _verified(vault: Path, data: bytes) -> tuple[upload_sessions.Session, str]:
 
 
 def _parts(vault: Path) -> list[Path]:
-    from exomem.state_paths import vault_state_dir
+    from evermatter.state_paths import vault_state_dir
 
     return list((vault_state_dir(vault) / upload_sessions.STORE_DIRNAME).glob("*.part"))
 
@@ -205,7 +205,7 @@ def test_bytes_that_do_not_match_their_hash_fail_and_are_deleted(vault, monkeypa
 
 def test_a_source_capability_resumes_into_sources_and_reports_unassessed_compilation(vault, monkeypatch) -> None:
     """Raw material must retain its Source lane when its uploader needs resumable transport."""
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
     client = _client(vault, monkeypatch)
     data = b"Raw material kept for a later note."
@@ -234,10 +234,10 @@ def test_a_source_capability_resumes_into_sources_and_reports_unassessed_compila
 
 @pytest.mark.parametrize(("lane", "resumable"), [("evidence", True), ("source", True), ("source", False)])
 def test_speech_intake_keeps_the_diarization_choice(vault, monkeypatch, lane, resumable):
-    from exomem import media_jobs, upload_tokens
-    from exomem.vault import parse_frontmatter
+    from evermatter import media_jobs, upload_tokens
+    from evermatter.vault import parse_frontmatter
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     client = _client(vault, monkeypatch)
     data = b"original audio bytes"
     token = upload_tokens.mint_for_endpoint("sekret", "https://example.invalid", lane=lane)["token"]
@@ -278,7 +278,7 @@ def test_speech_intake_keeps_the_diarization_choice(vault, monkeypatch, lane, re
 
 def test_a_source_session_replays_its_capture_after_the_upload_acknowledgement_is_lost(vault, monkeypatch) -> None:
     """A stopped upload commit must reuse its Source rather than allocate another uniquely named pair."""
-    from exomem import server_transfer
+    from evermatter import server_transfer
 
     client = _client(vault, monkeypatch)
     data = b"One canonical Source despite an interrupted acknowledgement."
@@ -303,7 +303,7 @@ def test_a_source_session_replays_its_capture_after_the_upload_acknowledgement_i
 
 
 def test_a_source_session_refuses_invalid_source_metadata_before_receiving_bytes(vault, monkeypatch) -> None:
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
     client = _client(vault, monkeypatch)
     token = upload_tokens.mint("sekret", scope=upload_tokens.upload_scope("source"))
@@ -319,8 +319,8 @@ def test_a_source_session_refuses_invalid_source_metadata_before_receiving_bytes
 @pytest.mark.parametrize("restriction", ["raw", "policy"])
 def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_copy(vault, monkeypatch, restriction) -> None:
     """A filtered custody receipt must not disclose a protected original or duplicate it on recovery."""
-    from exomem import server_transfer
-    from exomem.writer_lease import reset_managers_for_tests
+    from evermatter import server_transfer
+    from evermatter.writer_lease import reset_managers_for_tests
 
     _client(vault, monkeypatch)
     data = b"An original that remains owner-only after upload."
@@ -338,7 +338,7 @@ def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_cop
     if restriction == "policy":
         # The original commit was allowed; its lost acknowledgement is recovered after policy changes.
         server_transfer.commit_session(vault, session.part, session.record)
-        from exomem.governance import policy
+        from evermatter.governance import policy
 
         governance = vault / "Knowledge Base" / "_Governance"
         (governance / "scopes").mkdir(parents=True)
@@ -371,8 +371,8 @@ def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeyp
     import os
     import uuid
 
-    from exomem import add, corpus_aware, upload_tokens
-    from exomem.governance import egress
+    from evermatter import add, corpus_aware, upload_tokens
+    from evermatter.governance import egress
 
     client = _client(vault, monkeypatch)
     private = "Knowledge Base/Sources/Sessions/__exomem_raw_v1__restricted.md"
@@ -389,7 +389,7 @@ def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeyp
 
     class AdvisoryEnvironment:
         def get(self, key, default=None):
-            return None if key == "EXOMEM_DISABLE_EMBEDDINGS" else os.environ.get(key, default)
+            return None if key == "EVERMATTER_DISABLE_EMBEDDINGS" else os.environ.get(key, default)
 
     class AdvisoryOS:
         environ = AdvisoryEnvironment()
@@ -428,7 +428,7 @@ def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeyp
     assert receipt["size"] == len(data)
     assert receipt["semantic_compilation"]["state"] == "unassessed"
     assert (vault / receipt["artifact_path"]).read_bytes() == data
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     metadata, _, _ = parse_frontmatter((vault / receipt["path"]).read_text())
     assert metadata["source_type"] == "session" and metadata["domain"] == "equipment"
@@ -436,8 +436,8 @@ def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeyp
 
 def test_an_incomplete_source_rollback_retains_the_upload_without_another_capture(vault, monkeypatch) -> None:
     """A rollback-incomplete failure must not clear the mutation identity and rerun the Source writer."""
-    from exomem import add, server_transfer
-    from exomem import vault as vault_module
+    from evermatter import add, server_transfer
+    from evermatter import vault as vault_module
 
     _client(vault, monkeypatch)
     data = b"Bytes retained after an uncertain Source publication."
@@ -480,12 +480,12 @@ def test_an_activated_vault_commits_an_uploaded_source_with_its_original(
     activated_vault, monkeypatch, filename, data,
 ) -> None:
     """An activated vault keeps a Source's original as opaque bytes beside the page, whatever its format or size."""
-    from exomem import commands
+    from evermatter import commands
 
     vault = activated_vault
     client = _client(vault, monkeypatch)
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://example.invalid")
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://example.invalid")
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     monkeypatch.delenv(upload_sessions.MAX_BYTES_ENV, raising=False)
     handoff = commands.op_transfer_artifact(vault, operation="upload", lane="source")
     assert handoff["resumable"]["max_bytes"] == upload_sessions.DEFAULT_MAX_BYTES
@@ -561,7 +561,7 @@ def test_cancel_and_expiry_delete_the_bytes(vault, monkeypatch) -> None:
 def test_a_malformed_size_setting_keeps_the_default_instead_of_failing_startup(
     vault, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_UPLOAD_SESSION_MAX_BYTES", "2GB")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_SESSION_MAX_BYTES", "2GB")
     client = _client(vault, monkeypatch)
 
     options = client.request("OPTIONS", "/upload/sessions")
@@ -626,12 +626,12 @@ def test_an_agent_uploads_through_the_transfer_handoff_and_resumes_a_dropped_par
     values = {"filename": "device_days.json", "sha256": hashlib.sha256(data).hexdigest(),
               "scope": "Device", "category": "Exports"}
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
     mcp = server.build_server(require_auth=False)
     with _listening(mcp.http_app()) as (host, port), httpx.Client(
         base_url=f"http://{host}:{port}", trust_env=False, timeout=30
     ) as client:
-        monkeypatch.setenv("EXOMEM_BASE_URL", f"http://{host}:{port}")
+        monkeypatch.setenv("EVERMATTER_BASE_URL", f"http://{host}:{port}")
         with principal_module.request_scope(principal_module.owner_principal(surface="mcp")):
             minted = asyncio.run(mcp.call_tool("transfer_artifact", {"operation": "upload"}, run_middleware=False))
         handoff = minted.structured_content
@@ -670,7 +670,7 @@ _PROCESS = """
 import sys
 import threading
 
-from exomem import server, service_standby
+from evermatter import server, service_standby
 
 kind = sys.argv[1]
 if kind == "standby":
@@ -697,7 +697,7 @@ def test_only_the_serving_runtime_finishes_a_commit_that_a_stop_interrupted(
     """A standby owns nothing until promotion and a stdio server serves no session route.
     One that commits writes Evidence beside the worker that owns it, which then finds the
     bytes gone and fails an upload whose file is already in the vault."""
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sekret")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
     data = b'{"device_days": [{"samples": 1440}]}'
     session, secret = _verified(vault, data)
 
@@ -716,7 +716,7 @@ import sys
 import threading
 from pathlib import Path
 
-from exomem import upload_sessions
+from evermatter import upload_sessions
 
 ran = []
 for pending in upload_sessions.startup_sweep(Path(sys.argv[1])):
@@ -761,7 +761,7 @@ def test_a_second_process_never_commits_a_session_already_being_committed(vault,
 def test_a_commit_resumed_after_its_file_landed_answers_already_stored(vault, monkeypatch) -> None:
     """A commit stopped after the preserve but before its `committed` record fails ARTIFACT_EXISTS
     on every retry, so the client never gets a receipt for a file that is stored."""
-    from exomem import preserve
+    from evermatter import preserve
 
     client = _client(vault, monkeypatch)
     data = b'{"device_days": [{"samples": 1440}]}'
@@ -780,7 +780,7 @@ def test_a_commit_resumed_after_its_file_landed_answers_already_stored(vault, mo
 
 
 def test_a_resumed_speech_upload_discloses_that_it_keeps_the_stored_choice(vault, monkeypatch) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
     client = _client(vault, monkeypatch)
     data = b"test speech original"
@@ -807,7 +807,7 @@ def test_a_resumed_speech_upload_discloses_that_it_keeps_the_stored_choice(vault
 def test_a_commit_resumed_after_a_pooled_file_landed_answers_already_stored(vault, monkeypatch) -> None:
     """Catches the resume check that opens the file at its path: a shared original keeps none there, so the retry
     ends in CommitFailed for a file that is stored and the client never gets its receipt."""
-    from exomem import artifact_lifecycle, original_pool, originals, preserve
+    from evermatter import artifact_lifecycle, original_pool, originals, preserve
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -841,7 +841,7 @@ def test_a_commit_resumed_after_a_pooled_file_landed_answers_already_stored(vaul
 def test_a_session_commit_stores_a_fresh_media_file_pending_so_reconciliation_commits_nothing_more(
     vault, monkeypatch
 ) -> None:
-    from exomem import media_jobs, preserve
+    from evermatter import media_jobs, preserve
 
     sidecar_commits: list[object] = []
     real = preserve.commit_media_sidecar_writes
@@ -880,7 +880,7 @@ def test_a_session_whose_file_cannot_land_is_refused_before_any_byte_is_sent(
     vault, monkeypatch, filename, status, code
 ) -> None:
     """Checked only at commit, a bad name or a taken one fails after the whole upload."""
-    from exomem import preserve
+    from evermatter import preserve
 
     client = _client(vault, monkeypatch)
     preserve.preserve_stream(
@@ -984,10 +984,10 @@ def test_a_commit_that_stays_busy_is_committed_again_by_the_server_under_the_tra
     vault, monkeypatch
 ) -> None:
     """A client that sent every byte and then waits is not asked to read the session again."""
-    from exomem import preserve
+    from evermatter import preserve
 
     # The boundary stays held past the commit's own wait, so the commit ends retryable.
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 0.1)
     client = _client(vault, monkeypatch)
     data = b'{"samples": [{"heart_rate": 61}]}'
@@ -1024,12 +1024,12 @@ def test_a_session_commit_waiting_on_the_boundary_does_not_refuse_a_request_writ
     vault, monkeypatch
 ) -> None:
     """One waiting upload commit filled the only waiter slot, so a request's keyed write was refused."""
-    from exomem import commands, mutation_lock, writer_lease
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, mutation_lock, writer_lease
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
-    monkeypatch.setenv("EXOMEM_SYNC_WORKERS", "2")  # one waiter slot for request workers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "30")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "2")  # one waiter slot for request workers
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "30")
     monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 120.0)  # never fires here
     client = _client(vault, monkeypatch)
     data = b'{"samples": [{"heart_rate": 62}]}'

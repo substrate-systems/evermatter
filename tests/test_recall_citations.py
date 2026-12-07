@@ -17,10 +17,10 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
 from test_working_set_index import _seed_structure
 
-from exomem import commands, context_refs, lexstore, memory_refs, page_citations
-from exomem.collection_store import connection
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter import commands, context_refs, lexstore, memory_refs, page_citations
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 OTHER_LOG = "ffffffff-ffff-4fff-8fff-ffffffffffff"
 SLED_REF = memory_refs.memory_ref(ALPHA)
@@ -29,7 +29,7 @@ SLED_REF = memory_refs.memory_ref(ALPHA)
 @pytest.fixture
 def world(store, monkeypatch, corpus_cache_on):
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_structure(store.root)
     sled = store.root / CARGO_SLED
     identity = f"{memory_refs.ID_FIELD}: {ALPHA}\n"

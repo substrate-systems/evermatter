@@ -6,7 +6,7 @@ background job builds a sidecar for the new space beside it, path by path and
 resumably. Writes made meanwhile go to the serving sidecar as always, and the
 build picks them up in its catch-up. The new sidecar becomes the serving one by
 one atomic swap of the active pointer; the old one is removed only by a later
-start, so a failed cutover falls back to it. `EXOMEM_RECALL_REEMBED=off` keeps
+start, so a failed cutover falls back to it. `EVERMATTER_RECALL_REEMBED=off` keeps
 the old sidecar serving and builds nothing. Models load on the warm-up and the
 job's threads, never on a request thread.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     embedding_backend,
     embeddings,
     index_paths,
@@ -31,9 +31,9 @@ from exomem import (
     recall_space,
     runtime_resources,
 )
-from exomem import find as find_module
-from exomem.embedding_index import EmbeddingIndex, expected_parent_state
-from exomem.kbdir import kb_dirname
+from evermatter import find as find_module
+from evermatter.embedding_index import EmbeddingIndex, expected_parent_state
+from evermatter.kbdir import kb_dirname
 
 OLD = "fake/old-space"
 NEW = "fake/new-space"
@@ -101,9 +101,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             f"---\ntype: note\ntitle: {title}\nupdated: 2026-09-01\n---\n\n# {title}\n\n{body}\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv(recall_migration.REEMBED_ENV, raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(recall_migration, "BATCH_CHUNKS", 2)
@@ -151,9 +151,9 @@ def preseeded_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             f"# {title}\n\n{body}\n\n## Observations\n\n- [fact] {body} ^seed\n",
             encoding="utf-8",
         )
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv(recall_migration.REEMBED_ENV, raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "MODEL_NAME", NEW)
@@ -194,7 +194,7 @@ def _warm(vault: Path) -> None:
 
 
 def _explained(vault: Path, query: str) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     find_module.clear_cache()
     return commands.op_ask_memory(
@@ -232,7 +232,7 @@ def _chunk_texts(vault: Path, path: Path | None = None) -> dict[str, list[str]]:
 
 @pytest.mark.parametrize("sidecar", ["missing", "empty"])
 def test_cell_builds_preseeded_vault_without_sidecar(preseeded_world, monkeypatch, sidecar) -> None:
-    from exomem import semantic_index
+    from evermatter import semantic_index
 
     vault, log, loads = preseeded_world
     monkeypatch.setattr(recall_space, "cell_mode", lambda env=None: True)
@@ -431,7 +431,7 @@ def test_recall_is_marked_warming_until_the_job_first_plans(preseeded_world, mon
     monkeypatch.setattr(recall_migration, "plan", plan_when_released)
 
     def unit_recall() -> dict:
-        from exomem import commands
+        from evermatter import commands
 
         find_module.clear_cache()
         result = commands.op_ask_memory(
@@ -518,7 +518,7 @@ def test_initial_build_resumes_after_first_encode_fails_and_a_live_write(
 
 
 def _recall(vault: Path, query: str) -> dict:
-    from exomem import commands
+    from evermatter import commands
 
     find_module.clear_cache()
     result = commands.op_ask_memory(
@@ -572,7 +572,7 @@ def test_a_page_rewritten_after_the_build_encoded_it_is_not_recalled_by_its_remo
 ) -> None:
     # The build keeps a page's old chunks until its catch-up pass. Read as
     # current, they answered with a sentence the page no longer holds.
-    from exomem import commands
+    from evermatter import commands
 
     vault, _log, _loads = preseeded_world
     _warm(vault)
@@ -726,7 +726,7 @@ def test_a_legacy_sidecar_with_one_stale_page_encodes_only_that_page(preseeded_w
     active = embeddings.get_embedding_index(vault)
     assert active.stored_chunks_for(page.rel_path) == (page_chunks, page.mtime)
     units = active.semantic_unit_parent_states()
-    from exomem import semantic_index
+    from evermatter import semantic_index
 
     # The page lost its one observation, so its coverage record holds no occurrence.
     state = semantic_index.build_parent_index_state(vault, edited)
@@ -780,7 +780,7 @@ def test_embedding_build_skips_disabled_or_unavailable_stack(
     fetched = []
     monkeypatch.setattr(embedding_backend, "ensure_served_artifact", lambda *args: fetched.append(args))
     if reason == "disabled":
-        monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     elif reason == "import-failed":
         monkeypatch.setattr(embeddings, "_IMPORT_FAILED", True)
     else:
@@ -802,7 +802,7 @@ def test_embedding_build_skips_disabled_or_unavailable_stack(
 
 @pytest.mark.parametrize("excluded", [False, True])
 def test_empty_embedding_corpus_loads_no_encoder(preseeded_world, excluded) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, loads = preseeded_world
     if excluded:
@@ -822,7 +822,7 @@ def test_empty_embedding_corpus_loads_no_encoder(preseeded_world, excluded) -> N
 
 
 def test_initial_build_progress_counts_only_eligible_pages(preseeded_world, monkeypatch) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, loads = preseeded_world
     excluded = vault / kb_dirname() / "Private/secret.md"
@@ -849,7 +849,7 @@ def test_initial_build_progress_counts_only_eligible_pages(preseeded_world, monk
 
 @pytest.mark.parametrize("started", [False, True])
 def test_doctor_reports_the_initial_build(preseeded_world, started) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, loads = preseeded_world
     if started:
@@ -884,7 +884,7 @@ def test_doctor_reports_the_initial_build(preseeded_world, started) -> None:
 def test_doctor_reports_an_initial_build_a_live_write_reached(preseeded_world) -> None:
     # The live write gives the serving sidecar the build's space; it still
     # holds that one page, so the build is not a healthy re-embed.
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, _loads = preseeded_world
     plan = recall_migration.plan(vault)
@@ -907,7 +907,7 @@ def test_doctor_reports_a_leftover_build_sidecar_once_the_serving_one_covers_the
 ) -> None:
     # An operator reconcile filled the serving sidecar, so the job never
     # resumes the build: reporting it as in progress would warn forever.
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, _loads = preseeded_world
     plan = recall_migration.plan(vault)
@@ -927,7 +927,7 @@ def test_doctor_reports_a_leftover_build_sidecar_once_the_serving_one_covers_the
 def test_doctor_keeps_missing_sidecar_warning_when_initial_build_is_disabled(
     preseeded_world, monkeypatch
 ) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, _log, loads = preseeded_world
     monkeypatch.setenv(recall_migration.REEMBED_ENV, "off")
@@ -1224,11 +1224,11 @@ def test_status_reports_progress_and_the_serving_space(world) -> None:
 def test_warm_up_loads_the_serving_encoder_before_writes_are_admitted(
     world, monkeypatch
 ) -> None:
-    from exomem import warmup
+    from evermatter import warmup
 
     vault, _log, loads = world
-    monkeypatch.setenv("EXOMEM_PRELOAD_MODELS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     monkeypatch.setattr(warmup, "warm_caches", lambda *_args, **_kwargs: {})
     admitted_when_loaded: list[bool] = []
     real_load = embedding_backend.load_encoder
@@ -1258,12 +1258,12 @@ def test_warm_up_loads_the_serving_encoder_in_every_mode(world, monkeypatch, mod
     admitted: a write would otherwise fail to encode and leave its row stale
     until the cutover. Quiet mode accepts that encoder beside the lazy recall
     model for as long as the re-embed runs."""
-    from exomem import warmup
+    from evermatter import warmup
 
     vault, _log, loads = world
-    monkeypatch.setenv("EXOMEM_MODE", mode)
-    monkeypatch.delenv("EXOMEM_PRELOAD_MODELS", raising=False)
-    monkeypatch.setenv("EXOMEM_DISABLE_RANKING", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", mode)
+    monkeypatch.delenv("EVERMATTER_PRELOAD_MODELS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_RANKING", "1")
     monkeypatch.setattr(warmup, "warm_caches", lambda *_args, **_kwargs: {})
     # The shipped recall model is a served artefact; NEW stands in for it.
     monkeypatch.setattr(
@@ -1320,7 +1320,7 @@ def test_the_cli_index_loads_the_serving_encoder_itself(world) -> None:
 
 
 def test_doctor_reads_the_build_from_disk(world) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, _loads = world
     _warm(vault)
@@ -1341,7 +1341,7 @@ def test_doctor_reads_the_build_from_disk(world) -> None:
 def test_doctor_reports_a_cells_refused_sidecar_as_dense_recall_off(world, monkeypatch) -> None:
     # A cell does not serve the sidecar another model wrote, so doctor must
     # not report it as serving while the re-embed runs.
-    from exomem import doctor
+    from evermatter import doctor
 
     vault, log, _loads = world
     monkeypatch.setattr(recall_space, "cell_mode", lambda env=None: True)
@@ -1360,7 +1360,7 @@ def test_doctor_reports_a_cells_refused_sidecar_as_dense_recall_off(world, monke
     monkeypatch.setenv(recall_migration.REEMBED_ENV, "off")
     check = doctor._check_recall_reembed(vault)
     assert check.status == "warn"
-    assert "EXOMEM_RECALL_REEMBED=off keeps it off" in check.message
+    assert "EVERMATTER_RECALL_REEMBED=off keeps it off" in check.message
 
 
 def test_a_page_that_loses_every_unit_mid_build_does_not_stall_the_build(preseeded_world, monkeypatch) -> None:

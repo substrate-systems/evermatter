@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import note_types
+from evermatter import find as find_module
+from evermatter import note_types
 
 
 def test_query_substring_hits_body(vault: Path) -> None:
@@ -325,7 +325,7 @@ def test_auto_widen_python_backend_honors_nonrepairing_contract(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Python rollback rung accepts the sidecar repair policy unchanged."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     monkeypatch.setattr(find_module, "_bounded_lexical_repair_allowed", lambda _key: False)
     rel = _make_x3_tracker(vault)
 
@@ -362,7 +362,7 @@ def test_reserve_surfaces_out_of_kb_even_when_kb_has_matches(vault: Path) -> Non
     their own; the reserve guarantees the out-of-KB file still appears, while
     the KB keeps the majority.
     """
-    from exomem import bm25
+    from evermatter import bm25
     token = "zzreservetokenzz"
     ins = vault / "Knowledge Base" / "Notes" / "Insights"
     (ins / "reserve-a.md").write_text(
@@ -399,7 +399,7 @@ def test_sync_conflict_files_excluded_from_results(vault: Path) -> None:
     They are transient conflict copies (of log.md, notes, etc.) — indexing them
     pollutes results and wastes slots. They must be skipped under every scope.
     """
-    from exomem import bm25
+    from evermatter import bm25
     token = "zzsyncconflicttokenzz"
     p = vault / "Knowledge Base" / "log.sync-conflict-20260602-005505-ABC123.md"
     p.write_text(

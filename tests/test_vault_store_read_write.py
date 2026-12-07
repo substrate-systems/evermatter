@@ -30,7 +30,7 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import (
+from evermatter import (
     commands,
     epistemic_graph,
     reserved_paths,
@@ -38,12 +38,12 @@ from exomem import (
     state_migration,
     working_set,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import trusted_views
-from exomem.vault_store import ownership, read, write
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import trusted_views
+from evermatter.vault_store import ownership, read, write
 
 LIMIT = 1 << 20
 NEW = "Knowledge Base/Notes/Gamma.md"
@@ -83,8 +83,8 @@ def stored_body(root, rel):
 
 @pytest.mark.parametrize("store_rows", ["old_schema", "pending_derivation"])
 def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writer, monkeypatch, store_rows):
-    from exomem import deferred_index, freshness, index_sync, lexstore, readiness
-    from exomem.vault_store import derivation
+    from evermatter import deferred_index, freshness, index_sync, lexstore, readiness
+    from evermatter.vault_store import derivation
 
     if store_rows == "old_schema":
         with writer.handle.transaction() as tx:
@@ -110,7 +110,7 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
     assert lexstore.store_rows_serve(stored)
     assert deferred_index.add_full(stored, [ALPHA]) == 1
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
     freshness.reset_custody_telemetry()
     readiness.reset()
     try:
@@ -130,7 +130,7 @@ def test_replaying_a_full_index_receipt_keeps_store_recall_admitted(stored, writ
 def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, monkeypatch, backend):
     from test_records_recall_index_sync import _records_manifest
 
-    from exomem import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
+    from evermatter import deferred_index, index_sync, lexstore, readiness, recall_policy, warmup
 
     raw = stored / "Knowledge Base" / "Records" / "Example" / "items" / "entry.md"
     raw.parent.mkdir(parents=True)
@@ -149,8 +149,8 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
         old.execute("DROP TABLE semantic_units")
     assert deferred_index.add_full(stored, [rel]) == 1
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
     readiness.reset()
     try:
         readiness.manage_runtime()
@@ -174,7 +174,7 @@ def test_replaying_a_suppressed_record_keeps_the_file_catalogue_idle(stored, mon
 def test_lexical_write_reports_incomplete_when_it_cannot_read_the_store_mode(
     vault, monkeypatch,  # noqa: F811
 ):
-    from exomem import find_corpus, lexstore
+    from evermatter import find_corpus, lexstore
 
     def unavailable(_vault):
         raise OSError("temporary mode read failure")
@@ -205,7 +205,7 @@ def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(s
 
 
 def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer, tmp_path: Path, monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     original = "Knowledge Base/Entities/Libraries/Amber Registry.md"
     other = "Knowledge Base/Entities/Libraries/Quartz Archive.md"
     notes = (
@@ -401,8 +401,8 @@ def test_creation_guards_an_unguarded_stored_auxiliary(stored, writer, projectio
     """Creation must bind canonical auxiliary bytes with either a missing or stale projection."""
     from test_relation_review import _ID_B, _PAGE_B, _source
 
-    from exomem import relation_review
-    from exomem.collection_store import preview
+    from evermatter import relation_review
+    from evermatter.collection_store import preview
 
     auxiliary = "Knowledge Base/nav.md"
     write.commit(writer, put(auxiliary, b"# Earlier navigation\n"))

@@ -12,7 +12,7 @@ from test_working_set_conversation_carry import THREAD
 from test_working_set_conversation_carry import cvault as cvault
 from test_working_set_egress import _release
 
-from exomem import (
+from evermatter import (
     capture_carrier,
     commands,
     working_set,
@@ -21,8 +21,8 @@ from exomem import (
     working_set_index,
     working_set_resolve,
 )
-from exomem.governance import egress, policy
-from exomem.governance.principal import request_scope
+from evermatter.governance import egress, policy
+from evermatter.governance.principal import request_scope
 
 LOCAL_TURNS = (
     "i have a new plan; can you review it",

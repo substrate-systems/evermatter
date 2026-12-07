@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-HOOKS = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_hooks"
+HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
 PLUGIN_HOOKS = Path(__file__).resolve().parents[1] / "plugins" / "claude-code" / "hooks"
 
 
@@ -68,11 +68,11 @@ def test_each_short_nudge_stays_under_its_ceiling(name):
 
 def _mcp_fire(text: str) -> str:
     """What the agent reads when the hook blocks in MCP mode (the preamble included)."""
-    os.environ["EXOMEM_RETRIEVE_INJECT"] = "mcp"
+    os.environ["EVERMATTER_RETRIEVE_INJECT"] = "mcp"
     try:
         return capture._capture_reason(text)
     finally:
-        del os.environ["EXOMEM_RETRIEVE_INJECT"]
+        del os.environ["EVERMATTER_RETRIEVE_INJECT"]
 
 
 def test_a_whole_mcp_block_stays_one_short_paragraph():
@@ -143,7 +143,7 @@ def test_the_episode_ask_names_enough_fields_for_a_valid_record():
     import datetime as dt
     import re
 
-    from exomem import episode_capture
+    from evermatter import episode_capture
 
     named = set(re.findall(r"\b(subject|summary|worked_on|decided|open|said)\b", capture.EPISODE_ASK))
     call = {name: [f"a {name} item"] if name in {"worked_on", "decided", "open"} else f"a {name}" for name in named}
@@ -182,15 +182,15 @@ def test_the_maximal_pointer_keeps_the_already_covered_escape():
 def _run(script: str, event: dict, home: Path, **env: str) -> str:
     environment = {
         **os.environ,
-        "EXOMEM_HOOK_HOME": str(home),
-        "EXOMEM_HOOK_CLIENT": "claude",
+        "EVERMATTER_HOOK_HOME": str(home),
+        "EVERMATTER_HOOK_CLIENT": "claude",
         **env,
     }
     for name in (
-        "EXOMEM_RETRIEVE_INJECT",
+        "EVERMATTER_RETRIEVE_INJECT",
         "KB_RETRIEVE_INJECT",
-        "EXOMEM_SURFACE",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
+        "EVERMATTER_SURFACE",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
     ):
         environment.pop(name, None)
     # Env passed by the caller is authoritative, including a cooldown it sets.
@@ -234,9 +234,9 @@ def _landing_event(tmp_path: Path, session: str) -> dict:
 def test_every_capture_fire_is_the_short_check(tmp_path):
     event = _landing_event(tmp_path, "s-cap")
     env = {
-        "EXOMEM_PROMINENCE": "balanced",
-        "EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
-        "EXOMEM_EPISODE_ASK_TURNS": "0",
+        "EVERMATTER_PROMINENCE": "balanced",
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_EPISODE_ASK_TURNS": "0",
     }
     replies = [json.loads(_run("exomem_capture_nudge.py", event, tmp_path, **env)) for _ in range(3)]
 
@@ -244,7 +244,7 @@ def test_every_capture_fire_is_the_short_check(tmp_path):
 
 
 def test_the_retrieval_reminder_is_once_per_session_at_balanced(tmp_path):
-    env = {"EXOMEM_PROMINENCE": "balanced"}
+    env = {"EVERMATTER_PROMINENCE": "balanced"}
     first = _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-r"}, tmp_path, **env))
     second = _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-r"}, tmp_path, **env))
 
@@ -255,7 +255,7 @@ def test_the_retrieval_reminder_is_once_per_session_at_balanced(tmp_path):
 def test_the_client_wide_cooldown_still_suppresses_a_second_tab(tmp_path):
     """A fresh session opened inside the client-wide window is not told again what
     another session was just told; it stays eligible and is reminded after the window."""
-    env = {"EXOMEM_PROMINENCE": "balanced"}
+    env = {"EVERMATTER_PROMINENCE": "balanced"}
     _run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "tab-a"}, tmp_path, **env)
     quiet = _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "tab-b"}, tmp_path, **env))
     later = _context(
@@ -263,7 +263,7 @@ def test_the_client_wide_cooldown_still_suppresses_a_second_tab(tmp_path):
             "exomem_retrieve_nudge.py",
             {"prompt": PROMPT, "session_id": "tab-b"},
             tmp_path,
-            EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC="0",
+            EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC="0",
             **env,
         )
     )
@@ -273,7 +273,7 @@ def test_the_client_wide_cooldown_still_suppresses_a_second_tab(tmp_path):
 
 
 def test_maximal_follows_the_full_reminder_with_a_pointer_on_every_prompt(tmp_path):
-    env = {"EXOMEM_PROMINENCE": "maximal"}
+    env = {"EVERMATTER_PROMINENCE": "maximal"}
     texts = [
         _context(_run("exomem_retrieve_nudge.py", {"prompt": PROMPT, "session_id": "s-m"}, tmp_path, **env))
         for _ in range(3)
@@ -288,14 +288,14 @@ def test_a_lifecycle_event_rearms_both_full_texts(tmp_path):
         "exomem_retrieve_nudge.py",
         {"prompt": PROMPT, "session_id": session},
         tmp_path,
-        EXOMEM_PROMINENCE="balanced",
+        EVERMATTER_PROMINENCE="balanced",
     )
     _run(
         "exomem_capture_nudge.py",
         _landing_event(tmp_path, session),
         tmp_path,
-        EXOMEM_PROMINENCE="balanced",
-        EXOMEM_EPISODE_ASK_TURNS="0",
+        EVERMATTER_PROMINENCE="balanced",
+        EVERMATTER_EPISODE_ASK_TURNS="0",
     )
     state = tmp_path / ".cache" / "exomem-nudge"
     assert {f"retrieve_{session}", session} <= {p.name for p in state.iterdir()}
@@ -310,7 +310,7 @@ def test_a_lifecycle_event_rearms_both_full_texts(tmp_path):
             "exomem_retrieve_nudge.py",
             {"prompt": PROMPT, "session_id": session},
             tmp_path,
-            EXOMEM_PROMINENCE="balanced",
+            EVERMATTER_PROMINENCE="balanced",
         )
     )
     assert again == retrieve.REMINDER
@@ -324,8 +324,8 @@ def _isolated_env(tmp_path: Path, client: str, **extra: str) -> dict[str, str]:
         **keep,
         "HOME": str(tmp_path / "home"),
         "USERPROFILE": str(tmp_path / "home"),
-        "EXOMEM_HOOK_CLIENT": client,
-        "EXOMEM_PROMINENCE": "balanced",
+        "EVERMATTER_HOOK_CLIENT": client,
+        "EVERMATTER_PROMINENCE": "balanced",
         **extra,
     }
 
@@ -395,7 +395,7 @@ def test_a_real_precompact_rearms_the_retrieval_reminder_under_a_relocated_confi
         {"CLAUDE_CONFIG_DIR": "~/cfg-claude"},
         {"CODEX_HOME": "~/cfg-codex"},
         {"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": ""},
-        {"EXOMEM_HOOK_HOME": "~/shared", "CLAUDE_CONFIG_DIR": "/x", "CODEX_HOME": "/y"},
+        {"EVERMATTER_HOOK_HOME": "~/shared", "CLAUDE_CONFIG_DIR": "/x", "CODEX_HOME": "/y"},
     ],
 )
 def test_every_hook_resolves_its_home_the_way_the_checkpoint_does(
@@ -403,11 +403,11 @@ def test_every_hook_resolves_its_home_the_way_the_checkpoint_does(
 ):
     """The three standalone scripts cannot import each other, so the resolution is
     mirrored; this pins the mirrors to `resolve_home`, the one definition."""
-    for name in ("EXOMEM_HOOK_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+    for name in ("EVERMATTER_HOOK_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", client)
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
     for key, value in environ.items():
         monkeypatch.setenv(key, value)
 

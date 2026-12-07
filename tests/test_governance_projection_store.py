@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths, state_paths
-from exomem.governance import projection_store, projections
-from exomem.governance.decisions import Decision
+from evermatter import reserved_paths, state_paths
+from evermatter.governance import projection_store, projections
+from evermatter.governance.decisions import Decision
 
 
 def _key() -> projections.ProjectionNamespaceKey:

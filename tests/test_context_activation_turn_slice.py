@@ -21,7 +21,7 @@ from test_activate_context_turn_slice import (
 from test_context_activation_real_compiler import PASSING_TODAY
 from test_governance_egress import _external
 
-from exomem.governance import principal
+from evermatter.governance import principal
 
 pytestmark = [pytest.mark.timeout(1800)]
 

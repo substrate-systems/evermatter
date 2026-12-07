@@ -11,13 +11,13 @@ import os
 import pytest
 from test_shared_originals import _pooled_capture
 
-from exomem import init, kbdir, layout, media_jobs, media_processing, media_worker
+from evermatter import init, kbdir, layout, media_jobs, media_processing, media_worker
 
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
 
 
 def test_the_media_child_extracts_a_pooled_original_in_a_root_vault(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -25,7 +25,7 @@ def test_the_media_child_extracts_a_pooled_original_in_a_root_vault(tmp_path, mo
     of a pooled original ended "input identity unavailable" and nothing attached to a new vault was extracted."""
     vault = tmp_path / "flat"
     init.init_vault(vault, vault_layout="root")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     added = _pooled_capture(vault, tmp_path, monkeypatch, "minutes.txt", b"the minutes of the quarterly meeting")
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     media_processing.reconcile_media(vault, added.artifact_path)

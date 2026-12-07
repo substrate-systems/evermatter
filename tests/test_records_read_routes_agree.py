@@ -48,9 +48,9 @@ from test_records_reads_last_commit import (
     with_spans,
 )
 
-from exomem import commands, context_refs, episode_workflow, memory_refs, writer_lease
-from exomem.governance import receipts
-from exomem.governance.principal import request_scope
+from evermatter import commands, context_refs, episode_workflow, memory_refs, writer_lease
+from evermatter.governance import receipts
+from evermatter.governance.principal import request_scope
 
 
 @dataclass(frozen=True)
@@ -204,8 +204,8 @@ def the_owner_under_an_access_exclusion(root, monkeypatch):
     """The owner, with an Access exclusion of the store collection's manifest."""
     from test_collection_store_service import OWNER
 
-    from exomem import access
-    from exomem.kbdir import managed_split
+    from evermatter import access
+    from evermatter.kbdir import managed_split
 
     access.access_config_path(root).write_text(f"excluded: ['{managed_split(manifest_path())}']\n", encoding="utf-8")
     return OWNER
@@ -215,7 +215,7 @@ def a_source_restricted_owner(root, monkeypatch):
     """The owner on a connection whose source access is limited, as a RAW protection or a connector ceiling limits it."""
     from test_collection_store_service import OWNER
 
-    from exomem.governance import raw_protection
+    from evermatter.governance import raw_protection
 
     monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda root, principal, **_: False)
     return OWNER
@@ -230,7 +230,7 @@ RESTRICTED_SHAPES = [shape for shape in SHAPES if shape.name == "filtered page" 
 
 def reply_or_refusal(read):
     """The read's reply, or the code and message of its refusal: two routes must agree on either."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     def answer():
         try:
@@ -287,7 +287,7 @@ def off_the_route(request, monkeypatch):
     """Which collection the snapshot route leaves to the queue until S3: the service's store collection kept in
     the older typed-v1 encoding when its rows migrate, or a derived collection that the test creates."""
     if request.param == "typed-v1":
-        from exomem.collection_store import typed_storage
+        from evermatter.collection_store import typed_storage
 
         migrate = typed_storage.migrate_batch
 
@@ -309,7 +309,7 @@ def the_owner_under_an_access_exclusion_of_another_path(root, monkeypatch):
     """The owner, with an Access exclusion of a note that none of the read's rows come from."""
     from test_collection_store_service import OWNER
 
-    from exomem import access
+    from evermatter import access
 
     access.access_config_path(root).write_text("excluded: ['Private/Secret.md']\n", encoding="utf-8")
     return OWNER
@@ -336,7 +336,7 @@ def test_a_restricted_query_of_a_collection_off_the_route_queues_as_the_owners_d
     rule adds and withholds, and a caller from whom a row can be withheld records its disclosure."""
     from test_collection_store_derived import DERIVED, PATH, TEXT
 
-    from exomem.collection_store import capability
+    from evermatter.collection_store import capability
 
     root = service.root
     query = QUERY
@@ -362,8 +362,8 @@ def test_a_restricted_query_of_a_collection_off_the_route_queues_as_the_owners_d
 
 @pytest.mark.parametrize("files_present", [False, True], ids=["metadata-only", "files-present"])
 def test_inventory_reaches_a_tracker_after_retained_projection_paths(service, monkeypatch, files_present):
-    from exomem.collection_store.preview import bound_writer
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.collection_store.preview import bound_writer
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     server = runtime._server(root)
@@ -394,7 +394,7 @@ def test_inventory_reaches_a_tracker_after_retained_projection_paths(service, mo
 
 
 def change_before_disclosure(monkeypatch, change):
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     emit = egress.emit_boundary_receipt
     attempts = []
@@ -411,7 +411,7 @@ def change_before_disclosure(monkeypatch, change):
 
 
 def test_inventory_rechecks_view_ownership_at_release(service, monkeypatch):
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     root = service.root
     server = runtime._server(root)
@@ -431,7 +431,7 @@ def test_inventory_rechecks_view_ownership_at_release(service, monkeypatch):
 
 
 def test_a_projected_link_rechecks_its_target_holds_at_release(service, monkeypatch):
-    from exomem.collection_store.preview import bound_writer
+    from evermatter.collection_store.preview import bound_writer
 
     root = service.root
     server = runtime._server(root)
@@ -509,9 +509,9 @@ def test_an_access_exclusion_keeps_the_owners_reads_on_the_snapshot_route(servic
     path on its snapshot (tasks 2.4 and 4.2)."""
     from test_collection_store_service import KEY
 
-    from exomem import access
-    from exomem.cli_ops import OpError
-    from exomem.kbdir import managed_split
+    from evermatter import access
+    from evermatter.cli_ops import OpError
+    from evermatter.kbdir import managed_split
 
     root, server = service.root, runtime._server(service.root)
     call(root, "record_memory", action="append", collection=KEY, item={"title": "Filed row"}, why="a visible row")
@@ -540,7 +540,7 @@ def test_a_host_requirement_that_cannot_be_read_withholds_the_collection_on_both
     its own snapshot and answers what the queue answers (task 4.2)."""
     from pathlib import Path
 
-    from exomem.governance import connector_boundary
+    from evermatter.governance import connector_boundary
 
     root, server = service.root, runtime._server(service.root)
     requirement = root / connector_boundary.requirement_relative_path()
@@ -568,7 +568,7 @@ def test_enrolled_governance_releases_the_same_rows_on_both_routes(service, monk
     from test_collection_field_admission import GUEST
     from test_collection_store_governance import session
 
-    from exomem.governance import authorization_custody
+    from evermatter.governance import authorization_custody
 
     root, server = service.root, runtime._server(service.root)
     who = session(service, monkeypatch, paths="Unrelated/**")
@@ -590,8 +590,8 @@ def test_a_lifecycle_marker_keeps_the_owners_rows_on_the_queue_until_receipt_his
     from test_collection_store_service import OWNER
     from test_governance_egress import write_scope
 
-    from exomem.governance import lifecycle
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import lifecycle
+    from evermatter.governance.principal import request_scope
 
     root, server = service.root, runtime._server(service.root)
     unrelated = "Knowledge Base/Reference/Unrelated.md"
@@ -640,7 +640,7 @@ def test_a_receipt_store_that_refuses_the_append_withholds_a_restricted_page(ser
     """The disclosure receipt commits under the release pin (task 4.5): a refused append releases no rows."""
     from test_collection_field_admission import GUEST
 
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     root = service.root
     a_rule_that_withholds_one_row(root)
@@ -713,8 +713,8 @@ def test_a_restricted_curation_preview_status_and_episode_coverage_answer_the_sa
     )
     from test_collection_store_service import OWNER
 
-    from exomem import access
-    from exomem.governance import raw_protection
+    from evermatter import access
+    from evermatter.governance import raw_protection
 
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     root = legacy_vault(env)
@@ -760,8 +760,8 @@ def test_a_query_of_a_collection_migrated_from_files_answers_the_same_on_both_ro
     for the store thread, so a held store thread refused the owner's query of it as
     `COLLECTION_STORE_BUSY`. Such a query reads by the ordinary release path on the read's own
     snapshot (design D5), and its whole read spends the Records row-visit allowance there (D11)."""
-    from exomem.cli_ops import OpError
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.cli_ops import OpError
+    from evermatter.query_engine import runtime as query_runtime
 
     root = legacy_vault(env)
     service = migrated(root, capsys)
@@ -796,7 +796,7 @@ def test_a_query_of_a_collection_migrated_from_files_answers_the_same_on_both_ro
 
 def fill_the_gate_but_one_slot(root, held):
     """Hold every slot of the store's reader gate except one, as other reads in flight do. Returns the gate."""
-    from exomem.collection_store import connection, reader_gate
+    from evermatter.collection_store import connection, reader_gate
 
     gate = reader_gate.gate_for(connection.store_path(root))
     # One client holds at most half of the slots, so each holder is a client of its own.
@@ -827,7 +827,7 @@ def test_a_read_that_opens_a_session_inside_answers_when_its_slot_is_the_last_on
 
 
 def test_the_same_title_lookup_is_refused_when_its_nested_reader_cannot_reuse_the_slot(service, monkeypatch):
-    from exomem.collection_store import reader_gate
+    from evermatter.collection_store import reader_gate
 
     monkeypatch.setattr(reader_gate, "current", lambda: None)
     with ExitStack() as held:
@@ -839,8 +839,8 @@ def test_the_same_title_lookup_is_refused_when_its_nested_reader_cannot_reuse_th
 
 def test_a_planning_query_answers_under_the_row_visit_allowance_of_a_records_query(service, monkeypatch):
     """A Planning query reads its rows beside the store thread, so it spends the Records allowance as a Records query does."""
-    from exomem.cli_ops import OpError
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.cli_ops import OpError
+    from evermatter.query_engine import runtime as query_runtime
 
     root = service.root
     a_plan_with_an_item(root)

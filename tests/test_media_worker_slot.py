@@ -22,7 +22,7 @@ from test_media_slot_lease import (
 )
 from test_media_worker import _cloud_brakes, _preserve_media_stub, _run_supervisor_for, _wait_until
 
-from exomem import (
+from evermatter import (
     cuda_containment,
     extract,
     media_jobs,
@@ -30,7 +30,7 @@ from exomem import (
     media_worker,
     media_worker_child,
 )
-from exomem.media_slot_client import CELL_ID_ENV, URL_ENV, SlotClient
+from evermatter.media_slot_client import CELL_ID_ENV, URL_ENV, SlotClient
 
 TOWER = 512  # MiB the CLIP tower reserves beside the stage's engine
 BUDGETS = {
@@ -42,8 +42,8 @@ BUDGETS = {
 
 @pytest.fixture(autouse=True)
 def _cloud_cell(vault, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.setenv("EXOMEM_MEDIA_BUDGETS", json.dumps(BUDGETS))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_MEDIA_BUDGETS", json.dumps(BUDGETS))
     _cloud_brakes(monkeypatch, {"anon": 1 << 30, "pressure": 0.0})
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
     monkeypatch.setenv(CELL_ID_ENV, A)
@@ -149,7 +149,7 @@ def test_a_job_that_loads_the_clip_tower_reserves_the_tower_as_well(
 ) -> None:
     # The tower's memory is real: a slot sized for the stage engine alone would let another
     # cell take the room that the tower fills.
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)  # the suite turns the tower off
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)  # the suite turns the tower off
     _enqueue(vault, "photo.png", "image", do_ocr=True, do_clip=True)
     child = _Child()
     listening, clock, leases = _supervised_against_a_lease(vault, monkeypatch, lambda _worker: child)

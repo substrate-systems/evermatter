@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs
+from evermatter import held_fs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -81,7 +81,7 @@ def test_the_probe_and_the_host_question_share_one_predicate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`_probe` must not carry a second, drifting copy of the platform rule."""
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     monkeypatch.setattr(_held_fs_posix, "platform_supported", lambda: False)
     held_fs.reset_capability_cache_for_tests()
@@ -101,7 +101,7 @@ def test_acquire_refuses_rather_than_falling_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No fallback: a host with no backend gets a refusal, never a weaker route."""
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     monkeypatch.setattr(_held_fs_posix, "platform_supported", lambda: False)
     held_fs.reset_capability_cache_for_tests()
@@ -118,7 +118,7 @@ def test_acquire_refuses_rather_than_falling_back(
 
 
 def test_a_vault_command_refuses_with_one_message(unsupported) -> None:
-    from exomem import __main__ as entry
+    from evermatter import __main__ as entry
 
     refusal = entry._unsupported_platform_refusal(["ask"])
 
@@ -133,13 +133,13 @@ def test_a_vault_command_refuses_with_one_message(unsupported) -> None:
 )
 def test_diagnosis_and_identification_stay_reachable(argv, unsupported) -> None:
     """A user on an unsupported platform must be able to ask what is wrong."""
-    from exomem import __main__ as entry
+    from evermatter import __main__ as entry
 
     assert entry._unsupported_platform_refusal(argv) is None
 
 
 def test_a_supported_host_is_never_refused() -> None:
-    from exomem import __main__ as entry
+    from evermatter import __main__ as entry
 
     assert entry._unsupported_platform_refusal(["ask"]) is None
     assert entry._unsupported_platform_refusal([]) is None
@@ -157,7 +157,7 @@ def test_doctor_reports_the_missing_backend_as_a_failure(
     `urllib.request`, which on a faked `darwin` tries to import the macOS-only
     `_scproxy` and dies for a reason that has nothing to do with this check.
     """
-    from exomem import doctor
+    from evermatter import doctor
 
     monkeypatch.setattr(
         held_fs,
@@ -179,7 +179,7 @@ def test_doctor_reports_the_missing_backend_as_a_failure(
 
 
 def test_doctor_passes_where_a_backend_exists() -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     check = doctor._check_held_filesystem_platform()
 
@@ -273,7 +273,7 @@ def test_the_windows_backend_serves_whatever_sys_platform_claims(
     that globally sends pytest's own teardown down a Windows path and into
     `ctypes.windll`, which does not exist here.
     """
-    from exomem import _held_fs_windows
+    from evermatter import _held_fs_windows
 
     monkeypatch.setattr(sys, "platform", "darwin")
 

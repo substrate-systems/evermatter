@@ -22,9 +22,9 @@ def _proposal() -> dict[str, object]:
 
 
 def test_workflow_save_and_refresh_use_the_writer_lease_mutation_envelope(tmp_path: Path) -> None:
-    from exomem import commands
-    from exomem.init import init_vault
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.init import init_vault
+    from evermatter.writer_lease import invoke_command
 
     init_vault(tmp_path)
     command = next(item for item in commands.COMMANDS if item.name == "schema_memory")
@@ -65,19 +65,19 @@ def test_workflow_save_and_refresh_use_the_writer_lease_mutation_envelope(tmp_pa
 def test_schema_memory_entity_type_save_dispatches_as_a_mutation_while_inventory_stays_lease_free(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
-    from exomem.governance.principal import library_scope
-    from exomem.init import init_vault
-    from exomem.writer_lease import invoke_command, reset_managers_for_tests
+    from evermatter import commands
+    from evermatter.governance.principal import library_scope
+    from evermatter.init import init_vault
+    from evermatter.writer_lease import invoke_command, reset_managers_for_tests
 
     init_vault(tmp_path)
     command = next(item for item in commands.COMMANDS if item.name == "schema_memory")
     with monkeypatch.context() as isolated:
-        isolated.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:1")
-        isolated.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "main")
-        isolated.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "desktop")
-        isolated.setenv("EXOMEM_WRITER_LEASE_TIMEOUT", "0.05")
-        isolated.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
+        isolated.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
+        isolated.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
+        isolated.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "desktop")
+        isolated.setenv("EVERMATTER_WRITER_LEASE_TIMEOUT", "0.05")
+        isolated.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
         try:
             inventory = invoke_command(
                 command,
