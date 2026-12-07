@@ -30,12 +30,17 @@ A save-bound ticket's send SHALL accept a `sha256` form field beside `file`, `la
 
 ### Requirement: A no-length send on a sizeless ticket is refused before the ticket is spent
 
-A send with no `Content-Length` on a ticket that declares no size SHALL be refused before the ticket is spent. It SHALL count toward none of the ticket's sends.
+On a personal server, a send with no `Content-Length` on a ticket that declares no size SHALL be refused before the ticket is spent, and it SHALL count toward none of the ticket's sends. A Cloud cell's gateway relays the body as a stream with no `Content-Length`, so such a send SHALL be admitted and the cap SHALL be enforced while the body streams.
 
 #### Scenario: A send without Content-Length on a sizeless ticket
 
-- **WHEN** a send arrives with no `Content-Length` on a ticket that declares no size
+- **WHEN** a send arrives with no `Content-Length` on a personal server's ticket that declares no size
 - **THEN** it is refused before the ticket is spent and the ticket loses no send
+
+#### Scenario: A Cloud send without Content-Length
+
+- **WHEN** a send arrives with no `Content-Length` on a Cloud ticket
+- **THEN** it is admitted, and a body over the ticket's cap is refused while it streams
 
 ### Requirement: The served line measures the file and takes its ticket
 
@@ -112,18 +117,18 @@ The exchange SHALL remove the claim under the ticket store's lock before it runs
 
 ### Requirement: The claim exchange answers in response headers
 
-The claim exchange SHALL answer in response headers that carry the token, its kind and the send target. The served line SHALL read them with `curl -D` and SHALL parse no reply body. An exchange refusal SHALL lead with the plain sentence the line prints.
+The claim exchange SHALL answer in response headers that carry the token, its kind and the send target, which the served line SHALL read with `curl -D`. A refusal SHALL lead its JSON body with a plain `outcome` sentence, which the line reads without a JSON parser.
 
 #### Scenario: The exchange answers in headers
 
 - **WHEN** the served line exchanges a claim
 - **THEN** the token, its kind and the send target arrive in response headers
-- **AND** the line reads them with `curl -D` and parses no body
+- **AND** the line reads them with `curl -D`
 
 #### Scenario: A refused exchange prints its sentence
 
 - **WHEN** the exchange refuses a claim
-- **THEN** the refusal leads with the plain sentence, and the line prints it
+- **THEN** the refusal's body leads with the plain `outcome` sentence, and the line reads and prints it
 
 ### Requirement: An over-cap upload sends in parts that resume
 
@@ -134,6 +139,15 @@ On a personal server, a file measured over the one-request cap SHALL be sent in 
 - **WHEN** a parts send stops before its last part and is run again
 - **THEN** it resumes at the offset the server reports, and the save commits when the last part lands
 - **AND** the state file lives in `${TMPDIR:-/tmp}`, readable only by the user
+
+### Requirement: The session's state rides in a response header
+
+A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-State` header. The served line SHALL read the state from the `curl -D` header dump, never by matching the body.
+
+#### Scenario: The settle poll reads the header
+
+- **WHEN** the parts line polls the session after the last part
+- **THEN** the state arrives in the `Exomem-Upload-State` header and the line reads it from the header dump
 
 ### Requirement: A parts send carries its own digest
 
