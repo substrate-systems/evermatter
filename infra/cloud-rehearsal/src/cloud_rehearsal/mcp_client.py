@@ -72,11 +72,11 @@ class HeadlessBrowser:
         return self._resolver.async_client(cookies=cookies, follow_redirects=False)
 
     async def redeem_invite(self, token: str) -> BrowserSession:
-        """The invite link's page: POST /api/exomem/access/redeem."""
+        """The invite link's page: POST /api/evermatter/access/redeem."""
 
         async with self._client({}) as client:
             response = await client.post(
-                f"{PUBLIC_BASE_URL}/api/exomem/access/redeem",
+                f"{PUBLIC_BASE_URL}/api/evermatter/access/redeem",
                 json={"token": token},
                 headers={"origin": PUBLIC_BASE_URL},
             )

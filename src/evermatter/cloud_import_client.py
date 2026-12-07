@@ -31,9 +31,9 @@ from .cloud_import_job import _private_json
 # The production Cloud endpoints for `exomem cloud import` and `exomem cloud export`. The Cloud owner
 # confirmed both. The MCP URL is defined in `cloud_address`, and it is the resource of the Cloud plugin
 # definition, which a test compares. The API base is Substrate's public origin, where the Cloud routes
-# under /api/exomem are served.
+# under /api/evermatter are served.
 PRODUCTION_MCP_URL = cloud_address.MCP_URL
-PRODUCTION_API_BASE_URL = "https://substratesystems.io"
+PRODUCTION_API_BASE_URL = "https://evermatter.ai"
 
 # Where a run is when it fails; the failure report names it.
 PREFLIGHT = "preflight"
@@ -509,7 +509,7 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
     if uploads is None:
         # Presigned storage URLs never receive the API's OAuth bearer.
         uploads = httpx2.AsyncClient(timeout=120)
-    base = config.api_base_url.rstrip("/") + "/api/exomem/cloud/imports"
+    base = config.api_base_url.rstrip("/") + "/api/evermatter/cloud/imports"
     try:
         response = await api.request("GET", base)
         response.raise_for_status()

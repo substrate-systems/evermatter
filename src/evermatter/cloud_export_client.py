@@ -363,7 +363,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
     if api is None:
         api = authorized_api_client(config)
     origin = config.api_base_url.rstrip("/")
-    base = origin + "/api/exomem/cloud/exports"
+    base = origin + "/api/evermatter/cloud/exports"
     managed_identity = request_new
     try:
         if request_new:

@@ -822,7 +822,7 @@ class _Run:
         await self.settle(window)
 
     def _row_url(self, import_id: str) -> str:
-        return self.config.api_base_url.rstrip("/") + "/api/exomem/cloud/imports/" + import_id
+        return self.config.api_base_url.rstrip("/") + "/api/evermatter/cloud/imports/" + import_id
 
     async def _own_row(self, import_id: str) -> dict | None:
         """Cloud's row for one of the window's import IDs, or None when Cloud cannot show a row for it."""
@@ -1227,7 +1227,7 @@ async def _import_folder(source, config, checkpoint, *, cell, api, uploads, incl
         raise CloudImportError(PREFLIGHT, "CHECKPOINT_MISMATCH", "the checkpoint belongs to another source or Cloud endpoint")
     if series is not None:
         held.append(series)
-    base = config.api_base_url.rstrip("/") + "/api/exomem/cloud/imports"
+    base = config.api_base_url.rstrip("/") + "/api/evermatter/cloud/imports"
     response = await api.request("GET", base)
     response.raise_for_status()
     limits = response.json().get("limits")

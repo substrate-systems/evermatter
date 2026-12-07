@@ -343,7 +343,7 @@ async def seed_oauth_client(substrate: Substrate) -> None:
 
 
 async def seed_invite(substrate: Substrate, email: str, *, paid: bool) -> str:
-    """What `POST /api/exomem/admin/invites` stores before it emails the link."""
+    """What `POST /api/evermatter/admin/invites` stores before it emails the link."""
 
     token = b64url(secrets.token_bytes(32))
     connection = await asyncpg.connect(substrate.owner_dsn)
@@ -365,7 +365,7 @@ async def seed_invite(substrate: Substrate, email: str, *, paid: bool) -> str:
 
 
 async def seed_deletion_token(substrate: Substrate, *, user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
-    """What `POST /api/exomem/deletion/request` stores before it emails the token."""
+    """What `POST /api/evermatter/deletion/request` stores before it emails the token."""
 
     token = b64url(secrets.token_bytes(32))
     connection = await asyncpg.connect(substrate.owner_dsn)

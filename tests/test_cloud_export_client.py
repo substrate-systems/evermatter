@@ -91,7 +91,7 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
         assert archive.stat().st_mode & 0o777 == 0o600
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [archive.name]
     # The link request retries a 202 until the controller issues the link.
-    assert api_requests.count(("POST", f"/api/exomem/cloud/exports/{EXPORT_ID}/link")) == 2
+    assert api_requests.count(("POST", f"/api/evermatter/cloud/exports/{EXPORT_ID}/link")) == 2
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows retains the destination without sharing delete access")
