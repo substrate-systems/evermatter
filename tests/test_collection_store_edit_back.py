@@ -1382,18 +1382,13 @@ def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monke
     """Defect: a views tick's boundary hold ran under "command" — it counted as an interactive
     waiter, so background work yielded to itself, and it fed the governed-write hold bar it is
     not a sample of. The store thread's own writes hold as "background"; a request's write still
-    counts both ways."""
-    import contextlib
-
+    counts both ways. (`waiter_count` already proves a non-interactive kind is never counted.)"""
     from exomem import latency_watch
-    from exomem.collection_store import runtime
+    from exomem.collection_store.writer import CollectionWriter
 
     root = served.root
-    server = runtime._server(root)
     watch = latency_watch.Watch(started_at=time.time() - latency_watch.STARTUP_GRACE_SECONDS - 60)
     monkeypatch.setattr(latency_watch, "_HOLDS", watch)
-    manager = server.manager
-    boundary = manager._mutation_coordinator_for(root)
     observed = []
     real_observe = latency_watch.observe_hold
 
@@ -1403,44 +1398,14 @@ def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monke
 
     monkeypatch.setattr(latency_watch, "observe_hold", spy_hold)
     owner(root, "record_memory", action="append", collection=CID,
-          item={"title": "Parked", "count": 1}, why="capture")  # views stay pending for the tick
-    held, release, parked = threading.Event(), threading.Event(), threading.Event()
-    parked_ops = []  # the operation label each write parked under the hold will report
-    real_guard = manager.mutation_guard
-
-    def spy_guard(*args, **kwargs):
-        @contextlib.contextmanager
-        def observed_guard():
-            if held.is_set():
-                parked_ops.append(kwargs.get("operation") or "unknown")
-                parked.set()  # a store-thread write reached its boundary wait under the hold
-            with real_guard(*args, **kwargs) as mutation:
-                yield mutation
-
-        return observed_guard()
-
-    monkeypatch.setattr(manager, "mutation_guard", spy_guard)
-
-    def other_holder():
-        with boundary.hold(timeout_seconds=30.0, operation="test other hold", holder_kind="command"):
-            held.set()
-            release.wait(30)
-
-    holder = threading.Thread(target=other_holder)
-    holder.start()
-    assert held.wait(10), "the other hold never took the boundary"
-    try:
-        assert parked.wait(10), "no store-thread write reached its boundary wait"
-        time.sleep(0.3)  # a negative observation, as the waiter-count tests make it
-        assert boundary.waiter_count() == 0, "a tick write parked on the boundary counted as a waiter"
-    finally:
-        release.set()
-        held.clear()  # later guards, like the request below, are not the parked writes
-    holder.join(10)
-
-    assert parked_ops, "no store-thread write parked under the hold"
-    until(lambda: all((op, "background") in observed for op in list(parked_ops)))
-    assert all((op, "command") not in observed for op in parked_ops)
+          item={"title": "Kind", "count": 1}, why="capture")  # a views tick publishes its view
+    # A store-thread views write holds the boundary under its writer method's name; no request
+    # runs these, so "command" there could only be the unfixed default _mutate passed.
+    tick_writes = {CollectionWriter.reconcile_views.__name__,
+                   CollectionWriter.invalidate_history_pages.__name__}
+    until(lambda: any(op in tick_writes for op, _kind in observed))
+    tick_holds = [(op, kind) for op, kind in observed if op in tick_writes]
+    assert {kind for _op, kind in tick_holds} == {"background"}
     owner(root, "record_memory", action="append", collection=CID,
           item={"title": "Hold bar", "count": 1}, why="capture")
     until(lambda: ("record_memory", "command") in observed)
