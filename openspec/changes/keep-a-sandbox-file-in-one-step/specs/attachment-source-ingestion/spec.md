@@ -7,13 +7,18 @@
 #### Scenario: An agent declares a file it cannot attach
 
 - **WHEN** an agent calls `save_source` with a title, a source kind and `upload` naming a file on its disk
-- **THEN** the reply issues an upload ticket and nothing is stored yet
+- **THEN** the reply issues a save-bound claim or ticket and nothing is stored yet
 - **AND** no `files` handle was needed
 
 #### Scenario: upload needs no declared size
 
 - **WHEN** an agent calls `save_source` with `upload` carrying only `filename`
-- **THEN** the reply issues an upload ticket bound to the save
+- **THEN** the reply issues a save-bound claim, which carries no send rights
+
+#### Scenario: The filename rule stays on upload_files
+
+- **WHEN** `upload_files` is called with a `filename` and no `size_bytes`
+- **THEN** it is refused as today, while `save_source` accepts `upload` with `filename` alone
 
 #### Scenario: upload excludes the byte fields
 
@@ -63,9 +68,9 @@ One list SHALL settle every field an `upload` call cannot take as sent: `passage
 - **WHEN** an `upload` call carries `adoption`, `archive`, `passages` or `transcriptions`
 - **THEN** the call is refused at issue and the refusal names the field
 
-### Requirement: A save-bound upload ticket carries the save
+### Requirement: A save-bound call issues a claim or a ticket bound to the save
 
-The reply to an `upload` call SHALL issue a single-use ticket whose record carries the call's validated save arguments, bound to the issuing session. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable and `<file>` for the path. The line SHALL measure the file itself. It SHALL compute a `sha256` field with `sha256sum`, falling back to `shasum -a 256`, and omit it when neither tool prints a digest.
+The reply to an `upload` call SHALL be bound to the call's validated save arguments and the issuing session. A declared `size_bytes` SHALL issue the single-use ticket at once. Without one the reply SHALL issue a save-bound claim, which carries no send rights. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable and `<file>` for the path. The line SHALL compute a `sha256` field with `sha256sum` or `shasum -a 256`, omitting it when neither prints a digest.
 
 #### Scenario: One call and one send
 
@@ -73,15 +78,20 @@ The reply to an `upload` call SHALL issue a single-use ticket whose record carri
 - **THEN** the send's reply reports the save's outcome
 - **AND** the agent makes no second call
 
+#### Scenario: A declared size issues the ticket at once
+
+- **WHEN** an agent calls `save_source` with `upload` carrying `filename` and `size_bytes`
+- **THEN** the reply issues the send ticket itself, and no claim is written
+
 ### Requirement: An upload call's reply leads with one plain sentence
 
-The reply to an `upload` call SHALL lead with one sentence telling the agent to run the served line. The ticket, the `status` read and other details SHALL sit in a clearly marked diagnostics part below it.
+The reply to an `upload` call SHALL lead with the outcome sentence "The file is not kept yet." The run instruction and the served line SHALL sit in their own field. The claim or ticket, the `status` read and other details SHALL sit in a clearly marked diagnostics part below it.
 
 #### Scenario: The call's reply stays plain
 
-- **WHEN** an `upload` call issues its ticket
-- **THEN** the reply's leading sentence tells the agent to run the line
-- **AND** the ticket and the `status` read sit in a marked diagnostics part
+- **WHEN** an `upload` call issues its reply
+- **THEN** its leading sentence is "The file is not kept yet."
+- **AND** the run instruction and the served line sit in their own field
 
 ### Requirement: A Source-bound send saves on arrival
 
@@ -103,9 +113,9 @@ When a Source-bound save on arrival is refused, the send's reply SHALL carry the
 - **THEN** the send's reply names the refusal and carries the held `file`
 - **AND** `save_source` with that `file` keeps it before the hold expires
 
-### Requirement: A save-bound ticket's status is readable
+### Requirement: A save-bound reply's status is readable
 
-A save-bound ticket's reply SHALL carry a `status` name that cannot redeem the ticket. `uploads.status` SHALL report its state with the same vocabulary a page ticket's read uses, on a personal server and on a Cloud cell.
+The reply to an `upload` call SHALL carry a `status` name that cannot redeem the claim or ticket. The name SHALL survive the exchange onto the minted ticket. `uploads.status` SHALL report its state with the same vocabulary a page ticket's read uses, on a personal server and on a Cloud cell.
 
 #### Scenario: The send's outcome is readable after a break
 
@@ -119,7 +129,7 @@ A save-bound ticket's reply SHALL carry a `status` name that cannot redeem the t
 
 ### Requirement: Save-bound upload refusals name the fix
 
-Every refusal of an `upload` call or its send SHALL name the field or the change that fixes it. A malformed `upload` object names its field. An over-cap declaration names the cap. A refused send's reply SHALL say whether its ticket still works.
+Every refusal of an `upload` call, its exchange or its send SHALL name the field or the change that fixes it. A malformed `upload` object names its field. An over-cap declaration names the cap. A refused send's or exchange's reply SHALL say whether its ticket or claim still works.
 
 #### Scenario: A refused send that kept nothing
 

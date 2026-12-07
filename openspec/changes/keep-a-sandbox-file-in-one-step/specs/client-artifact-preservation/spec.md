@@ -7,7 +7,7 @@
 #### Scenario: Proof on disk with no attachment
 
 - **WHEN** an agent calls `save_evidence` with `scope`, `category` and `upload` naming a file on its disk
-- **THEN** the reply issues an Evidence-bound ticket, and the send's reply carries the stored receipt
+- **THEN** the reply issues an Evidence-bound claim or ticket, and the send's reply carries the stored receipt
 
 #### Scenario: upload excludes the byte fields
 
@@ -28,47 +28,62 @@ A save-bound ticket's send SHALL accept a `sha256` form field beside `file`, `la
 - **WHEN** a send arrives with no `sha256` field
 - **THEN** the server keeps its own hash of the received bytes
 
-### Requirement: A no-length send on a sizeless ticket is refused before the claim
+### Requirement: A no-length send on a sizeless ticket is refused before the ticket is spent
 
-A send with no `Content-Length` on a ticket that declares no size SHALL be refused before the claim. It SHALL count toward none of the ticket's sends.
+A send with no `Content-Length` on a ticket that declares no size SHALL be refused before the ticket is spent. It SHALL count toward none of the ticket's sends.
 
 #### Scenario: A send without Content-Length on a sizeless ticket
 
 - **WHEN** a send arrives with no `Content-Length` on a ticket that declares no size
-- **THEN** it is refused before the claim and the ticket loses no send
+- **THEN** it is refused before the ticket is spent and the ticket loses no send
 
-### Requirement: The served line measures the file and picks its path
+### Requirement: The served line measures the file and takes its ticket
 
-The served line SHALL measure the file itself. At or under the one-request cap it SHALL make one send, whose `Content-Length` the server SHALL admit before the claim. Over the cap on a personal server the same line SHALL open one resumable session with the ticket, whose `Upload-Length` the server SHALL admit before the claim.
+The served line SHALL measure the file itself. It SHALL exchange a save-bound claim plus the measured size for the send ticket through the same issue path a declared `size_bytes` takes. At or under the one-request cap the ticket takes one send, whose `Content-Length` the server SHALL admit before the ticket is spent. Over the cap on a personal server the ticket opens one resumable session, whose `Upload-Length` the server SHALL admit before the ticket is spent.
 
 #### Scenario: A file at or under the cap
 
 - **WHEN** the served line measures the file at or under the one-request cap
-- **THEN** it makes one send, and the server admits its `Content-Length` before the claim
+- **THEN** the exchange returns a ticket for one send, and the server admits its `Content-Length` before the ticket is spent
 
 #### Scenario: A file over the cap
 
 - **WHEN** the served line measures the file over the one-request cap on a personal server
-- **THEN** the same line opens one resumable session with the ticket
-- **AND** the server admits the session's `Upload-Length` before the claim
+- **THEN** the exchange returns a ticket for one resumable session
+- **AND** the server admits the session's `Upload-Length` before the ticket is spent
 
-### Requirement: A save-bound ticket authorises one send path
+### Requirement: A save-bound claim exchanges once for its ticket
 
-A save-bound ticket SHALL authorise either one send or one parts session, never both. Once a send is used or a parts session opens, the ticket SHALL refuse the other path.
+A save-bound claim SHALL carry no send rights, and no send route SHALL accept one. The exchange SHALL reuse the issue path a declared `size_bytes` takes and SHALL consume the claim, so one claim yields one ticket of one kind. Admission, the Evidence allowance and the owner check on a parts send SHALL run at the exchange, before any byte moves.
 
-#### Scenario: A parts session after a send
+#### Scenario: The claim exchanges once
 
-- **WHEN** a parts session is requested on a ticket whose send was already used
-- **THEN** the session is refused
+- **WHEN** the served line exchanges a claim with the measured size
+- **THEN** the claim is consumed and the exchange returns the ticket the size needs
 
-#### Scenario: A send after a parts session
+#### Scenario: A second exchange is refused
 
-- **WHEN** a single send arrives on a ticket whose parts session is open
-- **THEN** the send is refused before the claim
+- **WHEN** a claim is presented for exchange a second time
+- **THEN** it is refused and no ticket is written
+
+#### Scenario: A claim alone cannot send
+
+- **WHEN** a send or a session arrives bearing a claim instead of a ticket
+- **THEN** it is refused before any byte is received
+
+#### Scenario: A non-owner's large file is refused at exchange
+
+- **WHEN** a claim whose principal is not the owner is exchanged with a size over the one-request cap
+- **THEN** the exchange is refused before any byte moves, and the line prints one plain sentence
+
+#### Scenario: Allowance and admission run at exchange
+
+- **WHEN** a claim is exchanged for a ticket
+- **THEN** the session's admission and the Evidence allowance are checked before the ticket is written
 
 ### Requirement: An over-cap upload sends in parts that resume
 
-On a personal server, a file the served line measures over the one-request cap SHALL be sent in parts through the resumable session. The line SHALL keep a resumable state file in a private temporary folder, named after the upload's status name and deleted on commit. A rerun SHALL resume from it and reuse its digest. The last part SHALL commit the save on arrival. An over-max declared `size_bytes` SHALL be refused at issue.
+On a personal server, a file measured over the one-request cap SHALL be sent in parts through the resumable session its ticket opens. The line SHALL keep a resumable state file in a private temporary folder, named after the upload's status name and deleted on commit. A rerun SHALL resume from it and reuse its digest. The last part SHALL commit the save on arrival. An over-max `size_bytes`, declared or measured, SHALL be refused at issue.
 
 #### Scenario: A send interrupted partway
 
@@ -95,26 +110,50 @@ The served line SHALL run silent, with no progress meter and no raw HTTP. The se
 - **THEN** its leading sentence holds no hash, ticket, status name or part count
 - **AND** those details sit in a marked diagnostics part below it
 
-### Requirement: A Cloud cell refuses a declared over-cap upload at issue
+### Requirement: The served line's own exits print a plain sentence
 
-A Cloud cell serves no parts send. An `upload` call whose declared `size_bytes` exceeds the cell's cap SHALL be refused at issue, before any byte moves. The refusal SHALL say plainly that nothing was kept and name the cap and the file's size. It SHALL say the file cannot be kept on Cloud yet.
+Each exit the served line takes without a server reply SHALL print one plain sentence first. That covers an unreachable server, a missing file, a failed part, and a timeout or dropped connection after bytes moved. The after-bytes sentence SHALL say "Whether it was saved is not known yet." Raw curl or HTTP text SHALL sit only in a marked diagnostics part, with the `status` read for an after-bytes exit.
+
+#### Scenario: The server is unreachable
+
+- **WHEN** the served line cannot reach Evermatter
+- **THEN** it prints "Not sent: this sandbox could not reach Evermatter. Nothing was kept." before any diagnostics
+
+#### Scenario: The file is missing
+
+- **WHEN** the served line is run against a file that is not there
+- **THEN** it prints a plain sentence saying the file was not found and nothing was kept
+
+#### Scenario: The connection drops after bytes moved
+
+- **WHEN** a send times out or the connection drops after bytes moved
+- **THEN** the line prints "Whether it was saved is not known yet." and the `status` read sits in the diagnostics part
+
+#### Scenario: A part fails
+
+- **WHEN** a part of a resumable send fails
+- **THEN** the line prints a plain sentence that the file is not kept yet, with the part detail in diagnostics
+
+### Requirement: A Cloud cell refuses an over-cap upload before a byte moves
+
+A Cloud cell serves no parts send. An `upload` over the cell's cap SHALL be refused before any byte moves. A declared `size_bytes` fails at issue; a measured one fails at the exchange. The refusal SHALL say plainly that nothing was kept and name the cap and the file's size. It SHALL say the file cannot be kept on Cloud yet.
 
 #### Scenario: A file over the cell's cap on Cloud
 
 - **WHEN** an agent calls `save_source` with `upload` declaring a file over the Cloud cell's cap
-- **THEN** the call is refused at issue before any byte moves and no ticket is written
+- **THEN** the call is refused at issue before any byte moves and no claim or ticket is written
 - **AND** the refusal says nothing was kept, names the cap and the file's size, and says the file cannot be kept on Cloud yet
 
-### Requirement: A Cloud cell refuses an over-cap send before the claim
+#### Scenario: A measured file over the cell's cap on Cloud
 
-On a Cloud cell, when `upload` declares no size the served line SHALL check the cell's cap before any byte moves and print the plain refusal for an over-cap file. The server SHALL refuse a send whose `Content-Length` exceeds the cap before the claim, and the ticket SHALL lose no send.
+- **WHEN** a claim on a Cloud cell is exchanged for a file over the cell's cap
+- **THEN** the exchange is refused before any byte moves, and the line prints the plain refusal
 
-#### Scenario: The line refuses before it sends
+### Requirement: A Cloud cell refuses an over-cap send before the ticket is spent
 
-- **WHEN** the served line on a Cloud cell measures the file over the cell's cap
-- **THEN** it prints the refusal before any byte moves
+On a Cloud cell the server SHALL refuse a send whose `Content-Length` exceeds the cell's cap before the ticket is spent. The ticket SHALL lose no send.
 
 #### Scenario: An over-cap send on a Cloud ticket
 
 - **WHEN** a send arrives with a `Content-Length` over the cell's cap
-- **THEN** it is refused before the claim and the ticket loses no send
+- **THEN** it is refused before the ticket is spent and the ticket loses no send
