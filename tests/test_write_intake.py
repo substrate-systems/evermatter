@@ -4618,8 +4618,8 @@ def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(va
     # The owner's list and the owner's next reply name the failed save.
     assert [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]] == [(ref, "failed")]
     owner_reply = _send(remember, vault, _remember_kwargs(vault, 965))
-    assert owner_reply["unsettled_writes"]["other_logins_failed"] == 1
-    assert owner_reply["unsettled_writes"]["next_step"] == "evermatter intake list"
+    assert owner_reply["unsettled_writes"]["diagnostics"]["other_logins_failed"] == 1
+    assert owner_reply["unsettled_writes"]["diagnostics"]["next_step"] == "evermatter intake list"
     # A reply that accepts a save before its login is verified counts none of that login's other saves.
     with _Hold(holder, vault):
         authority = auth_sessions.OriginLogin.UNREADABLE

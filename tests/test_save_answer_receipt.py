@@ -17,7 +17,7 @@ import pytest
 import test_collection_store_service
 from test_collection_store_service import CID, LATER, OWNER, call, titles
 
-from exomem import auth_sessions, cli_ops, commands, request_budget, write_intake, writer_lease
+from exomem import auth_sessions, commands, request_budget, write_intake, writer_lease
 from exomem.cli_ops import OpError
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import ClientBinding, OriginSessionBinding, request_scope
@@ -126,18 +126,11 @@ def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm
                 reply = writer_lease.invoke_command(command, root, idempotency_key="unreadable-issuer", **_APPEND)
         finally:
             request_budget.reset_current(token)
-        ref = reply["queued_write"]["ref"]
+        assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
         assert reply["user_summary"] == _SUMMARY
         assert [row["state"] for row in _rows(root)] == ["queued"]
-        # The release check cannot confirm the login either, and its refusal names the same receipt.
-        with pytest.raises(write_intake._StatusUnavailable) as unchecked:
-            delivery.check_release(sender, has_unsettled=False)
-        refusal = cli_ops.error_dict(unchecked.value)
-        assert refusal["kept"] == {"ref": ref}
-        # Its request ran past the ceiling, so the save may have run: the reply says to check, with no path to name.
-        assert refusal["kept_lead"] == "Not confirmed:"
-        assert refusal["kept_diagnostics"]["kept_state"] == "outcome_unknown"
-        assert "Check whether the change is there" in refusal["fate"]
+        # The release check cannot confirm the login either, so the reply carries the save's own receipt.
+        assert delivery.check_release(sender, has_unsettled=False) is False
         release.set()
         _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
     finally:

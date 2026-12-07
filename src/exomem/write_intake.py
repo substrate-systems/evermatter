@@ -2970,8 +2970,8 @@ class Admission:
             verified = _admit_login(principal)
             unreadable = not verified
         else:
-            # A save that already ran has no admission to refuse: its outcome is unknown, so its receipt is
-            # written whatever the issuer says now, and the login check at release decides who may read it.
+            # A save that already ran is not refused at admission: its outcome is unknown, so the login check
+            # at release decides who may read its receipt; a full bound on unverified saves can still refuse it.
             state = _admission_state(principal)
             verified = state is auth_sessions.OriginLogin.VALID
             unreadable = state is auth_sessions.OriginLogin.UNREADABLE

@@ -175,8 +175,11 @@ def test_an_intake_that_cannot_be_read_shows_as_unknown(
 
 
 def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
-    vault: Path, managers, drainer, monkeypatch,
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
+    # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
+    monkeypatch.setattr(write_intake_notice, "_LOCK_SECONDS",
+                        _intake_bounds_off_the_runner_clock["notice_lock"])
     mcp = _mcp(monkeypatch)
     with write_intake_notice._counter(vault).lock:
         reply = _search(mcp)
@@ -185,8 +188,11 @@ def test_a_first_reply_waiting_for_a_count_refresh_shows_as_unknown(
 
 
 def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
-    vault: Path, managers, drainer, monkeypatch,
+    vault: Path, managers, drainer, monkeypatch, _intake_bounds_off_the_runner_clock,
 ) -> None:
+    # The session widened this wait for loaded runners; the miss this test forces keeps the shipped bound.
+    monkeypatch.setattr(write_intake_notice, "_LOCK_SECONDS",
+                        _intake_bounds_off_the_runner_clock["notice_lock"])
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
     assert "save_notice" not in _search(mcp)

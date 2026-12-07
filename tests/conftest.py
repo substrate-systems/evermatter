@@ -509,7 +509,8 @@ def _query_deadline_off_the_runner_clock():
 def _intake_bounds_off_the_runner_clock():
     """A functional intake test must not depend on how loaded the runner is.
 
-    The kept write, the save notice's count read, a receipt's snapshot and a declared refusal's check
+    The kept write, the save notice's count read and its wait for another reply's count read, a
+    receipt's snapshot and a declared refusal's check
     each stop at a wall-clock bound of a few tens to a few hundred milliseconds, and each miss is a
     designed fail-open answer (`kept: unavailable`, an unknown notice, an unavailable receipt, a save
     queued instead of refused at once). A loaded test runner
@@ -522,12 +523,14 @@ def _intake_bounds_off_the_runner_clock():
     shipped = {
         "kept_write": write_intake_kept.WRITE_BOUND_SECONDS,
         "notice_read": write_intake_notice._READ_SECONDS,
+        "notice_lock": write_intake_notice._LOCK_SECONDS,
         "receipt_snapshot": write_intake._RECEIPT_SNAPSHOT_SECONDS,
         "declared_refusal": commands._DECLARED_REFUSAL_SECONDS,
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(write_intake_kept, "WRITE_BOUND_SECONDS", 5.0)
         patch.setattr(write_intake_notice, "_READ_SECONDS", 2.0)
+        patch.setattr(write_intake_notice, "_LOCK_SECONDS", 2.0)
         patch.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 5.0)
         patch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 5.0)
         yield shipped

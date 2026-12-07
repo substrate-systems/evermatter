@@ -2783,11 +2783,10 @@ def project_terminal(
             f"{user_summary}{_unfiled_record_clause(records_routing)} "
             f"({cloud_cell.store_identity()['name']})"
         )
-        # An update that dropped relations, a compact observation whose source link went to the
-        # page, a dated observation, an entity saved without a refused edge or with an affiliation
-        # kept as text, a kind-changing move that kept fields or left links in debt, or an observation
-        # whose text ends like tags reports its
-        # effect where the person reads the reply.
+        # An update that dropped relations, a compact observation whose source link went to the page,
+        # a dated observation, an entity saved without a refused edge or with an affiliation kept as
+        # text, a kind-changing move that kept fields or left links in debt, or an observation whose
+        # text ends like tags reports its effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
             and (
