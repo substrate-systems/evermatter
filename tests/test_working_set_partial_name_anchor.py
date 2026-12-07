@@ -24,7 +24,7 @@ from test_working_set_carry import budget_free as budget_free
 from test_working_set_carry import carry_vault as carry_vault
 from test_working_set_topic_turns import workshop_vault as workshop_vault
 
-from exomem import (
+from evermatter import (
     commands,
     lexstore,
     working_set,
@@ -32,7 +32,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")

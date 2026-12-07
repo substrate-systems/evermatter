@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem.commands import product_commands_for
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import commands
+from evermatter.commands import product_commands_for
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 
 def _command():  # noqa: ANN202
@@ -61,19 +61,19 @@ def test_generated_mcp_rest_openapi_and_cli_expose_the_same_curation_selector(
 ) -> None:
     from starlette.testclient import TestClient
 
-    from exomem import __main__ as cli_main
-    from exomem import server
+    from evermatter import __main__ as cli_main
+    from evermatter import server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "lease-state"))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "curation-test-key")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "lease-state"))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "curation-test-key")
     mcp = server.build_server(require_auth=False)
 
     tools = asyncio.run(mcp.list_tools())
@@ -164,7 +164,7 @@ def test_omitted_or_unknown_curation_action_is_conservatively_mutating() -> None
 
 
 def test_shared_leaf_routes_every_curation_action(vault: Path, monkeypatch) -> None:  # noqa: ANN001
-    from exomem import curation, promotion_revert, relocate
+    from evermatter import curation, promotion_revert, relocate
 
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -263,7 +263,7 @@ def test_shared_leaf_routes_every_curation_action(vault: Path, monkeypatch) -> N
 def test_unknown_action_and_foreign_mode_arguments_fail_before_curation_dispatch(
     vault: Path, monkeypatch
 ) -> None:  # noqa: ANN001
-    from exomem import curation
+    from evermatter import curation
 
     called = False
 
@@ -288,7 +288,7 @@ def test_unknown_action_and_foreign_mode_arguments_fail_before_curation_dispatch
 
 
 def test_curation_completed_replay_uses_shared_noop_terminal(tmp_path: Path) -> None:
-    from exomem.command_surface import Command
+    from evermatter.command_surface import Command
 
     replay = {
         "run_id": "cur-20260901-aaaaaaaaaaaa",
@@ -310,7 +310,7 @@ def test_curation_completed_replay_uses_shared_noop_terminal(tmp_path: Path) -> 
     )
 
     result = LeaseManager(
-        LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")})
+        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")})
     ).invoke(
         command,
         (tmp_path,),
@@ -328,7 +328,7 @@ def test_standalone_writer_executes_curation_with_digest_operation_identity(
 ) -> None:
     command = _command()
     manager = LeaseManager(
-        LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")})
+        LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "state")})
     )
     plan = {
         "version": 1,
@@ -390,9 +390,9 @@ def test_remote_client_runs_the_whole_curation_workflow(
 ) -> None:
     # A remote MCP client once got MAINTENANCE_REQUIRES_CLI on propose, so it
     # could not repair a misfiled note it had found itself.
-    from exomem import capabilities, writer_lease
+    from evermatter import capabilities, writer_lease
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
     command = _command()
     descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp",
@@ -446,9 +446,9 @@ def test_the_fold_steps_an_audit_finding_suggests_pass_proposal_unchanged(
 
     from duplicate_fixtures import evidence_filing
 
-    from exomem import capabilities, writer_lease
+    from evermatter import capabilities, writer_lease
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
     data = b"\x89PNG photo of the notice"
     pages = [
         evidence_filing(vault, "Case", category, filename, data, filed=dt.date(2026, month, 1))

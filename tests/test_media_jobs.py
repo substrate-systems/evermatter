@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import media_engines, media_jobs
-from exomem import vault as vault_module
-from exomem.capture_metadata import CaptureFacts
-from exomem.media_worker_child import _VaultLock
+from evermatter import media_engines, media_jobs
+from evermatter import vault as vault_module
+from evermatter.capture_metadata import CaptureFacts
+from evermatter.media_worker_child import _VaultLock
 
 
 def _cantopen() -> sqlite3.OperationalError:
@@ -79,7 +79,7 @@ def test_old_ledger_read_stays_pure_and_the_next_write_adds_the_missing_columns(
 
 
 def test_a_replaced_preview_claim_cannot_publish_or_acknowledge_its_replacement(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
     monkeypatch.setattr(media_engines, "preview_worker_available", lambda: True)
     store = media_jobs.MediaJobStore(vault)
     original = _job(vault)
@@ -113,9 +113,9 @@ def test_a_replaced_preview_claim_cannot_publish_or_acknowledge_its_replacement(
 def test_an_old_preview_receipt_does_not_match_a_recreated_ledger(vault, monkeypatch):
     import base64
 
-    from exomem import media_previews, private_state
+    from evermatter import media_previews, private_state
 
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "previews")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
     monkeypatch.setattr(media_engines, "preview_worker_available", lambda: True)
     store = media_jobs.MediaJobStore(vault)
     original = _job(vault)
@@ -1910,7 +1910,7 @@ def test_consecutive_hard_limit_failures_mark_the_file_over_budget(vault: Path) 
 def test_only_a_longer_job_timeout_returns_a_file_that_outran_the_watchdog(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_brakes
+    from evermatter import media_brakes
 
     store = media_jobs.MediaJobStore(vault)
     store.enqueue(_job(vault))
@@ -2056,7 +2056,7 @@ def test_cloud_job_blocked_on_an_engine_names_no_install(vault: Path, monkeypatc
     assert claimed is not None
     store.mark(claimed, media_jobs.BLOCKED, "ExtractionUnavailable: pypdfium2 not installed")
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     [row] = media_jobs.status(vault)["jobs"]
 
     assert row["state"] == media_jobs.BLOCKED
@@ -2072,7 +2072,7 @@ def test_a_tool_caller_sees_the_machines_gpu_facts_on_a_personal_install_but_not
     )
 
     personal = media_jobs.tool_status(vault)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     cloud = media_jobs.tool_status(vault)
 
     assert personal["gpu_preflight"]["result"] == "failed"

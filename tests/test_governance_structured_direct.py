@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import commands, query_data, server, server_transfer, upload_tokens
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands, query_data, server, server_transfer, upload_tokens
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 EXTERNAL = RequestPrincipal(audience_id="external", surface="mcp")
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -146,8 +146,8 @@ def test_local_download_authorizes_before_reading_response_bytes(
     _write(vault, binary, b"hidden-binary-sentinel")
     _govern(vault, ceiling=egress.LEVEL_EXCERPT, audience="owner")
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "sek")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sek")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     client = TestClient(server.build_server(require_auth=False).http_app())
     token = upload_tokens.mint_bound("sek", audience="owner")
     original_read = server_transfer.reserved_paths.read_generic_bytes

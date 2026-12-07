@@ -13,7 +13,7 @@ import pytest
 from _public_call import public_call
 from test_connector_boundary import configured_boundary as configured_boundary
 
-from exomem import (
+from evermatter import (
     capture_carrier,
     commands,
     envelope,
@@ -21,7 +21,7 @@ from exomem import (
     working_set_runtime,
     writer_lease,
 )
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 TURN = "what do we know about the tidal ledger?"
 CALLER = RequestPrincipal("principal:person-a", surface="mcp")
@@ -29,8 +29,8 @@ CALLER = RequestPrincipal("principal:person-a", surface="mcp")
 
 @pytest.fixture
 def served(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
-    for key in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
+    for key in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(key, raising=False)
     yield vault
 
@@ -117,8 +117,8 @@ def test_every_carrying_block_serves_the_full_capture_rule_in_the_dict(served, d
 
 
 def test_the_block_withholds_what_an_unreadable_preference_withholds(served, monkeypatch) -> None:
-    from exomem import prominence_preferences
-    from exomem.cli_ops import OpError
+    from evermatter import prominence_preferences
+    from evermatter.cli_ops import OpError
 
     def unreadable(*args, **kwargs):
         raise OpError("PREFERENCE_STATE_UNAVAILABLE", "preference state is unavailable")
@@ -230,17 +230,17 @@ def test_stateless_http_sends_the_block_once_per_token_and_again_after_a_change(
     from starlette.testclient import TestClient
     from test_connector_boundary import ISSUER
 
-    from exomem import server, server_auth, state_migration
-    from exomem.auth_sessions import SessionIdentity
+    from evermatter import server, server_auth, state_migration
+    from evermatter.auth_sessions import SessionIdentity
 
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     for name, value in {
         "GITHUB_CLIENT_ID": "fixture-client",
         "GITHUB_CLIENT_SECRET": "fixture-secret",
-        "EXOMEM_GITHUB_USERNAME": "fixture-owner",
-        "EXOMEM_JWT_SIGNING_KEY": "temporary-boundary-signing-root",
-        "EXOMEM_UPLOAD_TOKEN": "temporary-boundary-transfer-secret",
-        "EXOMEM_VAULT_PATH": str(served),
+        "EVERMATTER_GITHUB_USERNAME": "fixture-owner",
+        "EVERMATTER_JWT_SIGNING_KEY": "temporary-boundary-signing-root",
+        "EVERMATTER_UPLOAD_TOKEN": "temporary-boundary-transfer-secret",
+        "EVERMATTER_VAULT_PATH": str(served),
     }.items():
         monkeypatch.setenv(name, value)
     authority = server_auth.build_session_authority(base_url=ISSUER)

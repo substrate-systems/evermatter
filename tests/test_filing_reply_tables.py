@@ -13,13 +13,13 @@ from test_adoption_file import small_pages as small_pages  # noqa: F401 - the fi
 from test_adoption_paging import PDF, _stage
 from test_root_store import stored_root as stored_root  # noqa: F401 - the fixture, by name
 
-from exomem import commands, source_inspection, table_calls
-from exomem import vault as vault_module
-from exomem.collection_store import importer
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.operation_entries import unspell_call
-from exomem.vault_store import read as store_read
-from exomem.writer_lease import invoke_command
+from evermatter import commands, source_inspection, table_calls
+from evermatter import vault as vault_module
+from evermatter.collection_store import importer
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.operation_entries import unspell_call
+from evermatter.vault_store import read as store_read
+from evermatter.writer_lease import invoke_command
 
 
 def export(number: int) -> bytes:

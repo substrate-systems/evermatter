@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # The unattended launcher refresh behind `scripts/upgrade.sh --unattended` and `--refresh-launcher`.
 #
 # Sourced by upgrade.sh after _service-common.sh; it defines functions and the run's state. The functions read
@@ -13,15 +14,16 @@
 # cannot end it between the stop and the start. Every outcome that needs the operator leaves a report.
 
 # Waits, in seconds. The environment names exist so a test can shrink them; none is a setting to tune.
-UNATTENDED_POLL="${EXOMEM_UNATTENDED_POLL:-2}"                    # between reads while a wait runs
-UNATTENDED_QUIET_READS="${EXOMEM_UNATTENDED_QUIET_READS:-5}"      # consecutive quiet status reads the stop needs
-UNATTENDED_QUIET_INTERVAL="${EXOMEM_UNATTENDED_QUIET_INTERVAL:-2}"
-UNATTENDED_QUIET_WINDOW="${EXOMEM_UNATTENDED_QUIET_WINDOW:-60}"   # the longest the check waits for them
-UNATTENDED_TERM_WAIT="${EXOMEM_UNATTENDED_TERM_WAIT:-30}"         # for the supervisor's graceful shutdown
+# Operators set these under EXOMEM_ before the rename; the shell has no setting aliases, so it reads both.
+UNATTENDED_POLL="${EVERMATTER_UNATTENDED_POLL:-${EXOMEM_UNATTENDED_POLL:-2}}"                    # between reads while a wait runs
+UNATTENDED_QUIET_READS="${EVERMATTER_UNATTENDED_QUIET_READS:-${EXOMEM_UNATTENDED_QUIET_READS:-5}}"      # consecutive quiet status reads the stop needs
+UNATTENDED_QUIET_INTERVAL="${EVERMATTER_UNATTENDED_QUIET_INTERVAL:-${EXOMEM_UNATTENDED_QUIET_INTERVAL:-2}}"
+UNATTENDED_QUIET_WINDOW="${EVERMATTER_UNATTENDED_QUIET_WINDOW:-${EXOMEM_UNATTENDED_QUIET_WINDOW:-60}}"   # the longest the check waits for them
+UNATTENDED_TERM_WAIT="${EVERMATTER_UNATTENDED_TERM_WAIT:-${EXOMEM_UNATTENDED_TERM_WAIT:-30}}"         # for the supervisor's graceful shutdown
 # How long to wait, after the lexical repair, for a worker that predates the matrix-warm readiness field.
 # MUST be sized from a large-vault rehearsal (tasks 5.2 and 5.3 of unattended-managed-installs): the
 # matrix load measured on a large vault, plus margin. 120 is a floor taken from no measurement.
-UNATTENDED_SETTLE="${EXOMEM_UNATTENDED_SETTLE:-120}"
+UNATTENDED_SETTLE="${EVERMATTER_UNATTENDED_SETTLE:-${EXOMEM_UNATTENDED_SETTLE:-120}}"
 # The lexical repair phases in which no full repair runs. runtime_readiness._LEXICAL_REPAIR_PHASES holds every
 # phase, and tests/test_unattended_install.py fails when one named here is not among them. Any other phase
 # counts as a running full repair, so a phase added later makes a run wait or refuse, never stop mid-repair.
@@ -101,7 +103,7 @@ unattended_refuse_after_stop() {
     if ! exomem_service_is_stopped "$SERVICE_ID"; then
         binding="$(exomem_service_binding_path "$UNIT_FILE" "$VENV_PYTHON")" || return 0
         state_root="$(exomem_select_service_state_root "$UNIT_FILE" "$VENV_PYTHON" "")" || return 0
-        vault="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_PATH "$VENV_PYTHON")" || return 0
+        vault="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")" || return 0
         port="$(exomem_service_port "$UNIT_FILE")" || return 0
         record="$(exomem_verify_transition_receipt "$VENV_PYTHON" "$receipt" "$SERVICE_ID" "$binding" \
             "$state_root" "$vault" "$port" 2>/dev/null)" || return 0
@@ -128,18 +130,18 @@ unattended_in_transient_unit() {
     fi
     systemctl --user reset-failed "$unit" 2>/dev/null || true
     caller_directory="$(pwd -P)"
-    backup_config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
+    backup_config="$(exomem_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
     if [[ -n "$backup_config" && "$backup_config" != /* ]]; then
         backup_config="$caller_directory/$backup_config"
     fi
-    setenv=(--setenv="EXOMEM_UNATTENDED_RUN=$SERVICE_ID" --setenv="EXOMEM_VAULT_BACKUP_CONFIG=$backup_config")
+    setenv=(--setenv="EVERMATTER_UNATTENDED_RUN=$SERVICE_ID" --setenv="EVERMATTER_VAULT_BACKUP_CONFIG=$backup_config")
     # The user manager's environment is not this shell's. Forward what the run reads from it.
     for name in PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
         XDG_BIN_HOME UV_CACHE_DIR UV_INDEX_URL UV_EXTRA_INDEX_URL UV_TOOL_DIR UV_TOOL_BIN_DIR \
-        EXOMEM_MANAGED_INSTALL_MANIFEST EXOMEM_TRANSITION_RECEIPT_ROOT $(compgen -e | grep '^EXOMEM_UNATTENDED_' || true); do
-        [[ "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
+        EVERMATTER_MANAGED_INSTALL_MANIFEST EVERMATTER_TRANSITION_RECEIPT_ROOT $(compgen -e | grep -E '^(EVERMATTER|EXOMEM)_UNATTENDED_' || true); do
+        [[ "$name" != EVERMATTER_UNATTENDED_BACKUP_CWD && "$name" != EXOMEM_UNATTENDED_BACKUP_CWD && -n "${!name+x}" ]] && setenv+=(--setenv="$name=${!name}")
     done
-    setenv+=(--setenv="EXOMEM_UNATTENDED_BACKUP_CWD=$caller_directory")
+    setenv+=(--setenv="EVERMATTER_UNATTENDED_BACKUP_CWD=$caller_directory")
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
         --description="Unattended exomem upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
@@ -262,10 +264,10 @@ unattended_mcp_status() {
 # and the unit's own setting. A shorter wait here would stop a unit that the supervisor would still let warm.
 unattended_cold_start_window() {
     local configured
-    configured="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_COLD_START_SECONDS "$VENV_PYTHON")" || return 1
+    configured="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_COLD_START_SECONDS "$VENV_PYTHON")" || return 1
     (
         # An unset value keeps the supervisor's own default, which cold_start_window() applies.
-        if [[ -n "$configured" ]]; then exomem_export_setting EXOMEM_COLD_START_SECONDS "$configured"; else unset EXOMEM_COLD_START_SECONDS; fi
+        if [[ -n "$configured" ]]; then exomem_export_setting EVERMATTER_COLD_START_SECONDS "$configured"; else unset EVERMATTER_COLD_START_SECONDS; fi
         "$VENV_PYTHON" -c 'from exomem.service_manager import cold_start_window; print(int(cold_start_window()))'
     )
 }
@@ -312,9 +314,9 @@ unattended_backup_command() (
     local config="$1" directory="$2"
     shift 2
     cd -- "$directory" || return
-    exomem_export_setting EXOMEM_VAULT_PATH "$VAULT"
-    exomem_export_setting EXOMEM_STATE_ROOT "$MANAGED_STATE_ROOT"
-    exomem_export_setting EXOMEM_VAULT_BACKUP_CONFIG "$config"
+    exomem_export_setting EVERMATTER_VAULT_PATH "$VAULT"
+    exomem_export_setting EVERMATTER_STATE_ROOT "$MANAGED_STATE_ROOT"
+    exomem_export_setting EVERMATTER_VAULT_BACKUP_CONFIG "$config"
     # The caller directory is for backup data paths. Import the worker's installed package.
     "$ACTIVE_PYTHON" -I -m exomem backup "$@" --json
 )
@@ -323,19 +325,19 @@ unattended_backup_command() (
 unattended_backup() {
     local config directory="$PWD" checked started result
     unattended_step precondition:backup
-    config="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
+    config="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     if [[ -z "$config" ]]; then
-        config="$(exomem_process_setting EXOMEM_VAULT_BACKUP_CONFIG)"
-        directory="${EXOMEM_UNATTENDED_BACKUP_CWD:-$PWD}"
+        config="$(exomem_process_setting EVERMATTER_VAULT_BACKUP_CONFIG)"
+        directory="${EVERMATTER_UNATTENDED_BACKUP_CWD:-${EXOMEM_UNATTENDED_BACKUP_CWD:-$PWD}}"
     fi
     [[ -n "$config" ]] || unattended_die unchanged \
-        "provide EXOMEM_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
-        "the vault backup is not configured: EXOMEM_VAULT_BACKUP_CONFIG is empty in both environments"
+        "provide EVERMATTER_VAULT_BACKUP_CONFIG in the service or invoking environment, then run bash scripts/upgrade.sh --unattended again" \
+        "the vault backup is not configured: EVERMATTER_VAULT_BACKUP_CONFIG is empty in both environments"
     # The service root may sit in the vault. Keep backup credentials in private external scratch.
     UNATT_BACKUP_SCRATCH="$(mktemp -d /tmp/evermatter-checked-backup.XXXXXXXX)" \
         || unattended_die unchanged "check that /tmp can hold private backup settings" "could not stage the backup settings"
     checked="$UNATT_BACKUP_SCRATCH/backup-config.json"
-    (cd -- "$directory" && "$VENV_PYTHON" -I "$REPO_ROOT/src/exomem/backup_repository.py" "$config" "$VAULT" "$checked") \
+    (cd -- "$directory" && "$VENV_PYTHON" -I "$REPO_ROOT/src/evermatter/backup_repository.py" "$config" "$VAULT" "$checked") \
         || unattended_die unchanged "check the vault's backup configuration and place a local repository outside the vault" \
             "the backup configuration did not verify an external repository"
     started="$(date +%s)"
@@ -1257,11 +1259,11 @@ unattended_run() {
     unattended_report running || die "the report could not be written to $RUNTIME_DIR"
     UNATT_SCRATCH="$(mktemp -d "$RUNTIME_DIR/unattended.XXXXXX")"
 
-    VAULT="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_PATH "$VENV_PYTHON")" || VAULT=""
+    VAULT="$(exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH "$VENV_PYTHON")" || VAULT=""
     BINDING_PATH="$(exomem_service_binding_path "$UNIT_FILE" "$VENV_PYTHON")" || BINDING_PATH=""
     MANAGED_STATE_ROOT="$(exomem_select_service_state_root "$UNIT_FILE" "$VENV_PYTHON" "")" || MANAGED_STATE_ROOT=""
     [[ -n "$VAULT" && -n "$BINDING_PATH" && -n "$MANAGED_STATE_ROOT" ]] \
-        || unattended_die unchanged "check EXOMEM_VAULT_PATH and EXOMEM_STATE_ROOT in the service environment" \
+        || unattended_die unchanged "check EVERMATTER_VAULT_PATH and EVERMATTER_STATE_ROOT in the service environment" \
             "the vault or the state root could not be read from the service environment"
     if [[ "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
         unattended_lock_operator || unattended_die unchanged "retry after the other managed operation finishes" \
@@ -1293,7 +1295,7 @@ unattended_run() {
             "systemd may already be processing the recorded stop"
     fi
     WARM_BUDGET="$(unattended_cold_start_window)" \
-        || unattended_die unchanged "check EXOMEM_COLD_START_SECONDS in the service environment" \
+        || unattended_die unchanged "check EVERMATTER_COLD_START_SECONDS in the service environment" \
             "the cold-start window could not be read"
     local extras active_record
     extras="$(exomem_profile_extras "$VENV_PYTHON" "$PROFILE")" \

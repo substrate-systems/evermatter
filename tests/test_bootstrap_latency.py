@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     command_surface,
     commands,
     latency_watch,

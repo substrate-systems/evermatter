@@ -18,8 +18,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import capabilities, edit_operations, semantic_contract
-from exomem.edit_operations import EDIT_OPERATION_ADAPTER
+from evermatter import capabilities, edit_operations, semantic_contract
+from evermatter.edit_operations import EDIT_OPERATION_ADAPTER
 
 # Every guarded edit kind that can provoke a relation-disposition finding.
 GUARDED_KINDS = [

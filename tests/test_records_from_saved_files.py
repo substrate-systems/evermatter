@@ -15,12 +15,12 @@ from test_collection_store_derived import DERIVED
 from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 
-from exomem import commands, envelope, kbdir, prominence, table_calls
-from exomem.collection_store import importer, tokens, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.operation_entries import unspell_call
-from exomem.writer_lease import invoke_command
+from evermatter import commands, envelope, kbdir, prominence, table_calls
+from evermatter.collection_store import importer, tokens, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.operation_entries import unspell_call
+from evermatter.writer_lease import invoke_command
 from tests.conftest import bind_root_vault
 
 OWNER = owner_principal(surface="mcp")
@@ -29,9 +29,9 @@ OWNER = owner_principal(surface="mcp")
 @pytest.fixture(autouse=True)
 def silent_capture(tmp_path, monkeypatch):
     """The owner's setting at balanced prominence: proactive_capture is silent."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     prominence.write_prominence("balanced")
     assert envelope.active()["proactive_capture"] == "silent"
     with request_scope(OWNER):
@@ -158,9 +158,9 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
 @pytest.fixture(params=["nested", "root"])
 def any_layout(request, tmp_path, monkeypatch):
     """A collection store on a vault of each layout; `root` is the one a new vault gets."""
-    from exomem.collection_store import connection
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     root = tmp_path / "vault"
     if request.param == "root":

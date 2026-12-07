@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cloud_import
-from exomem.cloud_import import (
+from evermatter import cloud_import
+from evermatter.cloud_import import (
     ARCHIVE_MEMBER_REFUSED,
     ARCHIVE_TOO_LARGE,
     ARCHIVE_UNREADABLE,

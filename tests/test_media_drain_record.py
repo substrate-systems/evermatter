@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import media_drain_record
+from evermatter import media_drain_record
 
 # The backup Job only ever runs under Linux sh; the command embeds POSIX paths.
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the backup Job runs under Linux sh")
@@ -40,7 +40,7 @@ def _termination_message(vault: Path, tmp_path: Path) -> str:
     termination_log.write_text("0123 1 2", encoding="utf-8")  # Line one: the snapshot and the use.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "exomem").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m exomem "$@"\n', encoding="utf-8")
+    (bin_dir / "exomem").write_text(f'#!/bin/sh\nexec "{sys.executable}" -m evermatter "$@"\n', encoding="utf-8")
     (bin_dir / "exomem").chmod(0o755)
     script = _backup_source().media_census_command(HOLD_START)
     script = script.replace("/data/vault", str(vault)).replace("/dev/termination-log", str(termination_log))
@@ -88,7 +88,7 @@ def test_a_record_the_job_cannot_trust_reports_unknown_at_the_hold_start(vault: 
 def test_the_census_command_starts_without_the_server_framework(vault: Path) -> None:
     """Catches a census command that loads the whole CLI: on the Job's one CPU it outlasts the Job's bound."""
     media_drain_record.write(vault, 3, 4096, CENSUS_TIME)
-    probe = ("import sys; from exomem.__main__ import main; "
+    probe = ("import sys; from evermatter.__main__ import main; "
              "print(main(['cell-media-census', '--vault', sys.argv[1]])); print('fastmcp' in sys.modules)")
 
     run = subprocess.run([sys.executable, "-c", probe, str(vault)], check=True, capture_output=True, text=True)

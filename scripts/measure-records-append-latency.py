@@ -17,7 +17,7 @@ instrumentation overhead is not part of the unprofiled latency samples.
         --sizes 10,100,1000 --appends 30 --out records-append-latency.json
 
 Nothing here touches a live service or a real state root: the child process
-points ``EXOMEM_STATE_ROOT``, ``XDG_STATE_HOME`` and the writer-lease directory
+points ``EVERMATTER_STATE_ROOT``, ``XDG_STATE_HOME`` and the writer-lease directory
 at a temp tree and disables embedding models and background watchers. It binds
 the supported local-owner library scope for that invented vault; an omitted
 caller identity would otherwise strip the public inspection response.
@@ -119,7 +119,7 @@ def _seed_pages(vault: Path, pages: int, size: int, appends: int) -> None:
 
     The pages named like the measured rows (the warm-up row and the appended ones) are the lookups that hit.
     """
-    from exomem import working_set_index
+    from evermatter import working_set_index
 
     notes = vault / "Knowledge Base" / "Notes"
     notes.mkdir(parents=True, exist_ok=True)
@@ -318,7 +318,7 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
     (vault / "Knowledge Base").mkdir(parents=True)
     sys.path.insert(0, str(REPO / "src"))
 
-    from exomem import (
+    from evermatter import (
         call_spans,
         commands,
         graph_sync,
@@ -330,10 +330,10 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
         state_migration,
         writer_lease,
     )
-    from exomem import record_memory as record_memory_module
-    from exomem import structured_collections as collections
-    from exomem import vault as vault_module
-    from exomem.governance import egress, principal
+    from evermatter import record_memory as record_memory_module
+    from evermatter import structured_collections as collections
+    from evermatter import vault as vault_module
+    from evermatter.governance import egress, principal
 
     manager = writer_lease.get_manager()
     cleanup.callback(manager.close)
@@ -341,7 +341,7 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
     if args.lift_caps and args.storage == "files":
         # Measurement only: the product refuses a collection above 2,000 items. This
         # lifts every cap so the cost curve can be read past it.
-        from exomem import record_governance
+        from evermatter import record_governance
 
         record_formats._MAX_ITEM_FILES = record_formats._MAX_RAW_ITEM_ENTRIES = 1_000_000
         record_formats._MAX_COLLECTION_BYTES = 1 << 30
@@ -357,8 +357,8 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
     started = time.perf_counter()
     handle = None
     if args.storage == "store":
-        from exomem.collection_store import connection as store_connection
-        from exomem.collection_store.preview import preview_store
+        from evermatter.collection_store import connection as store_connection
+        from evermatter.collection_store.preview import preview_store
 
         evidence = "Knowledge Base/Evidence/latency-seed.md"
         (vault / evidence).parent.mkdir(parents=True)
@@ -398,8 +398,8 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
     complete_principal = partial_principal = None
     fixture = None
     if args.phase_probes:
-        from exomem.activation_manifest import ensure_manifest
-        from exomem.governance import connector_boundary, policy
+        from evermatter.activation_manifest import ensure_manifest
+        from evermatter.governance import connector_boundary, policy
 
         keys = handle.connection.execute("SELECT collection_id, item_key FROM items ORDER BY row_id").fetchall()
         selected = keys[:size // 10]
@@ -488,7 +488,7 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
     stages.wrap(vault_module, "batch_atomic_write", "write.batch_atomic_write")
     stages.wrap(vault_module, "post_commit_batch_fanout", "write.post_commit_fanout", "fanout")
     stages.wrap(index_sync, "upsert_after_write", "index.upsert_after_write", "fanout")
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     stages.wrap(file_watcher, "register_self_write", "write.register_self_write", "fanout")
     stages.wrap(records, "_due_state_carrier", "post.due_state_carrier", "carriers")
@@ -506,9 +506,9 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
     stages.wrap(graph_sync, "status", "graph.status")
     stages.wrap(graph_sync, "join_registered_if_settled", "graph.join_registered")
     if handle is not None:
-        from exomem.collection_store import governance as store_governance
-        from exomem.collection_store.views import PublicationBatch
-        from exomem.collection_store.writer import CollectionWriter
+        from evermatter.collection_store import governance as store_governance
+        from evermatter.collection_store.views import PublicationBatch
+        from evermatter.collection_store.writer import CollectionWriter
 
         stages.wrap_cm(store_connection.WriterConnection, "transaction", "store.transaction")
         stages.wrap(CollectionWriter, "_identity", "store.identity", "dispatcher")
@@ -739,7 +739,7 @@ def _measure_child(args: argparse.Namespace, tmp: Path, cleanup: contextlib.Exit
         },
         "count": {"aggregate": "count"},
     }
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     query_latency = {}
     for name, arguments in query_cases.items():

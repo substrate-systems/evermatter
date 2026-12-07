@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import due_state, review_state
-from exomem import find as find_module
-from exomem.governance.principal import RequestPrincipal
+from evermatter import due_state, review_state
+from evermatter import find as find_module
+from evermatter.governance.principal import RequestPrincipal
 
 # These tests count dated obligations; the fixture vault's Source backlog would shift every total.
 pytestmark = pytest.mark.usefixtures("obligations_only")
@@ -41,7 +41,7 @@ def _settle() -> None:
 def _background_refresh(monkeypatch: pytest.MonkeyPatch):
     # The suite runs a refresh inside the call that scheduled it. The service runs it
     # on its own thread after the request, which is the behaviour under test.
-    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM", raising=False)
     due_state.reset_serve_cache()
     yield
     _settle()

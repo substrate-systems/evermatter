@@ -20,7 +20,7 @@ PRODUCT_ROOT = None  # patched in fixture
 def _product_root(tmp_path_factory):
     global PRODUCT_ROOT
     root = tmp_path_factory.mktemp("product")
-    scaffold = root / "src" / "exomem" / "_scaffold" / "_Schema"
+    scaffold = root / "src" / "evermatter" / "_scaffold" / "_Schema"
     scaffold.mkdir(parents=True)
     (scaffold / "SKILL.md").write_text("SKILL-SENTINEL", encoding="utf-8")
     (scaffold / "references").mkdir()

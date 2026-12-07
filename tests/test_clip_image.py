@@ -5,12 +5,12 @@ import contextlib
 import numpy as np
 import pytest
 
-from exomem import clip_image, clip_index, embeddings, image_codecs
+from evermatter import clip_image, clip_index, embeddings, image_codecs
 
 
 @pytest.fixture(autouse=True)
 def onnx_image_lane(monkeypatch):
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
     monkeypatch.setattr(embeddings, "_CLIP_MODEL", None)
     yield
 

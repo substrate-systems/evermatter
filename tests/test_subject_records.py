@@ -20,7 +20,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
 from test_working_set_index import _seed_structure
 
-from exomem import (
+from evermatter import (
     commands,
     lexstore,
     memory_refs,
@@ -31,10 +31,10 @@ from exomem import (
     subject_records,
     working_set,
 )
-from exomem import structured_collections as collections
-from exomem.collection_store import connection, typed_storage
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, typed_storage
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 
 LEDGER = "a1a1a1a1-0000-4000-8000-00000000a1a1"
 MARA = "b2b2b2b2-0000-4000-8000-00000000b2b2"
@@ -98,7 +98,7 @@ def add(store, label, person_ref, amount, status, day, note, who=None):
 
 def build(store, monkeypatch, layout="sqlite", rows=ROWS, subject=SUBJECT, ready=True, fields=FIELDS):
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_structure(store.root)
     person(store.root, "Mara Quillon", MARA)
     person(store.root, "Ivel Brask", IVEL)

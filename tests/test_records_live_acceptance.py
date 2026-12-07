@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from exomem import graph_sync, mutation_terminal
+from evermatter import graph_sync, mutation_terminal
 
 _SCRIPT = Path(__file__).parents[1] / "scripts" / "records_live_acceptance.py"
 _SPEC = importlib.util.spec_from_file_location("records_live_acceptance", _SCRIPT)
@@ -776,8 +776,8 @@ def test_full_runner_refuses_replayed_direct_edit_control() -> None:
 
 
 def test_full_runner_executes_real_record_memory_lifecycle_on_a_temp_vault(tmp_path: Path) -> None:
-    from exomem import commands
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import commands
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     class _DomainTransport:
         def __init__(self) -> None:
@@ -789,7 +789,7 @@ def test_full_runner_executes_real_record_memory_lifecycle_on_a_temp_vault(tmp_p
             self.compact_actions: list[str] = []
             self.command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "record_memory")
             self.manager = LeaseManager(
-                LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_STATE_DIR": str(self.root / "state")})
+                LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_STATE_DIR": str(self.root / "state")})
             )
 
         def reset(self, *, purpose: str, timeout_seconds: float) -> dict[str, str]:

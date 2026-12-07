@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import release_notes_format
+from evermatter import release_notes_format
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts" / "user_notes.py"

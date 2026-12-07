@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     cli_ops,
     commands,
     face_groups,
@@ -29,10 +29,10 @@ from exomem import (
     preserve,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import server as server_module
-from exomem.capture_metadata import CaptureFacts
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import find as find_module
+from evermatter import server as server_module
+from evermatter.capture_metadata import CaptureFacts
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
 
@@ -117,10 +117,10 @@ def album(vault: Path) -> dict[str, tuple[str, str]]:
 @pytest.fixture
 def wire(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     mcp = server_module.build_server(require_auth=False)
 
     def search(arguments: dict) -> dict:
@@ -261,7 +261,7 @@ def test_an_audience_bound_connector_session_is_refused_before_the_face_store_op
 
 def test_a_projected_search_with_people_is_refused_before_the_face_store_opens(album, vault, store_opens, monkeypatch) -> None:
     """Catches face data or face-derived page membership served to another principal."""
-    from exomem.governance import projection_runtime
+    from evermatter.governance import projection_runtime
 
     # Any active projection: the refusal comes before the runtime is read.
     monkeypatch.setattr(projection_runtime, "load_active_projection_runtime", lambda root: object())
@@ -275,7 +275,7 @@ def test_a_projected_search_with_people_is_refused_before_the_face_store_opens(a
 
 def test_a_hosted_deployment_runs_faces_only_when_its_operator_enabled_them(album, vault, monkeypatch) -> None:
     """Catches faces running on a Cloud or hosted deployment whose operator never enabled them."""
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     monkeypatch.delenv(face_store.HOSTED_SETTING, raising=False)
 
     with library_scope(), pytest.raises(cli_ops.OpError) as refusal:
