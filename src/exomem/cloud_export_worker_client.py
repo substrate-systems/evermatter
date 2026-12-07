@@ -24,13 +24,14 @@ from .cloud_executor_client import (
     MAX_ATTEMPTS,
     RETRY_BUDGET,
     RETRY_DELAY,
-    RETRY_STATUSES,
     retry_after,
+    retryable,
 )
 from .cloud_export import EXPORT_FAILED, ExportRefused
 from .cloud_export_pack import CiphertextRange, PackSeal, ReadbackVersion
 from .cloud_export_protocol import (
     ADMIT,
+    CA_FILE,
     CAPTURE,
     CREDENTIAL_DIR,
     EXECUTOR_URL_ENV,
@@ -39,6 +40,7 @@ from .cloud_export_protocol import (
     PART,
     RANGE,
     SEAL,
+    TOKEN_FILE,
     VERIFIED,
     VERIFY_BLOCK_BYTES,
     step_seconds,
@@ -68,7 +70,7 @@ class ExportExecutor:
         # The wake-up on `stop` lets a SIGTERM end a wait at once; a test replaces it.
         self._wait = sleep or (lambda seconds: self._stop.wait(seconds))
         # The executor's certificate is a platform-issued leaf under the projected CA, so this client trusts that CA only.
-        tls = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
+        tls = ssl.create_default_context(cafile=str(credentials / CA_FILE))
         self._client = httpx.Client(verify=tls, trust_env=False, follow_redirects=False)
 
     @property
@@ -110,7 +112,9 @@ class ExportExecutor:
 
     def fetch(self, binding: ReadbackVersion, offset: int, length: int) -> CiphertextRange:
         """One block of the sealed version. The pack checks the answer against its own binding."""
-        reply = self._exchange(RANGE, {"offset": offset, "length": length}, limit=VERIFY_BLOCK_BYTES)
+        # The executor's range lanes are few: a busy answer means ask again until the pack's deadline, as a seal's wait is.
+        reply = self._exchange(RANGE, {"offset": offset, "length": length}, limit=VERIFY_BLOCK_BYTES,
+                               until=self._deadline, attempts=None)
         try:
             return CiphertextRange(
                 reply.headers["X-Export-Version"], int(reply.headers["X-Export-Offset"]),
@@ -137,7 +141,7 @@ class ExportExecutor:
 
     def _token(self) -> str:
         # The kubelet rotates the projected token, so each call reads the file again.
-        with (self._credentials / "token").open("rb") as stream:
+        with (self._credentials / TOKEN_FILE).open("rb") as stream:
             token = stream.read(TOKEN_MAX_BYTES + 1)
         if len(token) > TOKEN_MAX_BYTES or not token.isascii() or not cloud_grant.valid_token_shape(token.decode("ascii")):
             raise ExportRefused(EXPORT_FAILED)
@@ -167,7 +171,7 @@ class ExportExecutor:
             else:
                 if reply.status == 200:
                     return reply
-                if reply.status not in RETRY_STATUSES:
+                if not retryable(reply.status):
                     raise ExportRefused(EXPORT_FAILED, {"executor_status": reply.status})
                 delay = reply.delay
             if (attempts is not None and attempt >= attempts) or time.monotonic() + delay >= stop_at:
