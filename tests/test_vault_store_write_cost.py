@@ -745,3 +745,36 @@ def test_a_store_save_keeps_its_enrichment_memo_when_the_resident_corpus_moved_m
         "Knowledge Base/Notes/index.md",
     }, (trace.corpus, trace.page_states)
     assert set(trace.page_states) == {path}, (trace.corpus, trace.page_states)
+
+
+@pytest.mark.timeout(300)
+def test_a_store_save_replaces_an_enrichment_memo_whose_context_is_no_longer_resident(
+    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the write gate kept the memo whose recorded census point was
+    higher, but a point orders only inside the lineage that issued it, so a memo an older lineage
+    or a switch arm left behind survived every later build — and every save enriched the vault
+    again. The gate keeps an existing memo only while its context is the resident one and the
+    build's is not; a memo on any other context serves only the builds already holding it."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    grow(writer, 1, 40, on_disk=served)
+    edit(served, create(served, "Warm-up"))
+    cache_key = semantic_contract._corpus_cache_key(served)
+    (memo_key, stale), = (
+        (key, memo)
+        for key, memo in semantic_contract._ENRICHED_CONTEXT_MEMO.items()
+        if key[0] == cache_key
+    )
+    with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
+        census, resident = semantic_contract._CORPUS_CONTEXT_CACHE[cache_key]
+        # What a commit or a derivation batch leaves behind: the same census under a new context
+        # object, which retires the context — and the census point — the memo stands at.
+        semantic_contract._CORPUS_CONTEXT_CACHE[cache_key] = (census, replace(resident))
+    # The census point the gate compared before it ordered on residency: one a closed lineage
+    # recorded, so it outranks every point the store ahead of it can reach. The residency rule
+    # never reads it; the old gate kept the memo over every later build's.
+    superseded = (*stale[:4], 1 << 40)
+    semantic_contract._ENRICHED_CONTEXT_MEMO[memo_key] = superseded
+    create(served, "Probe")
+    kept = semantic_contract._ENRICHED_CONTEXT_MEMO[memo_key]
+    assert kept is not superseded and kept[0] is not superseded[0], (kept, superseded)

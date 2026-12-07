@@ -2071,9 +2071,6 @@ _EnrichedMemo = tuple[
     tuple[tuple[str, str], tuple[str, str], tuple, tuple],
     SemanticCorpusContext,
     dict[str, SemanticPageState],
-    # The store census point the build stood at, or None where the census
-    # carries none: the order the memo write gate compares on overlap.
-    int | None,
 ]
 _ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
 # Only an exact matching publication can use these candidates. Two alternatives per resident
@@ -5557,7 +5554,7 @@ def build_corpus_context_with_census(
         request_budget.checkpoint()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             cached = _CORPUS_CONTEXT_CACHE.get(memo_key[0])
-            result = (context, dependency, enriched, states, None if census is None else _store_census_point(census))
+            result = (context, dependency, enriched, states)
             if prospective is not None:
                 if selection.applied_prospective and writer_visibility is None and cached is not None:
                     alternatives = _PREPARED_ENRICHMENT.setdefault(memo_key, {})
@@ -5568,16 +5565,12 @@ def build_corpus_context_with_census(
             elif cached is not None:
                 # A commit or derivation batch that replaced the resident entry while this build
                 # ran must not discard a valid enrichment: exact hits still key the memo to its
-                # context. An overlapping build may already have left a memo for a newer point;
-                # where the census carries an order, keep the newer one (results are correct
-                # either way — a stale memo only makes the next build re-enrich more).
+                # context. An overlapping build may already have left a memo for another context;
+                # it wins only while that context is the resident one and this build's is not —
+                # a memo on any other context serves only the builds already holding it (a census
+                # point cannot order contexts that different lineages produced).
                 existing = _ENRICHED_CONTEXT_MEMO.get(memo_key)
-                if (
-                    existing is not None
-                    and existing[4] is not None
-                    and result[4] is not None
-                    and existing[4] > result[4]
-                ):
+                if existing is not None and existing[0] is cached[1] and context is not cached[1]:
                     report["kept"] = "superseded"
                 else:
                     _ENRICHED_CONTEXT_MEMO[memo_key] = result
