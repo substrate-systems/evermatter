@@ -908,6 +908,68 @@ def test_a_spent_ticket_on_rerun_reports_the_uploads_status(
     assert len(sources) == 1, output
 
 
+def _curl_wrapper(tools: Path, target: str, body: str) -> None:
+    """A `curl` that passes every call but the send's own URL to the real binary, and answers it `body`."""
+    real_curl = shutil.which("curl")
+    wrapper = tools / "curl"
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'for arg in "$@"; do\n'
+        f'    if [ "$arg" = "{target}" ]; then {body}; fi\n'
+        'done\n'
+        f'exec "{real_curl}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+
+
+@needs_shell
+def test_a_cut_send_with_no_byte_moved_says_the_sandbox_could_not_reach(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """Curl 56 with a size_upload of 0 proves nothing moved, so the could-not-reach sentence still holds."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+        target = "http://{}:{}/upload".format(*listener)
+        _curl_wrapper(tools, target, 'printf \'%s\' \'000 0\'; exit 56')
+        env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              env=env, capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == (
+        "Not sent: this sandbox could not reach Evermatter. Nothing was kept."), output
+
+
+@needs_shell
+def test_a_cut_send_after_bytes_moved_says_the_outcome_is_not_known(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """Curl 56 after the send carried the file is unknown, never 'could not reach' or 'nothing kept'."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    real_curl = shutil.which("curl")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
+        target = "http://{}:{}/upload".format(*listener)
+        # The send's curl completes its request — size_upload is the file's bytes — then exits 56.
+        _curl_wrapper(tools, target, f'"{real_curl}" "$@"; exit 56')
+        env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]}
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              env=env, capture_output=True, text=True, timeout=120)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == "Whether it was saved is not known yet.", output
+    assert "could not reach" not in output and "Nothing was kept" not in output
+
+
 @needs_shell
 def test_an_unreachable_server_on_the_send_path_says_so(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811

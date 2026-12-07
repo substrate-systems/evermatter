@@ -384,16 +384,21 @@ def _curl_failed(status: str, *, part: bool = False, file_bytes: bool = False) -
     """The exit path of a curl that returned no HTTP status (the served line's `||` branch).
 
     Connect-class errors (6, 7, 35) mean no byte moved; 56 is counted with them only where the
-    request carries no file bytes, since on a send it may have failed after bytes moved.
+    request carries no file bytes. On a send it may have failed after bytes moved, so only the
+    write-out's `size_upload` of exactly 0 still prints the could-not-reach sentence.
     """
     network = "6|7|35" if file_bytes else "6|7|35|56"
     last = f'[ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]'
     unknown = f"echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'"
     if part:
         unknown = f"if {last}; then {unknown}; else echo '{_SENT_PART}'; fi"
-    return ('{ e=$?; case "$e" in ' + network + ') echo ' + shlex.quote(_SENT_NETWORK)
-            + ';; 26) echo ' + shlex.quote(_SENT_FILE) + ';; *) ' + unknown
-            + ';; esac; exit 1; }')
+    cases = network + ') echo ' + shlex.quote(_SENT_NETWORK) + ';; '
+    if file_bytes:
+        # The send's -w captured `http_code size_upload`; a 56 with 0 uploaded proves nothing moved.
+        cases += ('56) case "${c##* }" in 0) echo ' + shlex.quote(_SENT_NETWORK)
+                  + ';; *) ' + unknown + ';; esac;; ')
+    cases += '26) echo ' + shlex.quote(_SENT_FILE) + ';; *) ' + unknown + ';; esac; exit 1; }'
+    return '{ e=$?; case "$e" in ' + cases
 
 
 def _bound_line(
