@@ -208,6 +208,22 @@ def select_utterances(recipes: dict, tables: dict) -> dict:
     return plan
 
 
+def check_no_excluded(recipes: dict, plan: dict) -> None:
+    """Refuse the build when a case holds an `exclude`d sentence id (protocol 2 section 4 item 5).
+
+    select_utterances already filters excluded ids out of the candidates; this pass checks the
+    finished plan and names the case, so no path to a case can carry a spent id unchecked.
+    """
+    excluded = {(e["config"], int(e["sentence_id"])) for e in recipes.get("exclude", [])}
+    for case in recipes["cases"]:
+        for part, chosen in zip(case["parts"], plan[case["id"]], strict=True):
+            if part["type"] != "speech" or not chosen:
+                continue
+            for row in chosen:
+                if (part["config"], row.sentence_id) in excluded:
+                    fail(f"{case['id']}: sentence id {row.sentence_id} of {part['config']} is excluded")
+
+
 def extract_utterances(tar_path: Path, wanted: set[str], dest: Path) -> None:
     """Write only the wanted WAVs from a FLEURS tar. Member names are matched by base name, never used as paths."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -372,6 +388,7 @@ def cmd_build(args: argparse.Namespace) -> None:
     for config, split in sorted({(p["config"], p["split"]) for c in recipes["cases"] for p in c["parts"] if p["type"] == "speech"}):
         tables[(config, split)] = read_tsv(fetch(f"data/{config}/{split}.tsv", root, sources))
     plan = select_utterances(recipes, tables)  # over every case, so a subset build picks the same utterances
+    check_no_excluded(recipes, plan)
 
     cases = [case for case in recipes["cases"] if not only or case["id"] in only]
     wanted: dict[tuple[str, str], set[str]] = {}
@@ -402,6 +419,7 @@ def cmd_build(args: argparse.Namespace) -> None:
         {
             "recipes": recipes["name"],
             "recipes_sha256": sha256_file(recipes_path),
+            "excluded_sentence_ids": len(recipes.get("exclude", [])),
             "fleurs": {"repo": FLEURS_REPO, "revision": FLEURS_REVISION, "license": "CC BY 4.0"},
             "source_files": dict(sorted(sources.items())),
             "speech_level_db": SPEECH_LEVEL_DB,
@@ -1982,6 +2000,41 @@ def _ins_over(x: dict[str, dict], base: dict[str, dict], ids: list[str], share: 
             "failed": bad, "n": compared}
 
 
+def _noise_gap_over(x: dict[str, dict], base: dict[str, dict], ids: list[str], share: float) -> dict:
+    """Noise-between, protocol 2's measure: per case, the characters written over noise and over
+    the silence between utterances (noise_chars + gap_chars) may pass the baseline's by at most
+    `share` of the case's reference characters. An insertion inside speech never reaches this."""
+    bad, compared = [], 0
+    for cid in ids:
+        a, b = x.get(cid, {}), base.get(cid, {})
+        if a.get("status") != "ok" or b.get("status") != "ok":
+            bad.append(cid)
+            continue
+        compared += 1
+        ref_chars = sum(r["ref_chars"] for r in a.get("regions", []) if r["kind"] == "speech")
+
+        def over(entry):
+            metrics = entry.get("metrics") or {}
+            return (metrics.get("noise_chars") or 0) + (metrics.get("gap_chars") or 0)
+        if over(a) > over(b) + share * ref_chars:
+            bad.append(cid)
+    return {"verdict": "pass" if not bad and compared else ("unavailable" if not compared and not bad else "fail"),
+            "failed": bad, "n": compared}
+
+
+def _wall_mean_check(x_draws: list, base_draws: list, ids: list[str]) -> dict:
+    """Protocol 2's throughput check: the mean of an arm's per-draw wall totals against the mean
+    of A0's. A single draw's machine swing cannot read it. Each element of `x_draws`/`base_draws`
+    is a draw's scored records."""
+    def totals(draws):
+        return [t for scored in draws if (t := _sum_of(scored, ids, "wall_seconds")) is not None]
+    mine, base = totals(x_draws), totals(base_draws)
+    mean_x, mean_b = (sum(v) / len(v) if v else None for v in (mine, base))
+    verdict = ("unavailable" if mean_x is None or mean_b is None
+               else "pass" if mean_x <= WALL_LIMIT * mean_b else "fail")
+    return {"verdict": verdict, "value": mean_x, "baseline": mean_b, "draws": [len(mine), len(base)]}
+
+
 def _run_check_decoding(records: dict[str, dict], need_device: str | None, need_decoding: str) -> dict:
     """Every ok case ran the expected device and decoding path."""
     bad = [cid for cid, r in records.items()
@@ -2003,8 +2056,12 @@ def _spec_limit_check() -> dict:
     return {"verdict": "pass" if hits else "fail", "files": hits}
 
 
-def gate_g_checks(x: dict[str, dict], ctx: dict, group: dict, arm_label: str) -> list[dict]:
-    """The section 5 table for one judged arm, plus amendment 12's extra rows."""
+def gate_g_checks(x: dict[str, dict], ctx: dict, group: dict, arm_label: str,
+                  protocol: int = 1) -> list[dict]:
+    """The section 5 table for one judged arm, plus amendment 12's extra rows. `protocol` picks
+    protocol-heldout-2.md's readings where section 2 changes them: noise-between scores noise
+    and gap characters, and the per-draw wall row is absent (decide adds the mean-over-draws
+    check once per arm)."""
     checks = []
     cases = group["cases"]
 
@@ -2056,9 +2113,15 @@ def gate_g_checks(x: dict[str, dict], ctx: dict, group: dict, arm_label: str) ->
     noise_between = [c.case_id for c in noise if any(r["kind"] == "speech" for r in c.truth["regions"])]
     named("noise-only: emitted characters = 0 on each case",
           no_cases() if not noise_only else _emitted_zero(x, noise_only))
-    named(f"noise-between: insertions ≤ A0's + {L_NOISE_BETWEEN:.0%} of reference chars per case",
-          no_cases() if not noise_between else
-          (_ins_over(x, a0, noise_between, L_NOISE_BETWEEN) if a0 else {"verdict": "unavailable", "why": "no A0 run"}))
+    if protocol == 2:
+        named(f"noise-between: noise + gap chars ≤ A0's + {L_NOISE_BETWEEN:.0%} of reference chars per case",
+              no_cases() if not noise_between else
+              (_noise_gap_over(x, a0, noise_between, L_NOISE_BETWEEN) if a0
+               else {"verdict": "unavailable", "why": "no A0 run"}))
+    else:
+        named(f"noise-between: insertions ≤ A0's + {L_NOISE_BETWEEN:.0%} of reference chars per case",
+              no_cases() if not noise_between else
+              (_ins_over(x, a0, noise_between, L_NOISE_BETWEEN) if a0 else {"verdict": "unavailable", "why": "no A0 run"}))
 
     all_ids = [c.case_id for c in cases]
     named("timestamp faults ≤ A0's total",
@@ -2066,11 +2129,12 @@ def gate_g_checks(x: dict[str, dict], ctx: dict, group: dict, arm_label: str) ->
            and _sum_of(a0, all_ids, "timestamp_faults") is not None and m <= _sum_of(a0, all_ids, "timestamp_faults")
            else ("fail" if m is not None else "unavailable"), "value": m} if a0 else
           {"verdict": "unavailable", "why": "no A0 run"})
-    wall_x, wall_a0 = _sum_of(x, all_ids, "wall_seconds"), _sum_of(a0, all_ids, "wall_seconds") if a0 else None
-    named(f"wall time ≤ {WALL_LIMIT} × A0",
-          {"verdict": "pass" if wall_x is not None and wall_a0 is not None and wall_x <= WALL_LIMIT * wall_a0
-           else ("fail" if wall_x is not None and wall_a0 is not None else "unavailable"),
-           "value": wall_x, "baseline": wall_a0})
+    if protocol == 1:  # protocol 2 replaces this row with one mean-over-draws check per arm
+        wall_x, wall_a0 = _sum_of(x, all_ids, "wall_seconds"), _sum_of(a0, all_ids, "wall_seconds") if a0 else None
+        named(f"wall time ≤ {WALL_LIMIT} × A0",
+              {"verdict": "pass" if wall_x is not None and wall_a0 is not None and wall_x <= WALL_LIMIT * wall_a0
+               else ("fail" if wall_x is not None and wall_a0 is not None else "unavailable"),
+               "value": wall_x, "baseline": wall_a0})
     named("spec states the two-languages-in-one-window limit", _spec_limit_check())
 
     ids = ids_of("monolingual_long")
@@ -2201,7 +2265,8 @@ def cmd_decide(args: argparse.Namespace) -> None:
         body = json.loads(Path(name).read_text(encoding="utf-8"))
         summaries[body["manifest_sha256"]] = body
 
-    out = {"runs": [str(p) for _, group in groups.items() for runs in group["runs"].values() for p, _, _ in runs],
+    out = {"protocol": args.protocol,
+           "runs": [str(p) for _, group in groups.items() for runs in group["runs"].values() for p, _, _ in runs],
            "groups": {}, "arms": {}, "verdict": {}}
     for key, group in sorted(groups.items()):
         group["summary"] = summaries.get(group["manifest_sha"])
@@ -2286,6 +2351,7 @@ def cmd_decide(args: argparse.Namespace) -> None:
     for key, group in sorted(groups.items()):
         # scored draw pools per role; a check of draw i pairs with the baseline's draw i (or its last)
         pools = {role: scored_draws(role, group) for role in ARM_ROLES}
+        all_ids = [c.case_id for c in group["cases"]]
 
         def pool(role: str, i: int = 0, pools=pools) -> dict[str, dict] | None:
             draws = pools[role]
@@ -2302,7 +2368,15 @@ def cmd_decide(args: argparse.Namespace) -> None:
                 for i, d in enumerate(draws):
                     x = score_records(group["cases"], d["records"])
                     ctx = {r: pool(r, i) for r in ARM_ROLES}
-                    state["checks"] += [dict(c, draw=i + 1) for c in gate_g_checks(x, ctx, group, role)]
+                    state["checks"] += [dict(c, draw=i + 1)
+                                        for c in gate_g_checks(x, ctx, group, role, protocol=args.protocol)]
+                if args.protocol == 2:
+                    # protocol 2 section 2 item 5: throughput is the mean over this arm's draws
+                    # against the mean of A0's, so one slow machine run cannot read the check
+                    state["checks"].append(
+                        {"check": f"wall time ≤ {WALL_LIMIT} × A0 (mean over draws)",
+                         **_wall_mean_check([scored for _d, scored in pools[role]],
+                                            [scored for _d, scored in pools["A0"]], all_ids)})
             if role == "P":
                 # section 6: the close pair
                 for i, d in enumerate(draws):
@@ -2317,14 +2391,15 @@ def cmd_decide(args: argparse.Namespace) -> None:
                     else:
                         state["checks"].append({"check": f"close pair {CLOSE_PAIR_CASE}", "verdict": "n/a",
                                                 "why": "the case is not in this build", "draw": i + 1})
-                # chain: P vs A1RHS (the product's shipped rule)
+                # chain: P vs A1RHS (the product's shipped rule); protocol 2 reads the check only
+                # when the chain arm is present — it does not run in the second held-out set
                 a1rhs = draws_of("A1RHS", group)
                 if a1rhs:
                     for i, d in enumerate(draws):
                         diffs = chain_differences(d["records"], a1rhs[min(i, len(a1rhs) - 1)]["records"])
                         state["checks"].append({"check": "chain: P's segments equal A1RHS's", "verdict":
                                                 "pass" if not diffs else "fail", "differing": diffs, "draw": i + 1})
-                else:
+                elif args.protocol == 1:
                     state["checks"].append({"check": "chain: P's segments equal A1RHS's", "verdict": "unavailable",
                                             "why": "no A1RHS run"})
             for pair_role, against in (("P-A1R", "A1R"), ("P-A1", "A1")):
@@ -2332,8 +2407,9 @@ def cmd_decide(args: argparse.Namespace) -> None:
                     base_draws = draws_of(against, group)
                     for i, d in enumerate(draws):
                         if not base_draws:
-                            state["checks"].append({"check": f"chain: {pair_role}'s segments equal {against}'s",
-                                                    "verdict": "unavailable", "why": f"no {against} run"})
+                            if args.protocol == 1:
+                                state["checks"].append({"check": f"chain: {pair_role}'s segments equal {against}'s",
+                                                        "verdict": "unavailable", "why": f"no {against} run"})
                             continue
                         diffs = chain_differences(d["records"], base_draws[min(i, len(base_draws) - 1)]["records"])
                         state["checks"].append({"check": f"chain: {pair_role}'s segments equal {against}'s",
@@ -2369,12 +2445,18 @@ def cmd_decide(args: argparse.Namespace) -> None:
                             else {"verdict": "unavailable", "why": "no P run"})})
                 noise_between = [c.case_id for c in group["cases"] if c.category == "noise"
                                  and any(r["kind"] == "speech" for r in c.truth["regions"])]
-                state["checks"].append(
-                    {"check": f"P-cpu noise-between: insertions ≤ S0-cpu + {L_NOISE_BETWEEN:.0%} of reference chars",
-                     **(_ins_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
-                        else {"verdict": "unavailable", "why": "no S0-cpu run"})})
-            # gate O for O1 vs O0
-            if role == "O1":
+                if args.protocol == 2:
+                    state["checks"].append(
+                        {"check": f"P-cpu noise-between: noise + gap chars ≤ S0-cpu + {L_NOISE_BETWEEN:.0%} of reference chars",
+                         **(_noise_gap_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
+                            else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+                else:
+                    state["checks"].append(
+                        {"check": f"P-cpu noise-between: insertions ≤ S0-cpu + {L_NOISE_BETWEEN:.0%} of reference chars",
+                         **(_ins_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
+                            else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+            # gate O for O1 vs O0 — protocol 2 does not run it (section 2 item 7)
+            if role == "O1" and args.protocol == 1:
                 d0 = draws[0]
                 o0_draws = draws_of("O0", group)
                 x = score_records(group["cases"], d0["records"])
@@ -2401,7 +2483,11 @@ def cmd_decide(args: argparse.Namespace) -> None:
         if product_form is not None:
             chain_checks = [c for state in out["arms"].get(product_form, {}).values()
                             for c in state["checks"] if c["check"].startswith("chain:")]
-            chain_ok = bool(chain_checks) and all(c["verdict"] == "pass" for c in chain_checks)
+            # protocol 1 requires the chain evidence to exist; protocol 2 reads it only when
+            # the chain arms are present, so an absent check cannot block the verdict
+            chain_ok = all(c["verdict"] == "pass" for c in chain_checks)
+            if args.protocol == 1:
+                chain_ok = bool(chain_checks) and chain_ok
             chain_ok = chain_ok and all(not s["partial"] for s in out["arms"].get(product_form, {}).values())
         result = "pass" if not failed and chain_ok else "fail" if failed else "blocked"
         verdict["order"].append({"arm": arm, "result": result,
@@ -2605,6 +2691,10 @@ def main() -> None:
         "decide",
         help="the frozen held-out decision: every gated check of sections 5-9 and the amendments, per arm, "
              "with the verdict of 'the simplest passing arm ships'")
+    decide.add_argument("--protocol", type=int, choices=(1, 2), default=1,
+                        help="which protocol's gates apply: 1 = protocol-heldout.md (default), "
+                             "2 = protocol-heldout-2.md (no gate O, mean-over-draws wall time, "
+                             "noise-between on noise + gap characters, chain checks only when run)")
     decide.add_argument("--runs", nargs="+", required=True, help="every run JSONL of the decision run")
     decide.add_argument("--summary", nargs="+", metavar="JSON",
                         help="score summaries of the same builds; decide computes the same metrics when absent")

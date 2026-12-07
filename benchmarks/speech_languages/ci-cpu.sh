@@ -10,7 +10,7 @@
 #
 # Environment (defaults in brackets):
 #   WORKTREE   checkout under test                     [this script's repository]
-#   CASE_SET   dev-smoke | dev-cpu | heldout           (required)
+#   CASE_SET   dev-smoke | dev-cpu | heldout | heldout-2 (required)
 #   ONLY       space-separated case ids; restricts every arm in every built dir
 #              (split a long case set over several dispatches; decide merges the
 #              disjoint same-label files into one draw)
@@ -34,11 +34,13 @@
 #   heldout     recipes-heldout.json, for the section 8 driver's dispatch only;
 #               O0 and O1 need every case, so a dispatch that cannot hold them splits
 #               with ONLY
+#   heldout-2   recipes-heldout-2.json, the second run's dispatch: S0-cpu and P-cpu on
+#               the CPU scope; gate O does not run, so O0 and O1 are skipped
 set -euo pipefail
 
 RUNS=${1:?"usage: ci-cpu.sh RUNS_DIR"}
 WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
-CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu or heldout"}
+CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu, heldout or heldout-2"}
 ONLY=${ONLY:-}
 THREADS=${THREADS:-4}
 ROOT=${ROOT:-/tmp/speech-languages/fleurs}
@@ -70,6 +72,7 @@ build() { # recipes-file out-dir [only ids...]
     [ -f "$out/manifest.json" ] && { log "$out exists"; return; }
     "$PY" -I "$BENCH/run.py" build --recipes "$BENCH/$recipes" --root "$ROOT" --out "$out" ${@:+--only "$@"}
 }
+PROTOCOL=1
 case "$CASE_SET" in
     dev-smoke)
         build recipes-dev.json "$ROOT/cases/dev-smoke" dev-sustained-et-en dev-mono-et ;;
@@ -81,6 +84,9 @@ case "$CASE_SET" in
             dev-noise-between-et-en dev-noise-between-ru-en ;;
     heldout)
         build recipes-heldout.json "$ROOT/cases/heldout" ;;
+    heldout-2)
+        build recipes-heldout-2.json "$ROOT/cases/heldout-2"
+        PROTOCOL=2 ;;
     *) die "unknown CASE_SET $CASE_SET" ;;
 esac
 
@@ -121,8 +127,10 @@ for dir in "${BUILT_DIRS[@]}"; do
     run_arm "$STANDIN_BENCH" A0 S0-cpu "$dir" "$scope" --force-sequential
     run_arm "$BENCH" P P-cpu "$dir" "$scope"
     run_arm "$BENCH" P P-cpu-half "$dir" "$scope" --batch-size "$HALF_BATCH"
-    run_arm "$STANDIN_BENCH" O0 O0 "$dir" "$all"
-    run_arm "$BENCH" O1 O1 "$dir" "$all"
+    if [ "$PROTOCOL" = 1 ]; then  # protocol 2 drops gate O (section 2 item 7)
+        run_arm "$STANDIN_BENCH" O0 O0 "$dir" "$all"
+        run_arm "$BENCH" O1 O1 "$dir" "$all"
+    fi
 done
 
 # --- score + decide over what ran; a partial CPU suite is evidence, not a failure -----
@@ -132,10 +140,12 @@ for dir in "${BUILT_DIRS[@]}"; do
     name=$(basename "$dir")
     files=$(ls "$RUNS/$name"-*.jsonl 2>/dev/null || true)
     [ -n "$files" ] || continue
+    pairs=(--pair P-cpu:S0-cpu)
+    [ "$PROTOCOL" = 1 ] && pairs+=(O1:O0)
     "$PY" -I "$BENCH/run.py" score --cases "$dir" --runs $files \
-        --out "$RUNS/$name-score.json" --pair P-cpu:S0-cpu O1:O0 || true
+        --out "$RUNS/$name-score.json" "${pairs[@]}" || true
 done
-"$PY" -I "$BENCH/run.py" decide --runs $RUN_FILES --summary "$RUNS"/*-score.json \
+"$PY" -I "$BENCH/run.py" decide --protocol "$PROTOCOL" --runs $RUN_FILES --summary "$RUNS"/*-score.json \
     --expect-base "$BASE" --expect-product "$HEAD" --out "$RUNS/decision.json" \
     > "$RUNS/decision.md" 2>&1 || true
 # The dispatch inputs reach Python through the environment, never pasted into its source.
