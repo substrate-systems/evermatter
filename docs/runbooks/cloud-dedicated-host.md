@@ -136,10 +136,10 @@ first, as in [Roll out the flannel MTU](#roll-out-the-flannel-mtu).
 ## Roll out the flannel MTU
 
 Run this once per cluster, before the first dedicated join, in an operator
-window. The k3s role leaves `k3s_flannel_mtu` unset, and installs no flannel
-configuration while it is unset. The rollout is a reviewed commit that sets
-`k3s_flannel_mtu: 1400` in `infra/ansible/roles/k3s/defaults/main.yml`. 1400 is
-`k3s_vswitch_mtu`, the smallest dedicated link.
+window. The rollout is a reviewed commit that sets `k3s_flannel_mtu: 1400` in
+`infra/ansible/roles/k3s/defaults/main.yml`. 1400 is `k3s_vswitch_mtu`, the
+smallest dedicated link. Before that commit, the k3s role leaves
+`k3s_flannel_mtu` unset and installs no flannel configuration.
 
 A node's first `site.yml` run with the value installs the flannel
 configuration. It adds `flannel-conf` to the node's K3s configuration, and

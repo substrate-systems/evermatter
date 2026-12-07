@@ -861,9 +861,9 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
 
 
 def test_an_unset_flannel_mtu_adds_nothing_a_restart_would_apply(tmp_path: Path) -> None:
-    # The role's default. Catches a routine deploy that restarts K3s on every
-    # node: a new key in either config restarts it, and flannel-conf would
-    # also recreate flannel.1.
+    # A cluster before its MTU rollout commit. Catches a routine deploy that
+    # restarts K3s on every node: a new key in either config restarts it, and
+    # flannel-conf would also recreate flannel.1.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     rendered = {name: tmp_path / name for name in ("server.yaml", "agent.yaml")}
@@ -874,6 +874,7 @@ def test_an_unset_flannel_mtu_adds_nothing_a_restart_would_apply(tmp_path: Path)
             "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
             "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
             "k3s_resolved_private_interface": "eth0",
+            "k3s_flannel_mtu": None, "k3s_flannel_backend": "vxlan",
         }},
         *({"ansible.builtin.template": {"src": str(K3S_ROLE / "templates" / source), "dest": str(rendered[name]),
                                         "mode": "0600"}}
@@ -885,7 +886,7 @@ def test_an_unset_flannel_mtu_adds_nothing_a_restart_would_apply(tmp_path: Path)
     server, agent = _yaml(rendered["server.yaml"]), _yaml(rendered["agent.yaml"])
     assert "flannel-conf" not in server and "cluster-cidr" not in server
     assert "flannel-conf" not in agent
-    # Neither the backend nor the signing cap reaches a server by default.
+    # Neither the backend nor the empty signing cap reaches such a server.
     assert "flannel-backend" not in server and "kube-controller-manager-arg" not in server
 
 
@@ -943,7 +944,7 @@ def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(tmp_path: Path, inst
     play = tmp_path / "unset.yml"
     play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
         {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
-        {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf)}},
+        {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf), "k3s_flannel_mtu": None}},
         *checks,
     ]}]))
     result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
@@ -961,6 +962,9 @@ def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(tmp_path: Path, inst
         # A run that failed, or lost its notification, after the configuration
         # changed: the device still runs at the old MTU.
         ("vxlan", 0, ["1400", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1400"], False, True),
+        # A retry after a run that stopped before flannel rewrote subnet.env:
+        # the device still runs at the old MTU, and the read exits nonzero.
+        ("vxlan", 1, ["1400"], False, True),
         # No flannel device yet: K3s creates it from the configuration at start.
         ("vxlan", 1, ["FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1400"], False, False),
         ("wireguard-native", 0, ["1320", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1320"], False, False),
@@ -1077,7 +1081,7 @@ def test_each_flannel_backend_renders_its_file_port_and_pod_mtu(
          "differs from k3s_wireguard_port"),
         # No MTU installs no flannel file: K3s would start WireGuard on flannel's
         # default port, which no firewall rule admits.
-        ({"k3s_flannel_backend": "wireguard-native"}, "wireguard-native needs k3s_flannel_mtu set"),
+        ({"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": None}, "wireguard-native needs k3s_flannel_mtu set"),
         # A kernel without the module: K3s would restart into no pod network.
         ({"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": 1400,
           "k3s_flannel_wireguard_modprobe": ["/usr/bin/false"]}, "cannot load the wireguard kernel module"),
@@ -2252,6 +2256,7 @@ def test_agent_reservation_registers_and_converges_only_owned_fields(tmp_path: P
         "k3s_agent_node_label": "exomem.io/node-pool=agent", "expected_taints": expected,
         "k3s_kubelet_args": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_kubelet_args"],
         "k3s_flannel_mtu": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_flannel_mtu"],
+        "k3s_flannel_conf_path": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_flannel_conf_path"],
     }, "tasks": [
         _yaml(K3S_ROLE / "tasks/validate.yml")[0],
         {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/agent-config.yaml.j2"),
