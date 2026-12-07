@@ -1485,8 +1485,11 @@ def test_a_store_sweep_yields_per_owned_file_and_still_finishes(
         holder.join(30)
 
     assert waits, "the sweep never paused while a request was in flight"
-    sweeps = [frames for frames in callers if "sweep" in frames]
-    assert len(sweeps) >= owned, "an owned file was not a yield point"
+    owned_yields = [
+        frames for frames in callers
+        if len(frames) >= 3 and frames[-3] == "sweep" and frames[-2] == "yielding"
+    ]
+    assert len(owned_yields) == owned, "an owned file was not a yield point"
     assert held_while_yielding == []
     outcomes = (
         report.unchanged + len(report.imported) + len(report.moved)
