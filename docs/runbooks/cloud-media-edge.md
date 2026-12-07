@@ -364,9 +364,9 @@ render after it removed the edge access.
 
 1. Remove the cell from `mediaEdge.cellIds` in the private values file. Keep
    `mediaEdge.enabled=true`.
-2. Deploy the chart. The command passes the key retention render when `EVERMATTER_KEY_RETENTION_VALUES` is set
+2. Deploy the chart. The command passes the key retention render when `EXOMEM_KEY_RETENTION_VALUES` is set
    (see [Render the key retention sources](cloud-platform-deploy.md#render-the-key-retention-sources)):
-   `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "$EVERMATTER_PLATFORM_VALUES" ${EVERMATTER_KEY_RETENTION_VALUES:+--values "$EVERMATTER_KEY_RETENTION_VALUES"} --atomic --wait --timeout 10m`
+   `helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform --values "$EXOMEM_PLATFORM_VALUES" ${EXOMEM_KEY_RETENTION_VALUES:+--values "$EXOMEM_KEY_RETENTION_VALUES"} --atomic --wait --timeout 10m`
 3. Wait for cellctl to re-render the cell. Its pod restarts once. As in step 6 of the turn-on, the
    re-render waits for the cell's upgrade window, so it can take up to one day.
 4. Read the cell's store settings:
@@ -379,7 +379,7 @@ render after it removed the edge access.
    `kubectl -n exo-cell-<cell> get networkpolicy runtime-ingress -o jsonpath='{.spec.egress[*].ports[*].port}'`
    Expect `8769`.
 7. Read the cell's drain record:
-   `psql "$EVERMATTER_CELLCTL_DSN" -At -c "SELECT custody_observation->'media_store' FROM exomem_cloud_cells WHERE cell_id='<cell>'"`
+   `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT custody_observation->'media_store' FROM exomem_cloud_cells WHERE cell_id='<cell>'"`
    Expect a `turned_off_at` time.
 8. After each nightly backup, read the record again. The cell has drained when
    `evicted` is `0` and `captured_at` is later than `turned_off_at`.
@@ -470,7 +470,7 @@ revision before you roll back:
 1. Read the active set as in step 2 of "Turn the edge off".
 2. If it lists a cell, do not roll back to a revision with the edge off.
 3. Count the cells that hold a key bundle:
-   `psql "$EVERMATTER_CELLCTL_DSN" -At -c "SELECT count(*) FROM exomem_cloud_cells WHERE media_key_wrapped IS NOT NULL"`
+   `psql "$EXOMEM_CELLCTL_DSN" -At -c "SELECT count(*) FROM exomem_cloud_cells WHERE media_key_wrapped IS NOT NULL"`
 4. If the count is above `0`, do not roll back past this release. Fix forward.
 5. If the target revision predates the export split, stop cellctl, so that it starts no
    pack again: `kubectl -n exomem-cloud scale deployment cellctl --replicas=0`

@@ -32,7 +32,7 @@ list into both consumers, so the two lists cannot differ:
 
 | Consumer | What the chart renders |
 |---|---|
-| Gateway | `EVERMATTER_CLOUD_UPLOAD_ENABLED=true`, `EVERMATTER_CLOUD_UPLOAD_CELL_IDS` with the list, and `EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY` from the private signing-key Secret. |
+| Gateway | `EXOMEM_CLOUD_UPLOAD_ENABLED=true`, `EXOMEM_CLOUD_UPLOAD_CELL_IDS` with the list, and `EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY` from the private signing-key Secret. |
 | cellctl | `CELLCTL_UPLOAD_CELL_IDS` with the same list. `CELLCTL_UPLOAD_PUBLIC_KEY` from the public-key Secret, whenever the gateway holds the signing key: `cloudGateway.artifactTransportEnabled` is true or the list is not empty. |
 | Selected cell | `EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY`: the PEM public half of the gateway's Ed25519 artifact signing pair. cellctl sets it only on listed cells, and it is the switch that registers the upload and download routes. |
 | Every cell | `EVERMATTER_CLOUD_PROOF_PUBLIC_KEY`: the same PEM public key. cellctl sets it on every cell whenever it holds `CELLCTL_UPLOAD_PUBLIC_KEY`. The cell verifies the gateway's request proofs with it, and registers no route for it. |

@@ -14,8 +14,8 @@ The exact replacement address requires `--allow-destructive` and explicit operat
 Prepare the plan outside the repository through the existing saved-plan path:
 
 ```bash
-infra/scripts/plan.sh foundation "$EVERMATTER_REPLACEMENT_PLAN"
-infra/scripts/apply_saved_plan.sh foundation "$EVERMATTER_REPLACEMENT_PLAN" --allow-destructive hcloud_server.alpha
+infra/scripts/plan.sh foundation "$EXOMEM_REPLACEMENT_PLAN"
+infra/scripts/apply_saved_plan.sh foundation "$EXOMEM_REPLACEMENT_PLAN" --allow-destructive hcloud_server.alpha
 ```
 
 1. Apply the reviewed saved plan, and retain its exact resource actions.
@@ -36,7 +36,7 @@ It is an active Ansible matrix group, not a Hosted runtime profile.
 ```bash
 fleet_vars_text="$(infra/scripts/active_ansible_vars.py hosted-node)"
 mapfile -t fleet_vars <<< "${fleet_vars_text}"
-infra/scripts/verify_ansible_convergence.py --inventory "$EVERMATTER_FLEET_INVENTORY" "${fleet_vars[@]}"
+infra/scripts/verify_ansible_convergence.py --inventory "$EXOMEM_FLEET_INVENTORY" "${fleet_vars[@]}"
 kubectl get nodes,pv
 ```
 

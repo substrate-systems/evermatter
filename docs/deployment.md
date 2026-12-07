@@ -421,7 +421,7 @@ pwsh -File scripts/install-service.ps1 -Release
 #   nssm stop exomem && nssm remove exomem confirm
 # Restart (after .env edits): elevated shell required
 #   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','exomem'
-#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','evermatter'
+#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','exomem'
 ```
 
 **Upgrading after a release — run this, not a bare `uv pip install`:**
@@ -520,7 +520,7 @@ no other symptom. `doctor` now fails on that state when an NVIDIA driver is pres
 
 Boxes provisioned **before the `kb-mcp` → `exomem` rename** still run the Windows
 service under the old name `kb-mcp`. The code (and `install-service.ps1` /
-`restart.ps1`, which now default to `evermatter`) are renamed, but the installed NSSM
+`restart.ps1`, which now default to `exomem`) are renamed, but the installed NSSM
 service isn't — it must be re-registered once per box. `restart.ps1` falls back to
 the legacy `kb-mcp` name automatically so it keeps working until you migrate; to
 finish the rename, run these in an **elevated** PowerShell (the old service must be
@@ -534,7 +534,7 @@ pwsh -File scripts/install-service.ps1   # installs + starts 'exomem', re-grants
 
 The cloudflared tunnel/funnel targets the **port** (127.0.0.1:8765), not the
 service name, so it keeps working across the rename. Verify with
-`sc.exe query evermatter` (RUNNING) and `sc.exe query kb-mcp` (should not exist).
+`sc.exe query exomem` (RUNNING) and `sc.exe query kb-mcp` (should not exist).
 
 ## 7. Add to claude.ai
 
@@ -2031,7 +2031,7 @@ A client then points at `http://127.0.0.1:8764/mcp` with
 
 Other clients can use the same sessions at `/upload/sessions` on either
 listener through the tus 1.0 protocol, with one addition that a stock tus
-client does not make. The client must capture the `Evermatter-Upload-Secret`
+client does not make. The client must capture the `Exomem-Upload-Secret`
 header that creation returns and send it on every later request; the secret
 never goes in a URL. Create a session with the credential that `/upload` takes
 on that listener. The credential fixes the lane; metadata cannot change it.
@@ -2515,8 +2515,8 @@ resolved log directory instead — see § Logs below).
 the service, so day-to-day restarts don't need UAC:
 
 ```powershell
-sc.exe stop evermatter
-sc.exe start evermatter
+sc.exe stop exomem
+sc.exe start exomem
 $logDir = ((evermatter doctor --json | ConvertFrom-Json).checks | Where-Object { $_.id -eq 'observability' }).details.log_dir
 Get-Content "$logDir\exomem.log" -Tail 6
 ```
@@ -2540,9 +2540,9 @@ to migrate it to `evermatter`.
 For a stuck restart (orphan python processes holding port 8765), force-clean:
 
 ```powershell
-sc.exe stop evermatter
+sc.exe stop exomem
 Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
-sc.exe start evermatter
+sc.exe start exomem
 ```
 
 ## Logs
@@ -2562,7 +2562,7 @@ sc.exe start evermatter
   concern from the app's own structured logging). On Windows NSSM writes and
   rotates these; launchd/systemd write them but do **not** rotate them (the
   app's own `exomem.log` is the durable, self-rotating record). On Linux,
-  `journalctl --user -u evermatter` is the primary stdout/stderr view.
+  `journalctl --user -u exomem` is the primary stdout/stderr view.
 
 ## Troubleshooting
 

@@ -13,7 +13,7 @@ identity to the node, Vercel, Terraform state, or repository.
 set +x
 umask 077
 export SOPS_AGE_KEY_FILE=/secure/offline/exomem-hosted.agekey
-export EVERMATTER_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?tmpfs runtime directory required}"
+export EXOMEM_SECRET_TMPFS_DIR="${XDG_RUNTIME_DIR:?tmpfs runtime directory required}"
 ```
 
 Use the narrowest escrow artifact through a FIFO or `sops exec-file`. The K3s
@@ -27,8 +27,8 @@ sops exec-file infra/secrets/escrow/k3s-server-token.v1.sops.json \
 ## Verify
 
 ```bash
-test -z "$(find "${EVERMATTER_SECRET_TMPFS_DIR}" -maxdepth 1 -name '*evermatter*' -print -quit)"
-unset SOPS_AGE_KEY_FILE EVERMATTER_SECRET_TMPFS_DIR
+test -z "$(find "${EXOMEM_SECRET_TMPFS_DIR}" -maxdepth 1 -name '*exomem*' -print -quit)"
+unset SOPS_AGE_KEY_FILE EXOMEM_SECRET_TMPFS_DIR
 ```
 
 Record end time and only the content-free result. Destroy the environment.

@@ -321,7 +321,7 @@ OCR first detects each image's script with Tesseract's OSD model. It then reads 
 
 Reading each pack's script means reading every model file, 353 MB in the Cloud image. The image build writes the result to `EVERMATTER_OCR_INVENTORY` (`/opt/exomem-ocr/inventory.json`), so a fresh media child reads one small file instead. A personal install keeps the same inventory in `~/.cache/exomem/ocr-inventory.json` and reads the models again when their names, sizes or dates change. Tesseract 4.x does not name its model directory; there OCR reads each image once in Tesseract's default language.
 
-The Cloud image installs every Tesseract script model and the language packs that the `EVERMATTER_OCR_LANGS` build argument names. The default is `eng+jpn+jpn_vert+est`. The image sets `EVERMATTER_OCR_DEFAULT_LANGS` from the same argument; OCR uses it for an image with too little text to detect a script.
+The Cloud image installs every Tesseract script model and the language packs that the `EXOMEM_OCR_LANGS` build argument names. The default is `eng+jpn+jpn_vert+est`. The image sets `EVERMATTER_OCR_DEFAULT_LANGS` from the same argument; OCR uses it for an image with too little text to detect a script.
 
 To add a language:
 
@@ -340,7 +340,7 @@ Tesseract reports a confidence from 0 to 100 for each word. OCR leaves a word un
 ## Build-time gate
 
 The Cloud stage runs `scripts/check-media-samples.py` with the network off.
-The `EVERMATTER_MEDIA_SHIPPED_ENGINES` build argument defaults to `documents,ocr,speech` and names the engines the image claims.
+The `EXOMEM_MEDIA_SHIPPED_ENGINES` build argument defaults to `documents,ocr,speech` and names the engines the image claims.
 The gate needs a public fixture for each media kind served by those engines, plus kinds that need no engine.
 It extracts each fixture and checks the phrase in `expected.json`.
 A missing fixture or phrase fails the build, as does an installed CUDA wheel (`nvidia-*`) or PyTorch.

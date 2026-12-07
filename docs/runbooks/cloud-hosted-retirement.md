@@ -16,13 +16,13 @@ Verify that registry with `infra/scripts/apply_active_sops_secrets.py --verify-o
 
 | Scope | Secret record | Destination | Materialized target | State |
 |---|---|---|---|---|
-| Original retirement | `cloudflare_access_client_id` | `vercel.substrate.production.access.active.client-id` | `EVERMATTER_CF_ACCESS_CLIENT_ID` (vercel_env) | Pending operator revocation and absence proof |
-| Original retirement | `cloudflare_access_client_id` | `vercel.substrate.production.access.previous.client-id` | `EVERMATTER_CF_ACCESS_CLIENT_ID_PREVIOUS` (vercel_env) | Pending operator revocation and absence proof |
-| Original retirement | `cloudflare_access_client_secret` | `vercel.substrate.production.access.active.client-secret` | `EVERMATTER_CF_ACCESS_CLIENT_SECRET` (vercel_env) | Pending operator revocation and absence proof |
-| Original retirement | `cloudflare_access_client_secret` | `vercel.substrate.production.access.previous.client-secret` | `EVERMATTER_CF_ACCESS_CLIENT_SECRET_PREVIOUS` (vercel_env) | Pending operator revocation and absence proof |
+| Original retirement | `cloudflare_access_client_id` | `vercel.substrate.production.access.active.client-id` | `EXOMEM_CF_ACCESS_CLIENT_ID` (vercel_env) | Pending operator revocation and absence proof |
+| Original retirement | `cloudflare_access_client_id` | `vercel.substrate.production.access.previous.client-id` | `EXOMEM_CF_ACCESS_CLIENT_ID_PREVIOUS` (vercel_env) | Pending operator revocation and absence proof |
+| Original retirement | `cloudflare_access_client_secret` | `vercel.substrate.production.access.active.client-secret` | `EXOMEM_CF_ACCESS_CLIENT_SECRET` (vercel_env) | Pending operator revocation and absence proof |
+| Original retirement | `cloudflare_access_client_secret` | `vercel.substrate.production.access.previous.client-secret` | `EXOMEM_CF_ACCESS_CLIENT_SECRET_PREVIOUS` (vercel_env) | Pending operator revocation and absence proof |
 | Original retirement | `cloudflare_tunnel_token` | `k3s.cloudflared.active` | `exomem-cloudflared-token` (sops_k8s_secret) | Pending operator revocation and absence proof |
 | Original retirement | `provisioner_credential` | `k3s.provisioner.active` | `exomem-provisioner-auth` (sops_k8s_secret) | Pending operator revocation and absence proof |
-| Original retirement | `provisioner_credential` | `vercel.substrate.production.provisioner.active` | `EVERMATTER_PROVISIONER_CREDENTIAL` (vercel_env) | Pending operator revocation and absence proof |
+| Original retirement | `provisioner_credential` | `vercel.substrate.production.provisioner.active` | `EXOMEM_PROVISIONER_CREDENTIAL` (vercel_env) | Pending operator revocation and absence proof |
 | Original retirement | `hcloud_provisioner_token` | `k3s.provisioner.hcloud-token.active` | `exomem-provisioner-hcloud-token` (sops_k8s_secret) | Pending operator revocation and absence proof |
 | Original retirement | `provisioner_database_url` | `k3s.provisioner.database-url.active` | `exomem-provisioner-database` (sops_k8s_secret) | Pending operator revocation and absence proof |
 | Original retirement | `provisioner_wrapping_key` | `k3s.provisioner.wrapping-key.active` | `exomem-provisioner-wrapping-key` (sops_k8s_secret) | Pending operator revocation and absence proof |
@@ -71,14 +71,14 @@ Audit the actual binding after each authorized deletion.
 
 | Logical name | State |
 |---|---|
-| `EVERMATTER_CF_ACCESS_CLIENT_ID` | Pending current binding check and separate operator go |
-| `EVERMATTER_CF_ACCESS_CLIENT_SECRET` | Pending current binding check and separate operator go |
-| `EVERMATTER_PROVISIONER_CREDENTIAL` | Pending current binding check and separate operator go |
-| `EVERMATTER_PROVISIONER_ENDPOINT` | Pending current binding check and separate operator go |
-| `EVERMATTER_HOSTED_CONTRACT_IMPORT_SECRET` | Pending current binding check and separate operator go |
-| `EVERMATTER_HOSTED_PROMOTION_SECRET` | Pending current binding check and separate operator go |
-| `EVERMATTER_HOSTED_TRANSFER_HOST` | Pending current binding check and separate operator go |
-| `EVERMATTER_HOSTED_PROVISIONER_DATABASE_URL` | Pending current binding check and separate operator go |
+| `EXOMEM_CF_ACCESS_CLIENT_ID` | Pending current binding check and separate operator go |
+| `EXOMEM_CF_ACCESS_CLIENT_SECRET` | Pending current binding check and separate operator go |
+| `EXOMEM_PROVISIONER_CREDENTIAL` | Pending current binding check and separate operator go |
+| `EXOMEM_PROVISIONER_ENDPOINT` | Pending current binding check and separate operator go |
+| `EXOMEM_HOSTED_CONTRACT_IMPORT_SECRET` | Pending current binding check and separate operator go |
+| `EXOMEM_HOSTED_PROMOTION_SECRET` | Pending current binding check and separate operator go |
+| `EXOMEM_HOSTED_TRANSFER_HOST` | Pending current binding check and separate operator go |
+| `EXOMEM_HOSTED_PROVISIONER_DATABASE_URL` | Pending current binding check and separate operator go |
 
 ## Disposal sequence
 

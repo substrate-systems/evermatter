@@ -227,14 +227,14 @@ Apply them only through the selected operational packet, with the current releas
 | Component | Setting or route | Required evidence before activation |
 |---|---|---|
 | Node collection | Ansible `access_record_enabled` and optional `access_record_pam_enabled` | Qualified node metadata, bounded buffering and operator alerts |
-| Control plane | `EVERMATTER_CLOUD_ACCESS_LOG_ENABLED` | Receipt, tenant isolation and recovery workflow checks |
+| Control plane | `EXOMEM_CLOUD_ACCESS_LOG_ENABLED` | Receipt, tenant isolation and recovery workflow checks |
 | Controller | `CELLCTL_ACCESS_RECORD_ENABLED`; chart `cellctl.accessRecord.enabled` and `readerSecretName` | Exact object-version derivation and placement history |
 | Notification receiver | `POST /api/exomem/access-record/receipts` | Configured bucket and prefix, raw-body signature and durable receipt |
 | Tenant log | `GET /api/exomem/cloud/access-log`; `/exomem/access-log` | Healthy, delayed, unknown and denied browser states |
-| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EVERMATTER_DEPLOY_TOKEN`; `/api/exomem/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
+| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EXOMEM_DEPLOY_TOKEN`; `/api/exomem/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
 
-The notification receiver uses `EVERMATTER_ACCESS_RECORD_BUCKET_ID`, `EVERMATTER_ACCESS_RECORD_PREFIX` and `EVERMATTER_ACCESS_RECORD_NOTIFICATION_SECRET`.
-Configure `EVERMATTER_ACCESS_LOG_RETENTION_DAYS` and `EVERMATTER_ACCESS_RECORD_HEARTBEAT_MAX_AGE_SECONDS` when the profile is enabled.
+The notification receiver uses `EXOMEM_ACCESS_RECORD_BUCKET_ID`, `EXOMEM_ACCESS_RECORD_PREFIX` and `EXOMEM_ACCESS_RECORD_NOTIFICATION_SECRET`.
+Configure `EXOMEM_ACCESS_LOG_RETENTION_DAYS` and `EXOMEM_ACCESS_RECORD_HEARTBEAT_MAX_AGE_SECONDS` when the profile is enabled.
 The controller's reader Secret is separate from each node's write-only credential.
 Its `reader.json` supplies `bucket_id`, `bucket_name`, `endpoint`, `region`, `access_key_id` and `secret_access_key`.
 It also supplies `expected_nodes`, `heartbeat_max_age_seconds` and `buffer_warn_fraction` for the existing operator alert receiver.

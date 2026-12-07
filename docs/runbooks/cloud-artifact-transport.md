@@ -32,7 +32,7 @@ Refreshing this matrix also requires refreshing its signed active-secret
 registry before any subsequent registry-based apply. The gateway alone receives the private PEM from
 `cloudGateway.artifactSigningKeySecretName` / `artifactSigningKeySecretKey`
 (defaults: `exomem-cloud-artifact-signing-key` / `signing-key`), exposed as
-`EVERMATTER_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
+`EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
 `artifactBroker.publicKeySecretName` / `publicKeySecretKey`
 (defaults: `exomem-artifact-broker-public-key` / `public-key`), exposed as
 `EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
@@ -95,8 +95,8 @@ Keep the current key until its last signed request or grant expires. The broker 
 4. Wait for the reviewer runtime to converge on the compatible image and
    endpoint. Verify the actual admission policy and both NetworkPolicies before
    enabling issuance. Turn on `cloudGateway.artifactTransportEnabled`; the
-   gateway receives `EVERMATTER_CLOUD_ARTIFACT_TRANSPORT_ENABLED=true`, the same
-   `EVERMATTER_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
+   gateway receives `EXOMEM_CLOUD_ARTIFACT_TRANSPORT_ENABLED=true`, the same
+   `EXOMEM_CLOUD_ARTIFACT_CELL_IDS` JSON list and its separate signing-key
    reference. Enabling issuance without an enabled broker is rejected. The
    gateway's network policy remains unchanged; it does not download files.
    The same switch gives cellctl the public signing key, which it renders into
@@ -118,7 +118,7 @@ cells that are not listed restart, once. The chart renders as before while
 `allCells` is `false`.
 
 The gateway signs grants only for the cells it selects. The gateway image must
-read `EVERMATTER_CLOUD_ARTIFACT_ALL_CELLS`, which the chart sets from `allCells`. An
+read `EXOMEM_CLOUD_ARTIFACT_ALL_CELLS`, which the chart sets from `allCells`. An
 older gateway image ignores it and signs for the listed cells only. With an older
 gateway, the unlisted cells still restart, receive the broker URL and egress,
 and then fail every file call with `SAFE_FETCH_FAILED`, because no grant
