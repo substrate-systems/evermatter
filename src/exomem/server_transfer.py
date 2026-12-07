@@ -10,10 +10,10 @@ import mimetypes
 import os
 import secrets
 import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
-from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -48,9 +48,9 @@ from . import (
     upload_stage,
     upload_tokens,
 )
+from .cloud_import_reply import ImportReplyRegistration
 from .governance import egress, lifecycle
 from .governance import principal as principal_module
-from .cloud_import_reply import ImportReplyRegistration
 from .vault import VaultPathError
 
 #: Loopback uploads never cross the Cloudflare edge, whose ~100 MB cap sets the public
@@ -622,7 +622,7 @@ def commit_session(vault_root: Path, part: Path, record: dict) -> dict:
                     # reserves again, so the parked session holds no room meanwhile.
                     try:
                         media_capacity.release_commit_credit(vault_root, record["id"])
-                    except Exception:  # Expiry retires the credit again; the unknown outcome must still surface.
+                    except Exception:  # noqa: BLE001 - expiry retires the credit again; the unknown outcome must still surface.
                         log.warning("upload session credit cleanup will retry at expiry", exc_info=True)
                     raise _source_outcome_unknown() from error
                 raise upload_sessions.CommitFailed(error.code, error.message, retryable=True) from error

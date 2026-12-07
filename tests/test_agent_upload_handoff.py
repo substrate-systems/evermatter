@@ -324,9 +324,10 @@ def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vaul
 def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     upload_env, tmp_path, monkeypatch, capsys,
 ):
+    from test_governance_receipts import _write_restricting_policy
+
     from exomem import reserved_paths, source_imports, upload_sessions
     from exomem.governance import lifecycle
-    from test_governance_receipts import _write_restricting_policy
 
     monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
