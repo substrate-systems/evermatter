@@ -48,6 +48,11 @@ CLOSED_TEMPLATES = (
 )
 
 
+def _squashed(text: str) -> str:
+    """An expression's text with every whitespace removed, so a harmless chart reformat cannot break a check."""
+    return "".join(text.split())
+
+
 def _resolved_env(container: dict[str, Any]) -> dict[str, str]:
     """The environment a process would see, with each Secret reference standing in as a 40-character value."""
     return {entry["name"]: entry.get("value", "s" * 40) for entry in container["env"] if "fieldRef" not in entry.get("valueFrom", {})}
@@ -126,9 +131,9 @@ def test_the_chart_accepts_import_registration_exactly_because_the_executor_serv
     assert cloud_import_registration.REGISTRATION_PATH in {route.path for route in app.routes}
 
     policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    expressions = " ".join(" ".join(v["expression"].split()) for v in policy["spec"]["validations"])
-    assert (f"variables.podSpec.?serviceAccountName.orValue('') == '{cloud_import_registration.SERVING_SERVICE_ACCOUNT}'"
-            in expressions)
+    expressions = _squashed("".join(v["expression"] for v in policy["spec"]["validations"]))
+    assert _squashed(f"variables.podSpec.?serviceAccountName.orValue('') == "
+                     f"'{cloud_import_registration.SERVING_SERVICE_ACCOUNT}'") in expressions
 
 
 def test_import_registration_needs_the_executor_and_names_its_address_and_namespace() -> None:
@@ -146,8 +151,8 @@ def test_import_registration_needs_the_executor_and_names_its_address_and_namesp
     assert _container_env(documents, "exomem-protected-executor")["EXOMEM_EXECUTOR_URL"]["value"] == url.removesuffix(
         "/internal/v1/import-recipient/register")
     policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    pin = " ".join(" ".join(v["expression"].split()) for v in policy["spec"]["validations"] if "import registration policy" in v["message"])
-    assert "{'kubernetes.io/metadata.name': \"exomem-executor-two\"}" in pin
+    pin = _squashed("".join(v["expression"] for v in policy["spec"]["validations"] if "import registration policy" in v["message"]))
+    assert _squashed("{'kubernetes.io/metadata.name': \"exomem-executor-two\"}") in pin
 
 
 EXPORTS = (*EXECUTOR, *CLOSED_TEMPLATES, "--set", "cellOperations.allowProtectedExports=true")
@@ -197,14 +202,14 @@ def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_thre
     renderer share, so admission refuses every protected Job or admits the account on another Pod."""
     documents = _helm_template(*EXPORTS)
     policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    expressions = " ".join(" ".join(v["expression"].split()) for v in [*policy["spec"]["variables"], *policy["spec"]["validations"]])
+    expressions = _squashed("".join(v["expression"] for v in [*policy["spec"]["variables"], *policy["spec"]["validations"]]))
     audience = _container_env(documents, "cellctl")["CELLCTL_EXPORT_EXECUTOR_URL"]["value"]
 
-    assert f"serviceAccountName.orValue('') == '{cloud_export_protocol.WORKER_SERVICE_ACCOUNT}'" in expressions
-    assert f"v.name == '{cloud_export_protocol.CREDENTIAL_VOLUME}'" in expressions
-    assert f"'audience': dyn(\"{audience}\")" in expressions
-    assert f"'{cloud_export_protocol.CREDENTIAL_VOLUME}': '{cloud_export_protocol.CREDENTIAL_DIR}'" in expressions
+    assert _squashed(f"serviceAccountName.orValue('') == '{cloud_export_protocol.WORKER_SERVICE_ACCOUNT}'") in expressions
+    assert _squashed(f"v.name == '{cloud_export_protocol.CREDENTIAL_VOLUME}'") in expressions
+    assert _squashed(f"'audience': dyn(\"{audience}\")") in expressions
+    assert _squashed(f"'{cloud_export_protocol.CREDENTIAL_VOLUME}': '{cloud_export_protocol.CREDENTIAL_DIR}'") in expressions
     assert all(f"'{container}'" in expressions for container in cloud_export_protocol.CONTAINERS.values())
     off = _find(_helm_template(), "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
-    assert "'audience': dyn(" + json.dumps(audience) not in " ".join(
-        " ".join(v["expression"].split()) for v in off["spec"]["variables"])
+    assert _squashed("'audience': dyn(" + json.dumps(audience)) not in _squashed(
+        "".join(v["expression"] for v in off["spec"]["variables"]))
