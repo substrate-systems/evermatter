@@ -335,6 +335,8 @@ _SENT_FILE = "Not sent: the file was not found or could not be read. Nothing was
 _SENT_NETWORK = "Not sent: this sandbox could not reach Evermatter. Nothing was kept."
 _SENT_PART = "Not sent: a part of the file could not be sent. The file is not kept yet."
 _SENT_UNKNOWN = "Whether it was saved is not known yet."
+_SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
+_SENT_EXCHANGE = "Not sent: the claim could not be exchanged. Nothing was kept."
 
 
 def _header_read(name: str, source: str = '"$D/h"') -> str:
@@ -388,7 +390,10 @@ def _bound_line(
             f'k=$({_header_read(EXCHANGE_KIND_HEADER.lower())}); '
             f'u=$({_header_read("location")}); '
             f'case "$u" in /*) u={shlex.quote(base)}"$u";; esac; '
-            '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { cat "$D/r"; exit 1; }'
+            '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { '
+            'm=$(sed -n \'s/.*"outcome":"\\([^"]*\\)".*/\\1/p\' "$D/r" | head -n1); '
+            f'[ -n "$m" ] || m={shlex.quote(_SENT_EXCHANGE)}; printf \'%s\\n\' "$m"; '
+            'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; }'
         )
         blocks.append(f'if [ "$k" = {EXCHANGE_SESSION_KIND} ]; then '
                       + _parts_send(base, filename, status, unknown) + '; else ' + send + '; fi')
@@ -412,6 +417,11 @@ def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
     failed = (f'{{ if [ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]; then '
               f'echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
               f'echo \'{_SENT_PART}\'; echo "diagnostics: part_offset=$p"; fi; exit 1; }}')
+    # A refused part answers the same way, with the server's body kept in the marked diagnostics part.
+    refused = (f'{{ if [ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]; then '
+               f'echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
+               f'echo \'{_SENT_PART}\'; fi; echo "diagnostics: part_offset=$p"; '
+               'echo "diagnostics: $(cat "$D/p" 2>/dev/null)"; exit 1; }')
     return (
         'if [ -f "$D/state" ]; then loc=$(sed -n 1p "$D/state"); sec=$(sed -n 2p "$D/state"); '
         's=$(sed -n 3p "$D/state"); h=$(sed -n 4p "$D/state"); else '
@@ -422,20 +432,22 @@ def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
         'loc=$(awk \'tolower($1)=="location:"{sub(/\\r$/,"",$2);print $2}\' "$D/o"); '
         f'case "$loc" in /*) loc={shlex.quote(base)}"$loc";; esac; '
         f'sec=$({_header_read(secret_header.lower(), chr(34) + "$D/o" + chr(34))}); '
-        '[ -n "$loc" ] && [ -n "$sec" ] || { cat "$D/c"; exit 1; }; '
+        f'[ -n "$loc" ] && [ -n "$sec" ] || {{ echo \'{_SENT_OPEN}\'; '
+        'echo "diagnostics: $(cat "$D/c" 2>/dev/null)"; exit 1; }; '
         'printf \'%s\\n%s\\n%s\\n%s\\n\' "$loc" "$sec" "$s" "$h" > "$D/state"; chmod 600 "$D/state"; fi; '
         'o=$(curl -s -m 30 -D - -o "$D/n" -X HEAD '
         f'-H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc" | '
         'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
-        f'[ -n "$o" ] || {{ if [ -s "$D/n" ]; then cat "$D/n"; else echo \'{_SENT_UNKNOWN}\'; fi; exit 1; }}; '
+        f'[ -n "$o" ] || {{ echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; '
+        '[ -s "$D/n" ] && echo "diagnostics: $(cat "$D/n" 2>/dev/null)"; exit 1; }; '
         f'while [ "$o" -lt "$s" ]; do p=$o; '
         f'r=$(tail -c +$((o+1)) "$f" | head -c {upload_sessions.PART_BYTES} | '
         f'curl -s -m 600 -D - -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
         '-H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' --data-binary @- "$loc") '
         f'|| {failed}; '
         'o=$(printf %s "$r" | awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
-        '[ "${o:-$p}" -gt "$p" ] || { cat "$D/p"; exit 1; }; done; '
-        '[ "$o" -eq "$s" ] || { cat "$D/p"; exit 1; }; '
+        f'[ "${{o:-$p}}" -gt "$p" ] || {refused}; done; '
+        f'[ "$o" -eq "$s" ] || {refused}; '
         'v=""; i=0; while [ "$i" -lt 60 ]; do '
         f'v=$(curl -s -m 30 -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || {unknown}; '
         # The view is compact JSON; whitespace goes before the state check.

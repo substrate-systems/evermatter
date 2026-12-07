@@ -9,7 +9,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import httpx
@@ -204,6 +206,58 @@ def test_a_refused_exchange_leaves_the_claim_usable(upload_env, source_schema): 
     assert asyncio.run(exchange(4)).status_code == 201
 
 
+def test_two_concurrent_exchanges_of_one_claim_yield_exactly_one_ticket(
+        upload_env, source_schema):  # noqa: F811
+    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
+    claim = reply["diagnostics"]["claim"]
+    barrier = threading.Barrier(2)
+
+    def exchange():
+        barrier.wait(timeout=30)
+        try:
+            return upload_handoff.exchange_claim(upload_env[0], claim, size_bytes=4)
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        minted = list(pool.map(lambda _: exchange(), range(2)))
+
+    # The claim spends under the ticket store's lock, so only one exchange mints.
+    tickets = [issued for issued in minted if issued is not None]
+    assert len(tickets) == 1, minted
+    assert tickets[0]["token"] and tickets[0]["kind"] == "upload"
+    assert tickets[0]["target"] == "/upload"
+
+
+def test_the_exchange_runs_the_evidence_allowance(upload_env, monkeypatch):  # noqa: F811
+    from exomem import media_allowance, media_store
+
+    reply = _save_evidence(upload_env, upload={"filename": "clip.mp4"})
+    claim = reply["diagnostics"]["claim"]
+    calls = []
+    original = media_store.upload_refusal
+    monkeypatch.setattr(media_store, "upload_refusal",
+                        lambda *args, **kwargs: calls.append(args) or "the allowance is full")
+
+    async def exchange():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example",
+        ) as client:
+            return await client.post(upload_handoff.CLAIM_PATH,
+                                     data={"claim": claim, "size_bytes": "4"})
+
+    refused = asyncio.run(exchange())
+    assert refused.status_code != 201, refused.text
+    assert refused.json()["code"] == media_allowance.MEDIA_ALLOWANCE_EXCEEDED
+    assert upload_handoff.EXCHANGE_TOKEN_HEADER not in refused.headers
+    # The allowance check ran on the exchange's lane with the measured size, before any byte moved.
+    assert calls and calls[0][1] == 4 and calls[0][3] == "evidence"
+
+    # A refused issue restores the claim: the same claim still exchanges once admitted.
+    monkeypatch.setattr(media_store, "upload_refusal", original)
+    assert asyncio.run(exchange()).status_code == 201
+
+
 def test_a_non_owners_over_cap_exchange_is_refused_before_any_byte(upload_env, source_schema):  # noqa: F811
     reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
     claim = reply["diagnostics"]["claim"]
@@ -235,6 +289,49 @@ def test_uploads_status_reads_the_bound_uploads_states(upload_env, source_schema
     # A send that spends the ticket writes `arriving` under the same status name.
     asyncio.run(upload_handoff.claim_upload(upload_env[0], reply["diagnostics"]["token"]))
     assert "arriving" in json.dumps(state())
+
+
+def test_a_claims_status_name_reports_the_sends_outcome_after_the_exchange(
+        upload_env, tmp_path, source_schema):  # noqa: F811
+    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
+    name = reply["diagnostics"]["status"]
+
+    # The minted ticket keeps the claim's status name, so the send's outcome lands under it.
+    issued = upload_handoff.exchange_claim(upload_env[0], reply["diagnostics"]["claim"], size_bytes=4)
+    assert issued["status"] == name
+
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    minted = {**reply, "diagnostics": {**reply["diagnostics"], "token": issued["token"]}}
+    sent = _send_once(upload_env, minted, file)
+    assert sent.status_code == 201, sent.text
+
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        state = commands.op_transfer_artifact(vault, operation="status", status=name)
+    assert "saved" in json.dumps(state)
+
+
+def test_a_claims_status_name_reports_a_refused_send_after_the_exchange(
+        upload_env, tmp_path, source_schema, monkeypatch):  # noqa: F811
+    # MAX_SENDS=1: the first refusal restores the ticket, the second settles refused.
+    monkeypatch.setattr(upload_handoff, "MAX_SENDS", 1)
+    reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
+    name = reply["diagnostics"]["status"]
+    issued = upload_handoff.exchange_claim(upload_env[0], reply["diagnostics"]["claim"], size_bytes=4)
+
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    minted = {**reply, "diagnostics": {**reply["diagnostics"], "token": issued["token"]}}
+    bad = hashlib.sha256(b"other").hexdigest()
+    for _ in range(2):
+        refused = _send_once(upload_env, minted, file, sha256=bad)
+        assert refused.status_code == 400, refused.text
+
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        state = commands.op_transfer_artifact(vault, operation="status", status=name)
+    assert "refused" in json.dumps(state)
 
 
 def test_the_wire_refusals_name_each_excluded_field(upload_env):  # noqa: F811
@@ -469,3 +566,128 @@ def test_a_cut_parts_send_resumes_at_the_recorded_offset(
                 break
             time.sleep(0.25)
     assert "saved" in json.dumps(record)
+
+
+def _stub_sessions_app(*, refuse_from: int):
+    """The tus endpoints the served parts line calls: open, the offset read, one refused part, the settle read."""
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse, Response
+    from starlette.routing import Route
+
+    state = {"offset": 0}
+
+    async def create(request):
+        return Response(status_code=201, headers={
+            "Tus-Resumable": upload_sessions.TUS_VERSION,
+            "Location": upload_sessions.SESSIONS_PATH + "/stub",
+            upload_sessions.SECRET_HEADER: "stub-secret",
+        })
+
+    async def session(request):
+        if request.method == "HEAD":
+            return Response(headers={
+                "Tus-Resumable": upload_sessions.TUS_VERSION,
+                "Upload-Offset": str(state["offset"]),
+            })
+        if request.method == "GET":
+            return JSONResponse({"state": "receiving", "offset": state["offset"], "length": 1})
+        offset = int(request.headers.get("upload-offset", "-1"))
+        if offset >= refuse_from:
+            return JSONResponse({"code": "PART_REFUSED", "reason": "the part was refused"}, status_code=409)
+        state["offset"] = offset + int(request.headers.get("content-length", "0"))
+        return Response(headers={
+            "Tus-Resumable": upload_sessions.TUS_VERSION,
+            "Upload-Offset": str(state["offset"]),
+        })
+
+    return Starlette(routes=[
+        Route(upload_sessions.SESSIONS_PATH, create, methods=["POST"]),
+        Route(upload_sessions.SESSIONS_PATH + "/{session_id}", session,
+              methods=["HEAD", "PATCH", "GET"]),
+    ])
+
+
+def _dropping_listener():
+    """A loopback server that takes part of a POST's body, then hangs up without an answer."""
+    import socket
+
+    bound = socket.socket()
+    bound.bind(("127.0.0.1", 0))
+    bound.listen(8)
+
+    def serve():
+        while True:
+            try:
+                connection, _ = bound.accept()
+            except OSError:
+                return
+            try:
+                connection.settimeout(20)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                connection.recv(65536)
+            except OSError:
+                pass
+            finally:
+                connection.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return bound
+
+
+@needs_shell
+def test_a_refused_part_prints_its_plain_sentence_first(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(8 * 1024))
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", 16 * 1024)
+    file = tmp_path / "large.bin"
+    file.write_bytes(b"x" * (40 * 1024))  # three parts, so the first part's refusal keeps nothing
+    with _listening(_stub_sessions_app(refuse_from=0)) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        output = _run_line(reply["send"]["shell"], listener, file=str(file))
+    assert output.startswith("Not sent: a part of the file could not be sent."), output
+    assert "diagnostics:" in output
+
+
+@needs_shell
+def test_a_refused_last_part_says_the_outcome_is_not_known(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(8 * 1024))
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", 16 * 1024)
+    file = tmp_path / "large.bin"
+    file.write_bytes(b"x" * (20 * 1024))  # two parts; the last may have committed before the refusal
+    with _listening(_stub_sessions_app(refuse_from=1)) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        output = _run_line(reply["send"]["shell"], listener, file=str(file))
+    assert output.startswith("Whether it was saved is not known yet."), output
+
+
+@needs_shell
+def test_a_dropped_connection_after_bytes_moved_says_the_outcome_is_not_known(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    listener = _dropping_listener()
+    host, port = listener.getsockname()
+    try:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint", lambda value: f"http://{host}:{port}/upload")
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        listener.close()
+    output = done.stdout + done.stderr
+    assert output.splitlines()[0] == "Whether it was saved is not known yet.", output
