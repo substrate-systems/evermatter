@@ -27,7 +27,7 @@ import managed_recall  # noqa: E402
 import scratch_root  # noqa: E402
 from synth_vault import gen_dense_vault  # noqa: E402
 
-from exomem import (  # noqa: E402
+from evermatter import (  # noqa: E402
     call_spans,
     derived_drain,
     derived_receipts,
@@ -43,7 +43,7 @@ from exomem import (  # noqa: E402
     vault,
     writer_lease,
 )
-from exomem.vault import walk_vault_md  # noqa: E402
+from evermatter.vault import walk_vault_md  # noqa: E402
 
 DEFAULT_SIZES = (2_000, 8_000)
 #: Fixed so a run is reproducible and the stable-ref row measures the same
@@ -67,13 +67,13 @@ _TARGET_IDENTITY = "11111111-2222-4333-8444-555555555555"
 # Two env levers are worth stating explicitly because they look like they
 # should matter and only one of them does.
 #
-#   EXOMEM_DISABLE_FILE_WATCHER=1 -- inert here, and safe to keep set. It is
+#   EVERMATTER_DISABLE_FILE_WATCHER=1 -- inert here, and safe to keep set. It is
 #   read only by `graph_drain`, `server_runtime` and `hosted_runtime`; nothing
 #   in `freshness`, `readiness` or `lexstore` consults it, and this script is
 #   not a server, so it starts no watcher either way. Admission is unaffected,
 #   and the gate does NOT need to be run without it.
 #
-#   EXOMEM_DISABLE_EVENT_INDEXES -- this is the one `freshness.
+#   EVERMATTER_DISABLE_EVENT_INDEXES -- this is the one `freshness.
 #   event_indexes_enabled()` actually reads, and it changes how admission is
 #   proved, not whether it can be. Set, `recall_is_live` is always False and
 #   the catalogue proof falls back to published rather than live checkpoints
@@ -114,7 +114,7 @@ SCALING_BOUND_CEILING_FRACTION = 0.8
 # (a change moving cost from inside commit onto the next caller's read read
 # as a pure improvement).
 #
-# MEASURED BASIS (contended Windows dev box, EXOMEM_LEXICAL_BACKEND=python so
+# MEASURED BASIS (contended Windows dev box, EVERMATTER_LEXICAL_BACKEND=python so
 # the read runs the reference O(N) scan every time, not just cold):
 #   read_after_write_median_ms   2k ~6193ms   8k ~30601ms   (~4.9x @ 4x pages)
 # Linux CI has neither the per-file Windows short-name resolve() this scan
@@ -126,7 +126,7 @@ SCALING_BOUND_CEILING_FRACTION = 0.8
 READ_AFTER_WRITE_MEDIAN_MS = 60_000.0
 READ_AFTER_WRITE_P95_MS = 75_000.0
 # Separate (not shared with SCALING_RATIO/SCALING_SLACK_MS): this read is
-# deliberately O(N) even when warm (see EXOMEM_LEXICAL_BACKEND above), so its
+# deliberately O(N) even when warm (see EVERMATTER_LEXICAL_BACKEND above), so its
 # expected growth over a 4x corpus (the DEFAULT_SIZES jump) is ~4x, not flat
 # like validate/commit's cached steady state. Ratio/slack sit above the
 # measured ~4.9x with real headroom so ordinary linear scaling never trips
@@ -279,17 +279,17 @@ def _read_after_write(vault_root: Path, rel_path: str, version: int) -> float:
 @contextmanager
 def _lexical_backend(name: str):
     """Scope a benchmark phase to one backend without leaking cache entries."""
-    previous = os.environ.get("EXOMEM_LEXICAL_BACKEND")
-    os.environ["EXOMEM_LEXICAL_BACKEND"] = name
+    previous = os.environ.get("EVERMATTER_LEXICAL_BACKEND")
+    os.environ["EVERMATTER_LEXICAL_BACKEND"] = name
     find.clear_cache()
     try:
         yield
     finally:
         find.clear_cache()
         if previous is None:
-            os.environ.pop("EXOMEM_LEXICAL_BACKEND", None)
+            os.environ.pop("EVERMATTER_LEXICAL_BACKEND", None)
         else:
-            os.environ["EXOMEM_LEXICAL_BACKEND"] = previous
+            os.environ["EVERMATTER_LEXICAL_BACKEND"] = previous
 
 
 #: How long a measured phase may wait for the lexical catalogue to go quiet.
@@ -654,8 +654,8 @@ def _measure(
     hybrid_reads: list[float] = []
     stable_ref_reads: list[float] = []
     paired: list[float] = []
-    previous_flag = os.environ.get("EXOMEM_FAST_DURABLE_ACK")
-    os.environ["EXOMEM_FAST_DURABLE_ACK"] = "1"
+    previous_flag = os.environ.get("EVERMATTER_FAST_DURABLE_ACK")
+    os.environ["EVERMATTER_FAST_DURABLE_ACK"] = "1"
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=vault_root.parent / "lease-state")
     )
@@ -714,9 +714,9 @@ def _measure(
             pending_recall.reset(vault_root)
             find.clear_cache()
             if previous_flag is None:
-                os.environ.pop("EXOMEM_FAST_DURABLE_ACK", None)
+                os.environ.pop("EVERMATTER_FAST_DURABLE_ACK", None)
             else:
-                os.environ["EXOMEM_FAST_DURABLE_ACK"] = previous_flag
+                os.environ["EVERMATTER_FAST_DURABLE_ACK"] = previous_flag
 
     cold_write_version = samples + 2 + samples
     cold_probe_version = cold_write_version + 1
@@ -926,17 +926,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     for name in (
-        "EXOMEM_DISABLE_EMBEDDINGS",
-        "EXOMEM_DISABLE_CLIP",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION",
-        "EXOMEM_DISABLE_RANKING",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
+        "EVERMATTER_DISABLE_RANKING",
     ):
         os.environ[name] = "1"
     # Preserve the historical Python baseline as the process default. `measure`
     # scopes that baseline explicitly, then `_measure_fts5_visibility` switches
     # only its focused phase to the production backend and reports the distinct
     # `fts5_visibility_latency_*` metrics alongside it.
-    os.environ["EXOMEM_LEXICAL_BACKEND"] = "python"
+    os.environ["EVERMATTER_LEXICAL_BACKEND"] = "python"
 
     results = measure_all(
         args.sizes, args.samples, args.root, fts5_visibility=args.fts5_visibility

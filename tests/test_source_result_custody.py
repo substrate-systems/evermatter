@@ -9,10 +9,10 @@ import pickle
 import pytest
 from test_capture_attempts import attempts, authored, reserve  # noqa: F401
 
-from exomem import memory_refs, source_custody
-from exomem import source_result_attribution as attribution
-from exomem import source_result_custody as results
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import memory_refs, source_custody
+from evermatter import source_result_attribution as attribution
+from evermatter import source_result_custody as results
+from evermatter.governance.principal import owner_principal, request_scope
 
 A = "exomem://memory/00000000-0000-4000-8000-000000000001"
 B = "exomem://memory/00000000-0000-4000-8000-000000000002"
@@ -163,7 +163,7 @@ def _fence(owner, reference):
 
 @pytest.mark.parametrize("encoding", ["pickle", "failure-json"])
 def test_owned_retirement_redacts_a_without_waiting_for_replay_and_keeps_b(result_owner, encoding):
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     owner = result_owner
     pointer = _claim(owner)
@@ -216,10 +216,10 @@ def test_owned_retirement_redacts_a_without_waiting_for_replay_and_keeps_b(resul
 def test_real_capture_result_keeps_source_custody_and_replays_a_retired_projection(
     vault, attempts, monkeypatch, reserved,
 ):
-    from exomem import commands, generated_fragment_store, memory_refs
+    from evermatter import commands, generated_fragment_store, memory_refs
 
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     arguments = authored()
     ticket = reserve(call, arguments) if reserved else None
     if ticket is not None:
@@ -261,11 +261,11 @@ def test_real_capture_result_keeps_source_custody_and_replays_a_retired_projecti
 def test_real_committed_capture_failure_keeps_its_format_and_retires_identifying_targets(
     vault, attempts, monkeypatch,
 ):
-    from exomem import add, memory_refs
-    from exomem import vault as vault_module
+    from evermatter import add, memory_refs
+    from evermatter import vault as vault_module
 
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     original_batch = add.batch_atomic_write
     written = []
 
@@ -314,7 +314,7 @@ def test_truncated_same_url_capture_preserves_known_members_and_finite_uncertain
     vault, attempts, monkeypatch,
 ):
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     for index in range(6):
         arguments = authored()
         arguments.update(title=f"Survey section {index}", content=f"Independent observation number {index}.",

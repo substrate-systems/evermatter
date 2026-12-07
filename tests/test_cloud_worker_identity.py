@@ -9,7 +9,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from exomem.cloud_worker_identity import (
+from evermatter.cloud_worker_identity import (
     BoundWorker,
     WorkerNotAuthenticated,
     WorkerReviewUnavailable,

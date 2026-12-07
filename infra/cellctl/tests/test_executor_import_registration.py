@@ -22,15 +22,15 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem.cloud_binding_store import StorageBindingJournal
-from exomem.cloud_import_registration import (
+from evermatter.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_import_registration import (
     REGISTRATION_PATH,
     SERVING_SERVICE_ACCOUNT,
     protected_import_registration_route,
     registration_request,
 )
-from exomem.cloud_serving_registration import ServingRegistrations
-from exomem.cloud_storage_binding import StorageBindings
+from evermatter.cloud_serving_registration import ServingRegistrations
+from evermatter.cloud_storage_binding import StorageBindings
 from starlette.applications import Starlette
 
 from .conftest import CellDatabase, insert_tenant

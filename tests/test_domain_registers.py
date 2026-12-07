@@ -16,9 +16,9 @@ from conftest import initialize_vault_state_offline
 from test_context_catalogue import KB, _write
 from test_domain_profiles import _activate, _profile, _refresh, _set_budgets
 
-from exomem import commands, domain_registers, working_set_runtime
-from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.governance import principal
+from evermatter import commands, domain_registers, working_set_runtime
+from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter.governance import principal
 
 DENTAL_TURN = "When should I book the next dental cleaning"
 # Three relations and one entity type tied to `health`, the parent of `dentistry`.
@@ -62,7 +62,7 @@ def registers_vault(tmp_path, monkeypatch):
     A global profile and two unrelated domain profiles give the keyword reading enough pages to score a match, as the
     domain profiles fixture does.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(tmp_path, f"{KB}/_Schema/source-taxonomy.yaml", "schema_version: 1\ndomains:\n  dentistry: {label: Dentistry, parent: health}\n")
     _write(
         tmp_path, f"{KB}/_Schema/relation-registry.yaml",
@@ -133,7 +133,7 @@ def test_the_hook_receives_an_empty_replacement_after_the_last_tie_is_removed(re
 
 
 def test_an_unreadable_register_keeps_previously_held_generation(registers_vault) -> None:
-    from exomem import vocabulary_topics
+    from evermatter import vocabulary_topics
 
     _save_ties(registers_vault, HEALTH_TIES)
     first = _activate(registers_vault, DENTAL_TURN)
@@ -172,7 +172,7 @@ def test_registers_leave_the_turns_allowance_whole(registers_vault, monkeypatch)
     # The tie save is owed to the caller as new vocabulary once; this call takes that delivery out of the comparison.
     _activate(registers_vault, DENTAL_TURN, max_chars=700)
     on = _activate(registers_vault, DENTAL_TURN, max_chars=700)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PROFILES", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PROFILES", "off")
     working_set_runtime.reset_caches_for_tests()
     off = _activate(registers_vault, DENTAL_TURN, max_chars=700)
 

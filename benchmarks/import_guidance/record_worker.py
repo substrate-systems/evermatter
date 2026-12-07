@@ -14,7 +14,7 @@ throwaway pages until the graph rebuild that a fresh vault starts has finished.
 With a seed folder the vault is not the fixture vault: it holds the arm's own scaffold with the seed's pages copied over
 it (`session_seed.py`, the same code a session-close run seeds with), and the recording writes nothing to it. A
 `settle_graph` step is refused there, because a throwaway page is one that `recall_context` could then serve.
-`"engagement"` in the plan pins `EXOMEM_PROMINENCE`, as a session-close run does for its case.
+`"engagement"` in the plan pins `EVERMATTER_PROMINENCE`, as a session-close run does for its case.
 `"ready_graph": true` in the plan builds the relation graph of a seeded vault first, as a live vault has it from its
 writes (`session_seed.py` says how, and writes no page). The arm's reconcile runs before the server is built.
 Afterward, the process prepares its live recall projection, resolver and inherited graph.
@@ -27,7 +27,7 @@ reads every N seconds until two successive replies agree apart from the fields i
 call), and records the later one. When no two successive replies agree within W seconds (`WARM_WITHIN_SECONDS` by
 default), the recording fails instead of serving a reply that is still changing.
 
-`"mode": "cloud"` in the plan makes the product report Exomem Cloud (`EXOMEM_CLOUD_CELL=1`), for this process only. The
+`"mode": "cloud"` in the plan makes the product report Exomem Cloud (`EVERMATTER_CLOUD_CELL=1`), for this process only. The
 product refuses to build a Cloud server without a cell id and a bearer, so the worker invents throwaway ones; it makes
 no network call and the values leave nothing behind.
 
@@ -59,16 +59,16 @@ SETTLE_PAGE = (
 )
 # The environment the test suite gives every test: no model, no watcher, no network warm-up.
 OFFLINE_ENV = {
-    "EXOMEM_DISABLE_EMBEDDINGS": "1",
-    "EXOMEM_DISABLE_FILE_WATCHER": "1",
-    "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-    "EXOMEM_DISABLE_WARMUP": "1",
-    "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-    "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-    "EXOMEM_DISABLE_CLIP": "1",
-    "EXOMEM_DISABLE_MODE_WATCH": "1",
-    "EXOMEM_DISABLE_CORPUS_CACHE": "1",
-    "EXOMEM_DISABLE_RESOLVER_WARM": "1",
+    "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+    "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+    "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+    "EVERMATTER_DISABLE_WARMUP": "1",
+    "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+    "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+    "EVERMATTER_DISABLE_CLIP": "1",
+    "EVERMATTER_DISABLE_MODE_WATCH": "1",
+    "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
+    "EVERMATTER_DISABLE_RESOLVER_WARM": "1",
 }
 
 
@@ -128,30 +128,30 @@ def main(plan_path: Path, product_root: Path, out_path: Path, seed: Path | None 
     os.environ.update(
         OFFLINE_ENV
         | {
-            "EXOMEM_STATE_ROOT": str(state),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "writer-lease"),
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_CONFIG_PATH": str(scratch / "no-such-exomem-config.json"),
+            "EVERMATTER_STATE_ROOT": str(state),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "writer-lease"),
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_CONFIG_PATH": str(scratch / "no-such-exomem-config.json"),
         }
-        | ({"EXOMEM_PROMINENCE": plan["engagement"]} if plan.get("engagement") else {})
+        | ({"EVERMATTER_PROMINENCE": plan["engagement"]} if plan.get("engagement") else {})
     )
     if plan.get("mode") == "cloud":
         os.environ.update(
             {
-                "EXOMEM_CLOUD_CELL": "1",
-                "EXOMEM_CLOUD_CELL_ID": "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz234567") for _ in range(16)),
-                "EXOMEM_CLOUD_CELL_TOKEN": secrets.token_urlsafe(48),
+                "EVERMATTER_CLOUD_CELL": "1",
+                "EVERMATTER_CLOUD_CELL_ID": "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz234567") for _ in range(16)),
+                "EVERMATTER_CLOUD_CELL_TOKEN": secrets.token_urlsafe(48),
             }
         )
     # Imported here: the environment above must be set before the product reads it.
     import session_seed
 
-    import exomem
-    from exomem import server as server_module
-    from exomem import state_migration, workflow_skills
+    import evermatter
+    from evermatter import server as server_module
+    from evermatter import state_migration, workflow_skills
 
-    if not Path(exomem.__file__).resolve().is_relative_to(product_root / "src"):
-        raise SystemExit(f"imported exomem from {exomem.__file__}, not from {product_root}/src")
+    if not Path(evermatter.__file__).resolve().is_relative_to(product_root / "src"):
+        raise SystemExit(f"imported exomem from {evermatter.__file__}, not from {product_root}/src")
     ready_started = time.monotonic()
     if seed is not None:
         # `init_vault` has initialized this vault's state, as it does for a session-close run, so no migration follows.
@@ -192,7 +192,7 @@ def main(plan_path: Path, product_root: Path, out_path: Path, seed: Path | None 
         if step["tool"] in ("recall_context", "activate_context") and isinstance(reply, dict):
             # The MCP seam projects recall replies; `full` keeps the whole packet under
             # diagnostics, and `expand` restores the packet shape the recording expects.
-            from exomem import recall_summary
+            from evermatter import recall_summary
 
             reply = recall_summary.expand(reply)
         for field, wanted in step.get("expect", {}).items():

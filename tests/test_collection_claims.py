@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     due_state,
     mutation_terminal,
@@ -15,10 +15,10 @@ from exomem import (
     records,
     semantic_writes,
 )
-from exomem import (
+from evermatter import (
     structured_collections as collections,
 )
-from exomem.collection_claims import RoutingTarget, route
+from evermatter.collection_claims import RoutingTarget, route
 
 MANIFEST_PATH = "Knowledge Base/Records/Accounts/_collection.md"
 
@@ -517,9 +517,9 @@ def test_claims_projection_reconcile_equals_bounded_record_folds(
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("record delta rescanned or rediscovered a collection")
 
-    monkeypatch.setattr("exomem.record_formats.load_adapter", forbidden)
-    monkeypatch.setattr("exomem.structured_collections.discover_collections", forbidden)
-    monkeypatch.setattr("exomem.structured_collections.discover_collections_with_errors", forbidden)
+    monkeypatch.setattr("evermatter.record_formats.load_adapter", forbidden)
+    monkeypatch.setattr("evermatter.structured_collections.discover_collections", forbidden)
+    monkeypatch.setattr("evermatter.structured_collections.discover_collections_with_errors", forbidden)
     due_state.apply_record_write_delta(
         tmp_path,
         manifest,
@@ -766,7 +766,7 @@ def test_mutation_terminal_drops_malformed_records_routing(invalid: dict[str, ob
 def test_evidence_preserve_routes_sidecar_title_tags_and_description_after_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     seen: list[str] = []
     seen_facets: list[object] = []
@@ -812,7 +812,7 @@ def test_evidence_preserve_routes_sidecar_title_tags_and_description_after_write
 def test_observation_disposition_suppresses_compiled_and_evidence_routing_delivery(
     tmp_path: Path, disposition: str
 ) -> None:
-    from exomem import commands, review_state
+    from evermatter import commands, review_state
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
@@ -1116,7 +1116,7 @@ def test_reconcile_uses_latest_observation_timestamp_for_lookback_and_grace(
 def test_attention_keeps_observations_quiet_until_exact_grace(
     tmp_path: Path,
 ) -> None:
-    from exomem import attention
+    from evermatter import attention
 
     _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
     path, _page_ref = _write_observation(tmp_path)
@@ -1290,7 +1290,7 @@ def test_observation_rewrite_revalidates_key_only_reflection_against_new_terms(
 def test_private_reflecting_record_does_not_suppress_visible_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write_manifest(tmp_path, claims="claims:\n  terms: [account, subscriptions]\n")
     observation_path, page_ref = _write_observation(tmp_path)
@@ -1332,7 +1332,7 @@ def test_private_reflecting_record_does_not_suppress_visible_observation(
 def test_scoped_serving_revalidates_reflection_against_visible_derived_claims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, support: str
 ) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write_manifest(tmp_path, claims="claims:\n  terms: [billing, subscriptions]\n")
     observation_path, page_ref = _write_observation(tmp_path)
@@ -1452,7 +1452,7 @@ def _candidate_rows() -> list[dict[str, object]]:
 
 
 def test_collection_candidate_detector_is_deterministic_and_bounded() -> None:
-    from exomem import collection_candidate
+    from evermatter import collection_candidate
 
     rows = _candidate_rows()
     first = collection_candidate.detect(rows)
@@ -1473,7 +1473,7 @@ def test_collection_candidate_detector_is_deterministic_and_bounded() -> None:
 
 @pytest.mark.parametrize("mutation", ["single_page", "same_day", "no_state"])
 def test_collection_candidate_detector_keeps_threshold_twins_quiet(mutation: str) -> None:
-    from exomem import collection_candidate
+    from evermatter import collection_candidate
 
     rows = _candidate_rows()
     if mutation == "single_page":
@@ -1487,7 +1487,7 @@ def test_collection_candidate_detector_keeps_threshold_twins_quiet(mutation: str
 
 
 def test_collection_candidate_detector_excludes_already_claimed_term() -> None:
-    from exomem import collection_candidate
+    from evermatter import collection_candidate
 
     findings = collection_candidate.detect(
         _candidate_rows(), covered_terms={"studio-licence"}
@@ -1617,7 +1617,7 @@ def test_a_projection_whose_candidates_file_is_missing_is_rebuilt_not_read_as_em
 
 
 def test_candidate_is_opt_in_for_attention_but_registered_for_due_state(tmp_path: Path) -> None:
-    from exomem import attention, review_state
+    from evermatter import attention, review_state
 
     _write_candidate_pages(tmp_path)
 
@@ -1638,7 +1638,7 @@ def test_candidate_is_opt_in_for_attention_but_registered_for_due_state(tmp_path
 def test_candidate_serve_recomposes_when_representative_page_is_withheld(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write_candidate_pages(tmp_path)
     due_state.reconcile(tmp_path)
@@ -1671,7 +1671,7 @@ def test_candidate_serve_recomposes_when_representative_page_is_withheld(
 def test_carrier_reuses_projection_and_routing_within_each_audience_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _write_candidate_pages(tmp_path)
     _write_candidate_pages(tmp_path, domain="garden-lease")
@@ -1759,7 +1759,7 @@ def test_collection_coverage_reports_unreflected_and_inventory_count(tmp_path: P
 
 
 def test_collection_coverage_lists_recent_observation_as_pending(tmp_path: Path) -> None:
-    from exomem import temporal
+    from evermatter import temporal
 
     manifest = collections.load_manifest(
         tmp_path,
@@ -1831,7 +1831,7 @@ def test_describe_state_ledger_example_is_valid_and_teaches_backfill(tmp_path: P
 def test_bootstrap_teaches_routing_candidates_and_collection_confirmation(
     tmp_path: Path,
 ) -> None:
-    from exomem import commands, envelope
+    from evermatter import commands, envelope
 
     post_write = commands.op_bootstrap(tmp_path, profile="compact", section="all")["authoring_contract"][
         "post_write"
@@ -1858,7 +1858,7 @@ def test_bootstrap_teaches_routing_candidates_and_collection_confirmation(
 def test_mcp_facing_collection_claims_journey(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")

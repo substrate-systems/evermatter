@@ -13,7 +13,7 @@ from dataclasses import replace
 
 import pytest
 
-from exomem import working_set_resolve as resolve_module
+from evermatter import working_set_resolve as resolve_module
 
 
 def _facts(
@@ -143,7 +143,7 @@ def test_exact_alias_comes_from_a_title_or_alias_hit() -> None:
 
 
 def test_lexical_overlap_needs_the_pinned_term_band() -> None:
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     rows = (
         resolve_module.AnchorFacts(
@@ -180,7 +180,7 @@ def test_lexical_overlap_needs_the_pinned_term_band() -> None:
 
 
 def test_claims_match_delegates_to_collection_claims_route(monkeypatch) -> None:
-    from exomem import collection_claims
+    from evermatter import collection_claims
 
     calls: list[tuple] = []
     real_route = collection_claims.route
@@ -514,7 +514,7 @@ def test_retrieved_evidence_alone_never_resolves_however_many_kinds_stack() -> N
 def _shipped_eligible(analysis: resolve_module.TurnAnalysis) -> frozenset[str]:
     """The categories the shipped role registry makes eligible for a turn: what
     the runtime passes in since the cue table moved into the registry."""
-    from exomem import context_roles
+    from evermatter import context_roles
 
     return resolve_module.eligible_categories(
         analysis, context_roles.shipped_registry().roles.values()
@@ -1478,7 +1478,7 @@ def test_a_capitalised_name_beside_a_compound_half_keeps_its_anchor() -> None:
 def test_an_earlier_entry_reads_its_compound_against_the_whole_catalogue() -> None:
     """The current turn reached only "Home"; the earlier entry wrote "home
     work", so it must not qualify that project as named in the conversation."""
-    from exomem import working_set_conversation as conversation_module
+    from evermatter import working_set_conversation as conversation_module
 
     home = _row("home.md", "Home", kind="project", terms=("home",))
     tracker = _term_row("tracker.md", "Homework Tracker", terms=("homework", "tracker"))
@@ -1517,7 +1517,7 @@ def test_audience_decides_an_anchor_the_turn_reaches_only_by_a_spaced_compound()
 def test_audience_counts_a_focus_compound_whatever_the_turn_capitalises() -> None:
     """The turn's capital "Brook" must not stop the focus line's "kettle brook"
     from reaching, and so deciding, a withheld owner of "Kettlebrook"."""
-    from exomem import working_set_conversation as conversation_module
+    from evermatter import working_set_conversation as conversation_module
 
     mill = _term_row("mill.md", "Kettlebrook Mill", terms=("kettlebrook", "mill"))
     hidden = _term_row("hidden.md", "Kettlebrook Plan", terms=("kettlebrook", "plan"))

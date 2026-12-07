@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import vecstore
-from exomem.embeddings import VECTOR_DIM, EmbeddingIndex
+from evermatter import vecstore
+from evermatter.embeddings import VECTOR_DIM, EmbeddingIndex
 
 
 def _unit_rows(rng: np.random.Generator, n: int, dim: int) -> np.ndarray:
@@ -40,8 +40,8 @@ def _has_table(path: Path, table: str) -> bool:
 @pytest.fixture(autouse=True)
 def _fresh_vec_state(monkeypatch: pytest.MonkeyPatch):
     vecstore.reset_load_memo()
-    monkeypatch.delenv("EXOMEM_VEC_BACKEND", raising=False)
-    monkeypatch.delenv("EXOMEM_VEC_QUANT", raising=False)
+    monkeypatch.delenv("EVERMATTER_VEC_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_VEC_QUANT", raising=False)
     yield
     vecstore.reset_load_memo()
 
@@ -51,23 +51,23 @@ def test_backend_env_reader_defaults(monkeypatch):
     # legacy `auto`, and any unrecognized value all resolve to numpy — a typo (or
     # a stale `auto`) must never silently activate vec0.
     assert vecstore.backend() == "numpy"
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     assert vecstore.backend() == "numpy"
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
     assert vecstore.backend() == "sqlite-vec"
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "auto")  # legacy value → no longer special
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "auto")  # legacy value → no longer special
     assert vecstore.backend() == "numpy"
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "bogus")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "bogus")
     assert vecstore.backend() == "numpy"
-    monkeypatch.delenv("EXOMEM_VEC_BACKEND")
-    monkeypatch.setenv("EXOMEM_VEC_QUANT", "binary")
+    monkeypatch.delenv("EVERMATTER_VEC_BACKEND")
+    monkeypatch.setenv("EVERMATTER_VEC_QUANT", "binary")
     assert vecstore.quant_mode() == "binary"
-    monkeypatch.setenv("EXOMEM_VEC_QUANT", "bogus")
+    monkeypatch.setenv("EVERMATTER_VEC_QUANT", "bogus")
     assert vecstore.quant_mode() == "off"
 
 
 def test_default_serves_numpy_and_never_probes_extension(tmp_path, monkeypatch):
-    """The new default (EXOMEM_VEC_BACKEND unset): search serves the numpy scan and
+    """The new default (EVERMATTER_VEC_BACKEND unset): search serves the numpy scan and
     the sqlite-vec extension is NEVER probed or loaded. This is the whole point of
     the opt-in flip — no silent probe-and-activate. Both the write path (dual-write
     gate) and the read path (search) must short-circuit before touching vec code."""
@@ -100,9 +100,9 @@ def test_default_serves_numpy_and_never_probes_extension(tmp_path, monkeypatch):
 
 
 def test_kill_switch_forces_numpy_and_skips_vec_writes(tmp_path, monkeypatch):
-    """EXOMEM_VEC_BACKEND=numpy is full old behavior: numpy serves search AND the
+    """EVERMATTER_VEC_BACKEND=numpy is full old behavior: numpy serves search AND the
     writers never touch vec tables (the escape hatch must not depend on vec code)."""
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     rng = np.random.default_rng(21)
     idx = EmbeddingIndex(tmp_path)
     vecs = _unit_rows(rng, 3, VECTOR_DIM)
@@ -117,7 +117,7 @@ def test_unavailable_extension_serves_numpy_results(tmp_path, monkeypatch):
     """With `sqlite-vec` opted in but the extension unavailable (the lean deployment
     shape, forced here deterministically), search soft-fails to the numpy scan with
     the same contract."""
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "sqlite-vec")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "sqlite-vec")
     monkeypatch.setattr(
         vecstore, "_import_sqlite_vec", lambda: (_ for _ in ()).throw(ImportError("lean"))
     )
@@ -137,7 +137,7 @@ def test_unavailable_extension_serves_numpy_results(tmp_path, monkeypatch):
         assert isinstance(h[0], str) and isinstance(h[1], int)
         assert isinstance(h[2], str) and isinstance(h[3], float)
     # Ranking equals a direct numpy computation over the same rows.
-    monkeypatch.setenv("EXOMEM_VEC_BACKEND", "numpy")
+    monkeypatch.setenv("EVERMATTER_VEC_BACKEND", "numpy")
     assert hits == EmbeddingIndex(tmp_path).search(query, k=3)
 
 

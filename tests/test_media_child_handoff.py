@@ -18,10 +18,10 @@ from test_scene_frames import _FakeImg, _scene
 from test_vault_store_media import PICTURE, PICTURE_BYTES, serve_through
 from test_vault_store_projector import NOTES
 
-from exomem import embeddings, media_bindings, media_engines, media_jobs, media_store, media_worker
-from exomem.cli_ops import OpError
-from exomem.collection_store import runtime
-from exomem.vault_store import importer
+from evermatter import embeddings, media_bindings, media_engines, media_jobs, media_store, media_worker
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import runtime
+from evermatter.vault_store import importer
 
 vault = importer_suite.vault
 stored = importer_suite.stored
@@ -47,8 +47,8 @@ def as_the_child(monkeypatch):
 
 def _claimed_video(stored, store_thread, monkeypatch):
     """A video whose CLIP stage is claimed, with one sampled scene, in a store-mode vault."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.setenv("EXOMEM_VIDEO_SCENE_FRAMES", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     settling = importer.Importer(stored, run=store_thread.run)
     (stored / VIDEO).write_bytes(b"video")
     settling.import_paths([VIDEO])

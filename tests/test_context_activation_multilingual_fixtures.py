@@ -37,8 +37,8 @@ from epistemic.corpora.context_activation_multilingual import (
     fixture_set_digest,
 )
 
-from exomem import working_set, working_set_index
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter import working_set, working_set_index
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 pytestmark = pytest.mark.timeout(600)
 

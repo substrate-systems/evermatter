@@ -1,6 +1,6 @@
 """Task 3.1 — the retrieve hook's working-set injection mode.
 
-`EXOMEM_RETRIEVE_INJECT=working_set` is a third value of the existing switch,
+`EVERMATTER_RETRIEVE_INJECT=working_set` is a third value of the existing switch,
 not a second switch (design D1): one gate, one truthy parser, the same
 prominence presets, and the value stays truthy for an old standalone hook copy
 so it degrades to stub mode rather than to silence.
@@ -31,19 +31,19 @@ import pytest
 from benchmark_capabilities import has_no_follow_open, has_posix_file_modes
 from hook_requests import answer_requests
 
-import exomem
-from exomem._hooks import exomem_continuation_checkpoint as checkpoint
+import evermatter
+from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
 
-RETRIEVE_SCRIPT = Path(exomem.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
 PLUGIN_RETRIEVE_SCRIPT = (
-    Path(exomem.__file__).parents[2]
+    Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
     / "exomem_retrieve_nudge.py"
 )
 PLUGIN_CHECKPOINT_SCRIPT = (
-    Path(exomem.__file__).parents[2]
+    Path(evermatter.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
@@ -92,27 +92,27 @@ def _trusted_fixture_umask():
 def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A host-set tunable or a real REST key must never reach these tests."""
     for var in (
-        "EXOMEM_RETRIEVE_NUDGE_DISABLE",
-        "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS",
-        "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS",
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
-        "EXOMEM_RETRIEVE_INJECT",
-        "EXOMEM_RETRIEVE_INJECT_CLI",
-        "EXOMEM_RETRIEVE_INJECT_MAX_CHARS",
-        "EXOMEM_REST_API_KEY",
-        "EXOMEM_REST_PORT",
-        "EXOMEM_HOST",
-        "EXOMEM_PROMINENCE",
+        "EVERMATTER_RETRIEVE_NUDGE_DISABLE",
+        "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS",
+        "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC",
+        "EVERMATTER_RETRIEVE_INJECT",
+        "EVERMATTER_RETRIEVE_INJECT_CLI",
+        "EVERMATTER_RETRIEVE_INJECT_MAX_CHARS",
+        "EVERMATTER_REST_API_KEY",
+        "EVERMATTER_REST_PORT",
+        "EVERMATTER_HOST",
+        "EVERMATTER_PROMINENCE",
         "XDG_CONFIG_HOME",
         "KB_RETRIEVE_INJECT",
         "KB_RETRIEVE_INJECT_CLI",
         "KB_RETRIEVE_INJECT_MAX_CHARS",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "absent-service.env"))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "hook-home"))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "absent-service.env"))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "hook-home"))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
 
 # --------------------------------------------------------------------------- #
@@ -224,7 +224,7 @@ def _run(
 ) -> str:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
     hook.main()
     return capsys.readouterr().out
@@ -252,14 +252,14 @@ def _serve(monkeypatch: pytest.MonkeyPatch, packet: dict | None) -> list[dict]:
         )
         return packet
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     monkeypatch.setattr(hook, "_fetch_packet_via_rest", _fetch)
     return seen
 
 
 @pytest.fixture
 def working_set_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "working_set")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "working_set")
 
 
 # --------------------------------------------------------------------------- #
@@ -273,7 +273,7 @@ def test_the_mode_is_off_by_default() -> None:
 
 @pytest.mark.parametrize("value", ["", "0", "false", "OFF", "no"])
 def test_a_falsy_switch_is_off(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", value)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", value)
     assert hook._inject_mode() == "off"
 
 
@@ -281,7 +281,7 @@ def test_a_falsy_switch_is_off(monkeypatch: pytest.MonkeyPatch, value: str) -> N
 def test_any_other_truthy_switch_is_stub_mode(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", value)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", value)
     assert hook._inject_mode() == "stub"
 
 
@@ -289,7 +289,7 @@ def test_any_other_truthy_switch_is_stub_mode(
 def test_the_working_set_value_selects_the_new_mode(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", value)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", value)
     assert hook._inject_mode() == hook._WORKING_SET_MODE
 
 
@@ -298,8 +298,8 @@ def test_the_value_stays_truthy_for_an_old_hook_copy(
 ) -> None:
     """An old standalone copy only knows `_env_flag`. It must read `working_set`
     as opted in, so it degrades to stub mode rather than going silent."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "working_set")
-    assert hook._env_flag("EXOMEM_RETRIEVE_INJECT") is True
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "working_set")
+    assert hook._env_flag("EVERMATTER_RETRIEVE_INJECT") is True
 
 
 def test_the_legacy_env_name_still_selects_the_mode(
@@ -310,9 +310,9 @@ def test_the_legacy_env_name_still_selects_the_mode(
     assert hook._inject_mode() == hook._WORKING_SET_MODE
 
 
-def test_the_evermatter_prefix_sets_a_hook_tunable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", raising=False)
-    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "1234")
+def test_the_exomem_prefix_still_sets_a_hook_tunable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", raising=False)
+    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "1234")
     hook._normalize_env_aliases()
     assert hook._working_set_max_chars() == 1234
 
@@ -426,7 +426,7 @@ def test_the_render_ceiling_defaults_to_six_thousand_with_an_override(
 ) -> None:
     assert hook._working_set_max_chars() == 6000
 
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "900")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "900")
     assert hook._working_set_max_chars() == 900
 
 
@@ -618,7 +618,7 @@ def test_a_real_rare_term_candidate_from_the_leaf_is_rendered(tmp_path: Path) ->
     to the resolver's constant, or a rename on either side would silently stop
     qualifying this kind.
     """
-    from exomem import commands, working_set_index, working_set_resolve, working_set_runtime
+    from evermatter import commands, working_set_index, working_set_resolve, working_set_runtime
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base" / "Products").mkdir(parents=True)
@@ -811,7 +811,7 @@ def test_a_served_capture_policy_leads_the_injection_and_is_not_retrieved_memory
     tmp_path: Path,
     working_set_mode: None,
 ) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     policy = prominence.capture_policy("silent", "advisory")
     _serve(monkeypatch, {**_packet(), "capture_policy": policy})
@@ -830,14 +830,14 @@ def test_the_policy_takes_its_room_before_the_retrieved_material_does(
     tmp_path: Path,
     working_set_mode: None,
 ) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     policy = prominence.capture_policy("silent", "advisory")
     _serve(monkeypatch, _packet())
     plain = _context(_run(monkeypatch, capsys, _event(), tmp_path / "plain-home"))
     # One character short of `say` and the whole block together: the block must give way.
     cap = len(hook._capture_policy_text(policy)) + 1 + len(plain) - 1
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", str(cap))
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", str(cap))
     _serve(monkeypatch, {**_packet(), "capture_policy": policy})
 
     context = _context(_run(monkeypatch, capsys, _event(session_id="other"), tmp_path / "home"))
@@ -858,13 +858,13 @@ def test_the_full_rule_takes_no_room_from_the_retrieved_material(
     A hook that counted the rules against the ceiling would cut the working set on the first turn, which is the
     turn where recall matters most. The charged working set plus the rules is the ceiling plus 1 (the separator) plus the rules.
     """
-    from exomem import prominence
+    from evermatter import prominence
 
     policy = prominence.capture_policy("silent", "advisory")
     _serve(monkeypatch, _packet())
     plain = _context(_run(monkeypatch, capsys, _event(), tmp_path / "plain-home"))
     cap = len(hook._capture_policy_text(policy)) + 1 + len(plain)
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", str(cap))
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", str(cap))
     _serve(monkeypatch, {**_packet(), "capture_policy": policy})
 
     context = _context(_run(monkeypatch, capsys, _event(session_id="other"), tmp_path / "home"))
@@ -877,7 +877,7 @@ def test_the_full_rule_takes_no_room_from_the_retrieved_material(
 def test_a_policy_longer_than_the_hook_was_built_for_still_states_its_disposition() -> None:
     """Version skew: a newer server may send more than an installed hook can render. Dropping the
     whole block would leave the agent with no capture authority at all; the lead sentence survives."""
-    from exomem import prominence
+    from evermatter import prominence
 
     say = prominence.capture_policy("silent", "confirm-shortcut")["say"]
     policy = {"disposition": "silent", "say": say + " " + "More guidance. " * 200}
@@ -896,7 +896,7 @@ def test_a_packet_without_a_capture_policy_renders_as_before(
     tmp_path: Path,
     working_set_mode: None,
 ) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     _serve(monkeypatch, _packet())
     plain = _context(_run(monkeypatch, capsys, _event(), tmp_path / "plain-home"))
@@ -914,7 +914,7 @@ def test_a_capture_policy_is_rendered_when_the_turn_resolved_nothing(
     tmp_path: Path,
     working_set_mode: None,
 ) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     policy = prominence.capture_policy("advisory", "advisory")
     abstained = _packet(abstained=True, reason="index_warming", units=[], pointers=[], current_state=[])
@@ -945,7 +945,7 @@ def test_a_raising_transport_requests_native_activation(
     tmp_path: Path,
     working_set_mode: None,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
 
     def _boom(*args, **kwargs):
         raise RuntimeError("the service exploded")
@@ -1146,7 +1146,7 @@ def test_prominence_off_stays_silent_in_working_set_mode(
     working_set_mode: None,
 ) -> None:
     seen = _serve(monkeypatch, _packet())
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "off")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
 
     assert _run(monkeypatch, capsys, _event(), tmp_path / "home") == ""
     assert seen == [], "the transport must never run behind a closed gate"
@@ -1297,8 +1297,8 @@ def test_every_directory_level_the_token_store_creates_is_private(
     EXACTLY 0700 on the client root and the retrieve hook runs first in a
     session, so one broad parent here stops continuation checkpoints for good."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "TOKEN-1"))
 
@@ -1312,8 +1312,8 @@ def test_the_token_file_is_private_from_the_moment_it_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "TOKEN-1"))
     path = hook.activation_token_path(home, "claude", SESSION)
@@ -1332,8 +1332,8 @@ def test_an_existing_directory_is_left_exactly_as_it_was(
     cache = home / ".cache"
     cache.mkdir(parents=True)
     os.chmod(cache, 0o755)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "TOKEN-1"))
 
@@ -1347,8 +1347,8 @@ def test_a_symlink_at_the_token_path_is_never_written_through(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     path = hook.activation_token_path(home, "claude", SESSION)
     victim = tmp_path / "victim"
     victim.write_text("do not touch", encoding="utf-8")
@@ -1367,8 +1367,8 @@ def test_a_symlink_at_the_token_path_is_never_read_through(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     path = hook.activation_token_path(home, "claude", SESSION)
     path.parent.mkdir(parents=True)
     planted = tmp_path / "planted"
@@ -1393,8 +1393,8 @@ def test_a_symlinked_directory_level_makes_the_token_store_refuse(
     target = next(item for item in wanted if item.name == level)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.symlink_to(elsewhere)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "TOKEN-1"))
 
@@ -1414,8 +1414,8 @@ def test_a_symlinked_level_is_refused_rather_than_tightened(
     link = home / ".cache"
     link.parent.mkdir(parents=True)
     link.symlink_to(elsewhere)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "TOKEN-1"))
 
@@ -1429,8 +1429,8 @@ def test_a_stale_temporary_from_a_crashed_write_is_swept(
     """A crash between `open` and `replace` leaves a temp sibling. Left alone it
     accumulates one file per crash for ever in a directory nothing else prunes."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     path = hook.activation_token_path(home, "claude", SESSION)
     path.parent.mkdir(parents=True)
     stale = path.with_name(f"{path.name}.tmp-99999-deadbeef")
@@ -1451,8 +1451,8 @@ def test_a_symlinked_temporary_is_judged_by_its_own_mtime(
     swept, and a fresh link to an old target must still be left alone —
     following the link either way would get one of the two backwards."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     path = hook.activation_token_path(home, "claude", SESSION)
     path.parent.mkdir(parents=True)
 
@@ -1481,8 +1481,8 @@ def test_a_fresh_temporary_from_a_concurrent_write_is_left_alone(
     """Another prompt may be mid-write. Unlinking its temp would cost that write,
     so only a temp old enough to be abandoned is swept."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     path = hook.activation_token_path(home, "claude", SESSION)
     path.parent.mkdir(parents=True)
     fresh = path.with_name(f"{path.name}.tmp-12345-cafebabe")
@@ -1498,8 +1498,8 @@ def test_the_token_write_leaves_no_temporary_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "TOKEN-1"))
     path = hook.activation_token_path(home, "claude", SESSION)
@@ -1514,8 +1514,8 @@ def test_a_reader_never_sees_a_half_written_token(
     the new one is complete — a truncated token would decode to nothing and cost
     the turn its continuity for no reason."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
     _under_loose_umask(lambda: hook._write_activation_token(SESSION, "FIRST"))
 
     real_replace = os.replace
@@ -1541,8 +1541,8 @@ def test_the_checkpoint_hook_still_writes_after_the_retrieve_hook_made_the_tree(
     checkpoint hook then requires that root to be exactly 0700 and swallows the
     failure, so a broad parent reads as "checkpoints are off" with no message."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
 
     def _sequence():
         hook._write_activation_token(SESSION, "TOKEN-1")
@@ -1568,8 +1568,8 @@ def test_the_token_round_trips_across_two_prompts(
     home = tmp_path / "home"
 
     _run(monkeypatch, capsys, _event(), home)
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     _run(monkeypatch, capsys, _event(), home)
 
     assert [item["continuity"] for item in seen] == ["", "TOKEN-1"]
@@ -1583,7 +1583,7 @@ def test_a_second_session_does_not_inherit_the_token(
 ) -> None:
     seen = _serve(monkeypatch, _packet(continuity="TOKEN-1"))
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
 
     _run(monkeypatch, capsys, _event(), home)
     _run(monkeypatch, capsys, _event(session_id="another-session"), home)
@@ -1600,8 +1600,8 @@ def test_an_abstained_packet_keeps_the_previous_token(
     """An abstention mints no token, and forgetting the last good one would cost
     continuity for the rest of the session over one unresolved turn."""
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
 
     _serve(monkeypatch, _packet(continuity="TOKEN-1"))
     _run(monkeypatch, capsys, _event(), home)
@@ -1648,7 +1648,7 @@ def test_every_lifecycle_event_the_client_delivers_clears_the_token(
     checkpoint.dispatch_event(
         client,
         {**payload, "session_id": SESSION},
-        environ={"EXOMEM_HOOK_HOME": str(home)},
+        environ={"EVERMATTER_HOOK_HOME": str(home)},
     )
 
     assert not path.exists()
@@ -1667,7 +1667,7 @@ def test_clearing_one_session_leaves_another_alone(tmp_path: Path) -> None:
     checkpoint.dispatch_event(
         "claude",
         {"hook_event_name": "SessionEnd", "session_id": SESSION},
-        environ={"EXOMEM_HOOK_HOME": str(home)},
+        environ={"EVERMATTER_HOOK_HOME": str(home)},
     )
 
     assert not mine.exists()
@@ -1735,17 +1735,17 @@ def test_an_unreadable_token_store_costs_continuity_and_nothing_else(
 def test_the_hook_copies_are_byte_identical() -> None:
     assert RETRIEVE_SCRIPT.read_bytes() == PLUGIN_RETRIEVE_SCRIPT.read_bytes()
     assert (
-        Path(exomem.__file__).parent / "_hooks" / "exomem_continuation_checkpoint.py"
+        Path(evermatter.__file__).parent / "_hooks" / "exomem_continuation_checkpoint.py"
     ).read_bytes() == PLUGIN_CHECKPOINT_SCRIPT.read_bytes()
 
 
 def test_the_mode_is_documented_where_the_hook_is_installed() -> None:
-    from exomem import install_hook
+    from evermatter import install_hook
 
     source = Path(install_hook.__file__).read_text(encoding="utf-8")
 
     assert "working_set" in source
-    assert "EXOMEM_RETRIEVE_INJECT_MAX_CHARS" in source
+    assert "EVERMATTER_RETRIEVE_INJECT_MAX_CHARS" in source
 
 
 # --------------------------------------------------------------------------- #
@@ -2102,7 +2102,7 @@ def test_stub_and_reminder_modes_keep_the_client_wide_cooldown(
 ) -> None:
     """Unchanged byte for byte: those modes fetch no packet, so a fresh
     client-wide stamp silences them exactly as before."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
     home = tmp_path / "home"
     _fresh_client_wide_stamp(home)
     fetched: list[str] = []
@@ -2169,7 +2169,7 @@ def test_a_referent_the_turn_reached_is_not_labelled_recent_work(evidence: list[
     ],
 )
 def test_the_hook_exempts_the_resolvers_referential_prompts(prompt: str) -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     assert hook._is_referential_prompt(prompt)
     assert working_set_resolve.analyze_turn(prompt).referential
@@ -2208,7 +2208,7 @@ def test_stub_mode_still_stamps_every_printed_reminder(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "1")
     monkeypatch.setattr(hook, "_gather_hits_with_lane", lambda prompt: ([], "none"))
     home = tmp_path / "home"
     stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
@@ -2592,9 +2592,9 @@ def test_the_hook_shows_a_map_once_per_rendered_generation(
     working_set_mode,
 ) -> None:
     """Cut maps must render again; older helpers must not hide the anchors working set."""
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     packet = {
         "map": {
             "ref": "exomem://map", "generation": "map-1",
@@ -2616,13 +2616,13 @@ def test_the_hook_shows_a_map_once_per_rendered_generation(
     assert [request["continuity"] for request in seen] == ["", "opaque-token", "opaque-token"]
     packet["map"]["generation"] = "map-3"
     packet["map"]["items"].append({"title": "Long entry", "ref": "exomem://memory/long", "description": "x" * 2000})
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "420")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "420")
     cut = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     assert "more not shown by hook" in cut
     assert "exomem://map/unfiled" in cut
     assert not hook._activation_map_path(SESSION).exists()
     assert hook._activation_map_overhead_path(SESSION).exists()
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "4000")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "4000")
     whole = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     assert "Long entry" in whole and "map unchanged" not in whole
     assert "map unchanged" in _context(_run(monkeypatch, capsys, _event(), tmp_path))
@@ -2650,11 +2650,11 @@ def test_a_cut_map_is_acknowledged_once_its_ref_reaches_the_agent(
 ) -> None:
     """The service answers `unchanged` for a map its token names, so a token saved over a map that rendered in
     no form keeps the map from the agent for the rest of the session."""
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     # Too small for even the map's ref.
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "60")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "60")
     full = {
         "ref": "exomem://map", "generation": "map-1", "description": "Index of what exists.",
         "items": [
@@ -2669,11 +2669,11 @@ def test_a_cut_map_is_acknowledged_once_its_ref_reaches_the_agent(
         held = {**full, "items": [], "unchanged": True}
         return {"map": held if continuity == "token-map-1" else full, "continuity": "token-map-1", "abstained": False}
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     monkeypatch.setattr(hook, "_fetch_packet_via_rest", _fetch)
 
     unseen = [_context(_run(monkeypatch, capsys, _event(), tmp_path)) for _ in range(2)]
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "420")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "420")
     cut = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     held = _context(_run(monkeypatch, capsys, _event(), tmp_path))
 
@@ -2688,9 +2688,9 @@ def test_the_hook_renders_a_map_the_server_sent_unchanged_as_its_one_line(
     working_set_mode,
 ) -> None:
     """The server repeats no item for a map the session holds; the hook must not take that empty block for a short one."""
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     packet = {
         "map": {
             "ref": "exomem://map", "generation": "map-1", "description": "Index of what exists.",
@@ -2717,9 +2717,9 @@ def test_the_hook_shows_the_turn_slice_on_a_turn_whose_map_is_unchanged(
     working_set_mode,
 ) -> None:
     """The map is shown once, but the slice answers each turn: the second turn must still see its leads."""
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     lead = {
         "kind": "anchor", "title": "Cargo Sled", "ref": "Knowledge Base/Products/Cargo Sled.md",
         "profile": "exomem://profile/anchor/Cargo%20Sled", "description": "A towed sled.",
@@ -2750,9 +2750,9 @@ def test_the_next_maps_request_asks_for_the_same_cap_whatever_this_turns_slice_h
     working_set_mode,
 ) -> None:
     """The cap is the map's budget: a turn whose slice listed three leads must not shrink the next turn's map."""
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     leads = [
         {"kind": "anchor", "title": title, "ref": f"Knowledge Base/Products/{title}.md", "match": "resolved", "evidence": ["exact_alias"]}
         for title in ("Cargo Sled", "Depot Ledger", "Winter Schedule")
@@ -2927,10 +2927,10 @@ def test_maps_use_one_reduced_call_after_discovery_and_mode_changes_restore_the_
     """Clamps must not pin caps; abstentions must not forget maps; ready anchors must restore the original cap."""
     from types import SimpleNamespace
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook, "_credentialed_lanes", lambda: iter(()))
     calls = []
     packet = {"continuity": "opaque-token", "map": {
@@ -2946,7 +2946,7 @@ def test_maps_use_one_reduced_call_after_discovery_and_mode_changes_restore_the_
 
     monkeypatch.setattr(hook.shutil, "which", lambda _name: "exomem")
     monkeypatch.setattr(hook.subprocess, "run", run)
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "12000")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "12000")
     first = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     assert "Depot Ledger" in first
     assert len(calls) == 2
@@ -2955,7 +2955,7 @@ def test_maps_use_one_reduced_call_after_discovery_and_mode_changes_restore_the_
     assert calls[1][1] <= calls[0][1]
     assert calls[1][0][-1] == PROMPT
     assert packet["budget"]["limit_chars"] == 8000
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "4000")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "4000")
     normal_cap = hook._map_request_max_chars(hook._map_render_overhead(packet["map"]))
     second = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     assert "map unchanged" in second
@@ -3023,9 +3023,9 @@ def _shaped_packet(shape: str, delta: dict | None) -> dict:
 
 @pytest.fixture
 def every_prompt(monkeypatch: pytest.MonkeyPatch, working_set_mode) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
 
 
 @pytest.mark.parametrize("shape", ["anchors", "map"])
@@ -3034,7 +3034,7 @@ def test_new_vocabulary_is_rendered_whole_and_the_body_is_cut_around_it(
     every_prompt: None, shape: str,
 ) -> None:
     """The server marks the delta delivered when it sends it, so a ceiling must cut the body, never the delta."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "1100")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "1100")
     _serve(monkeypatch, _shaped_packet(shape, _DELTA))
 
     context = _context(_run(monkeypatch, capsys, _event(), tmp_path))
@@ -3059,11 +3059,11 @@ def test_new_vocabulary_is_shown_again_once_after_a_compaction(
     assert marker not in _context(_run(monkeypatch, capsys, _event(), tmp_path))
 
     compact = {"hook_event_name": "SessionStart", "source": "compact", "session_id": SESSION}
-    checkpoint.dispatch_event("claude", compact, environ={"EXOMEM_HOOK_HOME": str(tmp_path)})
+    checkpoint.dispatch_event("claude", compact, environ={"EVERMATTER_HOOK_HOME": str(tmp_path)})
     assert marker in _context(_run(monkeypatch, capsys, _event(), tmp_path)), "the first prompt after the compaction"
     assert marker not in _context(_run(monkeypatch, capsys, _event(), tmp_path)), "and only that one"
 
-    checkpoint.dispatch_event("claude", compact, environ={"EXOMEM_HOOK_HOME": str(tmp_path)})
+    checkpoint.dispatch_event("claude", compact, environ={"EVERMATTER_HOOK_HOME": str(tmp_path)})
     assert marker not in _context(_run(monkeypatch, capsys, _event(), tmp_path)), "a second compaction shows nothing stale"
 
 
@@ -3074,7 +3074,7 @@ def test_a_session_that_was_never_told_shows_nothing_after_a_compaction(
     _serve(monkeypatch, _shaped_packet("anchors", None))
     checkpoint.dispatch_event(
         "claude", {"hook_event_name": "SessionStart", "source": "resume", "session_id": SESSION},
-        environ={"EXOMEM_HOOK_HOME": str(tmp_path)},
+        environ={"EVERMATTER_HOOK_HOME": str(tmp_path)},
     )
 
     context = _context(_run(monkeypatch, capsys, _event(), tmp_path))
@@ -3086,7 +3086,7 @@ def test_a_whole_stance_is_held_when_vocabulary_forces_the_map_to_be_cut(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
     every_prompt: None,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "1100")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "1100")
     packet = _shaped_packet("map", _DELTA)
     packet["stance"] = {"state": "ready", "generation": "stance-one", "items": [
         {"ref": "sample.md#rule", "text": "Keep the source for each claim."},
@@ -3124,10 +3124,10 @@ def test_an_undelivered_method_reset_does_not_advance_hook_continuity(
         "continuity": "refreshed-token", "abstained": False,
     }
     seen = _serve(monkeypatch, packet)
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "20")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "20")
     first = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     assert hook._METHOD_RESET_LINE not in first
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "500")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "500")
     second = _context(_run(monkeypatch, capsys, _event(), tmp_path))
     assert hook._METHOD_RESET_LINE in second
     _run(monkeypatch, capsys, _event(), tmp_path)

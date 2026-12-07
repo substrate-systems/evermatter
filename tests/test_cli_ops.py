@@ -7,9 +7,9 @@ import json
 
 import pytest
 
-from exomem import cli_ops
-from exomem import vault as vault_module
-from exomem.commands import Param
+from evermatter import cli_ops
+from evermatter import vault as vault_module
+from evermatter.commands import Param
 
 
 # Real stdlib exceptions used as leaf_contract_code boundary cases (see
@@ -101,7 +101,7 @@ def test_ingress_bypassed_is_a_terminal_refusal_with_actionable_remediation() ->
     error = cli_ops.error_dict(op_error)
     assert error["code"] == "INGRESS_BYPASSED"
     assert cli_ops.http_status_for(error["code"]) == 403
-    assert "EXOMEM_EDGE_STAMP_ENFORCE=0" in error["remediation"]
+    assert "EVERMATTER_EDGE_STAMP_ENFORCE=0" in error["remediation"]
 
 
 @pytest.mark.parametrize(
@@ -134,7 +134,7 @@ def test_mutation_lock_errors_have_actionable_remediation(code: str) -> None:
 
 def test_a_store_refusal_for_inputs_that_changed_during_the_save_says_what_to_do() -> None:
     """Defect: a queued Records edit failed COLLECTION_STORE_INPUT_CHANGED with remediation null."""
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     error = cli_ops.error_dict(
         connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record request arguments changed"))
@@ -158,7 +158,7 @@ def test_leaf_contract_code_from_as_public_dict_exception() -> None:
     # BatchWriteError (vault.py) carries `.code`/`as_public_dict()` like OpError
     # but isn't an OpError subclass — the duck-typed public-dict path must
     # still surface its real code.
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     error = vault_module.BatchWriteError(
         "BATCH_ROLLBACK_INCOMPLETE",
@@ -177,7 +177,7 @@ def test_leaf_contract_code_prefers_semantic_chain_over_leaf_prefix() -> None:
     # ("missing_semantic_unit") that `error_dict` — and therefore the
     # client — actually surfaces. The journal must agree with what the
     # client saw, not with the discarded raw prefix.
-    from exomem import semantic_contract, semantic_writes
+    from evermatter import semantic_contract, semantic_writes
 
     finding = semantic_contract.ContractFinding(
         code="missing_semantic_unit",

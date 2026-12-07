@@ -24,10 +24,10 @@ import numpy as np
 import pytest
 from derived_receipt_fakes import DerivedReceiptProtocolFake
 
-from exomem import commands, corpus_aware, derived_receipts, embeddings, review_state
-from exomem import find as find_module
-from exomem.governance import egress as egress_module
-from exomem.governance.principal import (
+from evermatter import commands, corpus_aware, derived_receipts, embeddings, review_state
+from evermatter import find as find_module
+from evermatter.governance import egress as egress_module
+from evermatter.governance.principal import (
     RequestPrincipal,
     owner_principal,
     request_scope,
@@ -49,9 +49,9 @@ _EXTERNAL = "external"
 
 
 def _advisory():
-    spec = importlib.util.find_spec("exomem.deferred_write_advisory")
+    spec = importlib.util.find_spec("evermatter.deferred_write_advisory")
     assert spec is not None, "the deferred write advisory leaf is missing"
-    return importlib.import_module("exomem.deferred_write_advisory")
+    return importlib.import_module("evermatter.deferred_write_advisory")
 
 
 def _generation_seam():
@@ -116,7 +116,7 @@ class _DeterministicEncoder:
 @pytest.fixture
 def encoder(monkeypatch: pytest.MonkeyPatch) -> _DeterministicEncoder:
     fake = _DeterministicEncoder()
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "")
     monkeypatch.setattr(embeddings, "embed_texts", fake)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -258,7 +258,7 @@ def _govern(vault: Path, *, glob: str, ceiling: int) -> None:
         f"audience: {_EXTERNAL}\nceiling: {ceiling}\n",
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -276,7 +276,7 @@ def _review_state_bytes(vault: Path) -> str:
     Snapshotting all of it, rather than one key, is deliberate: the guard is
     that a retryable pass performs no once-only mutation at all.
     """
-    from exomem import review_state as review_state_module
+    from evermatter import review_state as review_state_module
 
     return json.dumps(
         review_state_module.ReviewStateStore(vault).load(), sort_keys=True, default=str
@@ -286,7 +286,7 @@ def _review_state_bytes(vault: Path) -> str:
 @pytest.fixture
 def carrier_time(monkeypatch: pytest.MonkeyPatch) -> dt.datetime:
     """Use the same scan and due-state time for both snapshots in a case."""
-    from exomem import name_drift
+    from evermatter import name_drift
 
     snapshot_time = dt.datetime.now(dt.UTC)
     clock = SimpleNamespace(**vars(dt))
@@ -296,7 +296,7 @@ def carrier_time(monkeypatch: pytest.MonkeyPatch) -> dt.datetime:
 
 
 def _carrier_bytes(vault: Path, *, now: dt.datetime) -> str:
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     payload = {
         "attention": commands.op_review_memory(vault, mode="attention", limit=25, state="all"),
@@ -438,7 +438,7 @@ def test_advisory_result_failure_is_visible_and_not_mutation_failure(
 def test_route_advisory_unavailable_is_failed_instead_of_ready_empty(
     vault: Path, encoder: _DeterministicEncoder, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    from exomem import advisory_handoff, readiness
+    from evermatter import advisory_handoff, readiness
 
     body = "Written conclusion about authoritative collections."
     if failure == "truncated":
@@ -885,7 +885,7 @@ def test_write_advisory_result_mode_has_mcp_rest_cli_surface_parity(vault: Path)
     )
     from jsonschema import validate
 
-    from exomem.operation_entries import spell_call
+    from evermatter.operation_entries import spell_call
 
     name, arguments = spell_call(
         "review_memory", {"mode": "write-advisory-result", "ref": "advisory-ref"}, "public"
@@ -1044,7 +1044,7 @@ def test_ready_advisory_review_ref_keeps_existing_triage_semantics(
     assert _run(vault)[0].outcome == "published"
 
     [advisory] = _resolve(vault, ref)["advisories"]
-    from exomem import epistemic_graph, file_watcher, lexstore
+    from evermatter import epistemic_graph, file_watcher, lexstore
 
     # Read current annotations before dismissal, rather than racing their background repair.
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
@@ -1111,10 +1111,10 @@ def test_explicit_suggestions_remain_synchronous_and_unchanged(
 ) -> None:
     import inspect as inspect_module
 
-    from exomem import add as add_module
-    from exomem import edit as edit_module
-    from exomem import note as note_module
-    from exomem import replace as replace_module
+    from evermatter import add as add_module
+    from evermatter import edit as edit_module
+    from evermatter import note as note_module
+    from evermatter import replace as replace_module
 
     # The explicit opt-in is still an explicit, default-off writer parameter on
     # every leaf that offers it, and on the public command that projects them.
@@ -1473,7 +1473,7 @@ def test_unauthorized_and_deleted_target_states_stay_indistinguishable(
 
 @pytest.mark.parametrize("failure", ["truncated", "backend"])
 def test_failed_route_must_release_inputs(vault, encoder, monkeypatch, failure):
-    from exomem import advisory_handoff
+    from evermatter import advisory_handoff
 
     body = "shared " * embeddings.MAX_WORDS_PER_CHUNK + "Distinct written tail."
     target = _seed_page(vault, "failed-route", body)
@@ -1504,7 +1504,7 @@ def test_deferred_backend_failure_must_not_log_written_content(vault, encoder, m
         raise RuntimeError("REDACTED_SYNTHETIC_CONTENT_SENTINEL")
 
     monkeypatch.setattr(embeddings, "embed_texts", fail)
-    with caplog.at_level("DEBUG", logger="exomem.embeddings"):
+    with caplog.at_level("DEBUG", logger="evermatter.embeddings"):
         execution = _run(vault)[0]
     assert execution.completed and execution.state == "failed"
     assert "REDACTED_SYNTHETIC_CONTENT_SENTINEL" not in caplog.text
@@ -1512,7 +1512,7 @@ def test_deferred_backend_failure_must_not_log_written_content(vault, encoder, m
 
 
 def test_failed_route_keeps_inputs_when_publication_is_rejected(vault, encoder):
-    from exomem import advisory_handoff
+    from evermatter import advisory_handoff
 
     body = "shared " * embeddings.MAX_WORDS_PER_CHUNK + "Distinct written tail."
     target = _seed_page(vault, "rejected-route", body)
@@ -1560,7 +1560,7 @@ def test_restarted_advisory_rejects_token_truncated_published_generation(vault, 
 
 
 def _drain_with_dispatcher(vault: Path, *, now: float) -> int:
-    from exomem import derived_drain
+    from evermatter import derived_drain
 
     return derived_drain.drain_once(
         vault,

@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     attention,
     commands,
     due_state,
@@ -51,8 +51,8 @@ from exomem import (
     review_state,
     semantic_writes,
 )
-from exomem import find as find_module
-from exomem.kbdir import kb_dirname
+from evermatter import find as find_module
+from evermatter.kbdir import kb_dirname
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -260,8 +260,8 @@ def test_reconciliation_waits_for_a_governed_writes_freshness_publication(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, reconciler: str
 ) -> None:
     """The disk/event gap is not evidence of a receipt-less external edit."""
-    from exomem import epistemic_graph, mutation_lock
-    from exomem import vault as vault_module
+    from evermatter import epistemic_graph, mutation_lock
+    from evermatter import vault as vault_module
 
     _seed(vault, _ALPHA, "Custody alpha", "alpha-seed")
     _warm(vault, warm_managed_cell)
@@ -373,8 +373,8 @@ def test_reconciliation_waits_for_a_governed_writes_freshness_publication(
 def test_superseded_graph_reconciliation_keeps_the_external_epoch_pending(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
-    from exomem import vault as vault_module
+    from evermatter import epistemic_graph
+    from evermatter import vault as vault_module
 
     _seed(vault, _ALPHA, "Custody alpha", "alpha-seed")
     pending = freshness.mark_external_pending(vault)
@@ -926,7 +926,7 @@ def test_custody_registers_the_targeted_retry_the_refused_batch_needs(
     `tests/test_index_sync.py` carries the Task 1.3 baseline debt pin that counts
     the same calls from the write side.
     """
-    from exomem.vault import vault_creation_lock
+    from evermatter.vault import vault_creation_lock
 
     _seed(vault, _ALPHA, "Custody alpha", "alpha-seed")
     _warm(vault, warm_managed_cell)
@@ -979,7 +979,7 @@ def test_a_reserved_scan_directory_owes_no_row_and_is_not_drift(
 
     # The premise, measured rather than assumed: the catalogue holds no row for
     # this page, and the OTHER predicate would have said it should.
-    from exomem import recall_policy as _policy
+    from evermatter import recall_policy as _policy
 
     assert lexstore.page_content_hashes(vault, [_EXCLUDED])[_EXCLUDED] is None, (
         "the catalogue indexed a reserved scan directory; this pins nothing"

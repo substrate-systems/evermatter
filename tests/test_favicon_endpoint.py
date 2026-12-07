@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import server
+from evermatter import server
 
 
 @contextmanager
@@ -22,12 +22,12 @@ def _client(
 ) -> Iterator[TestClient]:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     if require_auth:
-        monkeypatch.setenv("EXOMEM_BASE_URL", "https://example.test")
+        monkeypatch.setenv("EVERMATTER_BASE_URL", "https://example.test")
         monkeypatch.setenv("GITHUB_CLIENT_ID", "x")
         monkeypatch.setenv("GITHUB_CLIENT_SECRET", "y")
-        monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "z")
-        monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "123456")
-        monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "stable-test-signing-root")
+        monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "z")
+        monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+        monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "stable-test-signing-root")
     mcp = server.build_server(require_auth=require_auth)
     with TestClient(mcp.http_app()) as client:
         yield client
@@ -118,7 +118,7 @@ def test_health_omits_host_identifying_detail(vault, monkeypatch: pytest.MonkeyP
 def test_health_uses_cached_or_manifest_only_migration_status_without_enumeration(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     state_migration.migrate_vault_state_offline(
         vault,
@@ -146,7 +146,7 @@ def test_health_uses_cached_or_manifest_only_migration_status_without_enumeratio
 
 def test_health_survives_provenance_failure(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     """Liveness must never depend on provenance resolution succeeding."""
-    from exomem import deploy_provenance
+    from evermatter import deploy_provenance
 
     def _boom(**_kwargs):
         raise RuntimeError("metadata unavailable")
@@ -163,7 +163,7 @@ def test_health_survives_provenance_failure(vault, monkeypatch: pytest.MonkeyPat
 def test_readiness_endpoint_is_public_and_content_free(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_readiness
+    from evermatter import runtime_readiness
 
     monkeypatch.setattr(
         runtime_readiness,
@@ -200,7 +200,7 @@ def test_readiness_endpoint_is_public_and_content_free(
 def test_readiness_endpoint_returns_503_without_changing_liveness(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_readiness
+    from evermatter import runtime_readiness
 
     monkeypatch.setattr(
         runtime_readiness,

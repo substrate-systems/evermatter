@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import freshness
+from evermatter import freshness
 
 
 @pytest.fixture(autouse=True)

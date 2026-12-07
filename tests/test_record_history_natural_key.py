@@ -19,11 +19,11 @@ from test_record_history import _history as reading_history
 from test_record_history import _refusal as refusal
 from test_record_history import _withhold
 
-from exomem import commands
-from exomem.cli_ops import OpError
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import commands
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 LAMP = {"title": "Lamp"}
 GUEST = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:fixture")

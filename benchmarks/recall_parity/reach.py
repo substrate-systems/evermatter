@@ -140,22 +140,22 @@ def isolated_environment(
     """Point every product location at ``arm_dir`` and the vault at the snapshot, then restore."""
     arm_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     settings = {
-        "EXOMEM_VAULT_PATH": str(vault),
-        "EXOMEM_STATE_ROOT": str(arm_dir / "state"),
+        "EVERMATTER_VAULT_PATH": str(vault),
+        "EVERMATTER_STATE_ROOT": str(arm_dir / "state"),
         "XDG_STATE_HOME": str(arm_dir / "xdg"),
-        "EXOMEM_LOG_DIR": str(arm_dir / "logs"),
-        "EXOMEM_CONFIG_PATH": str(arm_dir / "config.json"),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(arm_dir / "leases"),
-        "EXOMEM_WRITER_LEASE_URL": "",
-        "EXOMEM_WRITER_LEASE_TOPOLOGY": "",
+        "EVERMATTER_LOG_DIR": str(arm_dir / "logs"),
+        "EVERMATTER_CONFIG_PATH": str(arm_dir / "config.json"),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(arm_dir / "leases"),
+        "EVERMATTER_WRITER_LEASE_URL": "",
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "",
         # The lexical profile is the default. A run that asks for embeddings must get them or stop.
-        "EXOMEM_DISABLE_EMBEDDINGS": "" if embeddings else "1",
+        "EVERMATTER_DISABLE_EMBEDDINGS": "" if embeddings else "1",
         # The capture starts the product's own warm-up thread; an inherited switch must not turn it off.
-        "EXOMEM_DISABLE_WARMUP": "",
+        "EVERMATTER_DISABLE_WARMUP": "",
         # A frozen snapshot has nothing to watch, and the turns are not a query log's business.
-        "EXOMEM_DISABLE_FILE_WATCHER": "1",
-        "EXOMEM_DISABLE_MODE_WATCH": "1",
-        "EXOMEM_DISABLE_QUERY_LOG": "1",
+        "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+        "EVERMATTER_DISABLE_MODE_WATCH": "1",
+        "EVERMATTER_DISABLE_QUERY_LOG": "1",
     }
     for name in ("state", "xdg", "logs", "leases"):
         (arm_dir / name).mkdir(exist_ok=True, mode=0o700)
@@ -184,8 +184,8 @@ def copy_records_store(records_db: Path, vault: Path) -> tuple[dict[str, str], s
     this code's schema: a store one schema behind refuses every Records read, and a capture on it would
     measure recall with no Records at all.
     """
-    from exomem import state_paths
-    from exomem.collection_store import connection, schema
+    from evermatter import state_paths
+    from evermatter.collection_store import connection, schema
 
     state_paths.ensure_vault_state_dir(vault)
     target = connection.store_path(vault)
@@ -222,7 +222,7 @@ def copy_embedding_index(seed_dir: Path, vault: Path) -> dict[str, str]:
     A state directory is named after its vault's path, and each arm runs on its own copy of the snapshot,
     so the seed's one vault state directory is found by what it holds, not by its name.
     """
-    from exomem import index_paths, state_paths
+    from evermatter import index_paths, state_paths
 
     target_dir = state_paths.ensure_vault_state_dir(vault)
     held = [
@@ -266,8 +266,8 @@ class ToolCaller:
 
     def __call__(self, tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """One timed call. A failure is a recorded outcome with its error kind; nothing is retried."""
-        from exomem.command_surface import mcp_request_context
-        from exomem.governance import principal as principal_module
+        from evermatter.command_surface import mcp_request_context
+        from evermatter.governance import principal as principal_module
 
         started = time.perf_counter()
         error: dict[str, str] | None = None
@@ -338,7 +338,7 @@ def recall_state(call_row: Mapping[str, Any]) -> str | None:
     A recall that abstains because the index is warming or unavailable, or because its budget ran out,
     has not answered; one that abstains because the turn resolved nothing has.
     """
-    from exomem import activation_result
+    from evermatter import activation_result
 
     if not call_row["ok"]:
         return call_row["error"]["kind"]
@@ -438,7 +438,7 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
     """Whether embeddings ran. A lexical run is never labelled as embeddings, and a refused load stops the run."""
     if not requested:
         return {"profile": "lexical", "embeddings": "off"}
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
     try:
         embeddings_module.get_model()
@@ -452,7 +452,7 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
 
 def check_embedding_seed(vault: Path) -> None:
     """Use the indexer's own freshness check against the arm's snapshot."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
     index = embeddings.get_embedding_index(vault)
     paths = list(index.incremental_file_states())
@@ -472,8 +472,8 @@ def stale_passages(vault: Path, paths: list[str], batch_size: int = 128) -> list
 
     A page that cannot be read or makes no passage counts as stale: its stored passages match nothing.
     """
-    from exomem import embeddings
-    from exomem import find as find_module
+    from evermatter import embeddings
+    from evermatter import find as find_module
 
     index = embeddings.get_embedding_index(vault)
     stale: list[str] = []
@@ -492,7 +492,7 @@ def stale_passages(vault: Path, paths: list[str], batch_size: int = 128) -> list
 
 
 def check_embedding_search(vault: Path, turn: str) -> None:
-    from exomem import embeddings
+    from evermatter import embeddings
 
     index = embeddings.get_embedding_index(vault)
     query = embeddings.encode_query(index, turn)
@@ -551,9 +551,9 @@ def capture_arm(
         shutil.copytree(source_vault, vault, symlinks=True)
         snapshot_sha256 = snapshot_digest(vault)
         with isolated_environment(arm_dir, vault, embeddings=embeddings) as settings:
-            from exomem import embeddings as embeddings_module
-            from exomem import find as find_module
-            from exomem import state_migration
+            from evermatter import embeddings as embeddings_module
+            from evermatter import find as find_module
+            from evermatter import state_migration
 
             # Start-up writes the first state manifest only while the arm's state is empty; a copied
             # semantic index would make it refuse as unmigrated state, so the manifest comes first.
@@ -570,12 +570,12 @@ def capture_arm(
             if seeded is not None:
                 check_embedding_seed(vault)
             profile = _embeddings_profile(embeddings)
-            from exomem.server import build_server
+            from evermatter.server import build_server
 
             call = ToolCaller(build_server(require_auth=False))
             # In process there is no service start-up: the catalogue and the recall caches warm only
             # when the product's own warm-up runs, so the capture starts it and then waits on it.
-            from exomem import warmup
+            from evermatter import warmup
 
             stop = threading.Event()
             warm = warmup.start_background(vault, stop)
@@ -589,7 +589,7 @@ def capture_arm(
                 # warm-up only adopts a graph snapshot it inherits, and an arm inherits none. Without
                 # a graph, recall serves every lead with no links and no backlinks, so the capture
                 # builds it before anything reads it.
-                from exomem import epistemic_graph
+                from evermatter import epistemic_graph
 
                 graph_ready: bool | None = None
                 if epistemic_graph.graph_enabled() and not warm.is_alive():
@@ -599,7 +599,7 @@ def capture_arm(
                 # in a managed runtime (`working_set_runtime.ensure_index`). This in-process runtime
                 # is unmanaged, so the capture warms it; without it, search's dataset-value lane
                 # reports warming for as long as the run lasts.
-                from exomem import reserved_paths
+                from evermatter import reserved_paths
 
                 reserved_paths.schedule_identity_catalogue_warm(vault)
                 identity_ready = reserved_paths.await_identity_catalogue_warm(
@@ -733,8 +733,8 @@ def load_arm(root: Path, run: str, arm: str) -> Arm:
 
 def page_ids(vault: Path) -> dict[str, str]:
     """The vault-relative path of every page that carries an identity, by that identity."""
-    from exomem import memory_refs
-    from exomem import vault as vault_module
+    from evermatter import memory_refs
+    from evermatter import vault as vault_module
 
     found: dict[str, str] = {}
     for path in vault_module.walk_vault_md(vault):
@@ -749,7 +749,7 @@ def page_ids(vault: Path) -> dict[str, str]:
 
 def page_key(path: str) -> str:
     """A page path as the references compare it: no managed root, no anchor, no ``.md``."""
-    from exomem.kbdir import managed_relative
+    from evermatter.kbdir import managed_relative
 
     return managed_relative(path.strip().split("#", 1)[0]).removesuffix(".md")
 
@@ -765,7 +765,7 @@ class Resolver:
     titles: Mapping[str, tuple[str, ...]]
 
     def page(self, ref: str) -> str | None:
-        from exomem import memory_refs
+        from evermatter import memory_refs
 
         identity = memory_refs.parse_memory_ref(ref)
         if identity is not None:
@@ -775,14 +775,14 @@ class Resolver:
 
     def row(self, ref: str) -> str | None:
         """The collection id of a canonical Records or Planning row reference, else None."""
-        from exomem import structured_collections
+        from evermatter import structured_collections
 
         parsed = structured_collections.parse_row_ref(ref)
         return parsed[1] if parsed is not None else None
 
 
 def build_resolver(vault: Path, collections: Mapping[str, str] | None) -> Resolver:
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     vault = vault.resolve()
     manifests: dict[str, str] = {}
@@ -830,7 +830,7 @@ def _first_page(item: Mapping[str, Any], resolver: Resolver) -> str | None:
 
 def _record_row_ref(value: Any, served: Served) -> bool:
     """Record a row's identity after the caller identifies the packet field that carries it."""
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     parsed = structured_collections.parse_row_ref(value) if isinstance(value, str) else None
     if parsed is None:
@@ -847,7 +847,7 @@ def _record_content_ref(item: Mapping[str, Any], served: Served) -> None:
 
 
 def _record_block_rows(packet: Mapping[str, Any], served: Served, resolver: Resolver) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     collections_by_path = {path: cid for cid, path in resolver.manifests.items()}
     # The recall packet fixes these two block and row-list names.
@@ -921,8 +921,8 @@ class Reference:
 
 
 def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
-    from exomem import structured_collections
-    from exomem import vault as vault_module
+    from evermatter import structured_collections
+    from evermatter import vault as vault_module
 
     out: list[Reference] = []
     for raw in case.get("decisive_refs") or ():
@@ -996,7 +996,7 @@ def recall_packet(call_row: Mapping[str, Any]) -> Any:
     """
     if not call_row["ok"]:
         return None
-    from exomem import recall_summary
+    from evermatter import recall_summary
 
     result = call_row["result"]
     return recall_summary.expand(result) if isinstance(result, dict) else result

@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import file_watcher, freshness, lexstore
-from exomem import find as find_module
+from evermatter import file_watcher, freshness, lexstore
+from evermatter import find as find_module
 
 SELECT_SPAN = "lexical.resolver_entries"
 
@@ -213,7 +213,7 @@ def test_second_recall_at_one_checkpoint_selects_no_paths(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The workflow: two ask-style recalls under the admitted catalogue."""
-    from exomem import readiness
+    from evermatter import readiness
 
     _warm(vault)
     freshness.clear()  # a cold registry makes recall answer from the published catalogue

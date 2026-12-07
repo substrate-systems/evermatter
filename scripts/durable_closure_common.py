@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from exomem.env_compat import SETTING_PREFIXES
+from evermatter.env_compat import SETTING_PREFIXES
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_PAGES = 4
@@ -202,16 +202,16 @@ def exomem_environment(state: Path, vault: Path) -> dict[str, str]:
     env = _base_environment()
     env.update(
         {
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_STATE_ROOT": str(state / "state"),
-            "EXOMEM_CONFIG_PATH": str(state / "config.json"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "leases"),
-            "EXOMEM_LOG_DIR": str(state / "logs"),
-            "EXOMEM_CALL_LEDGER_DIR": str(state / "ledger"),
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_EAGER_BOOT": "1",
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_STATE_ROOT": str(state / "state"),
+            "EVERMATTER_CONFIG_PATH": str(state / "config.json"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "leases"),
+            "EVERMATTER_LOG_DIR": str(state / "logs"),
+            "EVERMATTER_CALL_LEDGER_DIR": str(state / "ledger"),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_EAGER_BOOT": "1",
             "XDG_STATE_HOME": str(state / "xdg"),
             "PYTHONPATH": str(ROOT / "src"),
             "FASTMCP_CHECK_FOR_UPDATES": "off",
@@ -564,7 +564,7 @@ def runtime_provenance(
 ) -> dict[str, Any]:
     if package == "exomem":
         # The product was renamed; its own list names the distributions to try.
-        from exomem.install_info import DISTRIBUTION_NAMES as distributions
+        from evermatter.install_info import DISTRIBUTION_NAMES as distributions
     else:
         distributions = (package,)
     probe = (
@@ -756,7 +756,7 @@ def _indexed_store(product: str, state: Path, vault: Path) -> Path | None:
     if not root.is_dir():
         return None
     _contained_path(state, root)
-    from exomem.state_paths import vault_state_key
+    from evermatter.state_paths import vault_state_key
 
     candidate = root / vault_state_key(vault) / ".lexical.sqlite"
     return _contained_path(root, candidate) if candidate.is_file() else None
@@ -1290,10 +1290,10 @@ async def run_product(
     else:
         env = exomem_environment(state, vault)
         schema = vault / "Knowledge Base" / "_Schema"
-        shutil.copytree(ROOT / "src" / "exomem" / "_scaffold" / "_Schema", schema)
+        shutil.copytree(ROOT / "src" / "evermatter" / "_scaffold" / "_Schema", schema)
         corpus_root = vault / "Knowledge Base" / "Reference"
         fixture = materialize_fixture(corpus_root, pages=pages)
-        command, args, executable = str(python), ["-m", "exomem", "--transport", "stdio"], python
+        command, args, executable = str(python), ["-m", "evermatter", "--transport", "stdio"], python
         runtime_python = python
     transport = StdioTransport(
         command=command,
@@ -1313,7 +1313,7 @@ async def run_product(
         "reason": None,
         "plan": common_plan(product),
         "configuration": {
-            key: value for key, value in env.items() if key.startswith(("EXOMEM_", "BASIC_MEMORY_"))
+            key: value for key, value in env.items() if key.startswith(("EVERMATTER_", "BASIC_MEMORY_"))
         },
         "corpus": fixture,
         "runtime": runtime_provenance(
@@ -1331,8 +1331,8 @@ async def run_product(
         async with client:
             tools = {tool.name for tool in await client.list_tools()}
             if product == "exomem":
-                from exomem.command_surface import resolve_command
-                from exomem.commands import PRODUCT_COMMANDS
+                from evermatter.command_surface import resolve_command
+                from evermatter.commands import PRODUCT_COMMANDS
 
                 tools = {
                     command.name if (command := resolve_command(name, PRODUCT_COMMANDS)) else name
