@@ -57,7 +57,7 @@ JSON-Schema export + drift-gate mechanism, the immutable-run-dir +
 failures-in-denominator discipline, `benchmarks/lme/` wholesale, bm-bench's
 LongMemEval loader with SHA-256 provenance, the fork's provider as a
 **checklist**, `scripts/codex_task.sh`, and the privacy gate
-(`src/exomem/public_artifact_privacy.py`).
+(`src/evermatter/public_artifact_privacy.py`).
 
 **Stale ledger beliefs corrected by this audit** (verified in code):
 

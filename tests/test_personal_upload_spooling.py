@@ -14,10 +14,10 @@ from test_agent_upload_handoff import _post, _prepare
 from test_agent_upload_handoff import upload_env as upload_env
 from test_upload_endpoint import _client
 
-from exomem import (held_uploads, media_capacity, multipart_upload, original_pool, originals, preserve,
+from evermatter import (held_uploads, media_capacity, multipart_upload, original_pool, originals, preserve,
                     server_transfer, upload_handoff, upload_sessions, upload_stage, vault as vault_files)
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def observed_spools(tmp_path, monkeypatch):
 @pytest.mark.parametrize("can_roll", [False, True], ids=["refuse-rollover", "refuse-append"])
 def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatch, request, route, can_roll, observed_spools):
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     config = originals.local_configuration_path(vault)
     config.parent.mkdir(parents=True, exist_ok=True)
     floor = 1024**2
@@ -72,7 +72,7 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
         env = request.getfixturevalue("upload_env")
         response = _post(env, _prepare(env, data), io.BytesIO(data), filename="recording.bin")
     else:
-        client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+        client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
         response = client.post(
             "/upload", headers={"Authorization": "Bearer sekret"}, data={"scope": "test", "category": "samples"},
             files={"file": ("recording.bin", io.BytesIO(data), "application/octet-stream")},

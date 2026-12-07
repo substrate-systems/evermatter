@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     find_types,
     lexstore,
     request_budget,
@@ -1449,7 +1449,7 @@ def test_a_turn_that_names_two_pages_lists_them_for_the_client(
 
 def test_the_hook_renders_the_named_pages_as_its_menu(carry_vault: Path, budget_free) -> None:
     """The client-facing half: the shipped hook injects the list."""
-    from exomem._hooks import evermatter_retrieve_nudge as nudge
+    from evermatter._hooks import evermatter_retrieve_nudge as nudge
 
     packet = working_set.compile_packet(carry_vault, turn=TIE_TURN, max_chars=4000)
 
@@ -1590,7 +1590,7 @@ def _seed_live_cell(vault: Path) -> None:
     walking the vault, so a test that never seeds it exercises the not-live
     fallback instead of the block.
     """
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
 
@@ -1696,7 +1696,7 @@ def _make_cargo_sled_the_freshest_edit(vault: Path) -> None:
     import os
     import time
 
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     now = time.time()
     for index, page in enumerate(sorted((vault / "Knowledge Base").rglob("*.md"))):
@@ -1831,7 +1831,7 @@ def _navigation_vault(vault: Path) -> Path:
 
 
 def _is_navigation(path: str) -> bool:
-    from exomem import find_corpus
+    from evermatter import find_corpus
 
     return path.rsplit("/", 1)[-1].casefold() in find_corpus.NAVIGATION_BASENAMES
 
@@ -1970,7 +1970,7 @@ def _picked_page_token(vault: Path) -> tuple[str, str]:
     """The agent picks the first page a named-pages abstention listed; the
     served packet's token names that page. Cargo Sled stays the vault's
     freshest edit throughout, so a fall-through to the edit tier would show."""
-    from exomem import commands
+    from evermatter import commands
 
     _make_cargo_sled_the_freshest_edit(vault)
     named = commands.op_activate_context(vault, turn=TIE_TURN)
@@ -1989,7 +1989,7 @@ def test_continue_after_an_agent_pick_resumes_the_picked_page(carry_vault: Path)
     note, which is not an index row, so the continuity tier matched nothing
     and "continue" answered with the freshest anchor while reporting the
     token `applied`."""
-    from exomem import commands
+    from evermatter import commands
 
     page, token = _picked_page_token(carry_vault)
 
@@ -2014,8 +2014,8 @@ def test_continue_after_a_pick_the_audience_may_not_see_abstains(carry_vault: Pa
     falls through to the freshest anchor instead."""
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
 
     _page, token = _picked_page_token(carry_vault)
     write_scope(carry_vault, paths="Knowledge Base/Notes/Research/*", name="Research")
@@ -2041,7 +2041,7 @@ def test_continue_with_a_fresh_token_naming_nothing_eligible_abstains(
     """The picked page is gone. The token still leads — nothing has been
     edited since it was served — so the turn abstains with its recent
     context rather than fall through to the edit tier."""
-    from exomem import commands
+    from evermatter import commands
 
     page, token = _picked_page_token(carry_vault)
     (carry_vault / page).unlink()
@@ -2177,7 +2177,7 @@ def test_continue_after_a_carried_answer_resumes_the_carried_page(carry_vault: P
     """The review's seam B: the carried turn minted no token, the hook kept
     the previous one, and "continue" answered with the anchor from BEFORE
     the carried answer."""
-    from exomem import commands
+    from evermatter import commands
 
     carried = commands.op_activate_context(carry_vault, turn=CARRY_TURN)
     assert carried["generation"]["carried_by"] == "retrieval"
@@ -2209,8 +2209,8 @@ _WITHHELD_AND_MISSING = {
 def _forged_token(vault: Path, ref: str) -> str:
     """A token this index would accept, naming `ref`, as a client can build
     one: the codec is unsigned, so the refs are the caller's choice."""
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal()):
         owner = commands.op_activate_context(vault, turn="what did we decide about the Cargo Sled")
@@ -2239,8 +2239,8 @@ def test_a_withheld_continuity_ref_answers_exactly_as_a_missing_one(
     view is in the cache when the audience asks."""
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
 
     withheld, missing = _WITHHELD_AND_MISSING[kind]
     if kind == "row":
@@ -2278,7 +2278,7 @@ def test_a_withheld_continuity_ref_answers_exactly_as_a_missing_one(
 def test_a_page_token_on_a_turn_that_is_not_referential_is_stale(carry_vault: Path) -> None:
     """`applied` means the token qualified something. A picked page's token
     on a turn that neither resumes nor reaches it contributed nothing."""
-    from exomem import commands
+    from evermatter import commands
 
     _page, token = _picked_page_token(carry_vault)
 
@@ -2290,7 +2290,7 @@ def test_a_page_token_on_a_turn_that_is_not_referential_is_stale(carry_vault: Pa
 
 
 def test_a_row_token_the_turn_never_reaches_is_stale(carry_vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     token = _forged_token(carry_vault, "Knowledge Base/Products/Cargo Sled.md")
 
@@ -2479,7 +2479,7 @@ def test_the_carry_query_keeps_the_lexical_stage_term_budget(
     knowledge base, where the first lexical pass keeps the rarest twelve. The
     hook sends a turn verbatim, and a long prompt made the carry the costliest
     stage of an abstaining turn (117-324 ms live)."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     budgets: list[object] = []
     real = lexstore.search_bm25_result
@@ -2854,9 +2854,9 @@ def test_the_band_does_not_yield_to_a_page_the_carry_cannot_serve(
 def test_status_save_and_restore_change_warm_carry_without_rewriting_pages(
     carry_vault: Path,
 ) -> None:
-    from exomem import commands, file_watcher, freshness
-    from exomem import find as find_module
-    from exomem.governance.principal import library_scope
+    from evermatter import commands, file_watcher, freshness
+    from evermatter import find as find_module
+    from evermatter.governance.principal import library_scope
 
     page = carry_vault / CARRY_PAGE
     page.write_text(page.read_text().replace("status: active", "status: paused-locally"))
@@ -2922,8 +2922,8 @@ def test_hidden_status_contributors_do_not_change_public_carry_at_production_vol
 ) -> None:
     from test_governance_egress import _external, _reset_caches, write_rule, write_scope
 
-    from exomem import commands
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
 
     _seed_prose_corpus(vault, bulk=2000)
     _seed_carry_pages(vault)

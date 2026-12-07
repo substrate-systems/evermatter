@@ -52,7 +52,7 @@ from membench.skills_client import (
 )
 from membench.trackc.witness_join import parse_stream_json_transcript
 
-from exomem import (
+from evermatter import (
     activation_result,
     context_fit,
     memory_refs,
@@ -234,15 +234,15 @@ def pinned_env(arm: Arm, work: Path, case: Case, activation_packet: str | None =
     """The arm's interpreter path and a state tree under `work`: a real vault or service state is never reachable."""
     state = work / "state"
     return worker_env(arm, work / "scratch", activation_packet) | {
-        "EXOMEM_VAULT_PATH": str(work / "vault"),
-        "EXOMEM_STATE_ROOT": str(state),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "lease"),
-        "EXOMEM_CONFIG_PATH": str(work / "exomem-config.json"),
-        "EXOMEM_LOG_DIR": str(work / "logs"),
-        "EXOMEM_PROMINENCE": case.engagement,
-        "EXOMEM_DISABLE_EMBEDDINGS": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_QUERY_LOG": "1",
+        "EVERMATTER_VAULT_PATH": str(work / "vault"),
+        "EVERMATTER_STATE_ROOT": str(state),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "lease"),
+        "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
+        "EVERMATTER_LOG_DIR": str(work / "logs"),
+        "EVERMATTER_PROMINENCE": case.engagement,
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_QUERY_LOG": "1",
     } | ({context_fit.METHOD_FIT_ENV: str(arm.placement)} if arm.placement else {})
 
 
@@ -264,7 +264,7 @@ def seed_vault(case: Case, arm: Arm, work: Path, env: dict[str, str], ready_grap
 
 
 def knowledge_base(vault: Path) -> Path:
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     return vault / kb_dirname()
 
@@ -286,7 +286,7 @@ def snapshot(vault: Path) -> dict[str, dict]:
 
 
 def page_title(text: str) -> str:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     _meta, body, _raw = parse_frontmatter(text)
     for line in body.splitlines():
@@ -298,8 +298,8 @@ def page_title(text: str) -> str:
 def resolve_link(target: str, pages: dict[str, dict]) -> list[str]:
     """The pages a wikilink target names: by path, then file name, then title, comparing case-folded strings.
     One page is a resolved link, none is a dangling one, several is ambiguous."""
-    from exomem.kbdir import kb_prefix
-    from exomem.vault import split_wikilink_target
+    from evermatter.kbdir import kb_prefix
+    from evermatter.vault import split_wikilink_target
 
     page, _anchor = split_wikilink_target(target)
     wanted = page.removeprefix(kb_prefix()).removesuffix(".md").casefold()
@@ -349,7 +349,7 @@ def diff_vault(before: dict[str, dict], after: dict[str, dict]) -> dict:
 def changed_page(text: str, after: dict[str, dict], recaps: dict) -> dict:
     """Whether a changed seeded page is of a compiled note type, and which written recaps its `sources:` claim names.
     A claim names a recap by memory ref, or by path, file name or title as a wikilink does."""
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     meta, _body, _raw = parse_frontmatter(text)
     # The shipped pack alone: the seeds use shipped types only, and an arm adds no type of its own.
@@ -398,23 +398,23 @@ def hook_env(work: Path, engagement: str, inject: str = DEFAULT_HOOK_INJECT) -> 
     under `work`, so a hook never reaches a real vault or service. `working_set` has no REST server to reach here, so
     it also turns on the hook's CLI rung, the one transport the isolated actor home may use."""
     return {
-        "EXOMEM_PROMINENCE": engagement,
-        "EXOMEM_HOOK_HOME": str(work / "hook-home"),
-        "EXOMEM_HOOK_CLIENT": "claude",
-        "EXOMEM_RETRIEVE_INJECT": inject,
-        "EXOMEM_CONFIG_PATH": str(work / "exomem-config.json"),
+        "EVERMATTER_PROMINENCE": engagement,
+        "EVERMATTER_HOOK_HOME": str(work / "hook-home"),
+        "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_RETRIEVE_INJECT": inject,
+        "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
         # Both modes fetch over REST (native mode for its session context), and the REST rung reads the user's
         # `service.env` for a key and port; a file that does not exist keeps a live service out of the run.
-        "EXOMEM_SERVICE_ENV": str(work / "no-service.env"),
+        "EVERMATTER_SERVICE_ENV": str(work / "no-service.env"),
     } | (
         # With no REST rung, the CLI rung, run against the pinned vault, is working-set mode's only transport.
         # The length, control-prompt and cooldown gates run before any fetch and drop a short follow-up; mcp mode
         # zeroes the first two, so `working_set` does the same and the arms differ in the mode alone.
         {
-            "EXOMEM_RETRIEVE_INJECT_CLI": "1",
-            "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS": "0",
-            "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS": "0",
-            "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+            "EVERMATTER_RETRIEVE_INJECT_CLI": "1",
+            "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS": "0",
+            "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS": "0",
+            "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
         }
         if inject == "working_set"
         else {}
@@ -424,9 +424,9 @@ def hook_env(work: Path, engagement: str, inject: str = DEFAULT_HOOK_INJECT) -> 
 def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: str = DEFAULT_CLIENT_MODE) -> dict[str, Path]:
     """Stage the same real MCP server, with plugin guidance or an explicit request to disable hooks."""
     mcp = work / "mcp.json"
-    server = ["-c", INSTRUCTIONLESS_SERVER] if client_mode in SKILL_CLIENT_MODES else ["-m", "exomem"]
+    server = ["-c", INSTRUCTIONLESS_SERVER] if client_mode in SKILL_CLIENT_MODES else ["-m", "evermatter"]
     # A skills-only mode stands in for claude.ai, so the server serves that surface, not the claude-code actor.
-    served = env | {"EXOMEM_SURFACE": "claude-ai"} if client_mode in SKILL_CLIENT_MODES else env
+    served = env | {"EVERMATTER_SURFACE": "claude-ai"} if client_mode in SKILL_CLIENT_MODES else env
     mcp.write_text(json.dumps({"mcpServers": {checks.SERVER: {
         "command": sys.executable, "args": [*server, "--transport", "stdio"], "env": served,
     }}}), encoding="utf-8")
@@ -436,7 +436,7 @@ def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: st
         files["project_skill"] = stage_skills(client_mode, arm.root, work / "cwd")
         settings = {"disableAllHooks": True, "env": {"ENABLE_TOOL_SEARCH": "true"}}
     if client_mode == DEFAULT_CLIENT_MODE:
-        schema = arm.root / "src" / "exomem" / "_scaffold" / "_Schema"
+        schema = arm.root / "src" / "evermatter" / "_scaffold" / "_Schema"
         files["skill"] = work / "skill.md"
         files["skill"].write_text("\n\n".join((schema / name).read_text(encoding="utf-8") for name in SKILL_FILES), encoding="utf-8")
         settings = {"hooks": plugin_hooks(arm.root)}
@@ -466,13 +466,13 @@ def agent_argv(executable: Path, files: dict[str, Path], model: str, credits: Cr
 
 
 def agent_env(work: Path, case: Case, inject: str = DEFAULT_HOOK_INJECT, pinned: dict[str, str] | None = None) -> dict[str, str]:
-    """The f27 floor (HOME kept for the login) without the parent's `EXOMEM_*`, then the pins the hooks read: they
+    """The f27 floor (HOME kept for the login) without the parent's `EVERMATTER_*`, then the pins the hooks read: they
     keep their state under `work` and never reach a real vault or service. In `working_set` mode the hook runs the
     `exomem` CLI itself, so it also gets the arm's vault pins and source path from `pinned` (`pinned_env`); without
     them the CLI finds no vault, the rung fails and the hook injects nothing."""
     floor, _removed = environment_floor(os.environ)
-    floor = {k: v for k, v in floor.items() if not k.startswith("EXOMEM_")}
-    cli = {k: v for k, v in (pinned or {}).items() if k.startswith("EXOMEM_") or k == "PYTHONPATH"} if inject == "working_set" else {}
+    floor = {k: v for k, v in floor.items() if not k.startswith("EVERMATTER_")}
+    cli = {k: v for k, v in (pinned or {}).items() if k.startswith("EVERMATTER_") or k == "PYTHONPATH"} if inject == "working_set" else {}
     return floor | cli | hook_env(work, case.engagement, inject)
 
 
@@ -629,7 +629,7 @@ def drive_session(
 def hook_ask(arm: Arm, session_id: str) -> str:
     """The arm's own episode ask for this session, read from the arm's hook script: the Stop hook sends it in live
     closes, so no copy lives here. The key is the one the hook derives from the client and the session id."""
-    path = arm.root / "src" / "exomem" / "_hooks" / "evermatter_capture_nudge.py"
+    path = arm.root / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py"
     spec = importlib.util.spec_from_file_location(f"episode_ask_{arm.label}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -809,7 +809,7 @@ def fresh_recall(case: Case, arm: Arm, work: Path, *, model: str, executable: Pa
         done = drive_session(
             row["argv"],
             fresh / "cwd",
-            agent_env(fresh, case, hook_inject, env) | {"EXOMEM_CONFIG_PATH": env["EXOMEM_CONFIG_PATH"]},
+            agent_env(fresh, case, hook_inject, env) | {"EVERMATTER_CONFIG_PATH": env["EVERMATTER_CONFIG_PATH"]},
             (case.recall_turn,),
             stream,
         )

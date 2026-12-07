@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HOOKS = ROOT / "src" / "exomem" / "_hooks"
+HOOKS = ROOT / "src" / "evermatter" / "_hooks"
 SKILLS = ROOT / "plugins" / "claude-code" / "skills"
 
 #: (capture min chars, capture cooldown s), (episode substantive turns, cooldown s),

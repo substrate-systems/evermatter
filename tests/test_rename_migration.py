@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import client_config, cloud_address, doctor, install_hook, rename_migration
-from exomem.__main__ import main
-from exomem._hooks import evermatter_retrieve_nudge as retrieve
+from evermatter import client_config, cloud_address, doctor, install_hook, rename_migration
+from evermatter.__main__ import main
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 LEGACY_BLOCK = (
     f"{client_config.LEGACY_LEARNING_BEGIN}\nold wording\n{client_config.LEGACY_LEARNING_END}\n"
@@ -29,7 +29,7 @@ command = "exomem"
 args = ["--transport", "stdio"]
 
 [mcp_servers.exomem.env]
-EXOMEM_VAULT_PATH = "/vault"
+EVERMATTER_VAULT_PATH = "/vault"
 
 [mcp_servers.keeper]
 command = "keep-me"
@@ -145,7 +145,7 @@ def test_migrate_renames_the_server_key_in_claude_and_codex_with_backups(tmp_pat
     assert install.config.with_suffix(".json.exomem-bak").read_text(encoding="utf-8") == claude_before
     config = tomllib.loads((install.codex_home / "config.toml").read_text(encoding="utf-8"))
     assert set(config["mcp_servers"]) == {"evermatter", "keeper"}
-    assert config["mcp_servers"]["evermatter"]["env"] == {"EXOMEM_VAULT_PATH": "/vault"}
+    assert config["mcp_servers"]["evermatter"]["env"] == {"EVERMATTER_VAULT_PATH": "/vault"}
     assert (install.codex_home / "config.toml.exomem-bak").read_text(encoding="utf-8") == CODEX_CONFIG
 
 

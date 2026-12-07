@@ -12,9 +12,9 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 
-from exomem import latency_watch
-from exomem.mutation_lock import VaultMutationCoordinator
-from exomem.vault_store import mode as store_mode
+from evermatter import latency_watch
+from evermatter.mutation_lock import VaultMutationCoordinator
+from evermatter.vault_store import mode as store_mode
 
 
 @pytest.fixture

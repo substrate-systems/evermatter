@@ -24,7 +24,8 @@ from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from exomem import process_memory, runtime_resources
+from evermatter import process_memory, runtime_resources
+from evermatter.env_compat import IMPORT_NAMES, is_module_command
 
 
 @dataclass(frozen=True)
@@ -114,11 +115,11 @@ def process_rows() -> list[ProcessRow]:
 
 def _is_server(row: ProcessRow) -> bool:
     command = row.command.lower()
-    return ("exomem" in command or "evermatter" in command) and "--transport" in command and "media_worker_child" not in command
+    return any(name in command for name in IMPORT_NAMES) and "--transport" in command and "media_worker_child" not in command
 
 
 def _is_media_worker(row: ProcessRow) -> bool:
-    return "exomem.media_worker_child" in row.command.lower()
+    return any(f"{name}.media_worker_child" in row.command.lower() for name in IMPORT_NAMES)
 
 
 def _isolated_sample_environment(sample_vault: Path, state_root: Path) -> dict[str, str]:
@@ -128,19 +129,19 @@ def _isolated_sample_environment(sample_vault: Path, state_root: Path) -> dict[s
     environment = {
         "PATH": os.environ.get("PATH", os.defpath),
         "HOME": str(home.resolve()),
-        "EXOMEM_VAULT_PATH": str(sample_vault.resolve()),
-        "EXOMEM_STATE_ROOT": str(state_root.resolve()),
-        "EXOMEM_HOSTED_CELL": "0",
-        "EXOMEM_DISABLE_FILE_WATCHER": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_WRITER_LEASE_PREFERRED": "0",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str((state_root / "writer-lease").resolve()),
-        "EXOMEM_WIDE_MUTATION_BOUNDARY": "0",
+        "EVERMATTER_VAULT_PATH": str(sample_vault.resolve()),
+        "EVERMATTER_STATE_ROOT": str(state_root.resolve()),
+        "EVERMATTER_HOSTED_CELL": "0",
+        "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "0",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str((state_root / "writer-lease").resolve()),
+        "EVERMATTER_WIDE_MUTATION_BOUNDARY": "0",
         # Keep the active proof loopback-only without borrowing live OAuth
         # credentials. A private REST key is the server's explicit local-HTTP
         # mode; setting only a JWT signing key selects remote OAuth and then
         # correctly refuses the otherwise incomplete GitHub configuration.
-        "EXOMEM_REST_API_KEY": secrets.token_urlsafe(32),
+        "EVERMATTER_REST_API_KEY": secrets.token_urlsafe(32),
     }
     if pythonpath := os.environ.get("PYTHONPATH"):
         environment["PYTHONPATH"] = os.pathsep.join(
@@ -160,7 +161,7 @@ def _transient_supervisor_command(
         "--user",
         f"--unit={unit}",
         "--collect",
-        f"--property=WorkingDirectory={environment['EXOMEM_STATE_ROOT']}",
+        f"--property=WorkingDirectory={environment['EVERMATTER_STATE_ROOT']}",
         f"--property=CPUWeight={runtime_resources.SYSTEMD_CPU_WEIGHT}",
         f"--property=CPUQuota={quota}",
         "/usr/bin/env",
@@ -214,13 +215,13 @@ def _resource_status_probe(
     """Time allocation-free resource status against the isolated sample vault."""
     started_at = time.monotonic()
     probe_environment = environment or os.environ | {
-        "EXOMEM_VAULT_PATH": str(sample_vault.resolve())
+        "EVERMATTER_VAULT_PATH": str(sample_vault.resolve())
     }
     result = subprocess.run(
         [
             executable,
             "-m",
-            "exomem",
+            "evermatter",
             "status",
             "--resources",
             "--json",
@@ -228,7 +229,7 @@ def _resource_status_probe(
             str(sample_vault.resolve()),
         ],
         env=probe_environment,
-        cwd=str(Path(probe_environment.get("EXOMEM_STATE_ROOT", Path.cwd())).resolve()),
+        cwd=str(Path(probe_environment.get("EVERMATTER_STATE_ROOT", Path.cwd())).resolve()),
         text=True,
         capture_output=True,
         check=False,
@@ -292,22 +293,22 @@ def _active_cgroup_gate(
     if (
         not executable.is_file()
         or not executable.name.startswith("python")
-        or command[1:3] != ["-m", "exomem"]
+        or not is_module_command(command[1:], "evermatter")
         or "--transport" not in command
         or not Path(sample_vault).is_dir()
     ):
-        return {"supported": False, "reason": "active command must be a sample python -m exomem server"}
+        return {"supported": False, "reason": "active command must be a sample python -m evermatter server"}
     unit = f"exomem-resource-envelope-{uuid.uuid4().hex[:8]}"
     quota = runtime_resources.systemd_cpu_quota()
     noise_children = runtime_resources.effective_online_cpus()
     state_root = Path(tempfile.mkdtemp(prefix="exomem-resource-envelope-"))
     environment = _isolated_sample_environment(Path(sample_vault), state_root)
-    environment["EXOMEM_RESOURCE_NOISE_CHILDREN"] = str(noise_children)
+    environment["EVERMATTER_RESOURCE_NOISE_CHILDREN"] = str(noise_children)
     supervisor = (
         "import signal, subprocess, sys; "
         "server=subprocess.Popen(sys.argv[1:]); "
         "noise=[subprocess.Popen([sys.executable, '-c', 'while True: pass']) "
-        "for _ in range(int(__import__('os').environ['EXOMEM_RESOURCE_NOISE_CHILDREN']))]; "
+        "for _ in range(int(__import__('os').environ['EVERMATTER_RESOURCE_NOISE_CHILDREN']))]; "
         "signal.signal(signal.SIGTERM, lambda *_: ([child.terminate() for child in [server, *noise]])); "
         "server.wait(); [child.terminate() for child in noise]"
     )

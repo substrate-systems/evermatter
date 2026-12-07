@@ -17,10 +17,10 @@ from test_write_intake import (
 from test_write_intake_redeem import _kept_remember
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import cloud_cell, write_intake, write_intake_access, write_intake_settle
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import cloud_cell, write_intake, write_intake_access, write_intake_settle
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SERVICE = "https://memory.example.test"
 
@@ -79,7 +79,7 @@ def test_an_agent_prepares_not_landed_and_only_the_persons_confirmation_reopens_
 ) -> None:
     """Defect: an outcome-unknown save stayed stuck forever, or an agent could reopen it itself
     and write it twice."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     mcp = _mcp(monkeypatch)
     ref = _unknown_remember(vault, 71)
 
@@ -117,7 +117,7 @@ def test_a_link_that_was_used_replaced_or_outlived_its_row_changes_nothing(
     vault: Path, monkeypatch, stale
 ) -> None:
     """Defect: an old link completed a decision the person never saw, on a row that had moved on."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref = _kept_remember(vault, 72)
     first = _prepare(vault, ref, "dismiss")
     stale(vault, ref, first)
@@ -132,7 +132,7 @@ def test_a_link_that_was_used_replaced_or_outlived_its_row_changes_nothing(
 
 def test_an_expired_link_changes_nothing(vault: Path, monkeypatch) -> None:
     """Defect: a link found in an old chat completed a decision days later."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     monkeypatch.setattr(write_intake_settle, "LINK_SECONDS", -1)
     ref = _kept_remember(vault, 73)
     prepared = _prepare(vault, ref, "dismiss")
@@ -147,7 +147,7 @@ def test_an_expired_link_changes_nothing(vault: Path, monkeypatch) -> None:
 
 def test_a_confirmed_dismissal_removes_the_kept_save(vault: Path, monkeypatch) -> None:
     """Defect: a kept save the person no longer wanted could never be removed."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref = _kept_remember(vault, 74)
     prepared = _prepare(vault, ref, "dismiss")
     assert _row(vault)[2] == 1  # preparing leaves its arguments
@@ -201,7 +201,7 @@ def test_a_row_without_input_settled_not_landed_asks_for_one_resend(
 
 def test_settling_a_save_whose_outcome_is_known_is_refused(vault: Path, monkeypatch) -> None:
     """Defect: an agent could have a refused save marked landed, closing a save that never ran."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref = _kept_remember(vault, 77)
 
     with pytest.raises(OpError) as refused:
@@ -225,7 +225,7 @@ def test_without_a_confirmation_page_the_person_gets_the_local_command(vault: Pa
 def test_a_cloud_cell_refuses_to_prepare(vault: Path, monkeypatch) -> None:
     """Defect: a Cloud reply promised a confirmation that no Cloud surface can take yet."""
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref = _unknown_remember(vault, 79)
 
     with pytest.raises(OpError) as refused:
@@ -246,7 +246,7 @@ def test_the_owner_dismisses_a_kept_save_on_the_vaults_host(vault: Path) -> None
 
 def test_the_owner_settles_a_save_as_landed_on_the_vaults_host(vault: Path) -> None:
     """Defect: a local install had no way to close a save the owner found saved."""
-    from exomem.__main__ import _intake_main
+    from evermatter.__main__ import _intake_main
 
     ref = _unknown_remember(vault, 81)
 

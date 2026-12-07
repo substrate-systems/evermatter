@@ -13,7 +13,7 @@ from test_context_views import OWNER
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     commands,
     context_task,
@@ -26,9 +26,9 @@ from exomem import (
     working_set,
     working_set_index,
 )
-from exomem._hooks import evermatter_retrieve_nudge as hook
-from exomem.governance import egress, principal
-from exomem.semantic_language_registry import validate_proposal
+from evermatter._hooks import evermatter_retrieve_nudge as hook
+from evermatter.governance import egress, principal
+from evermatter.semantic_language_registry import validate_proposal
 
 TURN = "Which glaze firing schedule suits the kiln this week?"
 # Filler shares no content word with the turn, so the long page is reached only through the lead's link.
@@ -52,7 +52,7 @@ def _ready(vault: Path) -> None:
 
 def test_a_position_late_on_a_linked_long_page_reaches_the_agent(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The position sat in the last fifth of a page the lead linked to; the agent never read that far, so it was never weighed."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     position = "I prefer a slow cool below 600 degrees for celadon, a working choice and not proven"
     lead, long_page = _lead_linking_to_a_long_page(
         vault, FILLER * 40 + f"- [preference] {position} (2026-03-02) ^slow-cool\n",
@@ -75,7 +75,7 @@ def test_a_position_late_on_a_linked_long_page_reaches_the_agent(vault: Path, mo
 
 def test_a_unit_of_an_undeclared_category_is_not_a_position(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Text that says "my position" must not make a unit a position; only a category or kind trait does."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     lead, _long_page = _lead_linking_to_a_long_page(
         vault, "- [insight] My position is that the shelf layout matters more than the ramp (2026-03-05) ^layout\n",
     )
@@ -90,8 +90,8 @@ def test_a_unit_of_an_undeclared_category_is_not_a_position(vault: Path, monkeyp
 
 def test_a_page_the_caller_may_not_see_contributes_nothing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A linked page withheld from a guest must not leak its position, its ref or its title through the block."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     lead, hidden = _lead_linking_to_a_long_page(
         vault, "- [preference] I prefer reduction firing for the studio's own work (2026-02-11) ^reduction\n",
     )
@@ -118,9 +118,9 @@ def test_a_save_published_during_the_request_leaves_its_positions_and_leads_as_t
     catalogue did not need."""
     import threading
 
-    from exomem import freshness, readiness, working_set_runtime
+    from evermatter import freshness, readiness, working_set_runtime
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The save runs on the request's clock. On a loaded runner the request outran the 6 s activation budget, and
     # the block read partial for the deadline, not for the save. The request-path tests cover budget expiry.
     monkeypatch.setattr(request_budget, "ACTIVATION_DOOR_BUDGET_SECONDS", 120)
@@ -201,7 +201,7 @@ def test_a_position_served_or_held_as_stance_is_not_repeated(vault: Path, monkey
     From the second turn the caller holds the stance, so the packet's stance block carries no lines; a skip read
     from those lines skipped nothing, and the stance line came back as a position on every later turn.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _page(
         vault, "studio-equipment-log", "stance: true\n",
         body="- [preference] I prefer witness cones on every shelf (2026-02-20) ^cones\n",
@@ -232,7 +232,7 @@ def test_a_stance_or_profile_page_the_turn_did_not_serve_is_not_read_as_position
     A profile of a domain the turn never touched served its line as a position on a glaze turn, and so did the
     stance line that the stance bound left out.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(vault, "Knowledge Base/_Schema/source-taxonomy.yaml", "schema_version: 1\ndomains:\n  cooking: {label: Cooking}\n")
     # The short stance line fits 220 characters; the long one does not, so the stance block omits it.
     _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml", "schema_version: 1\nbudgets:\n  stance_max_chars: 220\n")
@@ -269,7 +269,7 @@ def test_the_block_keeps_its_own_bound_and_never_costs_the_task_leads(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An earlier block drew on the turn allowance and task leads fell from 25 to 16; overflow must become refs, not cut units."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # Two lines and one reference line fit 560 characters; a third line or a second reference does not.
     _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml", "schema_version: 1\nbudgets:\n  positions_max_chars: 560\n")
     units = "".join(
@@ -296,7 +296,7 @@ def test_the_block_keeps_its_own_bound_and_never_costs_the_task_leads(
 
 def test_a_bound_of_zero_turns_the_block_off(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A vault that sets 0 to silence the block still got the framing passage and a line of references."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(vault, "Knowledge Base/_Schema/activation-conventions.yaml", "schema_version: 1\nbudgets:\n  positions_max_chars: 0\n")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
@@ -311,7 +311,7 @@ def test_the_position_that_answers_the_turn_outranks_a_hub_of_newer_unrelated_on
 ) -> None:
     """The store listed position units newest page first and kept 32 of them. A linked hub page of 40 newer,
     unrelated preferences pushed out the one that answered the turn, which sat last on an older long page."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     hub = "".join(
         f"- [preference] For the gallery wall I prefer oak frame style {number} (2026-04-{number % 28 + 1:02d}) ^frame-{number}\n"
         for number in range(40)
@@ -344,7 +344,7 @@ def test_a_turn_without_leads_reports_an_empty_block_not_an_unavailable_one(
 ) -> None:
     """An early return was never pinned, so terminal egress replaced it with `unavailable`: every quiet turn read
     as an outage, on the wire and in the served record."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
 
@@ -375,7 +375,7 @@ def test_a_turn_whose_task_discovery_ran_out_of_time_reports_the_block_unavailab
 ) -> None:
     """On the installed service a recall spent its request budget before task discovery ran, so the block had no
     pages to read and said `empty`: the agent read "no recorded position" where none had been looked for."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
     _starve(monkeypatch, "working_set.task_context")
@@ -395,7 +395,7 @@ def test_a_turn_whose_task_discovery_stopped_early_reports_the_positions_it_read
 ) -> None:
     """The deadline cut the leads' links, so the linked page that holds the position was never read; the block
     said `empty`, as if the pages the turn reaches held no position."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
     _starve(monkeypatch, "working_set.task_context_links")
@@ -416,7 +416,7 @@ def test_a_turn_whose_link_lookup_failed_reports_the_positions_it_read_as_partia
 ) -> None:
     """The connection graph was unavailable, so the linked page that holds the position was never read; the task
     context said `lane_failed` and the block still read as complete."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
 
@@ -436,7 +436,7 @@ def test_a_turn_whose_link_reasons_could_not_be_read_reports_the_positions_it_re
 ) -> None:
     """The graph listed the link, but its reason could not be read, so the link and the linked page that holds the
     position were dropped after discovery; the block still read as complete."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
     read_connections = working_set.read_connections
@@ -463,7 +463,7 @@ def test_a_turn_whose_collection_routing_could_not_be_read_reports_its_positions
 ) -> None:
     """An unreadable manifest index read as "no collection to route to", so a lead only routing finds was missing
     and the block read as complete."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
 
@@ -485,7 +485,7 @@ def test_a_turn_whose_lead_could_not_be_projected_reports_its_positions_as_not_t
 ) -> None:
     """A discovered lead whose source could not be projected was dropped with its links, so the linked page that
     holds the position was never read; the task context said `lane_failed` and the block read as complete."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     lead, _long_page = _lead_linking_to_a_long_page(
         vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n",
     )
@@ -509,7 +509,7 @@ def test_a_turn_whose_graph_snapshot_was_refused_after_the_availability_check_re
 ) -> None:
     """The graph reported itself available, then refused the snapshot the link lookup opened, and the lookup read
     that as "no edges": the linked page that holds the position was never read and the block read as complete."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
     # The availability check passed; every snapshot opened after it is refused.
@@ -528,7 +528,7 @@ def test_a_turn_whose_graph_could_not_interpret_an_authoring_page_reports_partia
     """The graph dropped an edge whose authoring page's selected interpretation it could not read, and the lookup
     read that as "no such link": the linked page that holds the position was never read and the block read as
     complete."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
 
@@ -554,13 +554,13 @@ def test_a_dense_reading_over_a_matrix_that_lags_a_visible_rewrite_reports_the_l
 
     import numpy as np
 
-    from exomem import embeddings, readiness
+    from evermatter import embeddings, readiness
 
     resident = SimpleNamespace(
         matrix=np.eye(2, dtype=np.float32), metadata=[("fresh.md", 0), ("rewritten.md", 0)],
         stale_paths=frozenset({"rewritten.md"}),
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: False)
     monkeypatch.setattr(readiness, "should_defer", lambda _name: False)
     monkeypatch.setattr(embeddings, "activation_fingerprint", lambda: "encoder")
@@ -579,7 +579,7 @@ def test_a_dense_reading_over_a_matrix_that_lags_a_visible_rewrite_reports_the_l
 
 def test_a_position_on_a_superseded_page_is_not_served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A page its author retired for a newer one was served as a ready position, presenting a withdrawn view as current."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(
         vault, "Knowledge Base/Notes/Insights/studio-equipment-log.md",
         "---\ntype: insight\nstatus: superseded\nsuperseded_by: \"[[kiln-notes]]\"\n---\n\n# studio-equipment-log\n\n"
@@ -600,7 +600,7 @@ def test_a_position_on_a_superseded_page_is_not_served(vault: Path, monkeypatch:
 
 def test_a_long_position_is_served_whole_beside_a_short_one_within_the_shipped_bound(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A careful causal attribution runs past the working set's per-unit cap; capped, it only ever became a ref."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     long_view = (
         "I attribute the crazing on the spring batch to the faster cool, not to the glaze recipe. "
         + "The same recipe fired on the slow schedule in March showed no crazing, the kiln log puts the cool below "
@@ -648,7 +648,7 @@ def test_a_caller_served_page_excerpts_gets_a_long_position_counted_not_named(va
 
     Its unit refs are dead ends: that caller reads a page's excerpt, never one of its units, so a left-out unit is counted.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     long_view = (
         "I attribute the crazing on the spring batch to the faster cool, not to the glaze recipe. "
         + "The same recipe fired on the slow schedule in March showed no crazing, and the crazed pieces sat nearest the vent. " * 12
@@ -675,7 +675,7 @@ def test_a_caller_served_page_excerpts_gets_a_long_position_counted_not_named(va
 
 def test_several_short_positions_on_an_excerpted_page_share_its_excerpt_bound(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each of eight 97-character positions fit the 600-character excerpt bound alone; together they handed the guest 776 characters of the page."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     views, body = _eight_short_positions()
     _lead, excerpted = _lead_linking_to_a_long_page(vault, body)
     _withhold(vault, excerpted, ceiling=egress.LEVEL_EXCERPT)
@@ -699,7 +699,7 @@ def test_a_page_the_caller_may_read_no_text_of_lists_no_unit_line_or_ref(vault: 
     Admission already withholds a page below the release floor, so a bound of 0 reaches the compile only when the two
     decisions part, as they can when a policy changes between them. The compile's own read of the bounds says 0 here.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     long_view = "I attribute the crazing on the spring batch to the faster cool, not to the glaze recipe. " * 40
     _lead, page = _lead_linking_to_a_long_page(
         vault, f"- [preference] {long_view} (2026-03-02) ^crazing\n\n- [preference] I prefer cone 6 (2026-03-01) ^cone-six\n",
@@ -729,7 +729,7 @@ def test_a_policy_that_tightens_before_terminal_egress_does_not_serve_more_than_
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The block was compiled for a guest released the whole page, then the page's ceiling dropped to an excerpt."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     views, body = _eight_short_positions()
     _lead, page = _lead_linking_to_a_long_page(vault, body)
     _withhold(vault, page, ceiling=egress.LEVEL_FULL)
@@ -748,7 +748,7 @@ def test_a_count_of_units_left_out_of_a_page_the_policy_then_withholds_is_not_se
 
     The one position here is longer than the guest's 600-character excerpt bound; the page's ceiling then drops to none.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     long_view = "I attribute the crazing on the spring batch to the faster cool, not to the glaze recipe. " * 12
     _lead, page = _lead_linking_to_a_long_page(vault, f"- [preference] {long_view} (2026-03-02) ^crazing\n")
     _withhold(vault, page, ceiling=egress.LEVEL_EXCERPT)
@@ -764,7 +764,7 @@ def test_a_count_of_units_left_out_of_a_page_the_policy_then_withholds_is_not_se
 
 def test_the_positions_block_leads_the_maps_response_and_opens_with_its_framing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A later refactor that puts the block back at the end or mid-packet loses the first-answer effect measured in replays."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
 
@@ -783,7 +783,7 @@ def test_the_positions_block_leads_the_maps_response_and_opens_with_its_framing(
 
 def test_the_block_that_is_served_asks_for_the_position_first_and_never_for_agreement(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reverting the framing to the older passage still equals `positions.ABOUT`, so the served words are checked for the contract."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
     _ready(vault)
 
@@ -801,7 +801,7 @@ def test_the_block_that_is_served_asks_for_the_position_first_and_never_for_agre
 
 def test_a_vault_category_that_declares_the_trait_is_selected(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A reviewed vault save is how a person marks their own position category; the projection must read it, not a name."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _write(
         vault, "Knowledge Base/_Schema/semantic-language-registry.yaml",
         "schema_version: 1\ncategories:\n  working_hypothesis:\n"
@@ -834,7 +834,7 @@ def test_an_unknown_category_trait_is_refused_with_a_named_finding() -> None:
 
 def test_a_vault_adds_the_position_trait_to_a_core_category_through_the_governed_save(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A vault whose positions sit under the core `insight` category could not mark it: the entry was inert and refused."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     reading = "My reading is that the crawling comes from glaze applied too thick, not from dust; not proven"
     _lead_linking_to_a_long_page(vault, f"- [insights] {reading} (2026-03-02) ^crawling\n")
     with principal.library_scope():
@@ -884,7 +884,7 @@ def test_an_unknown_trait_on_a_core_category_is_refused_with_a_named_finding() -
 
 def test_the_served_record_names_the_positions_it_served_and_no_text(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The private record is how a later audit learns which positions reached the agent; it must never keep their prose."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     position = "I prefer a slow cool below 600 degrees for celadon"
     _lead_linking_to_a_long_page(vault, f"- [preference] {position} (2026-03-02) ^slow-cool\n")
     _ready(vault)

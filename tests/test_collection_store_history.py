@@ -13,11 +13,11 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import context_refs, mutation_terminal, record_formats, record_history, records
-from exomem import structured_collections as collections
-from exomem.collection_store import chain, edit_back
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import request_scope
+from evermatter import context_refs, mutation_terminal, record_formats, record_history, records
+from evermatter import structured_collections as collections
+from evermatter.collection_store import chain, edit_back
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import request_scope
 
 
 def _append(writer, count=1):
@@ -57,8 +57,8 @@ def test_native_history_exposes_prior_values_and_reads_do_not_write(store):
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
 def test_public_facades_return_native_agent_and_row_history(store, profile):
-    from exomem.plan_memory import plan_memory
-    from exomem.record_memory import record_memory
+    from evermatter.plan_memory import plan_memory
+    from evermatter.record_memory import record_memory
 
     create(store, profile)
     appended = store.append_record(CID, item={"title": "Initial"}, item_key=KEY, why="capture")
@@ -78,7 +78,7 @@ def test_managed_service_serves_typed_history_and_publishes_it_after_restart(ser
     from test_collection_store_s1_gate import _until
     from test_collection_store_service import call
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     root = service.root
     appended = call(root, "record_memory", action="append", collection=CID, item={"title": "Initial", "count": 1},
@@ -100,7 +100,7 @@ def test_managed_service_serves_typed_history_and_publishes_it_after_restart(ser
 
 
 def test_control_history_keeps_business_predecessor_and_verifies_after_reopen(store):
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     before = store.connection.execute("SELECT audit_head,generation FROM collections").fetchone()
@@ -149,7 +149,7 @@ def test_a_json_payload_that_no_longer_hashes_to_its_effect_is_an_integrity_erro
 
 
 def test_a_warm_history_page_decodes_only_the_returned_prior_payload(store, monkeypatch):
-    from exomem.collection_store import typed_storage
+    from evermatter.collection_store import typed_storage
 
     create(store)
     _append(store)
@@ -174,7 +174,7 @@ def test_cold_bulk_history_does_not_decode_the_whole_receipt_for_every_item(stor
     """A cold history page after bulk import must not multiply receipt parsing by its item count."""
     from test_records_bulk_upsert import EVIDENCE, _evidence
 
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     _evidence(store.root)
@@ -296,7 +296,7 @@ def test_a_history_page_larger_than_the_item_parser_bound_republishes_after_a_wr
 def test_history_page_partition_grows_only_at_its_tail_and_policy_repairs_old_pages(store, monkeypatch):
     from test_collection_store_edit_back import passes
 
-    from exomem.collection_store import capability, history
+    from evermatter.collection_store import capability, history
 
     create(store)
     _append(store)
@@ -330,7 +330,7 @@ def test_history_page_partition_grows_only_at_its_tail_and_policy_repairs_old_pa
     write_scope(store.root, paths=f"Records/**/{KEY}.md", default_deny=True)
     # An interrupted old repair can leave a matching empty header at a now-retired path.
     first.write_text(history.render_page(store.connection, store.root, manifest, first.relative_to(store.root).as_posix())[1])
-    from exomem import commands
+    from evermatter import commands
 
     with request_scope(_external()), preview_store(store.root, store.handle):
         with pytest.raises(ValueError, match="NOT_FOUND"):
@@ -343,7 +343,7 @@ def test_history_page_partition_grows_only_at_its_tail_and_policy_repairs_old_pa
 
 
 def _import_history(tmp_path, store, *, unknown=False, missing_key=None):
-    from exomem.collection_store import legacy_import
+    from evermatter.collection_store import legacy_import
 
     root, path = _items(tmp_path, values={"title": "First", "count": 3})
     path.write_text(record_formats.render_manifest_audit_head(path.read_text(), f"{3:024x}", semantic_profile="records"))
@@ -386,8 +386,8 @@ def test_imported_kept_content_and_missing_content_survive_a_native_correction(t
 
 
 def test_rebaseline_acknowledges_only_an_imported_positive_gap_and_survives_later_writes(tmp_path, store):
-    from exomem.collection_store import connection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
 
     assessment = _import_history(tmp_path, store)
     inspection = store.inspect_collection(CID)
@@ -417,8 +417,8 @@ def test_native_history_cannot_be_rebaselined(store):
 
 
 def test_verified_prefix_reuses_only_accounted_committed_work_and_a_new_handle_rechecks(store, monkeypatch):
-    from exomem.collection_store import connection, history
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import connection, history
+    from evermatter.collection_store.writer import CollectionWriter
 
     create(store)
     _append(store)
@@ -485,7 +485,7 @@ def test_unknown_imported_provenance_stays_unknown_after_native_writes(tmp_path,
 def test_history_page_metadata_and_bytes_ignore_hidden_only_transactions(store, restriction, published):
     from test_collection_store_writer import OTHER, manifest_path, manifest_text
 
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     if published:
         create(store)
@@ -527,7 +527,7 @@ def test_history_page_metadata_and_bytes_ignore_hidden_only_transactions(store, 
 
 
 def test_history_intersection_covers_unnamed_page_only_session_grant_readers(store):
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     _append(store)
@@ -541,14 +541,14 @@ def test_history_intersection_covers_unnamed_page_only_session_grant_readers(sto
 def test_effectless_control_history_requires_its_whole_scope(store):
     from test_collection_store_writer import OTHER
 
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     create(store)
     _append(store)
     store.append_record(CID, item={"title": "Withheld"}, item_key=OTHER, why="capture")
     store.record_control_transition("store_reconcile", {CID: {"counts": {"held": 2}, "ids": {}}},
                                     why="private reconciliation rationale")
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     manifest = store._projection_manifest(CID)
     assert "private reconciliation rationale" not in history.render_page(
@@ -571,7 +571,7 @@ def test_effectless_control_history_requires_its_whole_scope(store):
 def test_mixed_bulk_history_drops_its_reason_and_repairs_stale_pages_at_egress(store):
     from test_records_bulk_upsert import EVIDENCE, _evidence
 
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     _evidence(store.root)
@@ -609,7 +609,7 @@ def test_row_metadata_change_reselects_prior_history_and_repairs_its_page(store)
     """A tag edit must withdraw old contributions, rather than append to a stale release window."""
     from test_collection_store_writer import manifest_path, manifest_text
 
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     text = manifest_text().replace("    count:", "    tags: {type: array, items: {type: string}}\n    count:")
     store.create_collection(manifest_path(), text, why="create", scaffold=False)
@@ -637,9 +637,9 @@ def test_new_current_row_releases_a_missing_imported_history_key(tmp_path, store
     """Creating an unresolved legacy key must reselect the old stream, not only its suffix."""
     from test_collection_store_writer import OTHER
 
-    from exomem.collection_store import history
-    from exomem.governance import lifecycle
-    from exomem.governance.principal import owner_principal
+    from evermatter.collection_store import history
+    from evermatter.governance import lifecycle
+    from evermatter.governance.principal import owner_principal
 
     _import_history(tmp_path, store, missing_key=OTHER)
     manifest = store._projection_manifest(CID)
@@ -669,8 +669,8 @@ def test_new_current_row_releases_a_missing_imported_history_key(tmp_path, store
 @pytest.mark.parametrize("boundary", ["excluded", "tombstoned"])
 def test_history_withdraws_rows_when_current_content_access_changes(store, monkeypatch, boundary):
     """A stable policy fingerprint must not preserve content withdrawn by current access or lifecycle state."""
-    from exomem.collection_store import history
-    from exomem.governance import lifecycle
+    from evermatter.collection_store import history
+    from evermatter.governance import lifecycle
 
     create(store)
     receipt = _append(store)
@@ -692,8 +692,8 @@ def test_a_running_store_republishes_history_when_access_or_tombstones_change(se
     from test_collection_store_edit_back import VIEWS, WORK, published_view, store_rows
     from test_collection_store_s1_gate import _until
 
-    from exomem.collection_store import capability, runtime
-    from exomem.governance import lifecycle
+    from evermatter.collection_store import capability, runtime
+    from evermatter.governance import lifecycle
 
     root = served.root
     relative, _ = published_view(root, "Withdrawn", count=1)
@@ -721,7 +721,7 @@ def test_blocked_history_policy_cannot_broaden_the_generated_page(store):
     """A failed policy read must refuse instead of releasing every transition through empty scopes."""
     from test_governance_egress import write_broken_policy
 
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     _append(store)
@@ -734,7 +734,7 @@ def test_blocked_history_policy_cannot_broaden_the_generated_page(store):
 
 def test_reader_windows_share_the_existing_byte_budget_and_evict_old_policy_namespaces(store):
     """Repeated policy changes must not retain unlimited history reader windows on a serving handle."""
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     _append(store)
@@ -757,7 +757,7 @@ def test_external_sql_rechecks_history_release_without_local_total_changes(store
     """Another SQLite connection must not leave an old history release cached by local change counters."""
     import sqlite3
 
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     _append(store)
@@ -781,11 +781,11 @@ def test_generated_history_does_not_release_rationale_from_withheld_fields(store
     from test_collection_store_writer import manifest_path, manifest_text
     from test_governance_egress import _hit
 
-    from exomem import commands
-    from exomem.cli_ops import OpError
-    from exomem.collection_store import history
-    from exomem.governance import egress
-    from exomem.record_memory import record_memory
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import history
+    from evermatter.governance import egress
+    from evermatter.record_memory import record_memory
 
     text = manifest_text().replace("    count:", "    place: {type: string, classification: location}\n    count:")
     store.create_collection(manifest_path(), text, why="create", scaffold=False)
@@ -816,9 +816,9 @@ def test_history_catchup_keeps_its_target_through_inspection_append_rollback_and
     """A lagging projector must not skip intermediate pages or replace durable queue progress with inspection state."""
     import sqlite3
 
-    from exomem import held_fs
-    from exomem.collection_store import connection, history, views
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import held_fs
+    from evermatter.collection_store import connection, history, views
+    from evermatter.collection_store.writer import CollectionWriter
 
     create(store)
     _append(store)
@@ -879,7 +879,7 @@ def test_history_catchup_keeps_its_target_through_inspection_append_rollback_and
 def test_a_refused_collection_holding_the_history_sweep_does_not_stall_the_others(store):
     """Defect: a withheld row refuses its collection's publishing write, and the unfinished history sweep it
     holds then refuses every later window, so a collection sorting after it never publishes."""
-    from exomem.collection_store import history
+    from evermatter.collection_store import history
 
     create(store)
     store.create_collection("Knowledge Base/Records/Zeta/_collection.md",
@@ -913,8 +913,8 @@ def test_interrupted_discovery_keeps_negative_holes_and_page_specific_readers_pr
     """Cold discovery must advance past an absent page, then queue a differently governed page after a cutoff."""
     from test_governance_egress import _gov_dir
 
-    from exomem import commands
-    from exomem.collection_store import history
+    from evermatter import commands
+    from evermatter.collection_store import history
 
     create(store)
     store.reconcile_views()

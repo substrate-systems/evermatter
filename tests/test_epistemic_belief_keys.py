@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     capabilities,
     commands,
     lexstore,
@@ -23,9 +23,9 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import semantic_language_registry as language_registry
-from exomem import vault as vault_module
-from exomem._hooks import evermatter_retrieve_nudge as hook
+from evermatter import semantic_language_registry as language_registry
+from evermatter import vault as vault_module
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 PATH = "Knowledge Base/Notes/Release outlook.md"
 

@@ -26,11 +26,11 @@ from test_vault_store_scope_pass import FRAME_BODY, VIDEO_BODY, run_pass
 from test_vault_store_scope_sets import OPEN, SECRET, commit, page, stored_rows
 from test_vault_store_write_path import planned, revision, served  # noqa: F401
 
-import exomem
-from exomem import access, commands
-from exomem import vault as vault_paths
-from exomem.collection_store import connection
-from exomem.governance import (
+import evermatter
+from evermatter import access, commands
+from evermatter import vault as vault_paths
+from evermatter.collection_store import connection
+from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     connector_boundary,
@@ -42,18 +42,18 @@ from exomem.governance import (
     raw_protection,
     scope_sets,
 )
-from exomem.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
-from exomem.governance.principal import (
+from evermatter.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
+from evermatter.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     RequestPrincipal,
     owner_principal,
     request_scope,
 )
-from exomem.query_engine import runtime as query_runtime
-from exomem.vault_store import governed_views, read, rederive, relationships, scope_pass, write
-from exomem.vault_store import mode as vault_store_mode
-from exomem.vocabulary import instances, registry_specs
-from exomem.writer_lease import invoke_command
+from evermatter.query_engine import runtime as query_runtime
+from evermatter.vault_store import governed_views, read, rederive, relationships, scope_pass, write
+from evermatter.vault_store import mode as vault_store_mode
+from evermatter.vocabulary import instances, registry_specs
+from evermatter.writer_lease import invoke_command
 
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
 FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
@@ -650,7 +650,7 @@ def test_a_release_upgrade_and_a_parent_edit_withhold_a_frame_until_its_row_is_c
     frames = {FRAME, next_frame}
     assert {OPEN, VIDEO} | frames <= read_as(stored, EXTERNAL, released)
 
-    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    monkeypatch.setattr(evermatter, "__version__", "9999.0.0")
     retry = scope_pass.Retry()
     assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
     during_upgrade = read_as(stored, EXTERNAL, released)

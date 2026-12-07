@@ -32,7 +32,7 @@ from epistemic.journeys.f27_replay import (
 )
 from membench.trackc.witness_join import parse_stream_json_transcript
 
-from exomem import prominence
+from evermatter import prominence
 
 from . import checks, judge, recording, session_close
 from .recording import Arm
@@ -79,7 +79,7 @@ def skill_text(root: Path = REPO_ROOT, suite: str = DEFAULT_SUITE) -> str:
     """The skill as a user has it from one checkout: SKILL.md, then the suite's reference files."""
     if suite not in SKILL_FILES:
         raise SystemExit(f"suite {suite!r} has no skill files listed; the runner knows {sorted(SKILL_FILES)}")
-    schema = root / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema = root / "src" / "evermatter" / "_scaffold" / "_Schema"
     return "\n\n".join((schema / name).read_text(encoding="utf-8") for name in SKILL_FILES[suite])
 
 
@@ -202,12 +202,12 @@ def read_shell_events(path: Path) -> dict[str, float]:
 
 
 def child_env(parent: Mapping[str, str], bin_dir: Path, shell_log: Path) -> dict[str, str]:
-    """The f27 floor (session markers dropped, HOME kept) without `EXOMEM_*`, the fake commands first on PATH.
+    """The f27 floor (session markers dropped, HOME kept) without `EVERMATTER_*`, the fake commands first on PATH.
 
-    f27's `arm_environment` drops `EXOMEM_*` for the same reason: the agent's shell must not reach a real vault.
+    f27's `arm_environment` drops `EVERMATTER_*` for the same reason: the agent's shell must not reach a real vault.
     """
     floor, _removed = environment_floor(parent)
-    floor = {key: value for key, value in floor.items() if not key.startswith("EXOMEM_")}
+    floor = {key: value for key, value in floor.items() if not key.startswith("EVERMATTER_")}
     floor["PATH"] = f"{bin_dir}{os.pathsep}{floor.get('PATH', '')}"
     floor["IG_SHELL_LOG"] = str(shell_log)
     return floor

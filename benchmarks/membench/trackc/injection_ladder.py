@@ -1,20 +1,20 @@
 """CLI-rung integration for the retrieve-nudge inject mode (Track C).
 
 Exercises the shipped transport ladder of
-``src/exomem/_hooks/evermatter_retrieve_nudge.py`` (line references below are into
+``src/evermatter/_hooks/evermatter_retrieve_nudge.py`` (line references below are into
 that file) against an ISOLATED corpus vault:
 
 - Inject mode is a payload upgrade on the same fire gate: with
-  ``EXOMEM_RETRIEVE_INJECT`` truthy the hook fetches compact routing stubs and
+  ``EVERMATTER_RETRIEVE_INJECT`` truthy the hook fetches compact routing stubs and
   appends them under the ``KB routing stubs`` header (``_format_inject_block``;
   ``_STUB_HEADER``, whole-line bound ``_STUB_BLOCK_MAX_CHARS``).
 - Ladder order (``_gather_hits_with_lane``): REST is attempted ONLY when a key
   resolves (``evermatter_local_credentials.rest_lane``: the env, else the managed install's
   ``service.env``, loopback-only for a file-sourced key); otherwise, with
-  ``EXOMEM_RETRIEVE_INJECT_CLI`` truthy, the CLI rung runs.
+  ``EVERMATTER_RETRIEVE_INJECT_CLI`` truthy, the CLI rung runs.
 - CLI rung resolution (``_fetch_via_cli``): the hook locates
   the executable via ``shutil.which("evermatter") or shutil.which("exomem") or
-  shutil.which("kb")`` — i.e. PATH lookup, NOT an EXOMEM_COMMAND env var — then runs
+  shutil.which("kb")`` — i.e. PATH lookup, NOT an EVERMATTER_COMMAND env var — then runs
   ``<exe> ask_memory --detail compact --limit 3 --mode hybrid --json
   <prompt>`` (``INJECT_MODE``) with a wall-clock timeout of at most
   ``CLI_TIMEOUT_SECONDS``, bounded by the shared ``INJECT_BUDGET_SECONDS``. It
@@ -49,7 +49,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from exomem._hooks.evermatter_retrieve_nudge import REMINDER
+from evermatter._hooks.evermatter_retrieve_nudge import REMINDER
 from membench.trackc.hook_home import (
     SRC_DIR,
     HookHome,
@@ -91,9 +91,9 @@ class InjectionResult:
 
 def _gate_passes(prompt: str) -> bool:
     """Check the probe prompt against the hook's OWN gate predicates."""
-    from exomem._hooks import evermatter_retrieve_nudge as nudge
+    from evermatter._hooks import evermatter_retrieve_nudge as nudge
 
-    if len(prompt.strip()) < 20:  # min-chars default (``EXOMEM_RETRIEVE_NUDGE_MIN_CHARS``)
+    if len(prompt.strip()) < 20:  # min-chars default (``EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS``)
         return False
     return not nudge._is_obvious_control_prompt(prompt, 180)
 
@@ -143,10 +143,10 @@ def build_seeded_vault(workdir: Path | None = None, *, seed: int = 1) -> SeededV
     env = {
         # Mirror of ExomemLocalAdapter.setup()'s exported env (lines 104-112)
         # — deterministic reconstruction, not os.environ scraping.
-        "EXOMEM_VAULT_PATH": str(vault),
-        "EXOMEM_CONFIG_PATH": str(provider_dir / "exomem-config.json"),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(provider_dir / "leases"),
-        "EXOMEM_LOG_DIR": str(provider_dir / "logs"),
+        "EVERMATTER_VAULT_PATH": str(vault),
+        "EVERMATTER_CONFIG_PATH": str(provider_dir / "exomem-config.json"),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(provider_dir / "leases"),
+        "EVERMATTER_LOG_DIR": str(provider_dir / "logs"),
         **profile.settings,
     }
 
@@ -173,7 +173,7 @@ def make_evermatter_shim(bin_dir: Path) -> Path:
     shim.write_text(
         "#!/bin/sh\n"
         f'export PYTHONPATH="{SRC_DIR}"\n'
-        f'exec "{sys.executable}" -m exomem "$@"\n',
+        f'exec "{sys.executable}" -m evermatter "$@"\n',
         encoding="utf-8",
     )
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -194,7 +194,7 @@ def run_injection(
     resolves it: the shim directory is left OFF PATH so
     ``shutil.which("evermatter"/"exomem"/"kb")`` finds nothing and the ladder
     falls to the reminder-only floor. (There is no
-    EXOMEM_COMMAND override in the shipped hook — resolution is PATH-based.)
+    EVERMATTER_COMMAND override in the shipped hook — resolution is PATH-based.)
     """
     state_home = Path(state_home)
     state_home.mkdir(parents=True, exist_ok=True)
@@ -202,17 +202,17 @@ def run_injection(
     make_evermatter_shim(shim_dir)
     path = "/usr/bin:/bin" if break_cli else f"{shim_dir}:/usr/bin:/bin"
     env = home.base_env(
-        EXOMEM_HOOK_HOME=str(state_home),
+        EVERMATTER_HOOK_HOME=str(state_home),
         PATH=path,
         # Opt-in inject mode + CLI rung (truthy-parsed flags, ``_env_flag``).
-        EXOMEM_RETRIEVE_INJECT="1",
-        EXOMEM_RETRIEVE_INJECT_CLI="1",
+        EVERMATTER_RETRIEVE_INJECT="1",
+        EVERMATTER_RETRIEVE_INJECT_CLI="1",
         **seeded.env,
     )
     # REST rung stays un-attempted: no key in the env, and the hook's
     # service.env fallback (`evermatter_local_credentials.rest_key`) is pointed at an empty file.
-    env.pop("EXOMEM_REST_API_KEY", None)
-    env["EXOMEM_SERVICE_ENV"] = os.devnull
+    env.pop("EVERMATTER_REST_API_KEY", None)
+    env["EVERMATTER_SERVICE_ENV"] = os.devnull
     ensure_isolated(env)
     probe = prompt if prompt is not None else seeded.probe_prompt
     event = {
@@ -268,16 +268,16 @@ def rest_rung_stub() -> dict:
         "status": "not_run",
         "reason": "REST rung requires a loopback HTTP facade; not assumed in this sandbox",
         "user_command": (
-            "EXOMEM_REST_API_KEY=<key> EXOMEM_HOST=127.0.0.1 EXOMEM_RETRIEVE_INJECT=1 "
-            "EXOMEM_HOOK_HOME=<isolated-home> bash -c 'printf %s "
+            "EVERMATTER_REST_API_KEY=<key> EVERMATTER_HOST=127.0.0.1 EVERMATTER_RETRIEVE_INJECT=1 "
+            "EVERMATTER_HOOK_HOME=<isolated-home> bash -c 'printf %s "
             "\"{\\\"session_id\\\": \\\"rest-probe\\\", \\\"prompt\\\": "
             "\\\"<corpus source title>\\\"}\" | bash \"<isolated-home>/hooks/"
             "evermatter-retrieve-nudge.sh\"'"
         ),
         "contract": (
-            "REST POST http://$EXOMEM_HOST:8765/api/ask_memory with "
+            "REST POST http://$EVERMATTER_HOST:8765/api/ask_memory with "
             '{"query": <prompt>, "detail": "compact", "limit": 3, "mode": "hybrid"} '
-            "and Authorization: Bearer $EXOMEM_REST_API_KEY (``_fetch_via_rest``); any "
+            "and Authorization: Bearer $EVERMATTER_REST_API_KEY (``_fetch_via_rest``); any "
             "non-200/timeout/malformed response falls through (``_parse_hits`` -> None)"
         ),
     }

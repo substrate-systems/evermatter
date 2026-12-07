@@ -18,7 +18,7 @@ from test_write_intake_redeem import _redeem
 from test_write_intake_supersede import _kept_rows
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import (
+from evermatter import (
     add,
     collection_refs,
     commands,
@@ -30,9 +30,9 @@ from exomem import (
     write_intake_guard,
     write_intake_target,
 )
-from exomem.cli_ops import OpError
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 
 def _retained(vault) -> tuple:

@@ -78,7 +78,7 @@ MAX_ATTEMPTS = 6
 ACTIVATE_TOOL = "mcp__exomem__activate_context"
 #: The packet's locator fields: `ref` and `path` on every entry, `anchor` in
 #: provenance and current state. The packet schema fixes this set
-#: (`exomem.working_set.build_packet`); it is not a reading of meaning.
+#: (`evermatter.working_set.build_packet`); it is not a reading of meaning.
 PACKET_REF_KEYS = frozenset({"ref", "path", "anchor"})
 #: Ruling of 2026-10-11, fixed before any baseline run: a ref is served when it is
 #: a packet anchor, the provenance of a served unit, or a pointer. recent_context
@@ -92,7 +92,7 @@ SERVING_FIELDS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 #: Ruling 1b of 2026-10-11: nothing in a packet that the edit-time prior carried
 #: serves (anchors, units or pointers), for the same reason. The product marks
-#: that packet with this `generation.carried_by` value (`exomem.working_set`).
+#: that packet with this `generation.carried_by` value (`evermatter.working_set`).
 RECENCY_CARRY = "recency"
 USES_RULE = {
     "fixed_on": "2026-10-11",
@@ -126,7 +126,7 @@ USES_RULE = {
 #: so a packet arrives only through activate_context, and the bearer token, which is no declared
 #: billing source. ``ANTHROPIC_API_KEY`` follows the run's billing declaration (``billing.claude_session_env``).
 CHILD_ENV_REMOVED: tuple[str, ...] = (
-    "EXOMEM_RETRIEVE_INJECT",
+    "EVERMATTER_RETRIEVE_INJECT",
     "KB_RETRIEVE_INJECT",
     "ANTHROPIC_AUTH_TOKEN",
 )
@@ -227,9 +227,9 @@ def product_identity(product_root: Path) -> dict[str, Any]:
 def _require_in_process_product(product_root: Path) -> None:
     """The seed and the projection must use the product the server runs."""
 
-    import exomem
+    import evermatter
 
-    loaded = Path(exomem.__file__).resolve()
+    loaded = Path(evermatter.__file__).resolve()
     if not loaded.is_relative_to((product_root / "src").resolve()):
         raise client.JourneySetupError(
             f"this interpreter imports exomem from {loaded}, not from {product_root}/src; "
@@ -323,7 +323,7 @@ def session_fault(stdout: str) -> str | None:
     failures, error results and malformed lines.
     """
 
-    from exomem._hooks.evermatter_retrieve_nudge import _STUB_HEADER, _WORKING_SET_HEADER
+    from evermatter._hooks.evermatter_retrieve_nudge import _STUB_HEADER, _WORKING_SET_HEADER
 
     if client.result_subtype(stdout) != "success":
         return "the client stream has no successful terminal result"
@@ -455,7 +455,7 @@ def served_refs(
     counted; only ``serves`` refs reach the "uses" test.
     """
 
-    from exomem.memory_refs import normalize_id, parse_memory_ref
+    from evermatter.memory_refs import normalize_id, parse_memory_ref
 
     by_id = {
         normalize_id(item.raw.get("exomem_id")): item.id
@@ -515,7 +515,7 @@ def _recency_only(anchor: Any) -> bool:
     an anchor "prior-only".
     """
 
-    from exomem.working_set_resolve import NAMED_BEFORE_KINDS, NAMING_KINDS, PRIOR_CONTACT_KINDS
+    from evermatter.working_set_resolve import NAMED_BEFORE_KINDS, NAMING_KINDS, PRIOR_CONTACT_KINDS
 
     evidence = set(anchor.get("evidence") or ()) if isinstance(anchor, dict) else set()
     return bool(evidence & PRIOR_CONTACT_KINDS) and not evidence & (NAMING_KINDS | NAMED_BEFORE_KINDS)
@@ -650,7 +650,7 @@ def run_once(
         filter(None, [str(client.REPO_ROOT / "src"), floor.get("PYTHONPATH", "")])
     )
     server_pins = {
-        "EXOMEM_STATE_ROOT": str(run_dir / "state"),
+        "EVERMATTER_STATE_ROOT": str(run_dir / "state"),
         "XDG_STATE_HOME": str(run_dir / "xdg-state"),
         "PYTHONPATH": pythonpath,
     }

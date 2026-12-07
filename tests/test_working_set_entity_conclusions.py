@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import lexstore, working_set, working_set_index, working_set_runtime
+from evermatter import lexstore, working_set, working_set_index, working_set_runtime
 
 ORG = "Knowledge Base/Entities/Organisations/Larkspur Cooperative.md"
 SETTLED = "Knowledge Base/Notes/Decisions/larkspur-relationship-status.md"

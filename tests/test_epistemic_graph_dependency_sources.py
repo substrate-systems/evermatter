@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import epistemic_graph
+from evermatter import epistemic_graph
 
 A = "Knowledge Base/Notes/a.md"
 B = "Knowledge Base/Notes/b.md"
@@ -67,7 +67,7 @@ def test_empty_name_is_available_noop(tmp_path: Path) -> None:
 
 def test_disabled_index_is_temporarily_unavailable(tmp_path: Path, monkeypatch) -> None:
     _built(tmp_path / "vault")
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     result = epistemic_graph.EpistemicGraphIndex(
         tmp_path / "vault"
     ).dependency_sources_for_bare_name("Harbour Studio")

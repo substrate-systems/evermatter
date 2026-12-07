@@ -1,6 +1,6 @@
 # Evermatter sample vault
 
-The sample vault now ships inside the package (`src/exomem/_sample_vault/`),
+The sample vault now ships inside the package (`src/evermatter/_sample_vault/`),
 so the first-run proof works from a bare install — no clone needed:
 
 ```bash

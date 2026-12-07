@@ -18,8 +18,8 @@ from pathlib import Path, PurePosixPath
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import commands
-from exomem import media_processing as media_processing_module
+from evermatter import commands
+from evermatter import media_processing as media_processing_module
 
 
 class _Response:
@@ -74,7 +74,7 @@ def _operational(reply: dict) -> dict:
 def test_preserve_artifacts_has_openai_file_parameter_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server
+    from evermatter import server
 
     command = _command("preserve_artifacts")
 
@@ -95,9 +95,9 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
     vault_root = tmp_path / "vault"
     shutil.copytree(Path(__file__).resolve().parent / "fixtures", vault_root)
     initialize_vault_state_offline(vault_root, source="client artifact MCP fixture")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault_root))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease"))
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     tool = next(
         tool
         for tool in asyncio.run(server.build_server(require_auth=False).list_tools())
@@ -137,7 +137,7 @@ def test_preserve_artifacts_has_openai_file_parameter_contract(
     ],
 )
 def test_cli_file_handle_validation_is_bounded_and_content_free(files: str) -> None:
-    from exomem import cli_ops
+    from evermatter import cli_ops
 
     with pytest.raises(cli_ops.OpError) as error:
         cli_ops.coerce(
@@ -167,7 +167,7 @@ def _stored_row(**overrides) -> dict:
 
 
 def _terminal(row: dict, summary: dict) -> dict:
-    from exomem.mutation_terminal import committed_terminal
+    from evermatter.mutation_terminal import committed_terminal
 
     return committed_terminal(
         {"files": [row], "summary": summary},
@@ -178,7 +178,7 @@ def _terminal(row: dict, summary: dict) -> dict:
 
 
 def _compact_batch(row: dict, summary: dict) -> dict:
-    from exomem.mutation_terminal import project_terminal
+    from evermatter.mutation_terminal import project_terminal
 
     return project_terminal(_terminal(row, summary), outcome_verb="saved")
 
@@ -187,7 +187,7 @@ def test_a_stored_file_with_a_malformed_identity_field_is_not_reported_as_failed
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The bytes are committed, so a receipt field that does not read is named, never a failure."""
-    with caplog.at_level("WARNING", logger="exomem.mutation_terminal"):
+    with caplog.at_level("WARNING", logger="evermatter.mutation_terminal"):
         compact = _compact_batch(_stored_row(size=True), {"stored": True, "failed": 0})
 
     [row] = compact["files"]
@@ -215,7 +215,7 @@ def test_an_over_long_warning_trims_to_the_bound_and_keeps_the_stored_file_store
 
 @pytest.mark.parametrize("unnamed_first", [False, True], ids=["unnamed-second", "unnamed-first"])
 def test_a_batch_sentence_counts_a_stored_file_whose_path_did_not_read(unnamed_first: bool) -> None:
-    from exomem.mutation_terminal import committed_terminal, project_terminal
+    from evermatter.mutation_terminal import committed_terminal, project_terminal
 
     unnamed = _stored_row(file_id="file-two", stored_path=None)
     rows = [unnamed, _stored_row()] if unnamed_first else [_stored_row(), unnamed]
@@ -237,7 +237,7 @@ def test_a_batch_sentence_counts_a_stored_file_whose_path_did_not_read(unnamed_f
 
 
 def test_a_partial_batch_sentence_leads_with_a_readable_path_when_the_unnamed_file_is_first() -> None:
-    from exomem.mutation_terminal import committed_terminal, project_terminal
+    from evermatter.mutation_terminal import committed_terminal, project_terminal
 
     failed = {"file_id": "file-three", "outcome": "failed", "code": "FETCH_FAILED", "reason": "download refused"}
     terminal = committed_terminal(
@@ -272,7 +272,7 @@ def test_a_warnings_value_that_is_not_a_list_is_named_not_dropped() -> None:
 
 
 def test_client_artifact_url_validation_never_returns_the_signed_url() -> None:
-    from exomem.client_artifacts import SafeFetchError, validate_download_url
+    from evermatter.client_artifacts import SafeFetchError, validate_download_url
 
     with pytest.raises(SafeFetchError) as error:
         validate_download_url("http://127.0.0.1/private?token=do-not-log")
@@ -284,14 +284,14 @@ def test_client_artifact_url_validation_never_returns_the_signed_url() -> None:
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.8", "::1", "fe80::1"])
 def test_client_artifact_rejects_nonpublic_resolved_addresses(address: str) -> None:
-    from exomem.client_artifacts import SafeFetchError, resolve_public_addresses
+    from evermatter.client_artifacts import SafeFetchError, resolve_public_addresses
 
     with pytest.raises(SafeFetchError, match="destination is not public"):
         resolve_public_addresses("files.example", 443, resolver=lambda *_args: [address])
 
 
 def test_client_artifact_redirects_are_validated_again() -> None:
-    from exomem.client_artifacts import SafeFetchError, validate_redirect_url
+    from evermatter.client_artifacts import SafeFetchError, validate_redirect_url
 
     with pytest.raises(SafeFetchError) as error:
         validate_redirect_url("https://files.example/ok", "http://127.0.0.1/private?token=no")
@@ -300,7 +300,7 @@ def test_client_artifact_redirects_are_validated_again() -> None:
 
 
 def test_client_artifact_budget_enforces_file_and_aggregate_caps() -> None:
-    from exomem.client_artifacts import FetchBudget, SafeFetchError
+    from evermatter.client_artifacts import FetchBudget, SafeFetchError
 
     budget = FetchBudget(max_file_bytes=3, max_total_bytes=4)
     budget.consume(3)
@@ -320,7 +320,7 @@ def test_staging_rejects_mismatched_content_length_and_removes_temp_file(
     content_length: str,
     blocks: list[bytes],
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     response = _Response(content_length=content_length, blocks=blocks)
     original_mkstemp = tempfile.mkstemp
@@ -348,7 +348,7 @@ def test_staging_rejects_mismatched_content_length_and_removes_temp_file(
 
 
 def test_retrieval_deadline_bounds_every_attempt() -> None:
-    from exomem.client_artifacts import SafeFetchError, remaining_retrieval_timeout
+    from evermatter.client_artifacts import SafeFetchError, remaining_retrieval_timeout
 
     assert remaining_retrieval_timeout(12.0, clock=lambda: 10.0) == 2.0
     with pytest.raises(SafeFetchError, match="timed out"):
@@ -366,7 +366,7 @@ _DEADLINE_VALVE_SECONDS = 30.0
 
 
 def test_bounded_retrieval_call_stops_blocked_headers_or_body() -> None:
-    from exomem.client_artifacts import SafeFetchError, _bounded_retrieval_call
+    from evermatter.client_artifacts import SafeFetchError, _bounded_retrieval_call
 
     release = threading.Event()
     started = time.monotonic()
@@ -390,7 +390,7 @@ _CANCEL_OBSERVE_SECONDS = 10.0
 def test_staging_cancels_real_http_response_before_close_on_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     class Connection:
         def __init__(self, client: socket.socket) -> None:
@@ -455,7 +455,7 @@ def test_staging_cancels_real_http_response_before_close_on_deadline(
 def test_staging_routes_headers_and_body_through_the_absolute_deadline_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     response = _Response(content_length="2", blocks=[b"ok", b""])
     connection = _Connection(response)
@@ -482,8 +482,8 @@ def test_staging_routes_headers_and_body_through_the_absolute_deadline_guard(
 def test_mixed_batch_keeps_truth_when_one_content_type_is_oversized(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
-    from exomem.mutation_terminal import committed_terminal, project_terminal
+    from evermatter import client_artifacts
+    from evermatter.mutation_terminal import committed_terminal, project_terminal
 
     staged: list[client_artifacts.StagedArtifact] = []
     for file_id, content_type in (("file-good", "application/octet-stream"), ("file-bad", "x" * 256)):
@@ -547,8 +547,8 @@ def test_mixed_batch_keeps_truth_when_one_content_type_is_oversized(
 def test_mixed_long_collision_reason_stays_in_compact_artifact_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts, preserve
-    from exomem.mutation_terminal import committed_terminal, project_terminal
+    from evermatter import client_artifacts, preserve
+    from evermatter.mutation_terminal import committed_terminal, project_terminal
 
     class ExistingArtifactPath:
         def __init__(self, *parts: str) -> None:
@@ -637,7 +637,7 @@ def test_mixed_long_collision_reason_stays_in_compact_artifact_receipt(
 
 
 def test_staging_bounds_blocked_dns_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     release = threading.Event()
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 0.01)
@@ -680,7 +680,7 @@ def test_staging_bounds_blocked_dns_resolution(tmp_path: Path, monkeypatch: pyte
 def test_staging_resets_socket_timeout_before_each_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     response = _Response(content_length="2", blocks=[b"ok", b""])
     connection = _Connection(response)
@@ -702,8 +702,8 @@ def test_staging_resets_socket_timeout_before_each_read(
 def test_preserve_artifacts_refuses_invalid_destination_before_any_fetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
-    from exomem.cli_ops import OpError
+    from evermatter import client_artifacts
+    from evermatter.cli_ops import OpError
 
     monkeypatch.setattr(
         client_artifacts,
@@ -727,7 +727,7 @@ def test_preserve_artifacts_refuses_invalid_destination_before_any_fetch(
 def test_preserve_artifacts_rejects_over_eight_files_before_fetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     monkeypatch.setattr(
         client_artifacts,
@@ -746,14 +746,14 @@ def test_preserve_artifacts_rejects_over_eight_files_before_fetch(
 
 
 def test_preserve_artifacts_uses_the_narrow_replay_boundary() -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     assert "preserve_artifacts" in writer_lease._NARROW_BOUNDARY_COMMANDS
 
 
 def _index_built(root: Path) -> None:
     """The duplicate index as the background repair leaves it: a storing door never builds one, so a root of its own needs it."""
-    from exomem import lexstore
+    from evermatter import lexstore
 
     (root / "Knowledge Base").mkdir(exist_ok=True)
     assert lexstore.get_store(root).rebuild_atomic()
@@ -762,7 +762,7 @@ def _index_built(root: Path) -> None:
 def test_eight_artifacts_keep_ordered_receipt_and_replay_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts, writer_lease
+    from evermatter import client_artifacts, writer_lease
 
     _index_built(tmp_path)
     command = _command("preserve_artifacts")
@@ -845,11 +845,11 @@ def test_a_busy_boundary_never_fetches_a_handle_twice_in_one_call(
     busy arrives after the handles were fetched, so a server-side rerun would
     fetch a spent handle and store that failure as the call's result.
     """
-    from exomem import client_artifacts, mutation_lock, writer_lease
-    from exomem.cli_ops import OpError
+    from evermatter import client_artifacts, mutation_lock, writer_lease
+    from evermatter.cli_ops import OpError
 
     (tmp_path / "Knowledge Base").mkdir()
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "5")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "5")
     stage_calls: list[str] = []
     guard_calls: list[str] = []
 
@@ -911,7 +911,7 @@ def test_a_busy_boundary_never_fetches_a_handle_twice_in_one_call(
 def test_unexpected_commit_failure_removes_every_staged_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     staged = []
     for index in range(2):
@@ -958,7 +958,7 @@ def test_unexpected_commit_failure_removes_every_staged_file(
 
 
 def test_client_artifact_filename_fallback_is_deterministic() -> None:
-    from exomem.client_artifacts import fallback_filename
+    from evermatter.client_artifacts import fallback_filename
 
     assert (
         fallback_filename("a" * 64, "image/png")
@@ -969,7 +969,7 @@ def test_client_artifact_filename_fallback_is_deterministic() -> None:
 def test_preserve_artifacts_reports_each_file_and_marks_committed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     staged = client_artifacts.StagedArtifact(
         file_id="file-ok",
@@ -1043,7 +1043,7 @@ def test_preserve_artifacts_reports_each_file_and_marks_committed(
 def test_preserve_artifacts_keeps_append_only_collision_as_one_failed_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts, preserve
+    from evermatter import client_artifacts, preserve
 
     staged = client_artifacts.StagedArtifact(
         file_id="file-collision",
@@ -1082,7 +1082,7 @@ def test_preserve_artifacts_keeps_append_only_collision_as_one_failed_outcome(
 def test_preserve_artifacts_marks_commit_before_media_reconciliation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     _index_built(tmp_path)
     staged = client_artifacts.StagedArtifact(
@@ -1146,7 +1146,7 @@ def _staged(tmp_path: Path, file_id: str, filename: str, payload: bytes):  # noq
     import hashlib
     import uuid
 
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     path = tmp_path / f"{file_id}-{uuid.uuid4().hex}.bin"
     path.write_bytes(payload)
@@ -1168,7 +1168,7 @@ def _staged(tmp_path: Path, file_id: str, filename: str, payload: bytes):  # noq
 @pytest.mark.usefixtures("duplicate_index")
 def test_dedup_reads_only_requested_originals(vault, tmp_path, monkeypatch, producer, raw_protection):
     """A tiny capture/retry verifies matching originals without rereading unrelated bodies."""
-    from exomem import client_artifacts, preserve, reserved_paths
+    from evermatter import client_artifacts, preserve, reserved_paths
 
     destination = dict(scope="Test", category="raw", raw_protection=raw_protection)
     unrelated = {
@@ -1226,8 +1226,8 @@ def test_preserve_artifacts_reports_one_terminal_state_per_file(
     branching on `stored`/`failed` keeps working while a new one can tell a
     fresh commit from a duplicate that was already there.
     """
-    from exomem import client_artifacts
-    from exomem.mutation_terminal import committed_terminal
+    from evermatter import client_artifacts
+    from evermatter.mutation_terminal import committed_terminal
 
     _index_built(tmp_path)
     staged_rows = {
@@ -1327,8 +1327,8 @@ def test_destination_segments_are_refused_never_normalised(
     `Evidence/work/orders/`. Silent normalisation forks the tree; a named
     refusal costs the caller one corrected call.
     """
-    from exomem import client_artifacts
-    from exomem.cli_ops import OpError
+    from evermatter import client_artifacts
+    from evermatter.cli_ops import OpError
 
     monkeypatch.setattr(
         client_artifacts,
@@ -1355,7 +1355,7 @@ def test_destination_segments_are_refused_never_normalised(
 
 def test_preserve_evidence_refuses_a_reserved_character_in_category(vault: Path) -> None:
     """The text lane refuses the same way, naming the field it refused."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError) as refused:
         commands.op_preserve_evidence(
@@ -1374,7 +1374,7 @@ def test_preserve_evidence_refuses_a_reserved_character_in_category(vault: Path)
 def test_valid_destination_segments_are_used_byte_for_byte(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     monkeypatch.setattr(
         client_artifacts,
@@ -1409,7 +1409,7 @@ def test_all_duplicate_batch_still_carries_the_mutation_terminal(
     envelope -- `request_id`, `receipt_id`, bounded rows -- and not as a bare
     leaf dict that never reached the terminal projector at all.
     """
-    from exomem import client_artifacts, writer_lease
+    from evermatter import client_artifacts, writer_lease
 
     payload = b"all-duplicate-bytes"
     plan = {"file-first": "one.bin", "file-retry": "two.bin"}
@@ -1462,7 +1462,7 @@ def test_duplicate_preserve_evidence_still_carries_the_mutation_terminal(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The single-file lane needs the same envelope as its stored branch."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
@@ -1507,7 +1507,7 @@ def test_identical_files_inside_one_batch_are_one_fact(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The destination index is built once but stays live for the batch."""
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     payload = b"same-bytes-twice"
     plan = {"file-one": "one.bin", "file-two": "two.bin"}
@@ -1547,7 +1547,7 @@ def test_a_duplicate_without_a_resolvable_ref_is_stored_not_failed(
     Half an identity used to reach the client as `INVALID_ARTIFACT_RECEIPT` for
     a file that was neither written nor failed.
     """
-    from exomem import client_artifacts, preserve
+    from evermatter import client_artifacts, preserve
 
     payload = b"unreffable-bytes"
     plan = {"file-first": "one.bin", "file-retry": "two.bin"}
@@ -1585,7 +1585,7 @@ def test_a_duplicate_without_a_resolvable_ref_is_stored_not_failed(
 
 def test_a_page_naming_an_original_outside_its_folder_is_not_a_duplicate(vault: Path) -> None:
     """The page is vault data and its `artifact_path` reaches the client."""
-    from exomem import duplicates, preserve
+    from evermatter import duplicates, preserve
 
     stored = preserve.preserve(
         vault,
@@ -1620,7 +1620,7 @@ def test_a_page_naming_an_original_outside_its_folder_is_not_a_duplicate(vault: 
     ),
 )
 def test_hostile_destination_segments_are_refused(value: str, needle: str) -> None:
-    from exomem.preserve import destination_segment_refusal
+    from evermatter.preserve import destination_segment_refusal
 
     reason = destination_segment_refusal(value, field="scope")
 
@@ -1630,8 +1630,8 @@ def test_hostile_destination_segments_are_refused(value: str, needle: str) -> No
 
 def test_an_empty_batch_still_refuses_a_malformed_destination(vault: Path) -> None:
     """`files=[]` used to report a successful batch of nothing under `a/b`."""
-    from exomem.cli_ops import OpError
-    from exomem.client_artifacts import preserve_artifacts
+    from evermatter.cli_ops import OpError
+    from evermatter.client_artifacts import preserve_artifacts
 
     with pytest.raises(OpError) as refused:
         preserve_artifacts(vault, scope="work/studio", category="raw", files=[])
@@ -1643,7 +1643,7 @@ def test_mixed_batch_states_are_exact_when_the_middle_file_fails(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One item's failure erases nothing, and the counts are per state."""
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     plan = {
         "file-one": ("one.bin", b"one"),
@@ -1724,7 +1724,7 @@ def test_duplicate_bytes_under_a_new_identity_are_reported_not_stored(
     Evidence is append-only, so the second write of the same bytes is not a
     correction, it is a second copy of one fact. The retry writes nothing.
     """
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     payload = b"studio-invoice-bytes"
     plan = {
@@ -1782,8 +1782,8 @@ def test_one_photo_handed_into_two_families_is_stored_once_and_found_in_both(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Identical bytes are one original and one page; the second family is added to the page's `families` list."""
-    from exomem import client_artifacts
-    from exomem import vault as vault_module
+    from evermatter import client_artifacts
+    from evermatter import vault as vault_module
 
     payload = b"one-photo-of-the-lens"
     names = {"file-studio": "lens.bin", "file-tripod": "lens-again.bin"}
@@ -1855,7 +1855,7 @@ def test_two_simultaneous_identical_hand_overs_under_different_identities_store_
     """
     import uuid
 
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payload = b"synthetic hand-over bytes"
 
@@ -1915,7 +1915,7 @@ def test_a_family_addition_survives_the_compact_terminal(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A hand-over into a second family reports the families it listed, and its summary says nothing was saved."""
-    from exomem import client_artifacts, writer_lease
+    from evermatter import client_artifacts, writer_lease
 
     payload = b"one-photo-for-two-folders"
     monkeypatch.setattr(
@@ -1955,9 +1955,9 @@ def test_a_withheld_copy_reads_as_absent_to_a_restricted_caller(vault: Path, leg
     """Reuse is not an existence oracle: a caller who cannot read the only copy is answered as in a vault without it."""
     from test_governance_egress import EXTERNAL, write_rule, write_scope
 
-    from exomem import duplicates, preserve
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+    from evermatter import duplicates, preserve
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     with library_scope():
         if legacy:
@@ -2004,9 +2004,9 @@ def test_a_caller_who_cannot_write_the_page_adds_no_family_to_it(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Reuse that adds a family writes the page, so it needs the caller's write admission on that page."""
-    from exomem import evidence_reuse, preserve
-    from exomem.governance import connector_boundary
-    from exomem.governance.principal import library_scope
+    from evermatter import evidence_reuse, preserve
+    from evermatter.governance import connector_boundary
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         stored = preserve.preserve(vault, scope="case", category="raw", filename="proof.txt", content="read-only bytes")
@@ -2059,7 +2059,7 @@ def test_two_simultaneous_identical_hand_overs_store_one_original_at_every_file_
     Both calls stage before either commits. The first holder stays inside the real boundary until the
     second call is queued behind it: the interleaving that made both store when a lookup ran before the boundary.
     """
-    from exomem import client_artifacts, media_processing
+    from evermatter import client_artifacts, media_processing
 
     payload = b"synthetic hand-over bytes"
     entries: list[str] = []
@@ -2165,8 +2165,8 @@ def _watch_media_fanout(
 ) -> _FanoutWatch:
     from contextlib import contextmanager
 
-    from exomem import index_sync, writer_lease
-    from exomem import vault as vault_module
+    from evermatter import index_sync, writer_lease
+    from evermatter import vault as vault_module
 
     watch = _FanoutWatch(sidecar_name)
     real_guard = writer_lease.LeaseManager.mutation_guard
@@ -2247,9 +2247,9 @@ def test_media_fanout_never_runs_inside_the_guard_or_before_the_terminal(
     adoption,  # noqa: ANN001
 ) -> None:
     """Both preservation lanes owe the same invariant, with no derived path."""
-    from exomem import client_artifacts, deferred_index, writer_lease
+    from evermatter import client_artifacts, deferred_index, writer_lease
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     monkeypatch.setattr(
         client_artifacts,
         "stage_artifact",
@@ -2309,9 +2309,9 @@ def test_terminal_persistence_failure_does_not_run_media_fanout(
     monkeypatch: pytest.MonkeyPatch,
     adoption,  # noqa: ANN001
 ) -> None:
-    from exomem import client_artifacts, deferred_index, writer_lease
+    from evermatter import client_artifacts, deferred_index, writer_lease
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
 
     staged: list[str] = []
 
@@ -2389,9 +2389,9 @@ def test_a_fast_acknowledgement_session_carries_the_media_sidecar(
     adoption,  # noqa: ANN001
 ) -> None:
     """With a derived path available, no sidecar fan-out runs on the request."""
-    from exomem import client_artifacts, writer_lease
+    from evermatter import client_artifacts, writer_lease
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     monkeypatch.setattr(
         client_artifacts,
         "stage_artifact",
@@ -2428,10 +2428,10 @@ def test_a_fresh_image_is_one_canonical_commit_with_its_media_job_queued(
     """Each item pays the derived-custody cost of one commit, not of two."""
     import hashlib
 
-    from exomem import client_artifacts, deferred_index, media_jobs, writer_lease
-    from exomem.vault import parse_frontmatter
+    from evermatter import client_artifacts, deferred_index, media_jobs, writer_lease
+    from evermatter.vault import parse_frontmatter
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     monkeypatch.setattr(
         client_artifacts,
         "stage_artifact",
@@ -2481,7 +2481,7 @@ def test_one_artifact_batch_publishes_each_pending_custody_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Shared navigation must not reparse already visible artifact sidecars."""
-    from exomem import (
+    from evermatter import (
         client_artifacts,
         deferred_index,
         derived_receipts,
@@ -2490,8 +2490,8 @@ def test_one_artifact_batch_publishes_each_pending_custody_once(
         writer_lease,
     )
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     assert lexstore.get_store(vault).rebuild_atomic()
     monkeypatch.setattr(
         client_artifacts,
@@ -2581,9 +2581,9 @@ def test_default_media_fanout_reports_non_graph_component_outcome(
     expected_sync: str,
     expected_components: list[str],
 ) -> None:
-    from exomem import client_artifacts, index_sync, writer_lease
+    from evermatter import client_artifacts, index_sync, writer_lease
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     monkeypatch.setattr(
         client_artifacts,
         "stage_artifact",
@@ -2654,9 +2654,9 @@ def test_media_fanout_does_not_retire_readded_background_demand(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import client_artifacts, deferred_index, index_sync, writer_lease
+    from evermatter import client_artifacts, deferred_index, index_sync, writer_lease
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     monkeypatch.setattr(
         client_artifacts,
         "stage_artifact",
@@ -2751,7 +2751,7 @@ def _download_url(monkeypatch: pytest.MonkeyPatch, send):  # noqa: ANN001, ANN20
     It answers in HTTP/1.1, as a host does: an HTTP/1.0 answer hands the socket to
     the response, and each read's timeout would then stay the one set at connect.
     """
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     handler = type("Handler", (http.server.BaseHTTPRequestHandler,), {
         "protocol_version": "HTTP/1.1", "do_GET": send, "log_message": lambda *_args: None,
@@ -2780,7 +2780,7 @@ def test_a_standalone_server_preserves_a_file_handle_over_the_cell_cap(
     """Every runtime used to refuse a client file handle over 100 MiB, the cap a Cloud
     cell's broker grant carries. A desktop takes one as large as an upload session. The
     file is real, 1 MiB over that cap, so the pull and the commit both have to admit it."""
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     size = client_artifacts.MAX_FILE_BYTES + _MIB
     with _download_url(monkeypatch, _paced(size // _MIB, _MIB, 0)) as handle:
@@ -2802,7 +2802,7 @@ def test_a_slow_but_healthy_desktop_pull_earns_time_with_each_byte(
     pull reads 1 MiB at a time. Ten parts at 5,000 B/s take twice the allowance and
     must finish. An adoption-keyed call keeps the cell cap but earns time the same way."""
     # `held_uploads` too: staging imports it, and a cold import would spend the allowance.
-    from exomem import client_artifacts, held_uploads  # noqa: F401
+    from evermatter import client_artifacts, held_uploads  # noqa: F401
 
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 1.0)
     monkeypatch.setattr(client_artifacts, "_MIN_BYTES_PER_SECOND", 1000)
@@ -2825,7 +2825,7 @@ def test_a_later_file_in_a_desktop_call_keeps_the_time_earlier_files_earned(
     """A call earned time only inside each file's own pull, so after one long file every later file
     in the call failed at once. Scaled down: 1 s allowances for each file and for the call, a 1,000 B/s
     minimum rate, and two files that each take two seconds."""
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 1.0)
     monkeypatch.setattr(client_artifacts, "_BATCH_DEADLINE_SECONDS", 1.0)
@@ -2848,7 +2848,7 @@ def test_a_trickling_desktop_pull_still_stops_and_leaves_no_bytes(
     100-byte part so each part earns its time: five parts at 50 B/s would take eight
     seconds and must stop at the first gap."""
     # `held_uploads` too: staging imports it, and a cold import would spend the allowance.
-    from exomem import client_artifacts, held_uploads  # noqa: F401
+    from evermatter import client_artifacts, held_uploads  # noqa: F401
 
     monkeypatch.setattr(client_artifacts, "_RETRIEVAL_DEADLINE_SECONDS", 1.0)
     monkeypatch.setattr(client_artifacts, "_MIN_BYTES_PER_SECOND", 1000)
@@ -2868,9 +2868,9 @@ def test_a_trickling_desktop_pull_still_stops_and_leaves_no_bytes(
 
 def test_a_cell_keeps_the_broker_cap_and_fixed_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
     """A Cloud broker grant retains its cap and fixed deadlines."""
-    from exomem import client_artifacts
+    from evermatter import client_artifacts
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
 
     assert client_artifacts.fetch_budget() == client_artifacts.FetchBudget()
 
@@ -2883,7 +2883,7 @@ def test_a_retried_adoption_of_a_pooled_hand_over_replays_instead_of_refusing_to
     stored hand-over is refused ADOPTION_REPLAY_UNVERIFIABLE and the client reports a stored file as lost."""
     import hashlib
 
-    from exomem import artifact_lifecycle, client_artifacts, media_processing, original_pool
+    from evermatter import artifact_lifecycle, client_artifacts, media_processing, original_pool
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)

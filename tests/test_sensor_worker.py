@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import sensing_fixture as sf
 
-from exomem import (
+from evermatter import (
     dreamer,
     freshness,
     private_json,
@@ -252,7 +252,7 @@ def test_the_child_reports_its_peak_memory_where_the_host_gives_one(
 def test_question_admission_refusal_keeps_the_recorded_model_peak(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import sensing_nli
+    from evermatter import sensing_nli
 
     sf.enable(monkeypatch)
     vault = sf.build(tmp_path)
@@ -284,7 +284,7 @@ def test_question_admission_refusal_keeps_the_recorded_model_peak(
 def test_question_refusal_backoff_survives_parent_child_setting_difference(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import sensing, sensing_nli
+    from evermatter import sensing, sensing_nli
 
     sf.enable(monkeypatch)
     vault = sf.build(tmp_path)
@@ -295,7 +295,7 @@ def test_question_refusal_backoff_survives_parent_child_setting_difference(
 
     # The sanitized child does not inherit the supervisor's setting override.
     with monkeypatch.context() as child_environment:
-        child_environment.setenv("EXOMEM_SENSING", "off")
+        child_environment.setenv("EVERMATTER_SENSING", "off")
         assert sensor_worker.run_child(
             vault, parent_pid=0, cpu_allotment=10, judgement_allotment=10,
             idle_seconds=0, admit=missing_weights,
@@ -313,7 +313,7 @@ def test_a_cloud_cell_never_launches_the_child(tmp_path: Path, monkeypatch) -> N
     sf.enable(monkeypatch)
     sup, launcher = _supervisor(tmp_path / "vault", [1000.0])
     assert _step(sup) == "launched"
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     assert _step(sup) == "cloud_placement"
     assert launcher.children[0].terminated
     assert _step(sup) == "cloud_placement"
@@ -329,7 +329,7 @@ def test_turning_sensing_off_mid_run_keeps_the_recorded_peak(tmp_path: Path, mon
     monkeypatch.setattr(runtime_resources, "available_memory", lambda: PEAK + 1)
     assert _step(sup) == "launched"
     launcher.children[-1].write({"cpu": 0.1, "judgements": 0, "peak_rss_bytes": 80 << 20})
-    monkeypatch.setenv("EXOMEM_SENSING", "off")
+    monkeypatch.setenv("EVERMATTER_SENSING", "off")
     assert _step(sup) == "off"
     sf.enable(monkeypatch)
     monkeypatch.setattr(runtime_resources, "available_memory", lambda: PEAK - 1)
@@ -340,7 +340,7 @@ def test_turning_sensing_off_kills_the_child(tmp_path: Path, monkeypatch) -> Non
     sf.enable(monkeypatch)
     sup, launcher = _supervisor(tmp_path / "vault", [1000.0])
     _step(sup)
-    monkeypatch.setenv("EXOMEM_SENSING", "off")
+    monkeypatch.setenv("EVERMATTER_SENSING", "off")
     assert _step(sup) == "off"
     assert launcher.children[0].terminated
 
@@ -405,8 +405,8 @@ def test_quiet_mode_leaves_the_sensor_child_running(tmp_path: Path, monkeypatch)
         "supervise",
         lambda root, *, gate_run, gate_reason: seen.append((gate_run, gate_reason)) or "ok",
     )
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     dreamer._loop_once(vault, dreamer.Clock())
     assert seen == [(True, "ready")]
 
@@ -475,14 +475,14 @@ def test_a_real_child_with_no_jobs_exits_without_admitting_or_creating_a_ledger(
 
 
 def test_stored_unit_vectors_never_create_the_embeddings_sidecar(tmp_path: Path) -> None:
-    from exomem import index_paths
+    from evermatter import index_paths
 
     vault = tmp_path / "vault"
     vault.mkdir()
     assert sensed_model.encoder_fingerprint(vault) is None
     assert sensed_model.stored_unit_vectors(vault, "Knowledge Base/x.md", "any|cls|l2") == {}
     assert not index_paths.sidecar_path(vault).exists()
-    assert os.environ.get("EXOMEM_SENSING") in {None, "", "off"}
+    assert os.environ.get("EVERMATTER_SENSING") in {None, "", "off"}
 
 
 def test_a_living_child_is_re_gated_between_ticks_without_a_tick(
@@ -505,8 +505,8 @@ def test_a_living_child_is_re_gated_between_ticks_without_a_tick(
         return "gate"
 
     monkeypatch.setattr(sensor_worker, "supervise", supervise)
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     assert dreamer._wait(vault, dreamer.Clock(), stop, 30.0) is True
     assert calls[:3] == [(True, "ready")] * 3
     assert ticks == []
@@ -541,12 +541,12 @@ def test_the_child_gets_an_allowlisted_environment(tmp_path: Path, monkeypatch) 
 
     monkeypatch.setattr(sensor_worker.subprocess, "Popen", Popen)
     for name in (
-        "EXOMEM_INTERNAL_INGRESS_KEY",
+        "EVERMATTER_INTERNAL_INGRESS_KEY",
         "GITHUB_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "OPENAI_API_KEY",
         "HF_TOKEN",
-        "EXOMEM_OAUTH_CLIENT_SECRET",
+        "EVERMATTER_OAUTH_CLIENT_SECRET",
         "SOME_PASSWORD",
         "UNRELATED_SETTING",
     ):
@@ -561,7 +561,7 @@ def test_the_child_gets_an_allowlisted_environment(tmp_path: Path, monkeypatch) 
     assert env["CUDA_VISIBLE_DEVICES"] == "" and env["OMP_NUM_THREADS"] == "1"
     assert env["HF_HUB_CACHE"] == str(tmp_path / "hub")
     assert env["LC_ALL"] == "C.UTF-8"
-    assert env["EXOMEM_STATE_ROOT"] == os.environ["EXOMEM_STATE_ROOT"]
+    assert env["EVERMATTER_STATE_ROOT"] == os.environ["EVERMATTER_STATE_ROOT"]
     assert env.get("PATH") == os.environ.get("PATH")
 
 
@@ -570,7 +570,7 @@ def test_completed_and_refused_prefix_cannot_starve_another_question(
 ) -> None:
     from dataclasses import replace
 
-    from exomem import sensing
+    from evermatter import sensing
 
     sf.enable(monkeypatch)
     vault = tmp_path / "vault"
@@ -667,7 +667,7 @@ def test_completed_and_refused_prefix_cannot_starve_another_question(
 
 
 def test_restored_artifacts_clear_only_the_refused_question(tmp_path: Path, monkeypatch) -> None:
-    from exomem import claims, model_cache, sensing
+    from evermatter import claims, model_cache, sensing
 
     sf.enable(monkeypatch)
     vault = tmp_path / "vault"

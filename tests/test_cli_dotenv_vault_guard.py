@@ -1,10 +1,10 @@
 """Every CLI `.env` loader refuses a working-directory `.env` inside a vault,
 the same way `server_runtime.initialize_runtime` already does.
 
-`exomem.__main__._load_cwd_dotenv` backs both the `auth` and `doctor`
-commands; `exomem.runtime_resources.preload_local_dotenv_policy` is the
+`evermatter.__main__._load_cwd_dotenv` backs both the `auth` and `doctor`
+commands; `evermatter.runtime_resources.preload_local_dotenv_policy` is the
 earlier, native-resource-only read that runs before either. All three now
-route through `exomem.dotenv_guard`.
+route through `evermatter.dotenv_guard`.
 """
 
 from __future__ import annotations
@@ -14,32 +14,32 @@ from pathlib import Path
 
 import pytest
 
-_SENTINEL = "EXOMEM_TEST_DOTENV_SENTINEL"
+_SENTINEL = "EVERMATTER_TEST_DOTENV_SENTINEL"
 
 
 def _plant(directory: Path) -> None:
     (directory / ".env").write_text(
-        f"{_SENTINEL}=from-dotenv\nEXOMEM_BASE_URL=https://from-dotenv.invalid\n"
-        "EXOMEM_CPU_THREADS=7\n",
+        f"{_SENTINEL}=from-dotenv\nEVERMATTER_BASE_URL=https://from-dotenv.invalid\n"
+        "EVERMATTER_CPU_THREADS=7\n",
         encoding="utf-8",
     )
 
 
 def _forget_leaked_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (_SENTINEL, "EXOMEM_BASE_URL", "EXOMEM_CPU_THREADS"):
+    for name in (_SENTINEL, "EVERMATTER_BASE_URL", "EVERMATTER_CPU_THREADS"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
 
 
 # --------------------------------------------------------------------------- #
-# auth (exomem.__main__._build_auth_session_authority)
+# auth (evermatter.__main__._build_auth_session_authority)
 # --------------------------------------------------------------------------- #
 
 
 def test_auth_still_loads_a_normal_working_directory_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     service_root = tmp_path / "service-root"
     service_root.mkdir()
@@ -57,7 +57,7 @@ def test_auth_still_loads_a_normal_working_directory_env(
 def test_auth_refuses_a_dotenv_planted_at_the_vault_root(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     _plant(vault)
     monkeypatch.chdir(vault)
@@ -71,7 +71,7 @@ def test_auth_refuses_a_dotenv_planted_at_the_vault_root(
 def test_auth_refuses_a_working_directory_reached_via_a_symlinked_vault(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     _plant(vault)
     linked_root = tmp_path / "symlinked-service-root"
@@ -87,7 +87,7 @@ def test_auth_refuses_a_working_directory_reached_via_a_symlinked_vault(
 def test_auth_refuses_a_symlinked_env_file_into_the_vault(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     planted = vault / "Knowledge Base" / ".env"
     planted.write_text(f"{_SENTINEL}=from-dotenv\n", encoding="utf-8")
@@ -103,7 +103,7 @@ def test_auth_refuses_a_symlinked_env_file_into_the_vault(
 
 
 # --------------------------------------------------------------------------- #
-# doctor (exomem.__main__._doctor_main)
+# doctor (evermatter.__main__._doctor_main)
 # --------------------------------------------------------------------------- #
 
 
@@ -112,8 +112,8 @@ class _Stop(Exception):
 
 
 def _run_doctor_until_dotenv(monkeypatch: pytest.MonkeyPatch) -> dict[str, str | None]:
-    from exomem import __main__ as cli
-    from exomem import doctor as doctor_module
+    from evermatter import __main__ as cli
+    from evermatter import doctor as doctor_module
 
     seen: dict[str, str | None] = {}
 
@@ -184,79 +184,79 @@ def test_doctor_refuses_a_symlinked_env_file_into_the_vault(
 def test_preload_resource_policy_still_reads_a_normal_working_directory_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     _plant(service_root)
     monkeypatch.chdir(service_root)
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
 
     runtime_resources.preload_local_dotenv_policy()
 
-    assert os.environ.get("EXOMEM_CPU_THREADS") == "7"
+    assert os.environ.get("EVERMATTER_CPU_THREADS") == "7"
 
 
-def test_preload_resource_policy_reads_the_evermatter_prefix(
+def test_preload_resource_policy_still_reads_the_exomem_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
-    (tmp_path / ".env").write_text("EVERMATTER_CPU_THREADS=3\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("EXOMEM_CPU_THREADS=3\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
 
     runtime_resources.preload_local_dotenv_policy()
 
-    assert os.environ.get("EXOMEM_CPU_THREADS") == "3"
+    assert os.environ.get("EVERMATTER_CPU_THREADS") == "3"
 
 
 def test_preload_resource_policy_refuses_a_dotenv_planted_at_the_vault_root(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     _plant(vault)
     monkeypatch.chdir(vault)
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
 
     runtime_resources.preload_local_dotenv_policy()
 
-    assert "EXOMEM_CPU_THREADS" not in os.environ
+    assert "EVERMATTER_CPU_THREADS" not in os.environ
 
 
 def test_preload_resource_policy_refuses_a_working_directory_reached_via_a_symlinked_vault(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     _plant(vault)
     linked_root = tmp_path / "symlinked-service-root"
     linked_root.symlink_to(vault)
     monkeypatch.chdir(linked_root)
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
 
     runtime_resources.preload_local_dotenv_policy()
 
-    assert "EXOMEM_CPU_THREADS" not in os.environ
+    assert "EVERMATTER_CPU_THREADS" not in os.environ
 
 
 def test_preload_resource_policy_refuses_a_symlinked_env_file_into_the_vault(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     planted = vault / "Knowledge Base" / ".env"
-    planted.write_text("EXOMEM_CPU_THREADS=7\n", encoding="utf-8")
+    planted.write_text("EVERMATTER_CPU_THREADS=7\n", encoding="utf-8")
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").symlink_to(planted)
     monkeypatch.chdir(service_root)
-    monkeypatch.delenv("EXOMEM_CPU_THREADS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
 
     runtime_resources.preload_local_dotenv_policy()
 
-    assert "EXOMEM_CPU_THREADS" not in os.environ
+    assert "EVERMATTER_CPU_THREADS" not in os.environ
 
 
 # --------------------------------------------------------------------------- #
@@ -266,7 +266,7 @@ def test_preload_resource_policy_refuses_a_symlinked_env_file_into_the_vault(
 
 def _plant_store(directory: Path) -> None:
     (directory / ".env").write_text(
-        "EXOMEM_OAUTH_STORAGE_URL=sqlite:////dotenv-store/sessions.db\n", encoding="utf-8"
+        "EVERMATTER_OAUTH_STORAGE_URL=sqlite:////dotenv-store/sessions.db\n", encoding="utf-8"
     )
 
 
@@ -275,14 +275,14 @@ def test_issue_local_refuses_to_mint_into_a_store_the_dotenv_swaps_in(
 ) -> None:
     """A shell that exports one store, run from a folder whose .env names another,
     must not get a token minted into the other store."""
-    from exomem import __main__ as cli
-    from exomem import server_auth
+    from evermatter import __main__ as cli
+    from evermatter import server_auth
 
     _plant_store(tmp_path)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_OAUTH_STORAGE_URL", "sqlite:////exported-store/sessions.db")
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "12345")
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "owner")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_URL", "sqlite:////exported-store/sessions.db")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "12345")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "owner")
     monkeypatch.setattr(
         server_auth,
         "build_local_session_authority",
@@ -293,23 +293,23 @@ def test_issue_local_refuses_to_mint_into_a_store_the_dotenv_swaps_in(
     assert cli.main(["auth", "issue-local", "--client", "home", "--output", str(output)]) == 2
 
     error = capsys.readouterr().err
-    assert "EXOMEM_OAUTH_STORAGE_URL" in error
+    assert "EVERMATTER_OAUTH_STORAGE_URL" in error
     assert "dotenv-store" not in error and "exported-store" not in error
     assert not output.exists()
-    assert os.environ["EXOMEM_OAUTH_STORAGE_URL"] == "sqlite:////exported-store/sessions.db"
+    assert os.environ["EVERMATTER_OAUTH_STORAGE_URL"] == "sqlite:////exported-store/sessions.db"
 
 
 def test_session_controls_refuse_a_store_the_dotenv_swaps_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """`auth revoke --all` against the .env's store would revoke the wrong sessions."""
-    from exomem import __main__ as cli
-    from exomem import server_auth
+    from evermatter import __main__ as cli
+    from evermatter import server_auth
 
     _plant_store(tmp_path)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_OAUTH_STORAGE_URL", "sqlite:////exported-store/sessions.db")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://kb.example.com/")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_URL", "sqlite:////exported-store/sessions.db")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://kb.example.com/")
     monkeypatch.setattr(
         server_auth,
         "build_session_authority",
@@ -318,61 +318,61 @@ def test_session_controls_refuse_a_store_the_dotenv_swaps_in(
 
     assert cli.main(["auth", "revoke", "--all"]) == 2
 
-    assert "EXOMEM_OAUTH_STORAGE_URL" in capsys.readouterr().err
+    assert "EVERMATTER_OAUTH_STORAGE_URL" in capsys.readouterr().err
 
 
-def test_a_dotenv_evermatter_value_conflicts_with_a_different_exported_exomem_value(
+def test_a_dotenv_exomem_value_conflicts_with_a_different_exported_evermatter_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The conflict check must see `EVERMATTER_BASE_URL` in the .env and
-    `EXOMEM_BASE_URL` in the shell as one setting, or a credential command acts on
+    """The conflict check must see `EXOMEM_BASE_URL` in the .env and
+    `EVERMATTER_BASE_URL` in the shell as one setting, or a credential command acts on
     the wrong deployment."""
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     (tmp_path / ".env").write_text(
-        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://exported.example.com")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://exported.example.com")
 
     with pytest.raises(cli._DotenvConflict) as conflict:
         cli._load_cwd_dotenv(refuse_conflicts=True)
 
-    assert conflict.value.keys == ["EXOMEM_BASE_URL"]
-    assert os.environ["EXOMEM_BASE_URL"] == "https://exported.example.com"
+    assert conflict.value.keys == ["EVERMATTER_BASE_URL"]
+    assert os.environ["EVERMATTER_BASE_URL"] == "https://exported.example.com"
 
 
-def test_a_dotenv_evermatter_value_replaces_the_exported_value_and_the_warning_says_so(
+def test_a_dotenv_exomem_value_replaces_the_exported_evermatter_value_and_the_warning_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     (tmp_path / ".env").write_text(
-        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://exported.example.com")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://exported.example.com")
 
     cli._load_cwd_dotenv()
 
-    assert "replaces exported EXOMEM_BASE_URL" in capsys.readouterr().err
-    assert os.environ["EXOMEM_BASE_URL"] == "https://dotenv.example.com"
+    assert "replaces exported EVERMATTER_BASE_URL" in capsys.readouterr().err
+    assert os.environ["EVERMATTER_BASE_URL"] == "https://dotenv.example.com"
 
 
 def test_a_dotenv_that_agrees_with_the_environment_is_no_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Refusing every key the shell and the .env share would block a correct setup."""
-    from exomem import __main__ as cli
-    from exomem import server_auth
+    from evermatter import __main__ as cli
+    from evermatter import server_auth
 
     class _Reached(Exception):
         pass
 
     _plant_store(tmp_path)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("EXOMEM_OAUTH_STORAGE_URL", "sqlite:////dotenv-store/sessions.db")
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://kb.example.com/")
+    monkeypatch.setenv("EVERMATTER_OAUTH_STORAGE_URL", "sqlite:////dotenv-store/sessions.db")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://kb.example.com/")
 
     def reached(**_kwargs):
         raise _Reached

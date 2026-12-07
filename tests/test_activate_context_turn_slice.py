@@ -18,7 +18,7 @@ from test_governance_egress import _external
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     bm25,
     commands,
     context_views,
@@ -29,7 +29,7 @@ from exomem import (
     working_set_resolve,
     working_set_runtime,
 )
-from exomem.governance import egress, principal
+from evermatter.governance import egress, principal
 
 KB = "Knowledge Base"
 CARGO_SLED = f"{KB}/Products/Cargo Sled.md"
@@ -75,7 +75,7 @@ def test_an_irrelevant_turn_gets_an_empty_slice_and_the_same_map(vault: Path, mo
     """The turn changes the slice alone: not the map, its generation or the continuity token."""
     _structured(vault)
     # The fixture's collection would list a catalogue and point this turn at it; this test is about the slice's moves.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_SKILLS", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
     resolving = _activate(vault, turn=SLED_TURN)
     irrelevant = _activate(vault, turn=IRRELEVANT_TURN)
     blank = _activate(vault, turn="")
@@ -310,7 +310,7 @@ def test_a_slice_beside_no_map_is_never_served(vault: Path, monkeypatch: pytest.
     _guarded_world(vault)
     with principal.request_scope(_external()), principal.invocation_scope():
         compiled = _activate(vault, _external(), turn=SLED_TURN)["turn_slice"]
-        monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+        monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
         packet = _activate(vault, _external(), turn=SLED_TURN)
         assert "map" not in packet and compiled["items"]  # the control: an anchors packet, and a slice with leads
         guarded = egress.guard_working_set(vault, {**packet, "turn_slice": compiled}, egress.AnnotatedHits(hits=[]))
@@ -360,7 +360,7 @@ def test_a_slice_that_a_warming_band_left_empty_says_so(vault: Path, monkeypatch
 
 def test_a_compile_that_runs_out_of_budget_inside_serve_is_a_skipped_slice(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A stage inside the compile that the request budget cannot start skips the slice, as a stage before it does."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _structured(vault)
     expected = _activate(vault, turn=IRRELEVANT_TURN)
@@ -386,7 +386,7 @@ def test_a_compile_that_runs_out_of_budget_inside_serve_is_a_skipped_slice(vault
 def test_a_slice_that_runs_out_of_budget_is_skipped_and_keeps_the_map(
     vault: Path, monkeypatch: pytest.MonkeyPatch, spent_at: str
 ) -> None:
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _structured(vault)
     expected = _activate(vault, turn=IRRELEVANT_TURN)
@@ -413,7 +413,7 @@ def test_a_slice_that_spends_the_request_budget_leaves_the_map_its_guard(vault: 
     """A synchronous slice stage can overrun its deadline; the built map still reaches the final guard."""
     from types import SimpleNamespace
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _structured(vault)
     expected = _activate(vault, turn=IRRELEVANT_TURN)
@@ -442,7 +442,7 @@ def test_a_deadline_inside_the_anchor_resolution_skips_the_slice_and_keeps_the_m
     """A starved host once resolved every anchor however late; the loop stops at its deadline and the map is still served."""
     from types import SimpleNamespace
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _structured(vault)
     expected = _activate(vault, turn=IRRELEVANT_TURN)
@@ -486,7 +486,7 @@ def test_a_carry_that_finds_the_budget_spent_skips_the_slice_and_names_the_stage
         seed_ordinary_notes,
     )
 
-    from exomem import activation_result, request_budget
+    from evermatter import activation_result, request_budget
 
     _seed_carry_pages(vault)
     seed_ordinary_notes(vault)
@@ -536,7 +536,7 @@ def test_a_carry_the_budget_refuses_with_time_to_spare_skips_the_slice_rather_th
         seed_ordinary_notes,
     )
 
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _seed_carry_pages(vault)
     seed_ordinary_notes(vault)
@@ -569,7 +569,7 @@ def test_a_carry_the_budget_refuses_with_time_to_spare_skips_the_slice_rather_th
 def test_the_slice_still_serves_its_leads_inside_the_short_activation_door(vault: Path) -> None:
     """The hook's doors bind 6 s; a reserve for task discovery sized for the 50 s request budget would leave the
     slice no time to compile on every turn."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _structured(vault)
     token = request_budget.set_current(
@@ -648,7 +648,7 @@ def test_a_budget_too_small_for_one_slice_line_holds_none_of_it_back(vault: Path
         _write(vault, f"{KB}/Entities/People/{name}.md", f"---\ntype: entity\nentity_type: person\nstatus: active\nupdated: 2026-09-30\n---\n\n# {name}\n")
     _built(vault).close()
     sliced = _activate(vault, turn=SLED_TURN, max_chars=500)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _cold()
     alone = _activate(vault, turn=SLED_TURN, max_chars=500)
     # The task share is half the budget, so at the smallest size what it leaves cannot
@@ -673,7 +673,7 @@ def test_the_setting_off_preserves_independent_task_context(vault: Path, monkeyp
     """`off` removes the slice and resolver while task context shares the same fixed map allowance."""
     _structured(vault)
     with_slice = _activate(vault, turn=SLED_TURN)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _cold()
     off = _activate(vault, turn=SLED_TURN, include_timings=True)
     assert "turn_slice" not in off
@@ -682,7 +682,7 @@ def test_the_setting_off_preserves_independent_task_context(vault: Path, monkeyp
     assert off["map"] == with_slice["map"]
     # An invalid value is not the rollback: it serves the slice and says so once.
     monkeypatch.setattr(working_set_runtime, "_SLICE_WARNING_EMITTED", False)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "maybe")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "maybe")
     _cold()
     assert _activate(vault, turn=SLED_TURN)["turn_slice"]["state"] == "ready"
     _activate(vault, turn=SLED_TURN)
@@ -692,8 +692,8 @@ def test_the_setting_off_preserves_independent_task_context(vault: Path, monkeyp
 @pytest.mark.parametrize("setting", ["on", "off"])
 def test_the_anchors_packet_ignores_the_setting(vault: Path, monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
     _structured(vault)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", setting)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", setting)
     packet = _activate(vault, turn=SLED_TURN)
     assert "turn_slice" not in packet and "map" not in packet
     assert [anchor["ref"] for anchor in packet["anchors"]] == [CARGO_SLED]
@@ -701,7 +701,7 @@ def test_the_anchors_packet_ignores_the_setting(vault: Path, monkeypatch: pytest
 
 def test_due_advice_rides_on_a_resolved_lead(vault: Path) -> None:
     """A due prediction on the page that the turn resolved is raised for a maps user, as it is for an anchors user."""
-    from exomem import due_state, working_set_index
+    from evermatter import due_state, working_set_index
 
     _structured(vault)
     yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
@@ -733,7 +733,7 @@ LOAD_TEST = f"{KB}/Notes/Insights/cargo-sled-load-test.md"
 def test_due_advice_on_a_page_the_resolved_anchor_links_names_that_anchor(vault: Path) -> None:
     """Due work sits on member pages, not on the anchor page: a due prediction on a note that links the
     resolved anchor is raised for that anchor. A caller whose view withholds the note is told nothing."""
-    from exomem import due_state, working_set_index
+    from evermatter import due_state, working_set_index
 
     _structured(vault)
     yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
@@ -895,14 +895,14 @@ def test_a_maps_request_with_a_conversation_a_token_and_a_session_writes_no_heat
     packet = _activate(vault, turn=SLED_TURN, continuity=token, anchor=CARGO_SLED, conversation=thread, **keys)
     assert packet["generation"]["conversation"] == "applied" and packet["turn_slice"]["items"]
     assert _heat_store(vault) == before
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
     _activate(vault, turn=SLED_TURN, anchor=CARGO_SLED, **keys)
     assert _heat_store(vault) != before  # the control: the anchors packet records the pick and the session
 
 
 def test_a_slice_the_request_budget_stops_reports_no_conversation_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A compile that the budget stops inside `serve` has not given the conversation a state to report."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _conversation_world(vault)
 

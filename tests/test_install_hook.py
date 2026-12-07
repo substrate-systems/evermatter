@@ -26,11 +26,11 @@ from benchmark_capabilities import (
     require_posix_file_modes,
 )
 
-import exomem
-from exomem import install_hook as hook_module
-from exomem._hooks import evermatter_continuation_checkpoint as checkpoint
+import evermatter
+from evermatter import install_hook as hook_module
+from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 
-_HOOKS = Path(exomem.__file__).parent / "_hooks"
+_HOOKS = Path(evermatter.__file__).parent / "_hooks"
 CAPTURE_SCRIPT = _HOOKS / "evermatter_capture_nudge.py"
 RETRIEVE_SCRIPT = _HOOKS / "evermatter_retrieve_nudge.py"
 
@@ -392,7 +392,7 @@ def test_install_hook_print_only_leaves_settings(tmp_path: Path) -> None:
 
 
 def test_install_hook_via_cli(tmp_path: Path) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     assert main(["install-hook", "--hook-dir", str(hd), "--settings", str(sp)]) == 0
@@ -402,7 +402,7 @@ def test_install_hook_via_cli(tmp_path: Path) -> None:
 
 
 def test_install_hook_via_cli_for_codex(tmp_path: Path) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
     assert (
@@ -611,7 +611,7 @@ def test_install_hook_check_flags_legacy_kb_config(tmp_path: Path) -> None:
 
 
 def test_install_hook_check_via_cli_json(tmp_path: Path, capsys) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
     hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex")
@@ -791,7 +791,7 @@ def test_client_specific_and_shared_home_resolution(
     assert (configured / "hooks" / "evermatter_continuation_checkpoint.py").exists()
 
     shared = tmp_path / "shared"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(shared))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(shared))
     result = hook_module.install_hook(client=client)
     assert Path(result["settings"]) == shared / config_name
     assert (shared / "hooks" / "evermatter_continuation_checkpoint.py").exists()
@@ -866,7 +866,7 @@ def test_postcommit_replace_error_retains_backup_and_committed_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem._hooks import evermatter_continuation_checkpoint as safe
+    from evermatter._hooks import evermatter_continuation_checkpoint as safe
 
     sp = tmp_path / "settings.json"
     original = b'{"owner":"original","hooks":{}}\n'
@@ -1285,7 +1285,7 @@ def test_the_cli_names_the_alternate_sources_it_wired_and_skipped(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A skipped source the user never hears about is a silent drop."""
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
     (tmp_path / "settings.json##os.WSL").write_text('{"theme": "dark"}\n', encoding="utf-8")
@@ -1308,11 +1308,11 @@ def test_the_all_client_cli_also_names_its_alternate_sources(
     source that was wired still has to be committed. Neither survives being
     reported only on the single-client branch.
     """
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     shared = tmp_path / "shared"
     shared.mkdir()
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(shared))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(shared))
     (shared / "settings.json##os.WSL").write_text('{"theme": "dark"}\n', encoding="utf-8")
     (shared / "hooks.json##template.j2").write_text("{% raw %}", encoding="utf-8")
 
@@ -1390,17 +1390,17 @@ def test_a_readable_config_decides_every_condition_exactly_as_before(
 def test_all_client_cli_isolated_partial_failure_and_override_rejection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     shared = tmp_path / "homes"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(shared))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(shared))
     # all-client shared overrides are deliberately rejected before any write
     with pytest.raises(SystemExit):
         main(["install-hook", "--client", "all", "--hook-dir", str(tmp_path / "hooks")])
 
     claude = tmp_path / "claude"
     codex = tmp_path / "codex"
-    monkeypatch.delenv("EXOMEM_HOOK_HOME")
+    monkeypatch.delenv("EVERMATTER_HOOK_HOME")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
     monkeypatch.setenv("CODEX_HOME", str(codex))
     codex.mkdir()
@@ -1421,7 +1421,7 @@ def test_health_check_reports_capability_matrix_hashes_and_first_run(
     # `check_hooks` reads continuation state from the client home, not from
     # `hook_dir`, so without this the assertion that no checkpoint exists yet
     # was answered by whatever the developer's own machine had accumulated.
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "home"))
     hd, sp = tmp_path / "hooks", tmp_path / "hooks.json"
     hook_module.install_hook(hook_dir=hd, settings_path=sp, client="codex")
 
@@ -1660,7 +1660,7 @@ def test_health_reports_broad_state_directory_and_lock_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     result = hook_module.install_hook(client="codex")
     checkpoint.write_checkpoint(
         {
@@ -1705,7 +1705,7 @@ def test_health_decodes_current_and_reports_valid_previous_rollback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     result = hook_module.install_hook(client="codex")
     event = {
         "contract_version": 1,
@@ -1752,7 +1752,7 @@ def test_health_rejects_checkpoint_copied_into_another_session_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     result = hook_module.install_hook(client="codex")
     base = {
         "contract_version": 1,
@@ -1795,7 +1795,7 @@ def test_health_and_live_selection_reject_inverted_generation_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     observed = time.time_ns()
     event = {
         "contract_version": 1,
@@ -1835,7 +1835,7 @@ def test_health_rejects_duplicate_current_and_previous_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     observed = time.time_ns()
     event = {
         "contract_version": 1,
@@ -1864,7 +1864,7 @@ def test_health_surfaces_stale_previous_behind_valid_current(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     event = {
         "contract_version": 1,
         "client": "codex",
@@ -1897,7 +1897,7 @@ def test_health_identifies_authorized_stale_interrupted_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     with checkpoint._session_lock(
         home,
         "codex",
@@ -1976,7 +1976,7 @@ def test_health_reports_stale_missing_and_invalid_metadata_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     result = hook_module.install_hook(client="codex")
     event = {
         "contract_version": 1,
@@ -2028,7 +2028,7 @@ def test_isolated_installed_continuation_adapter_and_config_integration(
     source: str,
 ) -> None:
     home = tmp_path / f"{client} home"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     result = hook_module.install_hook(client=client)
     config = json.loads(Path(result["settings"]).read_text(encoding="utf-8"))
     script = home / "hooks" / "evermatter_continuation_checkpoint.py"
@@ -2048,7 +2048,7 @@ def test_isolated_installed_continuation_adapter_and_config_integration(
 
     transcript = tmp_path / f"{client}.jsonl"
     transcript.write_text("private installed-adapter content", encoding="utf-8")
-    env = {**os.environ, "EXOMEM_HOOK_HOME": str(home), "EXOMEM_VAULT_PATH": ""}
+    env = {**os.environ, "EVERMATTER_HOOK_HOME": str(home), "EVERMATTER_VAULT_PATH": ""}
     written = subprocess.run(
         command,
         input=json.dumps(
@@ -2115,7 +2115,7 @@ def _run(script: Path, event: dict, home: Path, extra_env: dict | None = None):
     # Redirect Path.home(), and drop the variables that override it, so the state lands under `home`.
     inherited = {
         key: value for key, value in os.environ.items()
-        if key not in ("EXOMEM_HOOK_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
+        if key not in ("EVERMATTER_HOOK_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
     }
     env = {**inherited, "HOME": str(home), "USERPROFILE": str(home), **(extra_env or {})}
     return subprocess.run(
@@ -2283,7 +2283,7 @@ def test_capture_fires_language_agnostic_japanese(tmp_path: Path) -> None:
     home.mkdir()
     jp = "これは重要な結論です。" * 40
     t = _transcript(tmp_path, "質問", jp)
-    r = _run(CAPTURE_SCRIPT, {"transcript_path": str(t), "session_id": "jp"}, home, {"EXOMEM_PROMINENCE": "maximal"})
+    r = _run(CAPTURE_SCRIPT, {"transcript_path": str(t), "session_id": "jp"}, home, {"EVERMATTER_PROMINENCE": "maximal"})
     assert '"decision": "block"' in r.stdout
 
 
@@ -2300,7 +2300,7 @@ def test_capture_reads_codex_0144_rollout_transcript(tmp_path: Path) -> None:
         CAPTURE_SCRIPT,
         {"transcript_path": str(transcript), "session_id": "codex-rollout"},
         home,
-        {"EXOMEM_HOOK_CLIENT": "codex", "EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_HOOK_CLIENT": "codex", "EVERMATTER_PROMINENCE": "maximal"},
     )
 
     payload = json.loads(result.stdout)
@@ -2319,7 +2319,7 @@ def test_capture_codex_uses_last_message_without_transcript(tmp_path: Path) -> N
             "session_id": "codex-last-message",
         },
         home,
-        {"EXOMEM_HOOK_CLIENT": "codex", "EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_HOOK_CLIENT": "codex", "EVERMATTER_PROMINENCE": "maximal"},
     )
 
     payload = json.loads(result.stdout)
@@ -2349,7 +2349,7 @@ def test_capture_codex_silent_after_successful_exomem_function_call(
             "session_id": "codex-write-success",
         },
         home,
-        {"EXOMEM_HOOK_CLIENT": "codex"},
+        {"EVERMATTER_HOOK_CLIENT": "codex"},
     )
 
     assert result.stdout.strip() == ""
@@ -2443,7 +2443,7 @@ def test_capture_codex_still_fires_after_failed_exomem_function_call(
             "session_id": "codex-write-failed",
         },
         home,
-        {"EXOMEM_HOOK_CLIENT": "codex", "EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_HOOK_CLIENT": "codex", "EVERMATTER_PROMINENCE": "maximal"},
     )
 
     payload = json.loads(result.stdout)
@@ -2476,7 +2476,7 @@ def test_capture_silent_when_already_saved(tmp_path: Path, connector: str) -> No
         CAPTURE_SCRIPT,
         {"transcript_path": str(t), "session_id": "s3"},
         home,
-        {"EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_PROMINENCE": "maximal"},
     )
     assert r.returncode == 0
     assert r.stdout.strip() == ""
@@ -2512,7 +2512,7 @@ def test_capture_still_fires_after_read_only_preparation(tmp_path: Path, name: s
         CAPTURE_SCRIPT,
         {"transcript_path": str(transcript), "session_id": "preparation"},
         home,
-        {"EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_PROMINENCE": "maximal"},
     )
 
     assert result.returncode == 0
@@ -2530,7 +2530,7 @@ def test_capture_still_fires_after_validate_only_edit(tmp_path: Path) -> None:
         assistant_tool_input={"validate_only": True},
     )
 
-    r = _run(CAPTURE_SCRIPT, {"transcript_path": str(t), "session_id": "preview"}, home, {"EXOMEM_PROMINENCE": "maximal"})
+    r = _run(CAPTURE_SCRIPT, {"transcript_path": str(t), "session_id": "preview"}, home, {"EVERMATTER_PROMINENCE": "maximal"})
 
     assert '"decision": "block"' in r.stdout
 
@@ -2547,7 +2547,7 @@ def test_capture_still_fires_after_failed_edit(tmp_path: Path) -> None:
         assistant_tool_result={"is_error": True, "content": "STALE_EDIT"},
     )
 
-    r = _run(CAPTURE_SCRIPT, {"transcript_path": str(t), "session_id": "failed"}, home, {"EXOMEM_PROMINENCE": "maximal"})
+    r = _run(CAPTURE_SCRIPT, {"transcript_path": str(t), "session_id": "failed"}, home, {"EVERMATTER_PROMINENCE": "maximal"})
 
     assert '"decision": "block"' in r.stdout
 
@@ -2583,7 +2583,7 @@ def test_capture_codex_client_accepts_camel_case_and_uses_codex_state(tmp_path: 
         CAPTURE_SCRIPT,
         {"transcriptPath": str(t), "sessionId": "codex-cap"},
         home,
-        {"EXOMEM_HOOK_CLIENT": "codex", "EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_HOOK_CLIENT": "codex", "EVERMATTER_PROMINENCE": "maximal"},
     )
     payload = json.loads(r.stdout)
     assert payload["decision"] == "block"
@@ -2648,7 +2648,7 @@ def test_retrieve_codex_client_accepts_camel_case_and_uses_codex_state(tmp_path:
             "sessionId": "codex-ret",
         },
         home,
-        {"EXOMEM_HOOK_CLIENT": "codex"},
+        {"EVERMATTER_HOOK_CLIENT": "codex"},
     )
     assert "additionalContext" in r.stdout
     assert (home / ".codex" / ".cache" / "exomem-nudge" / "retrieve_codex-ret").exists()
@@ -2671,9 +2671,9 @@ def test_install_hook_marks_a_pending_restart(tmp_path: Path) -> None:
 def test_capture_nudge_is_silent_while_a_restart_is_pending(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem._hooks import evermatter_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(time.time()), encoding="utf-8")
@@ -2685,9 +2685,9 @@ def test_an_observed_exomem_tool_clears_the_pending_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Any exomem tool — read or write — proves the server is loaded."""
-    from exomem._hooks import evermatter_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(str(time.time()), encoding="utf-8")
@@ -2700,9 +2700,9 @@ def test_a_stale_pending_restart_stops_muting_the_nudge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The nudge is what prompts the first capture, so it cannot mute forever."""
-    from exomem._hooks import evermatter_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     marker = tmp_path / ".cache" / "exomem-nudge" / "pending-restart"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("old", encoding="utf-8")
@@ -2716,9 +2716,9 @@ def test_a_stale_pending_restart_stops_muting_the_nudge(
 def test_no_marker_means_the_nudge_behaves_exactly_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem._hooks import evermatter_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
 
     assert capture_hook._restart_pending([]) is False
 
@@ -2761,7 +2761,7 @@ def test_capture_silent_after_a_lifecycle_write(
         CAPTURE_SCRIPT,
         {"transcript_path": str(t), "session_id": f"lifecycle-{tool}-{sorted(payload.values())[0]}"},
         home,
-        {"EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_PROMINENCE": "maximal"},
     )
 
     assert r.stdout.strip() == ""
@@ -2794,7 +2794,7 @@ def test_capture_still_fires_after_read_only_lifecycle_discovery(
         CAPTURE_SCRIPT,
         {"transcript_path": str(t), "session_id": f"readonly-{tool}-{sorted(payload.values())[0]}"},
         home,
-        {"EXOMEM_PROMINENCE": "maximal"},
+        {"EVERMATTER_PROMINENCE": "maximal"},
     )
 
     assert '"decision": "block"' in r.stdout
@@ -2802,7 +2802,7 @@ def test_capture_still_fires_after_read_only_lifecycle_discovery(
 
 def test_capture_reminder_names_the_lifecycle_classes() -> None:
     """The reminder that fires must name the classes it wants routed."""
-    from exomem._hooks import evermatter_capture_nudge as capture_hook
+    from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
     reminder = capture_hook.REMINDER_SHORT.lower()
 

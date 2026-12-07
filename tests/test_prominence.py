@@ -1,7 +1,7 @@
 """Prominence level — resolution, persistence, and the hook-preset drift guard.
 
 The nudge hooks are deployed as standalone copies into a client's hook directory, so
-they cannot import `exomem.prominence`; each carries its own copy of the preset table.
+they cannot import `evermatter.prominence`; each carries its own copy of the preset table.
 `test_hook_presets_match_*` is what keeps those copies honest — without it the CLI
 would report one cadence while the hooks ran another.
 """
@@ -16,19 +16,19 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mode, prominence
-from exomem._hooks import evermatter_capture_nudge as capture_hook
-from exomem._hooks import evermatter_retrieve_nudge as retrieve_hook
+from evermatter import mode, prominence
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     """Point mode/prominence at a throwaway config and clear the env overrides."""
     path = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(path))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
-    monkeypatch.delenv("EXOMEM_HOSTED_CELL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(path))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOSTED_CELL", raising=False)
     return path
 
 
@@ -75,7 +75,7 @@ def test_local_install_defaults_to_balanced(config):
 
 def test_hosted_cell_defaults_to_maximal(config, monkeypatch):
     """No hooks in a hosted cell, so instruction strength is the only lever."""
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     assert prominence.detect_surface() == "hosted"
     assert prominence.resolve() == "maximal"
 
@@ -86,20 +86,20 @@ def test_every_hookless_surface_defaults_to_maximal(config, surface):
 
 
 def test_explicit_surface_env_is_honoured(config, monkeypatch):
-    monkeypatch.setenv("EXOMEM_SURFACE", "chatgpt")
+    monkeypatch.setenv("EVERMATTER_SURFACE", "chatgpt")
     assert prominence.resolve() == "maximal"
 
 
 def test_env_beats_config_and_surface_default(config, monkeypatch):
     prominence.write_prominence("off")
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
     assert prominence.resolve() == "light"
     assert prominence._active_source() == "env"
 
 
 def test_config_beats_surface_default(config, monkeypatch):
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     prominence.write_prominence("light")
     assert prominence.resolve() == "light"
     assert prominence._active_source() == "config"
@@ -175,12 +175,12 @@ def _capture_preset_as_env(level: str) -> dict[str, str]:
     """Render the capture hook's own table in `prominence.hook_env` shape."""
     preset = capture_hook._PROMINENCE_PRESETS[level]
     if preset is None:
-        return {"EXOMEM_CAPTURE_NUDGE_DISABLE": "1"}
+        return {"EVERMATTER_CAPTURE_NUDGE_DISABLE": "1"}
     min_chars, cooldown = preset
     return {
-        "EXOMEM_CAPTURE_NUDGE_DISABLE": "",
-        "EXOMEM_CAPTURE_NUDGE_MIN_CHARS": str(min_chars),
-        "EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC": str(cooldown),
+        "EVERMATTER_CAPTURE_NUDGE_DISABLE": "",
+        "EVERMATTER_CAPTURE_NUDGE_MIN_CHARS": str(min_chars),
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": str(cooldown),
     }
 
 
@@ -188,14 +188,14 @@ def _retrieve_preset_as_env(level: str) -> dict[str, str]:
     """Render the retrieve hook's own table in `prominence.hook_env` shape."""
     preset = retrieve_hook._PROMINENCE_PRESETS[level]
     if preset is None:
-        return {"EXOMEM_RETRIEVE_NUDGE_DISABLE": "1"}
+        return {"EVERMATTER_RETRIEVE_NUDGE_DISABLE": "1"}
     min_chars, control_max, cooldown, global_cooldown = preset
     return {
-        "EXOMEM_RETRIEVE_NUDGE_DISABLE": "",
-        "EXOMEM_RETRIEVE_NUDGE_MIN_CHARS": str(min_chars),
-        "EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS": str(control_max),
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC": str(cooldown),
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": str(global_cooldown),
+        "EVERMATTER_RETRIEVE_NUDGE_DISABLE": "",
+        "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS": str(min_chars),
+        "EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS": str(control_max),
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": str(cooldown),
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": str(global_cooldown),
     }
 
 
@@ -228,26 +228,26 @@ def test_hook_resolves_level_from_shared_config(config, hook):
 @pytest.mark.parametrize("hook", [capture_hook, retrieve_hook])
 def test_hook_defaults_to_balanced_not_surface_detected(config, hook, monkeypatch):
     """If a hook is running, the client has hooks — never infer the hookless default."""
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     assert hook._prominence() == "balanced"
 
 
 @pytest.mark.parametrize("hook", [capture_hook, retrieve_hook])
 def test_hook_env_beats_config(config, hook, monkeypatch):
     prominence.write_prominence("off")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     assert hook._prominence() == "maximal"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="the printed lines are bash")
 def test_hook_env_lines_leave_each_tunable_under_one_name(config, capsys):
-    """The failure: `eval "$(exomem prominence --hook-env)"` exported EXOMEM_X, which outranks an EVERMATTER_X."""
-    from exomem.__main__ import _prominence_main
+    """The failure: `eval "$(exomem prominence --hook-env)"` exported EVERMATTER_X, which outranks an EXOMEM_X."""
+    from evermatter.__main__ import _prominence_main
 
     prominence.write_prominence("light")
     assert _prominence_main(["--hook-env"]) == 0
     printed = capsys.readouterr().out
-    earlier = {"EXOMEM_RETRIEVE_NUDGE_MIN_CHARS": "1", "EVERMATTER_RETRIEVE_NUDGE_DISABLE": "1", "KB_MCP_CAPTURE_NUDGE_DISABLE": "1"}
+    earlier = {"EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS": "1", "EVERMATTER_RETRIEVE_NUDGE_DISABLE": "1", "KB_MCP_CAPTURE_NUDGE_DISABLE": "1"}
 
     shell = subprocess.run(
         ["bash", "-c", printed + "\nenv"], env={"PATH": os.environ["PATH"], **earlier},
@@ -255,14 +255,14 @@ def test_hook_env_lines_leave_each_tunable_under_one_name(config, capsys):
     ).stdout
 
     held = dict(line.split("=", 1) for line in shell.splitlines() if line.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_")))
-    expected = {"EVERMATTER_" + k[len("EXOMEM_"):]: v for k, v in prominence.hook_env("light").items() if v != ""}
+    expected = {"EVERMATTER_" + k[len("EVERMATTER_"):]: v for k, v in prominence.hook_env("light").items() if v != ""}
     assert held == expected
 
 
 def test_off_disables_both_hooks():
     env = prominence.hook_env("off")
-    assert env["EXOMEM_CAPTURE_NUDGE_DISABLE"] == "1"
-    assert env["EXOMEM_RETRIEVE_NUDGE_DISABLE"] == "1"
+    assert env["EVERMATTER_CAPTURE_NUDGE_DISABLE"] == "1"
+    assert env["EVERMATTER_RETRIEVE_NUDGE_DISABLE"] == "1"
     assert capture_hook._PROMINENCE_PRESETS["off"] is None
     assert retrieve_hook._PROMINENCE_PRESETS["off"] is None
 
@@ -295,7 +295,7 @@ def test_the_deployed_copy_matches_the_packaged_hook() -> None:
     no longer says.
     """
     root = Path(__file__).resolve().parents[1]
-    packaged = root / "src" / "exomem" / "_hooks" / "evermatter_capture_nudge.py"
+    packaged = root / "src" / "evermatter" / "_hooks" / "evermatter_capture_nudge.py"
     deployed = root / "plugins" / "claude-code" / "hooks" / "evermatter_capture_nudge.py"
 
     assert deployed.read_bytes() == packaged.read_bytes()
@@ -317,7 +317,7 @@ def test_every_guide_shows_the_packaged_learning_instruction() -> None:
     ]
 
     assert differing == [], (
-        f"{differing} do not show exomem.prominence.LEARNING_INSTRUCTION as a ```text block"
+        f"{differing} do not show evermatter.prominence.LEARNING_INSTRUCTION as a ```text block"
     )
 
 
@@ -460,9 +460,9 @@ def test_every_bootstrap_projection_serves_one_capture_text_per_level(
     from the projection every connector client reads first while full and
     diagnostics still carried it. The three projections must serve prominence's
     own text, byte for byte."""
-    from exomem import commands
+    from evermatter import commands
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     (tmp_path / "Knowledge Base").mkdir()
     served = {
         profile: commands.op_bootstrap(tmp_path, profile=profile)["engagement"]["contract"][
@@ -628,7 +628,7 @@ def test_a_context_value_does_not_leak_into_the_other_context(config, saved):
 
 def test_the_operator_override_still_beats_a_context_value(config, saved, monkeypatch):
     saved(stored="maximal", contexts={"coding": "balanced"})
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
 
     assert prominence.resolve("codex") == "light"
     assert prominence._active_source("codex") == "env"
@@ -685,7 +685,7 @@ def test_an_unusable_record_keeps_its_diagnostic_and_caps_the_served_contract(co
 
 def _proactive_keys(payload: dict) -> tuple[bool, bool, str]:
     """(durable, observed, envelope disposition) from one engagement payload."""
-    from exomem import envelope as envelope_module
+    from evermatter import envelope as envelope_module
 
     effective = payload["contract"]["effective_capture"]
     served = envelope_module.resolved(
@@ -737,7 +737,7 @@ def test_the_floor_reaches_the_envelope_without_being_handed_the_gate(config, sa
     `envelope.active` is what `capture_sweep` asks before emitting, and it never
     sees an `engagement` payload to take a gate from.
     """
-    from exomem import envelope as envelope_module
+    from evermatter import envelope as envelope_module
 
     saved(unavailable="PREFERENCE_STATE_UNAVAILABLE")
 
@@ -752,7 +752,7 @@ def test_an_explicit_level_still_asks_what_that_level_would_give(config, saved):
     payload documents the levels, and a floor that leaked into them would make
     the level table describe this one broken request instead.
     """
-    from exomem import envelope as envelope_module
+    from evermatter import envelope as envelope_module
 
     saved(unavailable="PREFERENCE_STATE_UNAVAILABLE")
 
@@ -783,7 +783,7 @@ def test_explicit_machine_config_still_beats_an_unusable_record(config, saved):
 
 def test_the_operator_override_still_beats_an_unusable_record(config, saved, monkeypatch):
     saved(unavailable="PREFERENCE_STATE_UNAVAILABLE")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
 
     assert prominence.resolve("claude-ai") == "maximal"
     assert prominence._active_source("claude-ai") == "env"
@@ -854,7 +854,7 @@ def test_the_levels_view_shows_what_each_contexts_clients_actually_get(
     their chat app or coding client does not get. Asked without any client, it
     must still report both contexts, each with the rung that decided it."""
     if env is not None:
-        monkeypatch.setenv("EXOMEM_PROMINENCE", env)
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", env)
     if machine is not None:
         config.write_text(json.dumps({"schema": 1, "prominence": machine}), "utf-8")
     extra = {"unavailable": "PREFERENCE_STATE_UNAVAILABLE"} if unreadable else {}

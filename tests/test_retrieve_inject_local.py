@@ -2,7 +2,7 @@
 
 When a local client token file and a local port are configured, the REST-first
 rung posts to the managed service's loopback-only local listener with that
-token before anything else, and never to `EXOMEM_HOST`. For one release a
+token before anything else, and never to `EVERMATTER_HOST`. For one release a
 failed local request still falls through to the lifted-key request. The final
 test runs the shipped script as a subprocess over real loopback HTTP.
 """
@@ -21,9 +21,9 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-import exomem
+import evermatter
 
-RETRIEVE_SCRIPT = Path(exomem.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 LOCAL_TOKEN = "exo_s1.synthetic-local-client-token"
 HITS = [{"path": "Notes/local.md", "type": "note", "updated": "2026-09-01"}]
 
@@ -41,19 +41,19 @@ hook = _load_hook_module()
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for var in (
-        "EXOMEM_RETRIEVE_INJECT",
-        "EXOMEM_RETRIEVE_INJECT_CLI",
-        "EXOMEM_REST_API_KEY",
-        "EXOMEM_REST_PORT",
-        "EXOMEM_LOCAL_TOKEN_FILE",
-        "EXOMEM_LOCAL_PORT",
-        "EXOMEM_HOST",
+        "EVERMATTER_RETRIEVE_INJECT",
+        "EVERMATTER_RETRIEVE_INJECT_CLI",
+        "EVERMATTER_REST_API_KEY",
+        "EVERMATTER_REST_PORT",
+        "EVERMATTER_LOCAL_TOKEN_FILE",
+        "EVERMATTER_LOCAL_PORT",
+        "EVERMATTER_HOST",
         "XDG_CONFIG_HOME",
         "KB_RETRIEVE_INJECT",
         "KB_RETRIEVE_INJECT_CLI",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "absent-service.env"))
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "absent-service.env"))
 
 
 class _Response:
@@ -98,10 +98,10 @@ def _ok(request) -> _Response:  # noqa: ANN001
 def test_the_local_listener_answers_first_with_the_local_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
-    monkeypatch.setenv("EXOMEM_LOCAL_PORT", "8764")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "lifted-owner-key")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
+    monkeypatch.setenv("EVERMATTER_LOCAL_PORT", "8764")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "lifted-owner-key")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook, "_fetch_via_cli", lambda *a, **k: pytest.fail("CLI must not run"))
     seen = _record_requests(monkeypatch, _ok)
 
@@ -112,9 +112,9 @@ def test_the_local_listener_answers_first_with_the_local_token(
 def test_a_failed_local_request_falls_back_to_the_lifted_key_for_one_release(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
-    monkeypatch.setenv("EXOMEM_LOCAL_PORT", "8764")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "lifted-owner-key")
+    monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
+    monkeypatch.setenv("EVERMATTER_LOCAL_PORT", "8764")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "lifted-owner-key")
 
     def answer(request) -> _Response:  # noqa: ANN001
         if ":8764/" in request.full_url:
@@ -133,9 +133,9 @@ def test_a_failed_local_request_falls_back_to_the_lifted_key_for_one_release(
 def test_the_local_rung_never_follows_exomem_host(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
-    monkeypatch.setenv("EXOMEM_LOCAL_PORT", "8764")
-    monkeypatch.setenv("EXOMEM_HOST", "evil.example")
+    monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
+    monkeypatch.setenv("EVERMATTER_LOCAL_PORT", "8764")
+    monkeypatch.setenv("EVERMATTER_HOST", "evil.example")
     seen = _record_requests(monkeypatch, _ok)
 
     assert hook._gather_hits_with_lane("prompt")[1] == "local"
@@ -146,9 +146,9 @@ def test_the_local_port_can_come_from_the_managed_service_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     service_env = tmp_path / "service.env"
-    service_env.write_text('EXOMEM_REST_API_KEY="k"\nEXOMEM_LOCAL_PORT="9764"\n')
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(service_env))
-    monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
+    service_env.write_text('EVERMATTER_REST_API_KEY="k"\nEVERMATTER_LOCAL_PORT="9764"\n')
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(service_env))
+    monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
     seen = _record_requests(monkeypatch, _ok)
 
     assert hook._gather_hits_with_lane("prompt")[1] == "local"
@@ -164,12 +164,12 @@ def test_without_a_usable_token_and_port_the_local_rung_is_skipped(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None, port: str | None
 ) -> None:
     if token is not None:
-        monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path, token)))
+        monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path, token)))
     else:
-        monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(tmp_path / "missing.token"))
+        monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(tmp_path / "missing.token"))
     if port is not None:
-        monkeypatch.setenv("EXOMEM_LOCAL_PORT", port)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "lifted-owner-key")
+        monkeypatch.setenv("EVERMATTER_LOCAL_PORT", port)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "lifted-owner-key")
     seen = _record_requests(monkeypatch, _ok)
 
     assert hook._gather_hits_with_lane("prompt")[1] == "rest"
@@ -179,8 +179,8 @@ def test_without_a_usable_token_and_port_the_local_rung_is_skipped(
 def test_working_set_mode_uses_the_same_local_rung(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
-    monkeypatch.setenv("EXOMEM_LOCAL_PORT", "8764")
+    monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
+    monkeypatch.setenv("EVERMATTER_LOCAL_PORT", "8764")
     packet = {"abstained": True, "abstention": {"reason": "no_anchor"}}
     seen = _record_requests(
         monkeypatch,
@@ -222,15 +222,15 @@ def test_the_shipped_script_injects_hits_from_the_local_listener(tmp_path: Path)
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(home),
         "USERPROFILE": str(home),
-        "EXOMEM_HOOK_HOME": str(home),
-        "EXOMEM_HOOK_CLIENT": "claude",
-        "EXOMEM_RETRIEVE_INJECT": "1",
-        "EXOMEM_LOCAL_TOKEN_FILE": str(_token_file(tmp_path)),
-        "EXOMEM_LOCAL_PORT": str(local.server_address[1]),
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
-        "EXOMEM_SERVICE_ENV": str(tmp_path / "absent-service.env"),
-        "EXOMEM_CONFIG_PATH": str(tmp_path / "absent-config.json"),
+        "EVERMATTER_HOOK_HOME": str(home),
+        "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_RETRIEVE_INJECT": "1",
+        "EVERMATTER_LOCAL_TOKEN_FILE": str(_token_file(tmp_path)),
+        "EVERMATTER_LOCAL_PORT": str(local.server_address[1]),
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
+        "EVERMATTER_SERVICE_ENV": str(tmp_path / "absent-service.env"),
+        "EVERMATTER_CONFIG_PATH": str(tmp_path / "absent-config.json"),
     }
     try:
         proc = subprocess.run(

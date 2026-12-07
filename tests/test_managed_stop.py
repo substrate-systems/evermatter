@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import managed_stop
+from evermatter import managed_stop
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="managed stops run under systemd on Linux")
 
@@ -23,7 +23,7 @@ def test_background_work_and_a_stop_exclude_each_other_across_processes(tmp_path
     other_process = "\n".join((
         "import os, sys",
         "from pathlib import Path",
-        "from exomem.managed_stop import try_lock",
+        "from evermatter.managed_stop import try_lock",
         "held = try_lock(Path(sys.argv[1]), tuple(map(int, sys.argv[2:4])), exclusive=sys.argv[4] == 'stop')",
         "if held is None:",
         "    sys.exit(3)",
@@ -177,8 +177,8 @@ import asyncio, sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from exomem import managed_stop, service_manager
-from exomem.service_ingress import ServiceIngress
+from evermatter import managed_stop, service_manager
+from evermatter.service_ingress import ServiceIngress
 
 root = Path(sys.argv[1])
 worker = managed_stop.register_worker(root / managed_stop.WORKER_SOCKET_NAME, repair_key="")
@@ -259,7 +259,7 @@ def test_helper_install_refuses_unsafe_previous_files(tmp_path, target, kind):
     script = """
 import sys
 from pathlib import Path
-from exomem import managed_stop
+from evermatter import managed_stop
 root = Path(sys.argv[1])
 unit_file = root / 'example.service'
 values = {'FragmentPath': str(unit_file), 'MainPID': 42, 'ControlGroup': '/test', 'ExecStop': []}
@@ -449,26 +449,26 @@ def test_dispatch_requires_the_loaded_unit_to_allow_the_recorded_grace(
 def test_stopped_binding_applies_manager_settings_before_the_unit_file(tmp_path, monkeypatch):
     binding = tmp_path / "worker.env"
     vault, state = tmp_path / "vault", tmp_path / "state"
-    binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
     values = {
         "EnvironmentFiles": [[str(binding), False]], "Environment": [], "UnsetEnvironment": [],
         "MainPID": 0, "Job": [0, "/"], "ActiveState": "inactive", "WorkingDirectory": str(tmp_path),
     }
     monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
     monkeypatch.setattr(managed_stop, "_unit_property", lambda _unit, _interface, prop: values[prop])
-    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [f"EXOMEM_VAULT_PATH={tmp_path / 'old'}"])
+    monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [f"EVERMATTER_VAULT_PATH={tmp_path / 'old'}"])
 
     args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
     with pytest.raises(ValueError, match="different values"):
         managed_stop.verify_unit_binding(*args)
-    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
     managed_stop.verify_unit_binding(*args)
 
 
 def test_held_cleanup_binding_refuses_a_queued_job(tmp_path, monkeypatch):
     binding = tmp_path / "worker.env"
     vault, state = tmp_path / "vault", tmp_path / "state"
-    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
     worker = managed_stop.register_worker(tmp_path / managed_stop.WORKER_SOCKET_NAME)
     group = managed_stop.control_group(worker.pid)
     intent = managed_stop.StopIntent(
@@ -497,7 +497,7 @@ def test_refresh_binding_refuses_a_serving_worker_that_records_no_placement(tmp_
     because this check refuses it. Fails when a refresh accepts a worker whose placement nothing proves."""
     binding = tmp_path / "worker.env"
     vault, state = tmp_path / "vault", tmp_path / "state"
-    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+    binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
     monkeypatch.setattr(managed_stop, "verify_unit_runtime", lambda *_args, **_kwargs: "loaded")
     monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: [])
     args = (tmp_path, "service", tmp_path / "service.unit", Path(sys.executable), binding, vault, state)
@@ -524,8 +524,8 @@ def test_refresh_binding_refuses_a_serving_worker_that_records_no_placement(tmp_
 def test_refresh_binding_refuses_an_optional_environment_file_pattern(tmp_path, monkeypatch):
     binding = tmp_path / "worker.env"
     vault, state = tmp_path / "vault", tmp_path / "state"
-    binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
-    (tmp_path / "extra-local.env").write_text(f"EVERMATTER_VAULT_PATH={tmp_path / 'other'}\n")
+    binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
+    (tmp_path / "extra-local.env").write_text(f"EXOMEM_VAULT_PATH={tmp_path / 'other'}\n")
     files = [[str(binding), False], [str(tmp_path / "absent.env"), True]]
     values = {
         "EnvironmentFiles": files, "Environment": [], "UnsetEnvironment": [],
@@ -549,7 +549,7 @@ def test_refresh_binding_refuses_an_optional_environment_file_pattern(tmp_path, 
 ])
 def test_refresh_binding_reads_required_environment_files_safely(tmp_path, kind, refusal):
     binding, extra = tmp_path / "worker.env", tmp_path / "site.env"
-    binding.write_text(f"EXOMEM_VAULT_PATH={tmp_path / 'vault'}\n", encoding="utf-8")
+    binding.write_text(f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}\n", encoding="utf-8")
     if kind == "pipe":
         os.mkfifo(extra)
     elif kind == "oversize":
@@ -557,14 +557,14 @@ def test_refresh_binding_reads_required_environment_files_safely(tmp_path, kind,
             handle.truncate(managed_stop._ENVIRONMENT_FILE_LIMIT + 1)
     else:
         target = tmp_path / "site-target.env"
-        target.write_text(f"EXOMEM_STATE_ROOT={tmp_path / 'state'}\n", encoding="utf-8")
+        target.write_text(f"EVERMATTER_STATE_ROOT={tmp_path / 'state'}\n", encoding="utf-8")
         extra.symlink_to(target)
 
     # Run out of process so a regression cannot leave pytest hanging on a pipe with no writer.
     script = """
 import sys
 from pathlib import Path
-from exomem import managed_stop
+from evermatter import managed_stop
 root = Path(sys.argv[1])
 binding = root / 'worker.env'
 values = {'EnvironmentFiles': [[str(binding), False], [str(root / 'site.env'), False]],
@@ -596,7 +596,7 @@ def launcher_unit(tmp_path, monkeypatch):
     venv.EnvBuilder(with_pip=False).create(install)
     python = install / "bin" / "python"
     site_packages = install / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-    package = site_packages / "exomem"
+    package = site_packages / "evermatter"
     package.mkdir()
     (package / "__init__.py").touch()
     (package / "service_manager.py").write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
@@ -605,7 +605,7 @@ def launcher_unit(tmp_path, monkeypatch):
     cwd.mkdir()
     overlay = tmp_path / "worker.env"
     overlay.touch()
-    argv = [str(python), "-m", "exomem.service_manager", "serve", "--runtime-dir", str(tmp_path)]
+    argv = [str(python), "-m", "evermatter.service_manager", "serve", "--runtime-dir", str(tmp_path)]
     values = {
         "FragmentPath": str(unit_file), "ExecStart": [[str(python), argv]], "MainPID": 0,
         "RootDirectory": "", "RootImage": "", "PAMName": "", "WorkingDirectory": str(cwd),
@@ -627,7 +627,7 @@ def test_launcher_preflight_requires_unshadowed_legacy_imports(launcher_unit):
         managed_stop.verify_unit_launcher(*args, main_pid=0)
 
     overlay.write_text("", encoding="utf-8")
-    (cwd / "exomem.py").write_text("raise AssertionError('must never import the shadow')\n", encoding="utf-8")
+    (cwd / "evermatter.py").write_text("raise AssertionError('must never import the shadow')\n", encoding="utf-8")
     with pytest.raises(ValueError, match="could not verify the installed launcher import"):
         managed_stop.verify_unit_launcher(*args, main_pid=0)
 
@@ -680,7 +680,7 @@ def test_refresh_binding_proves_the_hosted_state_anchor(tmp_path, monkeypatch, w
     monkeypatch.setattr(managed_stop, "_busctl", lambda *_args: inherited)
 
     def set_hosted_root(path):
-        settings = f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n"
+        settings = f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n"
         assignment = f"EVERMATTER_HOSTED_STATE_ROOT={path}"
         if worker_overlay:
             settings += assignment + "\n"
@@ -697,7 +697,7 @@ def test_refresh_binding_proves_the_hosted_state_anchor(tmp_path, monkeypatch, w
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    os.environ.get("EVERMATTER_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
 def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
@@ -712,14 +712,14 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
     python = Path(sys.executable)
     other_value = r'{"path":"relative\\name"}'.replace("\\", "\\\\").replace('"', '\\"') + "\nsecond line"
     binding.write_text(
-        f'OTHER="{other_value}"\nEXOMEM_VAULT_PATH="{vault}"\nEXOMEM_STATE_ROOT="{state}"\n'
+        f'OTHER="{other_value}"\nEVERMATTER_VAULT_PATH="{vault}"\nEVERMATTER_STATE_ROOT="{state}"\n'
     )
-    other_binding.write_text(f"EXOMEM_VAULT_PATH={tmp_path / 'other'}\nEXOMEM_STATE_ROOT={state}\n")
+    other_binding.write_text(f"EVERMATTER_VAULT_PATH={tmp_path / 'other'}\nEVERMATTER_STATE_ROOT={state}\n")
     unit_file.write_text(
-        f"[Service]\nEnvironment=EXOMEM_VAULT_PATH={tmp_path / 'inline'}\n"
+        f"[Service]\nEnvironment=EVERMATTER_VAULT_PATH={tmp_path / 'inline'}\n"
         f"EnvironmentFile={binding}\n"
         f"WorkingDirectory={tmp_path}\n"
-        f'ExecStart="{python}" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n'
+        f'ExecStart="{python}" -m evermatter.service_manager serve --runtime-dir "{runtime}" --port 8765\n'
     )
 
     def reload_units():
@@ -730,19 +730,19 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
         managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state, port=8765)
         with pytest.raises(ValueError, match="different listener port"):
             managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state, port=8766)
-        binding.write_text(f"EXOMEM_VAULT_PATH={vault} # another path\nEXOMEM_STATE_ROOT={state}\n")
+        binding.write_text(f"EVERMATTER_VAULT_PATH={vault} # another path\nEVERMATTER_STATE_ROOT={state}\n")
         with pytest.raises(ValueError, match="literal placement values"):
             managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
-        binding.write_text(f"OTHER=continued\\\nEXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+        binding.write_text(f"OTHER=continued\\\nEVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
         with pytest.raises(ValueError, match="literal placement values"):
             managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
         conf.parent.mkdir()
         conf.write_text(f"[Service]\nEnvironmentFile={other_binding}\n")
         other_binding.write_text(f'OTHER="{other_value}"\n')
-        binding.write_text(f"EXOMEM_VAULT_PATH={vault}\nEXOMEM_STATE_ROOT={state}\n")
+        binding.write_text(f"EVERMATTER_VAULT_PATH={vault}\nEVERMATTER_STATE_ROOT={state}\n")
         reload_units()
         managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
-        other_binding.write_text(f"OTHER=note\u2028EXOMEM_VAULT_PATH={tmp_path / 'other'}\n")
+        other_binding.write_text(f"OTHER=note\u2028EVERMATTER_VAULT_PATH={tmp_path / 'other'}\n")
         with pytest.raises(ValueError, match="supervisor would launch"):
             managed_stop.verify_unit_binding(runtime, unit, unit_file, python, binding, vault, state)
         conf.write_text(f"[Service]\nEnvironmentFile=\nEnvironmentFile={other_binding}\n")
@@ -758,7 +758,7 @@ def test_loaded_environment_file_controls_the_vault_proof(tmp_path):
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    os.environ.get("EVERMATTER_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
 @pytest.mark.parametrize(
@@ -793,7 +793,7 @@ def test_systemd_keeps_the_supervisors_grace(
         "from pathlib import Path\n"
         "root, source = map(Path, sys.argv[1:])\n"
         "sys.path.insert(0, str(source))\n"
-        "from exomem import managed_stop\n"
+        "from evermatter import managed_stop\n"
         "identity = managed_stop.register_worker(root / 'managed' / managed_stop.WORKER_SOCKET_NAME, repair_key='')\n"
         "(root / 'worker-pid').write_text(str(identity.pid))\n"
         "while not (root / 'request').exists(): time.sleep(0.02)\n"
@@ -898,7 +898,7 @@ def test_systemd_keeps_the_supervisors_grace(
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    os.environ.get("EVERMATTER_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
 def test_systemd_rejects_a_protected_stop_that_conflicts_with_a_pending_start() -> None:
@@ -928,7 +928,7 @@ def test_systemd_rejects_a_protected_stop_that_conflicts_with_a_pending_start() 
 
 
 @pytest.mark.skipif(
-    os.environ.get("EXOMEM_RUN_MANAGED_SYSTEMD_TESTS") != "1",
+    os.environ.get("EVERMATTER_RUN_MANAGED_SYSTEMD_TESTS") != "1",
     reason="Explicit isolated systemd user-unit integration run",
 )
 def test_a_loaded_runtime_override_cannot_rebind_a_stopped_bootstrap(tmp_path: Path) -> None:
@@ -941,7 +941,7 @@ def test_a_loaded_runtime_override_cannot_rebind_a_stopped_bootstrap(tmp_path: P
     override = dropin / "runtime.conf"
 
     def start_line(directory):
-        arguments = [sys.executable, "-m", "exomem.service_manager", "serve", "--runtime-dir", str(directory)]
+        arguments = [sys.executable, "-m", "evermatter.service_manager", "serve", "--runtime-dir", str(directory)]
         return "ExecStart=:" + " ".join(map(managed_stop._systemd_literal, arguments)) + "\n"
 
     def reload_units():

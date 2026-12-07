@@ -21,7 +21,7 @@ from fastmcp import Client
 from starlette.testclient import TestClient
 from test_incident_records_routing import INCIDENTS, LEDGER, _incident_vault, _terminal_routing
 
-from exomem import (
+from evermatter import (
     call_ledger,
     capabilities,
     commands,
@@ -32,8 +32,8 @@ from exomem import (
     public_surface,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem._hooks import evermatter_capture_nudge as capture_hook
+from evermatter import server as server_module
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
 
 SHAPES = ("public", "grouped")
 GROUPED_NAMES = frozenset({"record_memory", "plan_memory"})
@@ -47,7 +47,7 @@ ALL_SPELLINGS = GROUPED_NAMES | RENDERED_NAMES
 FILING_TOOL = {"public": "add_record", "grouped": "record_memory"}
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-SCAFFOLD = REPOSITORY / "src" / "exomem" / "_scaffold"
+SCAFFOLD = REPOSITORY / "src" / "evermatter" / "_scaffold"
 
 
 def _mentions(text: str, names: frozenset[str] | set[str]) -> set[str]:
@@ -68,10 +68,10 @@ def _texts(value: object) -> list[str]:
 @pytest.fixture
 def build(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
 
     def make():
@@ -216,8 +216,8 @@ def test_bootstrap_routes_name_the_public_tools(vault, build) -> None:
 
 def test_rest_and_cli_bootstrap_still_name_the_grouped_commands(vault, monkeypatch) -> None:
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
     rest = TestClient(server_module.build_server(require_auth=False).http_app())
     served = rest.post(
         "/api/bootstrap", json={"profile": "full"}, headers={"Authorization": "Bearer sekret"}

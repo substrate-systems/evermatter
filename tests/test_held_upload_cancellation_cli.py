@@ -17,7 +17,7 @@ from test_local_ingress_worker import (
     managed as managed,
 )
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     capabilities,
     commands,
@@ -28,14 +28,14 @@ from exomem import (
     server_rest,
     server_transfer,
 )
-from exomem.__main__ import _core_op_main
-from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
-from exomem.public_surface import build_tools, public_surface
+from evermatter.__main__ import _core_op_main
+from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
+from evermatter.public_surface import build_tools, public_surface
 
 
 def test_cli_uses_the_holding_local_session_and_releases_its_upload_capacity(vault, tmp_path, managed, capsys):
     """A different valid client cannot cancel the upload; the holding client can replace it afterward."""
-    managed.setenv("EXOMEM_LOCAL_UPLOAD_MAX_BYTES", "16")
+    managed.setenv("EVERMATTER_LOCAL_UPLOAD_MAX_BYTES", "16")
     public, local = _authorities(tmp_path)
     mcp = server.ExomemFastMCP("held-upload-cancellation", auth=None)
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "transfer_artifact")
@@ -105,7 +105,7 @@ def test_cli_uses_the_holding_local_session_and_releases_its_upload_capacity(vau
                 {"index": 0, "state": "unavailable"}, {"index": 1, "state": "unavailable"},
             ]
             assert reference not in json.dumps(refused)
-            from exomem import reserved_paths, writer_lease
+            from evermatter import reserved_paths, writer_lease
 
             def no_canonical_work(*args, **kwargs):
                 raise AssertionError("cancellation entered canonical writer or global cleanup")
@@ -148,7 +148,7 @@ def test_cli_forwards_the_protected_authorization_session_only_to_the_local_list
     import os
     import secrets
 
-    from exomem.governance import authorization_sessions
+    from evermatter.governance import authorization_sessions
 
     credential = authorization_sessions._encode_credential(secrets.token_bytes(16), secrets.token_bytes(32))
     token_file = tmp_path / "owner.token"

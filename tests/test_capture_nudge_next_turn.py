@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem._hooks import evermatter_retrieve_nudge as retrieve_hook
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
 
-HOOKS = Path(__file__).resolve().parents[1] / "src" / "exomem" / "_hooks"
+HOOKS = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_hooks"
 SESSION = "session-next-turn"
 #: The stable start of the capture reminder, which is all these tests pin of its wording.
 MARKER = "[Evermatter capture check]"
@@ -35,12 +35,12 @@ def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
         **keep,
         "HOME": str(home),
         "USERPROFILE": str(home),
-        "EXOMEM_HOOK_HOME": str(tmp_path / "state"),
-        "EXOMEM_HOOK_CLIENT": "claude",
-        "EXOMEM_CONFIG_PATH": str(tmp_path / "config.json"),
-        "EXOMEM_PROMINENCE": "balanced",
-        "EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
-        "EXOMEM_EPISODE_ASK_TURNS": "0",
+        "EVERMATTER_HOOK_HOME": str(tmp_path / "state"),
+        "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_CONFIG_PATH": str(tmp_path / "config.json"),
+        "EVERMATTER_PROMINENCE": "balanced",
+        "EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_EPISODE_ASK_TURNS": "0",
         **extra,
     }
 
@@ -107,7 +107,7 @@ def test_a_deferred_reminder_arrives_once_on_the_next_prompt(tmp_path, source):
     """
     extra = {}
     if source == "env":
-        extra["EXOMEM_CAPTURE_NUDGE_DELIVERY"] = "next-turn"
+        extra["EVERMATTER_CAPTURE_NUDGE_DELIVERY"] = "next-turn"
     else:
         (tmp_path / "config.json").write_text(
             json.dumps({"capture_nudge_delivery": "next-turn"}), encoding="utf-8"
@@ -129,37 +129,37 @@ def test_a_deferred_reminder_arrives_once_on_the_next_prompt(tmp_path, source):
 def test_a_placement_conflict_skips_the_turn_in_both_hooks(tmp_path):
     """The failure: a hook picks one of two different vaults and nudges on a guess."""
     (tmp_path / "agreed").mkdir()
-    agreed = _env(tmp_path / "agreed", EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
+    agreed = _env(tmp_path / "agreed", EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
     assert _stop(tmp_path / "agreed", agreed) == ""
     assert _pending(tmp_path / "agreed")
     assert retrieve_hook.REMINDER in _prompt(agreed, PROMPT)
 
     conflicted = _env(
         tmp_path,
-        EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn",
-        EXOMEM_VAULT_PATH=str(tmp_path / "vault-a"),
-        EVERMATTER_VAULT_PATH=str(tmp_path / "vault-b"),
+        EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn",
+        EVERMATTER_VAULT_PATH=str(tmp_path / "vault-a"),
+        EXOMEM_VAULT_PATH=str(tmp_path / "vault-b"),
     )
 
     assert _stop(tmp_path, conflicted) == ""
     assert not _pending(tmp_path)
     assert _prompt(conflicted, PROMPT) == ""
-    assert "EVERMATTER_VAULT_PATH and EXOMEM_VAULT_PATH" in _log(tmp_path)
+    assert "EXOMEM_VAULT_PATH and EVERMATTER_VAULT_PATH" in _log(tmp_path)
 
 
 def test_a_conflict_in_a_setting_that_picks_no_data_lets_both_hooks_run(tmp_path):
     """The failure: one stray setting that the hook never reads silences every nudge, every turn."""
     conflicted = _env(
         tmp_path,
-        EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn",
-        EVERMATTER_CAPTURE_NUDGE_DELIVERY="inline",
+        EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn",
+        EXOMEM_CAPTURE_NUDGE_DELIVERY="inline",
     )
 
     assert _stop(tmp_path, conflicted) == ""
-    assert _pending(tmp_path)  # EXOMEM_CAPTURE_NUDGE_DELIVERY won: the reminder waits for the next prompt
+    assert _pending(tmp_path)  # EVERMATTER_CAPTURE_NUDGE_DELIVERY won: the reminder waits for the next prompt
     assert retrieve_hook.REMINDER in _prompt(conflicted, PROMPT)
     log = _log(tmp_path)
-    assert "EVERMATTER_CAPTURE_NUDGE_DELIVERY and EXOMEM_CAPTURE_NUDGE_DELIVERY" in log
+    assert "EXOMEM_CAPTURE_NUDGE_DELIVERY and EVERMATTER_CAPTURE_NUDGE_DELIVERY" in log
     assert "inline" not in log and "next-turn" not in log  # the log names variables, never values
 
 
@@ -167,10 +167,10 @@ def test_a_hook_flag_wins_over_an_inherited_product_prefix_name_in_both_hooks(tm
     """The failure: the flag's value disagrees with the inherited EVERMATTER_ name, so the hook skips every turn."""
     env = _env(
         tmp_path,
-        EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn",
-        EVERMATTER_HOOK_HOME=str(tmp_path / "inherited-home"),
+        EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn",
+        EXOMEM_HOOK_HOME=str(tmp_path / "inherited-home"),
     )
-    del env["EXOMEM_HOOK_HOME"]
+    del env["EVERMATTER_HOOK_HOME"]
     flag = ("--hook-home", str(tmp_path / "state"))
 
     assert _stop(tmp_path, env, *flag) == ""
@@ -181,7 +181,7 @@ def test_a_hook_flag_wins_over_an_inherited_product_prefix_name_in_both_hooks(tm
 
 def test_the_deferred_reminder_shares_one_reply_with_the_retrieval_reminder(tmp_path):
     """The failure: two JSON objects on stdout, or one block overwriting the other."""
-    env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
     _stop(tmp_path, env)
 
     context = _prompt(env, PROMPT)
@@ -192,7 +192,7 @@ def test_the_deferred_reminder_shares_one_reply_with_the_retrieval_reminder(tmp_
 
 def test_the_native_activation_path_delivers_the_deferred_reminder(tmp_path):
     """The failure: with native activation the prompt hook answers on its own path and never delivers."""
-    env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
     _stop(tmp_path, env, "--activation-mode", "mcp")
     event = {"hook_event_name": "UserPromptSubmit", "session_id": SESSION, "prompt": PROMPT}
 
@@ -212,7 +212,7 @@ def test_the_native_activation_path_delivers_the_deferred_reminder(tmp_path):
 
 def test_a_pending_reminder_older_than_six_hours_is_dropped_unread(tmp_path):
     """The failure: an old reminder describes a turn the agent no longer has in mind."""
-    env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
     _stop(tmp_path, env)
     stale = time.time() - SIX_HOURS - 60
     [marker] = _pending(tmp_path)
@@ -226,9 +226,9 @@ def test_the_episode_ask_still_blocks_in_next_turn_mode(tmp_path):
     """The failure: the episode ask is deferred along with the per-turn reminder."""
     env = _env(
         tmp_path,
-        EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn",
-        EXOMEM_EPISODE_ASK_TURNS="1",
-        EXOMEM_EPISODE_ASK_COOLDOWN_SEC="0",
+        EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn",
+        EVERMATTER_EPISODE_ASK_TURNS="1",
+        EVERMATTER_EPISODE_ASK_COOLDOWN_SEC="0",
     )
 
     reply = json.loads(_stop(tmp_path, env, reply="We settled the finish. " + "x" * 400))
@@ -243,7 +243,7 @@ def test_an_unknown_delivery_value_keeps_the_stop_blocking(tmp_path):
     (tmp_path / "config.json").write_text(
         json.dumps({"capture_nudge_delivery": "next-turn"}), encoding="utf-8"
     )
-    env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next_turn")
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next_turn")
 
     reply = json.loads(_stop(tmp_path, env))
 
@@ -254,7 +254,7 @@ def test_an_unknown_delivery_value_keeps_the_stop_blocking(tmp_path):
 
 def test_a_reminder_that_cannot_be_deferred_blocks_the_stop(tmp_path):
     """The failure: an unwritable state file drops the reminder without a word."""
-    env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
     nudge_cache = tmp_path / "state" / ".cache" / "exomem-nudge"
     nudge_cache.parent.mkdir(parents=True)
     nudge_cache.write_text("", encoding="utf-8")  # a file where the marker's directory must go
@@ -270,11 +270,11 @@ def test_codex_defers_and_delivers_under_its_own_home(tmp_path):
     codex_home = tmp_path / "codex-home"
     env = _env(
         tmp_path,
-        EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn",
-        EXOMEM_PROMINENCE="maximal",
+        EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn",
+        EVERMATTER_PROMINENCE="maximal",
         CODEX_HOME=str(codex_home),
     )
-    del env["EXOMEM_HOOK_HOME"], env["EXOMEM_HOOK_CLIENT"]
+    del env["EVERMATTER_HOOK_HOME"], env["EVERMATTER_HOOK_CLIENT"]
     # No transcript: Codex hands the final text over directly, and `maximal` gates on its length.
     stop = {"session_id": SESSION, "last_assistant_message": "Done. " + "x" * 200}
 
@@ -286,7 +286,7 @@ def test_codex_defers_and_delivers_under_its_own_home(tmp_path):
 
 def test_sessions_whose_ids_sanitise_alike_keep_their_own_reminders(tmp_path):
     """The failure: a sanitised or truncated id joins two sessions, and one takes the other's reminder."""
-    env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
     _stop(tmp_path, env, session="session/alpha")
 
     assert _prompt(env, "yes", session="session_alpha") == ""

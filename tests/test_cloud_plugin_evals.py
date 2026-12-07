@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cloud_plugin_evals as checks
+from evermatter import cloud_plugin_evals as checks
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = {

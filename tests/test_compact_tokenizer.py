@@ -14,7 +14,7 @@ import pytest
 
 tokenizers = pytest.importorskip("tokenizers")
 
-from exomem import compact_tokenizer, embedding_backend  # noqa: E402
+from evermatter import compact_tokenizer, embedding_backend  # noqa: E402
 
 MAX_LENGTH = 8
 PAD_TOKEN = "<pad>"

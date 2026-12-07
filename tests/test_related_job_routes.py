@@ -2,9 +2,9 @@
 
 import pytest
 
-from exomem import commands, operation_entries
-from exomem.cli_ops import OpError
-from exomem.command_surface import resolve_invocation
+from evermatter import commands, operation_entries
+from evermatter.cli_ops import OpError
+from evermatter.command_surface import resolve_invocation
 
 
 @pytest.mark.parametrize(
@@ -64,7 +64,7 @@ def test_optional_grant_scope_keeps_exact_cross_spelling_arguments(scope):
 
 
 def test_query_filter_schema_comes_from_the_existing_query_contract():
-    from exomem.query_compat import DEFAULT_OP, OPS, filter_items_schema
+    from evermatter.query_compat import DEFAULT_OP, OPS, filter_items_schema
 
     item = filter_items_schema()["items"]
     assert item["required"] == ["column"]
@@ -77,7 +77,7 @@ def test_query_filter_schema_comes_from_the_existing_query_contract():
 
 
 def test_non_capture_effects_do_not_satisfy_the_capture_hook():
-    from exomem._hooks.evermatter_capture_nudge import _successful_kb_write
+    from evermatter._hooks.evermatter_capture_nudge import _successful_kb_write
 
     for name, kind in (("change_settings", "set"), ("manage_authorization_session", "open"),
                        ("change_media", "retry")):
@@ -88,7 +88,7 @@ def test_remote_repair_discovery_keeps_the_existing_maintenance_admission():
     variants = [variant.action for command in commands.product_commands_for("mcp")
                 for rendering in command.renderings if rendering.name == "repair_memory"
                 for variant in rendering.variants]
-    from exomem.writer_lease import remote_admitted_maintenance_modes
+    from evermatter.writer_lease import remote_admitted_maintenance_modes
 
     # Remote discovery publishes exactly the maintenance writes remote admission accepts.
     assert set(variants) == remote_admitted_maintenance_modes()

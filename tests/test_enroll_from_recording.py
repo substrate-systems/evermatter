@@ -15,9 +15,9 @@ import httpx2
 import numpy as np
 import pytest
 
-from exomem import commands, enroll_speaker, extraction_parts, operation_entries, preserve, speaker_names, speech_attach, voice_embed, voice_profiles
-from exomem.cloud_import_client import CloudImportClientConfig
-from exomem.speaker_attribution import attribute_clusters
+from evermatter import commands, enroll_speaker, extraction_parts, operation_entries, preserve, speaker_names, speech_attach, voice_embed, voice_profiles
+from evermatter.cloud_import_client import CloudImportClientConfig
+from evermatter.speaker_attribution import attribute_clusters
 
 AUDIO = b"owner talking, then a guest talking"
 VOICE_OWNER = np.array([1.0, 0.0, 0.0])

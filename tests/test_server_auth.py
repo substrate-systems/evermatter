@@ -8,19 +8,19 @@ import pytest
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl
 
-from exomem import server_auth
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.lease_coordinator import create_app
-from exomem.remote_oauth_storage import RemoteOAuthStorage
+from evermatter import server_auth
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.lease_coordinator import create_app
+from evermatter.remote_oauth_storage import RemoteOAuthStorage
 
 
 def _set_oauth_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
     values = {
         "GITHUB_CLIENT_ID": "github-client",
         "GITHUB_CLIENT_SECRET": "github-secret",
-        "EXOMEM_GITHUB_USERNAME": "Person",
-        "EXOMEM_GITHUB_USER_ID": "123456",
-        "EXOMEM_JWT_SIGNING_KEY": "stable-signing-root",
+        "EVERMATTER_GITHUB_USERNAME": "Person",
+        "EVERMATTER_GITHUB_USER_ID": "123456",
+        "EVERMATTER_JWT_SIGNING_KEY": "stable-signing-root",
     }
     values.update(overrides)
     for key, value in values.items():
@@ -36,9 +36,9 @@ def test_stdio_auth_disabled_needs_no_oauth_environment(
     for key in (
         "GITHUB_CLIENT_ID",
         "GITHUB_CLIENT_SECRET",
-        "EXOMEM_GITHUB_USERNAME",
-        "EXOMEM_GITHUB_USER_ID",
-        "EXOMEM_JWT_SIGNING_KEY",
+        "EVERMATTER_GITHUB_USERNAME",
+        "EVERMATTER_GITHUB_USER_ID",
+        "EVERMATTER_JWT_SIGNING_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -48,8 +48,8 @@ def test_stdio_auth_disabled_needs_no_oauth_environment(
 @pytest.mark.parametrize(
     ("missing_key", "message"),
     [
-        ("EXOMEM_JWT_SIGNING_KEY", "EVERMATTER_JWT_SIGNING_KEY"),
-        ("EXOMEM_GITHUB_USER_ID", "EVERMATTER_GITHUB_USER_ID"),
+        ("EVERMATTER_JWT_SIGNING_KEY", "EVERMATTER_JWT_SIGNING_KEY"),
+        ("EVERMATTER_GITHUB_USER_ID", "EVERMATTER_GITHUB_USER_ID"),
     ],
 )
 def test_http_oauth_requires_explicit_trust_anchors(
@@ -69,7 +69,7 @@ def test_http_oauth_rejects_invalid_immutable_user_id(
     monkeypatch: pytest.MonkeyPatch,
     raw: str,
 ) -> None:
-    _set_oauth_env(monkeypatch, EXOMEM_GITHUB_USER_ID=raw)
+    _set_oauth_env(monkeypatch, EVERMATTER_GITHUB_USER_ID=raw)
 
     with pytest.raises(RuntimeError, match="positive numeric"):
         server_auth.build_oauth(require_auth=True, base_url="https://memory.example")
@@ -80,7 +80,7 @@ def test_build_session_authority_uses_encrypted_local_store(
     tmp_path: Path,
 ) -> None:
     _set_oauth_env(monkeypatch)
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     from fastmcp import settings
 
     monkeypatch.setattr(settings, "home", tmp_path)
@@ -97,13 +97,13 @@ def test_build_session_authority_uses_authenticated_uncached_remote_store(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SESSION_STALE_GRACE_SECONDS", raising=False)
+    monkeypatch.delenv("EVERMATTER_SESSION_STALE_GRACE_SECONDS", raising=False)
     _set_oauth_env(
         monkeypatch,
-        EXOMEM_OAUTH_STORAGE_URL="https://coordinator.example",
-        EXOMEM_OAUTH_STORAGE_NAMESPACE="vault",
-        EXOMEM_OAUTH_STORAGE_TOKEN="coordinator-secret",
-        EXOMEM_WRITER_LEASE_STATE_DIR=str(tmp_path),
+        EVERMATTER_OAUTH_STORAGE_URL="https://coordinator.example",
+        EVERMATTER_OAUTH_STORAGE_NAMESPACE="vault",
+        EVERMATTER_OAUTH_STORAGE_TOKEN="coordinator-secret",
+        EVERMATTER_WRITER_LEASE_STATE_DIR=str(tmp_path),
     )
 
     authority = server_auth.build_session_authority(base_url="https://memory.example")
@@ -120,9 +120,9 @@ def test_shared_session_authority_refuses_missing_storage_bearer(
 ) -> None:
     _set_oauth_env(
         monkeypatch,
-        EXOMEM_OAUTH_STORAGE_URL="https://coordinator.example",
-        EXOMEM_OAUTH_STORAGE_NAMESPACE="vault",
-        EXOMEM_OAUTH_STORAGE_TOKEN="",
+        EVERMATTER_OAUTH_STORAGE_URL="https://coordinator.example",
+        EVERMATTER_OAUTH_STORAGE_NAMESPACE="vault",
+        EVERMATTER_OAUTH_STORAGE_TOKEN="",
     )
 
     with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_TOKEN"):
@@ -133,10 +133,10 @@ def test_ha_runtime_refuses_replica_local_session_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _set_oauth_env(monkeypatch)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "https://coordinator.example")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "local")
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "https://coordinator.example")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "local")
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
 
     with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_URL"):
         server_auth.build_session_authority(base_url="https://memory.example")
@@ -150,7 +150,7 @@ async def test_existing_local_session_survives_single_host_coordination_and_auth
     from fastmcp import settings
 
     _set_oauth_env(monkeypatch)
-    monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_OAUTH_STORAGE_URL", raising=False)
     monkeypatch.setattr(settings, "home", tmp_path)
     original = server_auth.build_oauth(require_auth=True, base_url="https://memory.example")
     client = OAuthClientInformationFull(
@@ -161,10 +161,10 @@ async def test_existing_local_session_survives_single_host_coordination_and_auth
         client_id="local-client", scopes=("exomem:read",),
         identity=SessionIdentity(github_user_id=123456, github_login="person"),
     )
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOPOLOGY", "single-host")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://127.0.0.1:8766")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "main")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "local")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOPOLOGY", "single-host")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:8766")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "main")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "local")
     restarted = server_auth.build_oauth(require_auth=True, base_url="https://memory.example")
     assert (await restarted.get_client("local-client")).client_id == client.client_id
     assert await restarted._session_authority.validate(bearer) == issued
@@ -176,12 +176,12 @@ async def test_existing_local_session_survives_single_host_coordination_and_auth
 def test_explicit_shared_auth_retains_validation_and_selection_in_single_host_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, storage_token: str,
 ) -> None:
-    _set_oauth_env(monkeypatch, EXOMEM_WRITER_LEASE_TOPOLOGY="single-host",
-                   EXOMEM_WRITER_LEASE_URL="http://127.0.0.1:8766",
-                   EXOMEM_WRITER_LEASE_VAULT_ID="main", EXOMEM_WRITER_LEASE_REPLICA_ID="local",
-                   EXOMEM_WRITER_LEASE_STATE_DIR=str(tmp_path),
-                   EXOMEM_OAUTH_STORAGE_URL="https://coordinator.example",
-                   EXOMEM_OAUTH_STORAGE_TOKEN=storage_token)
+    _set_oauth_env(monkeypatch, EVERMATTER_WRITER_LEASE_TOPOLOGY="single-host",
+                   EVERMATTER_WRITER_LEASE_URL="http://127.0.0.1:8766",
+                   EVERMATTER_WRITER_LEASE_VAULT_ID="main", EVERMATTER_WRITER_LEASE_REPLICA_ID="local",
+                   EVERMATTER_WRITER_LEASE_STATE_DIR=str(tmp_path),
+                   EVERMATTER_OAUTH_STORAGE_URL="https://coordinator.example",
+                   EVERMATTER_OAUTH_STORAGE_TOKEN=storage_token)
     if not storage_token:
         with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_TOKEN"):
             server_auth.build_session_authority(base_url="https://memory.example")
@@ -275,9 +275,9 @@ def test_build_oauth_logs_the_remote_owner_binding_state_without_identity(
     line says which of the four states the host is in."""
     _set_oauth_env(monkeypatch)
     if value is None:
-        monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+        monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", value)
+        monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", value)
     from fastmcp import settings
 
     monkeypatch.setattr(settings, "home", tmp_path)

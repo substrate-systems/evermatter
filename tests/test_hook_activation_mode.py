@@ -12,25 +12,25 @@ from pathlib import Path
 import pytest
 from benchmark_capabilities import require_posix_file_modes
 
-from exomem import install_hook as installer
-from exomem._hooks import evermatter_capture_nudge as capture
-from exomem._hooks import evermatter_continuation_checkpoint as continuation
-from exomem._hooks import evermatter_retrieve_nudge as retrieve
+from evermatter import install_hook as installer
+from evermatter._hooks import evermatter_capture_nudge as capture
+from evermatter._hooks import evermatter_continuation_checkpoint as continuation
+from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
 
 @pytest.fixture(autouse=True)
 def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in tuple(os.environ):
-        if name.startswith(("EXOMEM_", "KB_", "CODEX_", "CLAUDE_")):
+        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "absent-config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "absent-config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
 
 
 def test_mcp_turn_requests_native_activation_without_transport(monkeypatch, capsys):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     calls = []
     monkeypatch.setattr(
         retrieve, "_gather_hits_with_lane", lambda turn: calls.append(turn) or ([], "none")
@@ -50,7 +50,7 @@ def test_mcp_turn_requests_native_activation_without_transport(monkeypatch, caps
 
 
 def test_mcp_cadence_survives_session_global_cooldown_and_short_resume(monkeypatch, capsys):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     for session, prompt in (
         ("one", "A substantive question about our adapter decisions"),
         ("one", "continue"),
@@ -67,7 +67,7 @@ def test_mcp_cadence_survives_session_global_cooldown_and_short_resume(monkeypat
 
 
 def test_working_set_transport_failure_requests_native_activation(monkeypatch, capsys):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "working_set")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "working_set")
     monkeypatch.setattr(retrieve, "_gather_packet_with_lane", lambda *args: (None, "none"))
     monkeypatch.setattr(
         retrieve.sys,
@@ -84,7 +84,7 @@ def test_working_set_transport_failure_requests_native_activation(monkeypatch, c
 
 
 def test_native_activation_survives_a_missing_checkpoint_script(monkeypatch, capsys):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
 
     def missing_checkpoint():
         raise FileNotFoundError("checkpoint script is not installed")
@@ -100,8 +100,8 @@ def test_native_activation_survives_a_missing_checkpoint_script(monkeypatch, cap
 
 @pytest.mark.parametrize("branch", ["due", "coverage", "door"])
 def test_mcp_capture_does_not_resolve_personal_service_credentials(monkeypatch, branch):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setenv("EXOMEM_EPISODE_ASK_TURNS", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_EPISODE_ASK_TURNS", "1")
     reads = []
     monkeypatch.setattr(capture, "_rest_lane", lambda: reads.append("service"))
     if branch == "due":
@@ -119,7 +119,7 @@ def test_mcp_capture_does_not_resolve_personal_service_credentials(monkeypatch, 
 @pytest.mark.parametrize("module", [retrieve, capture])
 def test_named_codex_profile_binds_nudge_state(monkeypatch, tmp_path, module):
     profile = tmp_path / "named-codex"
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "codex")
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
     monkeypatch.setenv("CODEX_HOME", str(profile))
     assert module._hook_home() == profile
 
@@ -132,7 +132,7 @@ def test_platform_home_binding_never_falls_back_to_an_inherited_home(
     """A directory-compatible command must still isolate every hook's state."""
     inherited = tmp_path / "other-profile"
     platform = tmp_path / "plugin state"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(inherited))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(inherited))
     if available:
         monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(platform))
     payload = {"prompt": "continue", "session_id": "platform-binding"}
@@ -154,10 +154,10 @@ def test_platform_home_binding_never_falls_back_to_an_inherited_home(
         if module is continuation:
             assert observed, "The bound continuation event was not dispatched"
         env = observed[0] if module is continuation else os.environ
-        assert env["EXOMEM_HOOK_HOME"] == str(platform)
+        assert env["EVERMATTER_HOOK_HOME"] == str(platform)
     else:
         assert not observed
-        assert os.environ["EXOMEM_HOOK_HOME"] == str(inherited)
+        assert os.environ["EVERMATTER_HOOK_HOME"] == str(inherited)
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
@@ -177,8 +177,8 @@ def test_installed_mcp_commands_bind_shared_scripts_to_each_profile(tmp_path, cl
         assert args[args.index("--client") + 1] == client
         env = {
             **os.environ,
-            "EXOMEM_HOOK_HOME": str(tmp_path / "wrong"),
-            "EXOMEM_HOOK_CLIENT": "claude",
+            "EVERMATTER_HOOK_HOME": str(tmp_path / "wrong"),
+            "EVERMATTER_HOOK_CLIENT": "claude",
         }
         result = subprocess.run(
             prompt["command"],
@@ -227,7 +227,7 @@ def test_activation_health_rejects_changed_mode_and_home(tmp_path):
 
 
 def test_mode_cli_installs_and_checks_same_profile(tmp_path):
-    from exomem.__main__ import _install_hook_main
+    from evermatter.__main__ import _install_hook_main
 
     args = [
         "--client",
@@ -245,7 +245,7 @@ def test_mode_cli_installs_and_checks_same_profile(tmp_path):
 
 
 def test_mode_cli_names_the_bound_profile_log_path(tmp_path, capsys):
-    from exomem.__main__ import _install_hook_main
+    from evermatter.__main__ import _install_hook_main
 
     home = tmp_path / "profile"
     assert (
@@ -270,7 +270,7 @@ def test_activation_default_config_uses_client_profile_not_shared_hook_home(
 ):
     home = tmp_path / "named-profile"
     monkeypatch.setenv("CODEX_HOME" if client == "codex" else "CLAUDE_CONFIG_DIR", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "wrong-shared"))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "wrong-shared"))
     report = installer.install_hook(client=client, activation_mode="mcp")
     assert report["settings"] == str(
         home / ("hooks.json" if client == "codex" else "settings.json")
@@ -356,9 +356,9 @@ def test_installed_capture_and_continuation_keep_same_session_in_separate_homes(
         transcript.write_text("\n".join(json.dumps(row) for row in rows))
         env = {
             **os.environ,
-            "EXOMEM_HOOK_HOME": str(tmp_path / "wrong"),
-            "EXOMEM_HOOK_CLIENT": "claude",
-            "EXOMEM_RETRIEVE_INJECT": "working_set",
+            "EVERMATTER_HOOK_HOME": str(tmp_path / "wrong"),
+            "EVERMATTER_HOOK_CLIENT": "claude",
+            "EVERMATTER_RETRIEVE_INJECT": "working_set",
         }
         stop = next(item for item in report["installed"] if item["event"] == "Stop")
         result = subprocess.run(
@@ -436,7 +436,7 @@ def test_explicit_mode_preserves_untrusted_config_refusal(tmp_path, unsafe):
     ],
 )
 def test_mcp_keeps_task_control_silent(monkeypatch, capsys, input_change):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     data = {
         "prompt": "Check the adapter decisions in our project",
         "session_id": "s",
@@ -450,7 +450,7 @@ def test_mcp_keeps_task_control_silent(monkeypatch, capsys, input_change):
 def test_mcp_sends_the_reminder_on_a_short_acknowledgement(monkeypatch, capsys):
     # "thanks" matches the control regex and is not referential, so the old
     # default would have skipped it; the MCP default must not.
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     data = {"prompt": "thanks", "session_id": "s"}
     monkeypatch.setattr(retrieve.sys, "stdin", io.StringIO(json.dumps(data)))
     assert retrieve.main() == 0
@@ -459,10 +459,10 @@ def test_mcp_sends_the_reminder_on_a_short_acknowledgement(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    "name,value", [("EXOMEM_RETRIEVE_NUDGE_DISABLE", "1"), ("EXOMEM_PROMINENCE", "off")]
+    "name,value", [("EVERMATTER_RETRIEVE_NUDGE_DISABLE", "1"), ("EVERMATTER_PROMINENCE", "off")]
 )
 def test_mcp_respects_explicit_silence(monkeypatch, capsys, name, value):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     monkeypatch.setenv(name, value)
     monkeypatch.setattr(
         retrieve.sys, "stdin", io.StringIO(json.dumps({"prompt": "continue", "session_id": "s"}))
@@ -657,8 +657,8 @@ def test_invalid_runtime_arguments_fail_soft(module):
 
 @pytest.mark.parametrize("turn", ["why?", "what about the second one?", "なぜ？"])
 def test_mcp_activates_short_substantive_followups(monkeypatch, capsys, turn):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
     monkeypatch.setattr(
         retrieve.sys, "stdin", io.StringIO(json.dumps({"prompt": turn, "session_id": "s"}))
     )
@@ -668,8 +668,8 @@ def test_mcp_activates_short_substantive_followups(monkeypatch, capsys, turn):
 
 @pytest.mark.parametrize("turn", ["why?", "continue"])
 def test_mcp_keeps_explicit_length_floor(monkeypatch, capsys, turn):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_NUDGE_MIN_CHARS", "80")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", "80")
     monkeypatch.setattr(
         retrieve.sys, "stdin", io.StringIO(json.dumps({"prompt": turn, "session_id": "s"}))
     )
@@ -694,9 +694,9 @@ def test_native_windows_refuses_unrepresentable_binding_before_writes(
 
 @pytest.mark.parametrize("module,kind", [(retrieve, "retrieve"), (capture, "capture")])
 def test_hook_logs_do_not_persist_turn_content(monkeypatch, tmp_path, module, kind):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     home = tmp_path / "state"
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     private = "API_KEY=synthetic-hook-secret; private conversation content"
     old = os.umask(0o022)
     try:
@@ -757,8 +757,8 @@ def test_nudge_writers_refuse_redirected_state(monkeypatch, tmp_path, writer, li
     home = tmp_path / "state"
     state = home / ".cache" / "exomem-nudge"
     state.mkdir(parents=True, mode=0o700)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     target = tmp_path / "target"
     target.write_text("synthetic-target-unchanged")
     paths = {
@@ -881,15 +881,15 @@ def test_non_mcp_installs_keep_restart_gate(tmp_path, monkeypatch, mode):
     )
     marker = home / ".cache" / "exomem-nudge" / "pending-restart"
     assert marker.exists()
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     if mode:
-        monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", mode)
+        monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
     assert capture._restart_pending([])
 
 
 @pytest.mark.parametrize("reason", [capture.REMINDER_SHORT, capture.EPISODE_ASK, capture.COVERAGE_ASK])
 def test_all_mcp_capture_reasons_guard_live_capabilities(monkeypatch, capsys, reason):
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
     monkeypatch.setattr(capture, "_episode_ask", lambda *args: reason)
     monkeypatch.setattr(
         capture.sys,
@@ -925,13 +925,13 @@ def test_runtime_writers_refuse_unsafe_state_chain(monkeypatch, tmp_path, module
         cache.chmod(0o770)
     else:
         cache.symlink_to(target, target_is_directory=True)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
     module._touch(cache / "exomem-nudge" / "s")
     assert not (cache / "exomem-nudge").exists()
 
 
 def test_log_metadata_does_not_accept_arbitrary_lane_content(monkeypatch, tmp_path):
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     retrieve._log("private turn", "synthetic-secret-lane\n", 2)
     row = (tmp_path / "evermatter-retrieve-nudge.log").read_text()
     assert "synthetic-secret" not in row and "private turn" not in row
@@ -984,8 +984,8 @@ def test_activation_tokens_refuse_unsafe_state_chain(monkeypatch, tmp_path, unsa
         path.chmod(0o660)
     else:
         os.link(path, tmp_path / "linked-token")
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "codex")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
     if operation == "read":
         assert retrieve._read_activation_token("s") == ""
     elif operation == "write":
@@ -1025,8 +1025,8 @@ def test_activation_token_reader_refuses_group_readable_anchor_binding(monkeypat
     path.parent.mkdir(parents=True, mode=0o700)
     path.write_text("synthetic-private-anchor-token")
     path.chmod(0o640)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "codex")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
     assert retrieve._read_activation_token("s") == ""
 
 
@@ -1037,8 +1037,8 @@ def test_repository_task_sentence_follows_the_level(monkeypatch, capsys, level, 
     The copy-sync tests stay green once the copies are regenerated, so only this
     pins `light` to the advice sentence without the repository-task sentence.
     """
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     monkeypatch.setattr(
         retrieve.sys,
         "stdin",

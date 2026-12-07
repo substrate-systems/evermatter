@@ -20,7 +20,7 @@ from test_governance_egress import _external, _reset_caches, write_rule, write_s
 from test_working_set_carry import CARRY_PAGE, _seed_carry_pages
 from test_working_set_index import _seed_planning, _seed_structure
 
-from exomem import (
+from evermatter import (
     commands,
     file_watcher,
     freshness,
@@ -32,8 +32,8 @@ from exomem import (
     working_set_runtime,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import request_scope
+from evermatter import vault as vault_module
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -83,7 +83,7 @@ def heat_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -538,8 +538,8 @@ def test_no_raw_session_id_or_cwd_is_persisted(
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem import call_ledger, query_log
-    from exomem import server as server_module
+    from evermatter import call_ledger, query_log
+    from evermatter import server as server_module
 
     hook_path = Path(commands.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
     spec = importlib.util.spec_from_file_location("retrieve_hook_under_test", hook_path)
@@ -555,9 +555,9 @@ def test_no_raw_session_id_or_cwd_is_persisted(
     assert "quokka" not in "".join(attribution.values())
 
     logs = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(logs / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(logs))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(logs / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     call_ledger.reset_chain_cache()
 
@@ -717,7 +717,7 @@ def test_cache_key_includes_the_heat_digest() -> None:
 def test_a_packet_is_compiled_against_the_profile_it_was_keyed_on(
     heat_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import working_set
+    from evermatter import working_set
 
     _traced_commit(heat_vault, [SLED])
     seen: dict[str, list] = {"profiles": [], "keyed": [], "compiled": []}
@@ -760,7 +760,7 @@ def test_the_hooks_call_and_the_agents_duplicate_share_one_cache_entry(
     calls again without them. A session with no history of its own is served
     the vault's packet, so it shares the vault's digest and the duplicate is a
     cache hit, not a second compile."""
-    from exomem import working_set
+    from evermatter import working_set
 
     _traced_commit(heat_vault, [SLED])
     compiled: list[str] = []
@@ -810,8 +810,8 @@ _MARIT_REF = memory_refs.memory_ref(_MARIT_ID)
 
 def _record(vault: Path, *, about: list[str], episode: str | None = None) -> dict:
     """One recap, recorded the way an agent records it at a stopping point."""
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal
 
     with request_scope(owner_principal(surface="mcp")):
         return commands.op_episode_memory(
@@ -847,7 +847,7 @@ def test_an_episode_elsewhere_unseats_an_older_token(heat_vault: Path) -> None:
     outside the token's thread, so the older token stops leading. Recorded
     in the same conversation, by the same audience (keys are audience-scoped):
     only a caller's own acts unseat its token."""
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     conversation = "ep-" + "f6" * 16
     _traced_commit(heat_vault, [SLED])
@@ -1176,7 +1176,7 @@ def test_a_withheld_page_leaves_no_trace_in_a_guests_packet(heat_vault: Path) ->
     bridged the gap and moved the reported session start. The guest's packet,
     `generation` included, is now the same whether or not the withheld page
     was ever touched."""
-    from exomem import working_set
+    from evermatter import working_set
 
     _continue(heat_vault)  # the cold seed
     visible = [
@@ -1231,7 +1231,7 @@ def test_a_guest_never_shares_the_owners_cache_entry(heat_vault: Path) -> None:
     caught. The guest's packet must equal the twin compiled fresh, with the
     packet cache reset right before it (review F2/R2-A: withheld equals
     absent, including through the cache)."""
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     probe = heat_vault / "Knowledge Base" / "Projects" / "Probe"
     probe.mkdir(parents=True, exist_ok=True)

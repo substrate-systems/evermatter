@@ -111,7 +111,7 @@ this niche (see the adjacent-landscape appendix).
   loss; per-fact parity reports; no aggregate; deterministic gates final
   over any judge; ontology lint; held-out seed for published numbers.
 - Guarded paths: `tests/golden/`, `tests/test_latency_gate.py`,
-  `tests/test_retrieval_golden.py`, `.github/`, `src/exomem/**` (benchmark
+  `tests/test_retrieval_golden.py`, `.github/`, `src/evermatter/**` (benchmark
   code must never mention competitors under src/). Sibling repos read-only
   except the `exomem-provider` branch's `benchmarks/` subtree. Never push
   or open PRs without the founder's word.

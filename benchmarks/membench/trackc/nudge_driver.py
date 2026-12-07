@@ -14,9 +14,9 @@ Fired-vs-quiet is decided from the hook's actual output contract (lines
 ``hookEventName == "UserPromptSubmit"``; a no-fire prints NOTHING and exits 0.
 
 Isolation model: the hook scripts are installed ONCE (hook_home.create_hook_home);
-per-case cooldown state is isolated by pointing EXOMEM_HOOK_HOME at a fresh
+per-case cooldown state is isolated by pointing EVERMATTER_HOOK_HOME at a fresh
 state directory per case (the hook derives stamp/log locations solely from
-EXOMEM_HOOK_HOME, lines 163-167, 194-206). Cases that test cooldowns
+EVERMATTER_HOOK_HOME, lines 163-167, 194-206). Cases that test cooldowns
 (cp13/cp14) share the state home cp09 armed, per their declared
 ``home_key`` / ``session_key``.
 """
@@ -105,12 +105,12 @@ def run_case(
 ) -> CaseResult:
     """Invoke the installed hook for one case against ``state_home``.
 
-    ``state_home`` is the EXOMEM_HOOK_HOME the hook uses for cooldown stamps
+    ``state_home`` is the EVERMATTER_HOOK_HOME the hook uses for cooldown stamps
     and logs — pass a fresh directory unless the case tests cooldowns.
     """
     state_home = Path(state_home)
     state_home.mkdir(parents=True, exist_ok=True)
-    env = home.base_env(EXOMEM_HOOK_HOME=str(state_home))
+    env = home.base_env(EVERMATTER_HOOK_HOME=str(state_home))
     if extra_env:
         env.update(extra_env)
     ensure_isolated(env)

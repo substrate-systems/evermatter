@@ -25,7 +25,7 @@ from test_governance_egress import _external
 from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     capabilities,
     capture_carrier,
     commands,
@@ -38,8 +38,8 @@ from exomem import (
     read_next_action,
     working_set_runtime,
 )
-from exomem.governance import egress, principal
-from exomem.writer_lease import invoke_command
+from evermatter.governance import egress, principal
+from evermatter.writer_lease import invoke_command
 
 
 def _activate(root: Path, caller=OWNER, **kwargs):
@@ -82,19 +82,19 @@ def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monke
     monkeypatch.setattr(working_set_runtime, "encode_continuity", lambda **kw: encode(**{**kw, "minted_ns": 1_800_000_000_000_000_000}))
     options = {"turn": "What are the Cargo Sled constraints?"}
     _activate(vault, **options)  # warm the published recall inputs before comparing modes
-    monkeypatch.delenv("EXOMEM_ACTIVATION_PACKET", raising=False)
+    monkeypatch.delenv("EVERMATTER_ACTIVATION_PACKET", raising=False)
     absent = _activate(vault, **options)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     explicit = _activate(vault, **options)
     monkeypatch.setattr(working_set_runtime, "_PACKET_WARNING_EMITTED", False)
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "invalid")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "invalid")
     invalid = _activate(vault, **options)
     assert _without_response_id(absent) == _without_response_id(explicit) == _without_response_id(invalid)
     assert _without_response_id(_activate(vault, **options)) == _without_response_id(invalid)
     assert sum("invalid EVERMATTER_ACTIVATION_PACKET" in record.message for record in caplog.records) == 1
     assert absent["map"]["items"] and "anchors" not in absent
     # The rollback: the one setting restores the anchors packet.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
     rollback = _activate(vault, **options)
     assert "map" not in rollback
     assert [anchor["ref"] for anchor in rollback["anchors"]] == ["Knowledge Base/Products/Cargo Sled.md"]
@@ -115,8 +115,8 @@ def test_a_served_maps_packet_carries_no_empty_anchors_arrays(vault: Path) -> No
 
 @pytest.mark.parametrize("mode", ["anchors", "maps"])
 def test_the_kill_switch_disables_both_modes(vault: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", mode)
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", mode)
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
     previous = working_set_runtime.encode_continuity(
         identity="earlier", roles_hash="h", conventions_hash="c", generation=1,
         refs=[TIDE], roles=[], thread="earlier-thread",
@@ -131,7 +131,7 @@ def test_the_kill_switch_disables_both_modes(vault: Path, monkeypatch: pytest.Mo
 @pytest.mark.parametrize("restricted", [False, True])
 def test_an_empty_vault_returns_an_empty_map(vault: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool) -> None:
     """An empty caller view is a ready empty map; a cold catalogue remains visibly warming."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # A configured empty registry has no synthetic project anchors.
     monkeypatch.setattr(project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {}))
     if restricted:
@@ -161,7 +161,7 @@ def test_an_empty_vault_returns_an_empty_map(vault: Path, monkeypatch: pytest.Mo
 
 def test_the_map_fits_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Whole items, including state, and the overflow pointer must share the request's prose cap."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
@@ -209,7 +209,7 @@ def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(vault: P
 
     A map that shrank with that text would lose items on the turn where recall matters most.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
     _built(vault).close()
     served = _activate(vault, turn="", max_chars=6000)
@@ -224,9 +224,9 @@ def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(vault: P
 
 
 def _first_recall(vault: Path, monkeypatch: pytest.MonkeyPatch, *, surface: str, level: str, caller=None, **kwargs):
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_SURFACE", surface)
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_SURFACE", surface)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
@@ -278,9 +278,9 @@ def test_a_small_first_recall_keeps_its_map_and_the_move_rides_only_on_room_left
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Holding the move's characters back from a small packet emptied its map; the map comes first."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_SURFACE", "claude-ai")
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_SURFACE", "claude-ai")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
@@ -299,7 +299,7 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
 ) -> None:
     """A vault write must not make the owner's activation wait for a rebuild: it serves the map it built before,
     marked stale with the index generation it was built from, and the next activation after the pass sees the edit."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
     _world(vault, with_w=True)
     _built(vault).close()
@@ -338,7 +338,7 @@ def test_a_caller_that_holds_the_current_map_is_not_sent_it_again(
 ) -> None:
     """The token of the map the caller holds names its generation: while that is still the map this caller
     is served, the block repeats no item. Any other token, or none, gets the whole map and never an error."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
@@ -369,7 +369,7 @@ def test_a_caller_that_holds_the_current_map_is_not_sent_it_again(
 def test_a_maps_packet_reports_what_became_of_its_token(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A token that carries a map generation was compared with the served map's, so a vault write that moved the
     map is `applied` with the whole map, not `stale`. A token that carries none was ignored."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
     _built(vault).close()
     options = {"turn": "", "max_chars": 8000}
@@ -394,7 +394,7 @@ def test_a_maps_packet_reports_what_became_of_its_token(vault: Path, monkeypatch
 
 def test_a_maps_packet_reports_the_conversation_its_slice_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`generation.conversation` is what the slice's compile computed: `absent` where no compile reads it."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
@@ -409,7 +409,7 @@ def test_a_maps_packet_reports_the_conversation_its_slice_read(vault: Path, monk
     assert reported(turn=turn, conversation=oversized) == "truncated"
     assert reported(turn=turn) == "absent"
     assert reported(turn="", conversation=earlier) == "absent"  # an empty turn compiles no slice
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     off = _activate(vault, turn=turn, conversation=earlier)
     assert off["generation"]["conversation"] == "absent" and "turn_slice" not in off
     assert _without_response_id(off) == _without_response_id(_activate(vault, turn=turn))  # the map alone: the conversation changes no byte
@@ -420,7 +420,7 @@ def test_a_pathless_map_anchor_opens_its_profile(
     vault: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool,
 ) -> None:
     """A project in either map must lead to readable context instead of a dead-end identity ref."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
     _page(vault, "tide-work", "project: harbour-ops\n", body="- [decision] Work at slack tide ^slack\n")
     _built(vault).close()
@@ -441,7 +441,7 @@ def test_a_pathless_map_anchor_opens_its_profile(
 
 
 def test_conversation_does_not_change_the_map(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _built(vault).close()
     first = _activate(vault, turn="")
@@ -454,7 +454,7 @@ def test_conversation_does_not_change_the_map(vault: Path, monkeypatch: pytest.M
 
 def test_a_withheld_entry_changes_no_byte_of_the_maps_packet(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """P3's twin includes a hidden newest thread revision, topic member, and relation target."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     twin = _second_vault(tmp_path)
     for root, with_w in ((vault, True), (twin, False)):
         _world(root, with_w=with_w)
@@ -478,7 +478,7 @@ def test_a_restricted_caller_is_not_served_the_owner_map_a_write_left_stale(
 ) -> None:
     """The owner's stale map and its pending refresh are the owner's: a restricted caller's packet is the one
     it would get with no owner map cached."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
     _world(vault, with_w=True)
     _withhold(vault, THREAD_W, ceiling=0)
@@ -513,7 +513,7 @@ def test_a_restricted_caller_is_not_served_the_owner_map_a_write_left_stale(
 ])
 def test_the_guard_drops_a_forged_map_item(vault: Path, monkeypatch: pytest.MonkeyPatch, forgery: str) -> None:
     """The map restores its caller's pinned items before the shared strict path and state decisions."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _write(vault, SECRET, "---\ntype: insight\nstatus: active\n---\n\n# Restricted fixture\n\nHidden.\n")
     _withhold(vault, SECRET, ceiling=0)
@@ -553,7 +553,7 @@ def test_the_guard_drops_a_forged_map_item(vault: Path, monkeypatch: pytest.Monk
 @pytest.mark.parametrize("field", ["overflow", "description", "ref", "reason"])
 def test_the_guard_restores_the_compiled_map_block(vault: Path, monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     """Forging block prose or its ref must not change the compiled map sent to the caller."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _built(vault).close()
     with principal.request_scope(_external()), principal.invocation_scope():
@@ -572,7 +572,7 @@ def test_a_map_compiled_for_a_larger_packet_is_never_served(vault: Path, monkeyp
     The guard takes the block that the packet's own `map_generation` names, for the packet's own limit,
     so the larger map never reaches the wire: the packet abstains, as a map that cannot be read does.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _built(vault).close()
     with principal.request_scope(_external()), principal.invocation_scope():
@@ -591,7 +591,7 @@ def test_a_map_compiled_for_a_larger_packet_is_never_served(vault: Path, monkeyp
 
 def test_a_map_that_another_request_compiled_is_never_served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A packet replayed into a request that compiled no map abstains instead of serving an empty, ready map."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _built(vault).close()
     packet = _activate(vault, _external())
@@ -605,7 +605,7 @@ def test_a_map_that_another_request_compiled_is_never_served(vault: Path, monkey
 
 def test_notes_without_map_rows_still_point_to_the_unfiled_map(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A visible ordinary note must not be reported as an empty catalogue."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {}))
     shutil.rmtree(vault / "Knowledge Base")
     _page(vault, "unfiled-note")
@@ -622,7 +622,7 @@ def test_notes_without_map_rows_still_point_to_the_unfiled_map(vault: Path, monk
 @pytest.mark.usefixtures("no_turn_slice")  # the budget is sized to the whole map; the slice reserve would shrink the map
 def test_equal_rendered_lines_do_not_select_an_extra_entry(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Copied pages can retain a ref and display; fitting one line must serve only that row."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {}))
     shutil.rmtree(vault / "Knowledge Base")
     for name in ("copy-one", "copy-two"):
@@ -650,7 +650,7 @@ def test_equal_rendered_lines_do_not_select_an_extra_entry(vault: Path, monkeypa
 
 def test_a_topic_with_only_a_withheld_member_cannot_be_injected(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bypassing the compiler cannot introduce an owner's topic into a guest's served map."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _withhold(vault, THREAD_W, ceiling=0)
     _built(vault).close()
@@ -673,7 +673,7 @@ def test_a_withheld_project_registry_edited_after_readiness_leaves_a_restricted_
 
     The edit lands after the catalogue is ready and is one that no loader can parse.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # Freeze only caller-local token fields, so the complete packets can be compared.
     monkeypatch.setattr(working_set_runtime, "new_thread", lambda: ("fixture-thread", 1_800_000_000_000_000_000))
     encode = working_set_runtime.encode_continuity
@@ -700,7 +700,7 @@ def test_each_activation_in_a_library_scope_keeps_its_record_only_while_it_runs(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A library scope spans many invocations. Each one is served from its own record, which ends with it."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
     _built(vault).close()
     with principal.library_scope():
@@ -718,7 +718,7 @@ def test_each_activation_in_a_library_scope_keeps_its_record_only_while_it_runs(
 
 def test_two_maps_budgeted_in_one_invocation_are_both_served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One invocation that compiles the same rows for two packet sizes keeps a record for each size."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
     _built(vault).close()
     with principal.request_scope(_external()), principal.invocation_scope():

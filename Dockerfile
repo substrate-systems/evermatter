@@ -127,14 +127,14 @@ ENV HF_HOME=/opt/exomem-cloud-models \
 # builder stays in this build stage; the cloud runtime copies only its models.
 RUN uv pip install --python /app/.venv/bin/python "onnx>=1.17" \
  && EXOMEM_EMBED_BACKEND=onnx /app/.venv/bin/python -c "\
-from exomem.embeddings import MODEL_NAME; \
-from exomem import embedding_backend as backend; \
+from evermatter.embeddings import MODEL_NAME; \
+from evermatter import embedding_backend as backend; \
 backend.load_encoder(MODEL_NAME, backend=backend.ONNX); \
 print('fetched', MODEL_NAME)" \
  && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 EXOMEM_EMBED_BACKEND=onnx \
     /app/.venv/bin/python -c "\
-from exomem.embeddings import MODEL_NAME; \
-from exomem import embedding_backend as backend, recall_space; \
+from evermatter.embeddings import MODEL_NAME; \
+from evermatter import embedding_backend as backend, recall_space; \
 encoder = backend.load_encoder(MODEL_NAME, backend=backend.ONNX); \
 v = encoder.encode(['offline load gate'], batch_size=1); \
 assert v.shape == (1, recall_space.declared_dim(MODEL_NAME)), v.shape; \
@@ -507,19 +507,19 @@ ENV EVERMATTER_OCR_DEFAULT_LANGS=${EXOMEM_OCR_LANGS} \
     EVERMATTER_MEDIA_BUDGETS='{"speech":{"anon_mib":1024,"vmdata_mib":4096},"clip":{"anon_mib":256,"vmdata_mib":1792}}'
 # New media artifacts only fetch their pinned publication; a cell never builds them.
 RUN HF_HUB_OFFLINE=0 python -c "\
-from exomem.media_models import ensure_media_model; \
-from exomem.face_models import DETECT, EMBED; \
+from evermatter.media_models import ensure_media_model; \
+from evermatter.face_models import DETECT, EMBED; \
 ensure_media_model('image'); ensure_media_model('image-query'); ensure_media_model('speech'); \
 ensure_media_model(DETECT); ensure_media_model(EMBED)"
 RUN --network=none python -c "\
-from exomem.clip_query import OnnxClipQueryEncoder; \
+from evermatter.clip_query import OnnxClipQueryEncoder; \
 assert OnnxClipQueryEncoder().encode(['offline query gate']).shape == (1, 512)"
 # The image tower must keep the stored vector space: with networking off, it
 # reproduces the sentence-transformers vector of a committed photograph.
 RUN --network=none \
     --mount=type=bind,source=tests/fixtures/clip,target=/clip-gate \
     python -c "\
-import json, numpy as np; from pathlib import Path; from exomem import embeddings; \
+import json, numpy as np; from pathlib import Path; from evermatter import embeddings; \
 ref = np.asarray(json.loads(Path('/clip-gate/reference.json').read_text())['vector'], dtype=np.float32); \
 vec = embeddings.embed_image(Path('/clip-gate/photo.jpg')); \
 assert type(embeddings._CLIP_MODEL).__name__ == 'OnnxClipImageEncoder'; \
@@ -527,7 +527,7 @@ assert float(vec @ (ref / np.linalg.norm(ref))) >= 0.9999"
 # Exercise both pinned face models offline with synthetic pixels.
 RUN --network=none python -c "\
 import numpy as np; from PIL import Image; \
-from exomem.face_models import EMBED, load; from exomem.media_models import model_spec; \
+from evermatter.face_models import EMBED, load; from evermatter.media_models import model_spec; \
 models = load(); models.faces(Image.new('RGB', (640, 480))); \
 size = model_spec(EMBED)['crop_size']; \
 assert models.embedder.embed_crop(np.zeros((size, size, 3), dtype=np.uint8)) is not None"
@@ -574,8 +574,8 @@ ENV EVERMATTER_CONTAINER_VARIANT=cloud \
 # model as a cell does; HOME and the temporary files stay in /tmp, which the
 # step empties, so the gate leaves nothing in the image.
 RUN HOME=/tmp EXOMEM_CLOUD_CELL=1 python -c "\
-from exomem.embeddings import MODEL_NAME; \
-from exomem import embedding_backend as backend, recall_space; \
+from evermatter.embeddings import MODEL_NAME; \
+from evermatter import embedding_backend as backend, recall_space; \
 v = backend.load_encoder(MODEL_NAME, backend=backend.ONNX).encode(['image gate'], batch_size=1); \
 assert v.shape == (1, recall_space.declared_dim(MODEL_NAME)), v.shape; \
 print('image load verified', MODEL_NAME, v.shape)" \
@@ -595,7 +595,7 @@ CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
 ########################################################################
 # Final: protected-executor (target `protected-executor`) — the platform's
 # protected executor (contain-cloud-controller-compromise D4), entry point
-# `exomem.cloud_executor_service`.
+# `evermatter.cloud_executor_service`.
 #
 # It is built from the same source and the same release attestation as the cloud
 # image and holds none of the cell runtime: the base dependencies and the
@@ -623,7 +623,7 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 
 USER 10001:10001
 EXPOSE 8770 9090
-ENTRYPOINT ["python", "-m", "exomem.cloud_executor_service"]
+ENTRYPOINT ["python", "-m", "evermatter.cloud_executor_service"]
 
 ########################################################################
 # Final: lean (target `lean`) — the DEFAULT stage (last in this file; see

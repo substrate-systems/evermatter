@@ -127,7 +127,7 @@ def test_corpus_digest_is_content_bound() -> None:
 def test_corpus_ships_no_personal_or_product_vocabulary() -> None:
     """The scaffold no-leak policy, applied to the corpus it now has to cover."""
 
-    from exomem.public_artifact_privacy import assert_public_artifacts_clean
+    from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
     assert CORPUS_MODULE.is_file()
     assert_public_artifacts_clean(
@@ -185,7 +185,7 @@ def test_the_retrieve_nudge_regex_is_cited_as_the_sibling_and_not_reused() -> No
 
     source = CORPUS_MODULE.read_text(encoding="utf-8")
     assert "_KB_BEARING_RE" in source
-    assert "src/exomem/_hooks/evermatter_retrieve_nudge.py" in source
+    assert "src/evermatter/_hooks/evermatter_retrieve_nudge.py" in source
     for admitted in ("earlier", "previous", "history", "decision"):
         assert re.search(STORE_BEARING_RE, admitted) is None
 
@@ -955,7 +955,7 @@ def _fabricated_hook_stream(session_id: str = "s") -> str:
     a fixture is a live capture masquerading as a unit test.
     """
 
-    from exomem._hooks.evermatter_capture_nudge import REMINDER_SHORT
+    from evermatter._hooks.evermatter_capture_nudge import REMINDER_SHORT
 
     def pair(hook: str, output: str) -> list[str]:
         started = {
@@ -1022,7 +1022,7 @@ class _ScriptedAgent:
     def _file(self, title: str) -> None:
         from epistemic.corpora.lifecycle_replay import FILED_STATUS, PLANNING_PATH
 
-        from exomem import planning
+        from evermatter import planning
 
         added = planning.add(
             self.vault,
@@ -1041,7 +1041,7 @@ class _ScriptedAgent:
     def _append(self, title: str, event_type: str, occurred_on: str) -> None:
         from epistemic.corpora.lifecycle_replay import RECORDS_PATH
 
-        from exomem import records
+        from evermatter import records
 
         records.append_record(
             self.vault,
@@ -1053,8 +1053,8 @@ class _ScriptedAgent:
     def _settle(self, title: str, status: str) -> None:
         from epistemic.corpora.lifecycle_replay import PLANNING_COLLECTION_ID, PLANNING_PATH
 
-        from exomem import planning, record_formats, records
-        from exomem import structured_collections as collections
+        from evermatter import planning, record_formats, records
+        from evermatter import structured_collections as collections
 
         assert PLANNING_COLLECTION_ID
         manifest = collections.load_manifest(self.vault, self.vault / PLANNING_PATH)
@@ -1144,7 +1144,7 @@ def test_the_environment_floor_strips_the_session_variables() -> None:
         "CLAUDE_CODE_ENTRYPOINT": "cli",
         "CLAUDE_CODE_SSE_PORT": "1234",
         "CLAUDE_PID": "999",
-        "EXOMEM_VAULT_PATH": "/somewhere/real",
+        "EVERMATTER_VAULT_PATH": "/somewhere/real",
     }
     floor, removed = journey.environment_floor(parent)
     assert set(removed) == {
@@ -1566,22 +1566,22 @@ def _seed_snapshot(pages=(), phase="hookless"):
 def test_the_arm_environment_keeps_the_parent_home_and_adds_no_config_dir() -> None:
     """B1. Moving HOME hides ~/.claude and every live turn answers "Not logged in".
 
-    Isolation is --setting-sources project, an out-of-tree cwd, the EXOMEM_* pins
-    and EXOMEM_HOOK_HOME. It is not, and cannot be, the credential directory:
+    Isolation is --setting-sources project, an out-of-tree cwd, the EVERMATTER_* pins
+    and EVERMATTER_HOOK_HOME. It is not, and cannot be, the credential directory:
     CLAUDE_CONFIG_DIR moves the credentials too, and copying them is forbidden.
     """
 
     from epistemic.journeys import f27_replay as journey
 
-    floor = {"PATH": "/usr/bin", "HOME": "/home/anyone", "EXOMEM_VAULT_PATH": "/somewhere/real"}
+    floor = {"PATH": "/usr/bin", "HOME": "/home/anyone", "EVERMATTER_VAULT_PATH": "/somewhere/real"}
     env = journey.arm_environment(
         floor, arm=journey.ARMS["hooked"], workdir=Path("/w"), vault=Path("/w/vault")
     )
     assert env["HOME"] == floor["HOME"]
     assert "CLAUDE_CONFIG_DIR" not in env
     # The EXOMEM pins still take over from anything inherited.
-    assert env["EXOMEM_VAULT_PATH"] == str(Path("/w/vault"))
-    assert env["EXOMEM_HOOK_HOME"] == str(Path("/w/hook-home"))
+    assert env["EVERMATTER_VAULT_PATH"] == str(Path("/w/vault"))
+    assert env["EVERMATTER_HOOK_HOME"] == str(Path("/w/hook-home"))
 
 
 # --- B2: a cwd inside a repository hands the agent its memory files ------
@@ -1627,20 +1627,20 @@ def test_the_seeded_vault_satisfies_the_products_own_vault_check(tmp_path, monke
 
     from epistemic.corpora.lifecycle_replay import seed_replay_vault
 
-    from exomem.vault import resolve_vault
+    from evermatter.vault import resolve_vault
 
     vault = tmp_path / "vault"
     seed_replay_vault(vault)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     assert resolve_vault() == vault
 
 
 def _poison_the_seed(monkeypatch, *, error: str, warning: str) -> None:
     """Make the seed emit a real graph-sync ERROR and WARNING, as the product does.
 
-    Through ``logging.getLogger("exomem.graph_sync")`` rather than through the
+    Through ``logging.getLogger("evermatter.graph_sync")`` rather than through the
     watch object, so the test exercises the same path
-    ``src/exomem/graph_sync.py`` uses and not the harness's own bookkeeping.
+    ``src/evermatter/graph_sync.py`` uses and not the harness's own bookkeeping.
     """
 
     import logging
@@ -1650,7 +1650,7 @@ def _poison_the_seed(monkeypatch, *, error: str, warning: str) -> None:
     real_seed = lifecycle_replay._seed
 
     def poisoned(root, planning, records, collections, init_vault, watch):
-        logger = logging.getLogger("exomem.graph_sync")
+        logger = logging.getLogger("evermatter.graph_sync")
         logger.error(error)
         logger.warning(warning)
         return real_seed(root, planning, records, collections, init_vault, watch)
@@ -1659,7 +1659,7 @@ def _poison_the_seed(monkeypatch, *, error: str, warning: str) -> None:
 
 
 #: The product's own log template for the routine stopped-rebuild report, copied
-#: from `src/exomem/graph_sync.py:2526`. Everything before the first `%s` is what
+#: from `src/evermatter/graph_sync.py:2526`. Everything before the first `%s` is what
 #: survives formatting unchanged, so that prefix is what a captured line is
 #: matched on. Pinned against the source file by
 #: `test_the_routine_rebuild_stopped_template_is_still_the_products_own`.
@@ -1682,7 +1682,7 @@ def _is_routine_rebuild_stopped(line: str) -> bool:
     if ": " not in line:
         return False
     level_and_logger, message = line.split(": ", 1)
-    return level_and_logger.endswith(" exomem.graph_sync") and message.startswith(
+    return level_and_logger.endswith(" evermatter.graph_sync") and message.startswith(
         _ROUTINE_REBUILD_STOPPED_PREFIX
     )
 
@@ -1694,11 +1694,11 @@ def test_the_routine_rebuild_stopped_template_is_still_the_products_own() -> Non
     silent failure mode: reworded, every future line stops matching and the clean
     case starts failing on routine noise — or, worse, the reword makes some other
     message match and real breakage is exempted. Read from
-    `src/exomem/graph_sync.py`, where there are exactly two call sites at WARNING
+    `src/evermatter/graph_sync.py`, where there are exactly two call sites at WARNING
     or above (`:2525` exception, `:3410` warning).
     """
 
-    source = (ROOT / "src" / "exomem" / "graph_sync.py").read_text(encoding="utf-8")
+    source = (ROOT / "src" / "evermatter" / "graph_sync.py").read_text(encoding="utf-8")
     assert ROUTINE_REBUILD_STOPPED_TEMPLATE in source
 
 
@@ -1706,7 +1706,7 @@ def test_a_non_routine_error_is_not_clean(tmp_path, monkeypatch) -> None:
     """F2. The clean-case predicate has to fail on anything outside the class.
 
     The exemption is one message class, not the ERROR level and not the
-    `exomem.graph_sync` logger: a different failure from the same logger at the
+    `evermatter.graph_sync` logger: a different failure from the same logger at the
     same level is exactly what the seed warning exists to surface.
     """
 
@@ -1720,14 +1720,14 @@ def test_a_non_routine_error_is_not_clean(tmp_path, monkeypatch) -> None:
     warnings = seed_replay_vault(tmp_path / "vault")["warnings"]
     unexpected = [line for line in warnings if not _is_routine_rebuild_stopped(line)]
     assert len(unexpected) == 2, warnings
-    assert unexpected[0].startswith("ERROR exomem.graph_sync: graph projection moved")
-    assert unexpected[1].startswith("WARNING exomem.graph_sync: abandoned-temporary sweep")
+    assert unexpected[0].startswith("ERROR evermatter.graph_sync: graph projection moved")
+    assert unexpected[1].startswith("WARNING evermatter.graph_sync: abandoned-temporary sweep")
 
 
 def test_a_clean_seed_captures_nothing_outside_the_routine_class(tmp_path) -> None:
     """F2. Asserted on the RETURN VALUE, because caplog cannot see this logger.
 
-    The seed sets ``propagate = False`` on ``exomem.graph_sync`` for its
+    The seed sets ``propagate = False`` on ``evermatter.graph_sync`` for its
     duration — that is the mechanism, it is what keeps the traceback off stderr.
     pytest's ``caplog`` handler lives on the root logger, so a test that asserts
     ``caplog.records == []`` around the seed asserts the mechanism it was meant
@@ -1738,7 +1738,7 @@ def test_a_clean_seed_captures_nothing_outside_the_routine_class(tmp_path) -> No
     "no ERROR". Measured on this host, 21 of 30 clean seeds record at least one
     ``graph rebuild stopped checkpoint_sha256=… generation=N`` line, 25 lines
     over 30 seeds, **all of them ERROR** — that message has exactly one call site
-    and it is ``logger.exception`` at ``src/exomem/graph_sync.py:2525``. Neither
+    and it is ``logger.exception`` at ``src/evermatter/graph_sync.py:2525``. Neither
     `== ()` nor "no ERROR line" is a check here; both are dice. The class is what
     carries meaning, so the class is what is asserted, and the template is pinned
     against the product's own source by the test below so this cannot drift into
@@ -1756,7 +1756,7 @@ def test_the_seed_captures_an_error_and_a_warning_and_leaks_neither(
 ) -> None:
     """F2 + F3. Both levels are captured verbatim, and neither reaches the root.
 
-    WARNING matters on its own evidence: ``src/exomem/graph_sync.py:3410`` logs
+    WARNING matters on its own evidence: ``src/evermatter/graph_sync.py:3410`` logs
     the abandoned-temporary sweep at WARNING with ``exc_info=True``. A watch
     listening only at ERROR, behind ``propagate = False``, would delete that
     record from the world — off stderr where it used to be, and out of
@@ -1777,14 +1777,14 @@ def test_the_seed_captures_an_error_and_a_warning_and_leaks_neither(
 
     # Containment, not equality: a real seed adds its own routine ERRORs
     # around these two, and pinning the whole tuple would pin that rate.
-    assert "ERROR exomem.graph_sync: graph rebuild stopped: projection moved" in (
+    assert "ERROR evermatter.graph_sync: graph rebuild stopped: projection moved" in (
         seeded["warnings"]
     )
-    assert "WARNING exomem.graph_sync: abandoned temporary swept" in seeded["warnings"]
+    assert "WARNING evermatter.graph_sync: abandoned temporary swept" in seeded["warnings"]
     assert [
         record.getMessage()
         for record in caplog.records
-        if record.name.startswith("exomem.graph_sync")
+        if record.name.startswith("evermatter.graph_sync")
     ] == []
 
 
@@ -1837,7 +1837,7 @@ def test_the_graph_sync_watch_listens_at_warning(tmp_path) -> None:
 def test_a_dry_run_writes_nothing_and_prints_the_whole_environment_delta(
     tmp_path, capsys, monkeypatch
 ) -> None:
-    """M1 + B1. The old dry run seeded two real vaults and printed EXOMEM_* only.
+    """M1 + B1. The old dry run seeded two real vaults and printed EVERMATTER_* only.
 
     The filter is what hid the HOME override that made every live turn fail, so
     the delta is now every key added, changed or removed.
@@ -1849,8 +1849,8 @@ def test_a_dry_run_writes_nothing_and_prints_the_whole_environment_delta(
     # A parent that already pins the vault turns that key from an *addition*
     # into a *change*, which is the branch of `environment_delta` a dry run
     # would otherwise never print — and the one that would hide an operator's
-    # own EXOMEM_* export being silently overridden under them.
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", "/parent/vault")
+    # own EVERMATTER_* export being silently overridden under them.
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", "/parent/vault")
 
     out = tmp_path / "dry"
     exit_code = journey.main(
@@ -1868,10 +1868,10 @@ def test_a_dry_run_writes_nothing_and_prints_the_whole_environment_delta(
     assert "env added:" in printed
     added = printed.split("env added:")[1].split("\n")[0]
     assert not re.search(r"\bHOME=", added), added
-    assert "EXOMEM_VAULT_PATH" in printed
+    assert "EVERMATTER_VAULT_PATH" in printed
     assert "prominence" in printed
     changed = printed.split("env changed:")[1].split("\n")[0]
-    assert "EXOMEM_VAULT_PATH='/parent/vault' ->" in changed, changed
+    assert "EVERMATTER_VAULT_PATH='/parent/vault' ->" in changed, changed
     for turn in journey.replay_corpus().turns:
         assert turn.turn_id in printed
 

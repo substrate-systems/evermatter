@@ -13,11 +13,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import access, commands, find, overview, semantic_census
-from exomem.governance import trusted_views
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, write
-from exomem.writer_lease import invoke_command
+from evermatter import access, commands, find, overview, semantic_census
+from evermatter.governance import trusted_views
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, write
+from evermatter.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(900)
 
@@ -222,8 +222,8 @@ def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, w
     A loose file beside or below a withheld page counts as one in a disk-only folder does, as the whole-vault walk
     counts it: otherwise the marker would answer differently for a withheld page and a missing one.
     """
-    from exomem import published_admission
-    from exomem.governance import egress
+    from evermatter import published_admission
+    from evermatter.governance import egress
 
     write.commit(writer, put("Knowledge Base/Notes/Withheld.md", b"# Withheld\n"))
     restrict_external(stored, 'paths: ["Knowledge Base/**"]')
@@ -260,7 +260,7 @@ def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, w
 
 
 def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "_attachments")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "_attachments")
     write.commit(writer, put("_attachments/Notes/Visible.md", b"# Visible\n"))
     settle(stored, writer)
     command = next(command for command in commands.COMMANDS if command.name == "overview")
@@ -275,7 +275,7 @@ def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, mon
 
 
 def test_overview_marker_includes_a_visible_page_waiting_for_derivation(stored, writer, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Library")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Library")
     path = "Library/Notes/Visible.md"
     loose = stored / "Loose"
     loose.mkdir()

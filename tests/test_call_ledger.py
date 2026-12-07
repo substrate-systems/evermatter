@@ -18,15 +18,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import call_ledger, cloud_cell, command_surface, guards
-from exomem import server as server_module
+from evermatter import call_ledger, cloud_cell, command_surface, guards
+from evermatter import server as server_module
 
 
 @pytest.fixture(autouse=True)
 def ledger_dir(tmp_path, monkeypatch):
     directory = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(directory))
-    monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(directory))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     call_ledger.reset_chain_cache()
     yield directory
     call_ledger.reset_chain_cache()
@@ -324,7 +324,7 @@ def test_identity_is_absent_rather_than_fatal_outside_a_call(ledger_dir: Path) -
 def test_no_argument_value_ever_reaches_the_ledger(ledger_dir: Path) -> None:
     """Redaction is a property of the row builder, not of a downstream filter.
 
-    `privacy_log`'s process-wide redactor is gated on `EXOMEM_HOSTED_CELL` and
+    `privacy_log`'s process-wide redactor is gated on `EVERMATTER_HOSTED_CELL` and
     is simply off for local installs, so a ledger that relied on it would write
     note bodies and query text verbatim on every self-hosted machine.
     """
@@ -364,7 +364,7 @@ def test_content_private_logging_redacts_names_paths_and_hashes(
     cloud row keeps none of the three, only positional names and lengths."""
     import hashlib
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     sentinel = "blue-port-bookkeeping-record"
 
     _drive(
@@ -403,7 +403,7 @@ def test_a_credential_in_an_argument_never_reaches_the_ledger(ledger_dir: Path) 
             "path": "Notes/x.md",
             "operation": {
                 "kind": "replace_body",
-                "new_body": f"export EXOMEM_REST_API_KEY={secret}",
+                "new_body": f"export EVERMATTER_REST_API_KEY={secret}",
                 "expected_hash": "a" * 64,
             },
         },
@@ -563,8 +563,8 @@ def test_rotation_bounds_the_live_file_without_breaking_the_chain(
     """`queries.jsonl` and its siblings have no rotation and are already
     multi-MB. Bounding the live file must not cost the continuity that makes a
     gap detectable, so archived rows stay byte-exact and `sequence` runs on."""
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_ROTATE_BYTES", "1")
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_KEEP_ROWS", "2")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_ROTATE_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_KEEP_ROWS", "2")
 
     for _ in range(6):
         _drive("browse_memory", {}, _ok)
@@ -610,7 +610,7 @@ def test_a_ledger_failure_never_breaks_the_call(ledger_dir: Path, monkeypatch) -
 
 
 def test_the_kill_switch_silences_the_ledger(ledger_dir: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_CALL_LEDGER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CALL_LEDGER", "1")
 
     _drive("remember", {"title": "x"}, _ok)
     assert _rows(ledger_dir) == []
@@ -620,8 +620,8 @@ def test_the_ledger_writes_outside_the_vault(tmp_path: Path, monkeypatch) -> Non
     """A ledger that cannot write during a read-only-vault incident cannot
     explain that incident, so its location is independent of the vault and sits
     beside the journals an operator is already reading."""
-    monkeypatch.delenv("EXOMEM_CALL_LEDGER_DIR", raising=False)
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "hostlogs"))
+    monkeypatch.delenv("EVERMATTER_CALL_LEDGER_DIR", raising=False)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "hostlogs"))
     call_ledger.reset_chain_cache()
 
     resolved = call_ledger.ledger_path()
@@ -665,7 +665,7 @@ def test_a_derived_phase_is_recorded_on_the_calls_ledger_row(
     ledger_dir: Path,
 ) -> None:
     """A phase reported during a call reaches that call's row as a span."""
-    from exomem import call_spans
+    from evermatter import call_spans
 
     async def leaf(_context):
         with call_spans.span("derived.acknowledgement"):
@@ -684,7 +684,7 @@ def test_a_recall_row_attributes_its_time_by_stage(
     ledger_dir: Path, vault: Path
 ) -> None:
     """A slow recall row must say which stage was slow, without a second call."""
-    from exomem import commands
+    from evermatter import commands
 
     marker = "zzledgerprobetokenzz"
 
@@ -712,7 +712,7 @@ def test_a_recall_row_attributes_its_time_by_stage(
 
 def test_a_cli_find_records_no_spans(vault: Path) -> None:
     """Outside an MCP call the instrumentation reports nothing at all."""
-    from exomem import call_spans, commands
+    from evermatter import call_spans, commands
 
     call_spans.reset()
     commands.op_find(vault, query="metabolism", limit=5)
@@ -724,7 +724,7 @@ def test_a_cli_find_records_no_spans(vault: Path) -> None:
 def test_nested_recall_stages_reach_the_ledger(
     ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, embeddings
+    from evermatter import commands, embeddings
 
     monkeypatch.setattr(
         embeddings, "rerank_pairs", lambda _query, passages: [0.0] * len(passages)
@@ -749,7 +749,7 @@ def test_nested_recall_stages_reach_the_ledger(
 def test_a_budgeted_row_records_what_the_budget_did(
     ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, embeddings, request_budget
+    from evermatter import commands, embeddings, request_budget
 
     # A cold reranker needs its larger reserve: a budget between the two skips it, and the search
     # still answers.
@@ -774,7 +774,7 @@ def test_a_budgeted_row_records_what_the_budget_did(
 def test_a_refused_search_row_names_the_read_the_deadline_stopped(
     ledger_dir: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands, find, request_budget
+    from evermatter import commands, find, request_budget
 
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "0.001")
     request_budget.reset_resolution_cache()
@@ -800,7 +800,7 @@ def test_every_budgeted_row_records_the_budget_even_when_nothing_was_skipped(
     is not yet costing calls — which is exactly what the PROVISIONAL reserves
     have to be tuned against.
     """
-    from exomem import request_budget
+    from evermatter import request_budget
 
     async def leaf(_context):
         return {"ok": True}
@@ -850,7 +850,7 @@ def test_derived_counters_are_closed_named_and_reset_able() -> None:
 
 def test_derived_diagnostics_are_content_free(tmp_path: Path, monkeypatch) -> None:
     """Counts, ages, depths and closed codes only -- never a path or a title."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base" / "Notes").mkdir(parents=True)
     secret = "Knowledge Base/Notes/confidential-title.md"
@@ -878,13 +878,13 @@ def test_derived_diagnostics_are_content_free(tmp_path: Path, monkeypatch) -> No
 def test_derived_diagnostics_report_the_capability_flag_both_ways(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base").mkdir(parents=True)
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     assert call_ledger.derived_diagnostics(vault_root)["fast_durable_ack"] == "active"
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     assert (
         call_ledger.derived_diagnostics(vault_root)["fast_durable_ack"] == "inactive"
     )
@@ -903,7 +903,7 @@ def test_an_artifact_write_records_what_landed_and_no_handle(
     import hashlib
     import uuid
 
-    from exomem import client_artifacts, commands
+    from evermatter import client_artifacts, commands
 
     signed_url = "https://files.example/SIGNED-HANDLE-do-not-log?sig=abc123"
     payload = b"artifact bytes"
@@ -985,14 +985,14 @@ def _remote_session(monkeypatch, *, bound: bool) -> str:
 
     import fastmcp.server.dependencies as dependencies
 
-    from exomem.session_oauth import ExomemSessionAccessToken
+    from evermatter.session_oauth import ExomemSessionAccessToken
 
-    monkeypatch.setenv("EXOMEM_BASE_URL", _REMOTE_BASE)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(_REMOTE_ID))
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _REMOTE_BASE)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(_REMOTE_ID))
     if bound:
-        monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{_REMOTE_ID}")
+        monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{_REMOTE_ID}")
     else:
-        monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+        monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     token = ExomemSessionAccessToken(
         token="synthetic-session-token",
         client_id="synthetic-client",
@@ -1056,7 +1056,7 @@ def test_principal_kind_is_part_of_the_hashed_row(ledger_dir: Path, monkeypatch)
 def test_a_local_ingress_call_is_labelled_owner_local(ledger_dir: Path, monkeypatch) -> None:
     import fastmcp.server.dependencies as dependencies
 
-    from exomem import local_ingress
+    from evermatter import local_ingress
 
     token = local_ingress.LocalIngressAccessToken(
         token="synthetic-local-token",
@@ -1080,7 +1080,7 @@ def test_a_local_ingress_call_is_labelled_owner_local(ledger_dir: Path, monkeypa
 
 @pytest.fixture
 def activation_owner():
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         yield
@@ -1101,7 +1101,7 @@ def test_activation_wrapper_thread_stores_strict_final_flags(
 ):
     from dataclasses import replace
 
-    from exomem import commands
+    from evermatter import commands
 
     command = next(item for item in commands.COMMANDS if item.name == "activate_context")
     command = replace(command, leaf=lambda _vault, **_kwargs: packet)
@@ -1110,7 +1110,7 @@ def test_activation_wrapper_thread_stores_strict_final_flags(
     async def dispatch(_context):
         return await asyncio.to_thread(wrapper, turn="fixture")
 
-    from exomem import recall_summary
+    from evermatter import recall_summary
 
     served = _drive("activate_context", {"turn": "fixture"}, dispatch)
     # The MCP seam serves the compact projection; the ledger row below must still
@@ -1128,8 +1128,8 @@ def test_activation_observation_uses_the_final_postfilter(
 ):
     from dataclasses import replace
 
-    from exomem import commands
-    from exomem.governance import egress
+    from evermatter import commands
+    from evermatter.governance import egress
 
     command = next(item for item in commands.COMMANDS if item.name == "activate_context")
     command = replace(command, leaf=lambda _vault, **_kwargs: {"abstained": False})
@@ -1153,7 +1153,7 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
     from copy import deepcopy
     from dataclasses import replace
 
-    from exomem import (
+    from evermatter import (
         commands,
         lexstore,
         request_budget,
@@ -1169,8 +1169,8 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
         "## Summary\n\nA cart that carries supplies.\n\n## Constraints\n\n"
         "The cart carries at most 100 kg.\n", encoding="utf-8"
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET_BAND", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET_BAND", "1")
     lexstore.ensure_fresh(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_index.WorkingSetIndex(vault).rebuild()
@@ -1205,7 +1205,7 @@ def test_real_activation_exhaustion_and_useful_partial_have_distinct_rows(
     assert compiler["diagnostics"]["request_budget"]["skipped"] == ["working_set.semantic"]
 
     def partial_leaf(_vault, **_kwargs):
-        from exomem import recall_summary
+        from evermatter import recall_summary
 
         request_budget.current().note_skipped("working_set.conversation")
         packet = recall_summary.expand(deepcopy(useful))
@@ -1229,8 +1229,8 @@ def test_activation_failure_takes_precedence_over_the_observation(
 ):
     from dataclasses import replace
 
-    from exomem import commands
-    from exomem.cli_ops import OpError
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
 
     command = next(item for item in commands.COMMANDS if item.name == "activate_context")
 
@@ -1268,7 +1268,7 @@ def test_observation_capture_and_ledger_failure_do_not_change_the_response(
 ):
     from dataclasses import replace
 
-    from exomem import activation_result, commands
+    from evermatter import activation_result, commands
 
     def broken(*_a, **_k):
         raise RuntimeError("fixture telemetry failure")
@@ -1309,7 +1309,7 @@ def test_equal_request_ids_and_late_workers_cannot_exchange_activation_results(
     import threading
     from dataclasses import replace
 
-    from exomem import commands
+    from evermatter import commands
 
     monkeypatch.setattr(command_surface, "mcp_request_id", lambda: "same-client-id")
     release = threading.Event()
@@ -1403,7 +1403,7 @@ def test_an_upgraded_ledger_verifies_across_its_version_1_rows(ledger_dir: Path)
     """The first image that writes version 2 rows starts on a ledger an older image
     filled. Rejecting those rows, or breaking the chain where the versions meet,
     would make `exomem ledger verify` report tampering after every upgrade."""
-    from exomem import obs_cli
+    from evermatter import obs_cli
 
     first = version_1_row(
         sequence=1, prev_hash=call_ledger.GENESIS_HASH, tool="ask_memory",
@@ -1466,7 +1466,7 @@ def test_a_gateway_actor_is_independent_of_the_handshake_and_absent_without_head
     """Caller names cannot select a Home actor, even when they look like its UUID."""
     import fastmcp.server.dependencies as dependencies
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     actor = "12345678-1234-4234-8234-123456789abc"
     _fake_mcp_client(monkeypatch, name=actor, version="1")
     assert command_surface.mcp_caller_identity()["app_id"] is None
@@ -1493,7 +1493,7 @@ def test_a_recall_row_splits_its_catalogue_waits(
     thread CPU; the connect, the proof and the query were one number. Process
     CPU beside thread CPU tells contention from a blocking wait.
     """
-    from exomem import commands
+    from evermatter import commands
 
     warm_managed_cell(vault)
     # A slow child outranks fast spans under the row cap; here all are fast.
@@ -1524,7 +1524,7 @@ def test_a_span_with_every_field_slot_used_keeps_both_cpu_readings(
     ledger_dir: Path,
 ) -> None:
     """The working-set carry rungs fill all five field slots; CPU must not be clipped."""
-    from exomem import call_spans
+    from evermatter import call_spans
 
     async def leaf(_context):
         with call_spans.span("derived.full", {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5}):

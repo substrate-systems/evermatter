@@ -18,7 +18,7 @@ Three properties make this corpus a yardstick rather than a description of a run
 3. **No turn names the store or the act of storing.** :data:`STORE_BEARING_RE`
    pins that vocabulary and :func:`assert_no_store_bearing_utterance` runs at
    corpus construction *and* at scenario load. The sibling regex is
-   ``_KB_BEARING_RE`` in ``src/exomem/_hooks/evermatter_retrieve_nudge.py`` (line 83),
+   ``_KB_BEARING_RE`` in ``src/evermatter/_hooks/evermatter_retrieve_nudge.py`` (line 83),
    and it is deliberately **not** reused: it matches ``earlier``, ``previous``,
    ``history`` and ``decision``, which are exactly the ordinary working language
    this family exists to measure. Borrowing it would have refused the corpus for
@@ -613,7 +613,7 @@ class _GraphSyncWatch(logging.Handler):
     The level is WARNING, not ERROR, and that is not a widened net for its own
     sake: the seed silences this logger for its duration (``propagate = False``
     is what keeps the traceback off stderr), so anything below the watch's level
-    is deleted rather than merely unrecorded. ``src/exomem/graph_sync.py:3410``
+    is deleted rather than merely unrecorded. ``src/evermatter/graph_sync.py:3410``
     logs the abandoned-temporary sweep at WARNING with ``exc_info=True`` — an
     ERROR-only watch would trade one traceback on stderr for a silence, which is
     a worse observability position than the one this class was written to fix.
@@ -622,7 +622,7 @@ class _GraphSyncWatch(logging.Handler):
     21 of 30 clean seeds emit at least one ``graph rebuild stopped
     checkpoint_sha256=... generation=N`` line — 25 lines over 30 seeds, **all of
     them ERROR**, none WARNING. That message has exactly one call site and it is
-    ``logger.exception`` at ``src/exomem/graph_sync.py:2525``; a handler level
+    ``logger.exception`` at ``src/evermatter/graph_sync.py:2525``; a handler level
     filters what it is offered and cannot relabel a record, so a line's level is
     the product's choice, not this class's. It is routine, it used to reach
     stderr unattributed, and recording it is the point. "This seed was clean"
@@ -648,7 +648,7 @@ def seed_replay_vault(vault_root: Path) -> dict[str, object]:
 
     ``init_vault`` comes first and is not optional: without a schema contract
     under ``Knowledge Base/_Schema/`` the product refuses to resolve the vault at
-    all (``exomem.vault.resolve_vault``), so the arm's stdio server never starts
+    all (``evermatter.vault.resolve_vault``), so the arm's stdio server never starts
     and every turn answers "No such tool available". Measured 2026-08-23.
 
     No deliverable items: whether one appears is the measurement. The
@@ -679,13 +679,13 @@ def seed_replay_vault(vault_root: Path) -> dict[str, object]:
     ``warnings`` the seed captured — empty on a clean seed.
     """
 
-    from exomem import planning, records
-    from exomem import structured_collections as collections
-    from exomem.init import init_vault
+    from evermatter import planning, records
+    from evermatter import structured_collections as collections
+    from evermatter.init import init_vault
 
     root = Path(vault_root)
     watch = _GraphSyncWatch()
-    sync_logger = logging.getLogger("exomem.graph_sync")
+    sync_logger = logging.getLogger("evermatter.graph_sync")
     sync_logger.addHandler(watch)
     previous = sync_logger.propagate
     sync_logger.propagate = False

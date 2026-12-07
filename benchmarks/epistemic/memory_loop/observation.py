@@ -426,10 +426,10 @@ def product_prompt_templates() -> tuple[str, ...]:
 
     from importlib.resources import files
 
-    from exomem import episode_nudge, server
-    from exomem._hooks import evermatter_capture_nudge as nudge
+    from evermatter import episode_nudge, server
+    from evermatter._hooks import evermatter_capture_nudge as nudge
 
-    skill = files("exomem._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
+    skill = files("evermatter._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
     return (server.SERVER_INSTRUCTIONS, nudge.REMINDER_SHORT, nudge.EPISODE_ASK, episode_nudge.EPISODE_RULE, skill)
 
 
@@ -461,7 +461,7 @@ def hook_script_sha256(name: str) -> str:
         raise ValueError(f"{name!r} is not a shipped hook script")
     from importlib.resources import files
 
-    return hashlib.sha256(files("exomem._hooks").joinpath(name).read_bytes()).hexdigest()
+    return hashlib.sha256(files("evermatter._hooks").joinpath(name).read_bytes()).hexdigest()
 
 
 def _kind_texts() -> dict[str, tuple[str, ...]]:

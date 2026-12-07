@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import client_config, prominence
-from exomem import install_hook as hook_module
+from evermatter import client_config, prominence
+from evermatter import install_hook as hook_module
 
 FOREIGN = {
     "type": "command",
@@ -376,7 +376,7 @@ def test_the_cli_uninstalls_and_reports_json(tmp_path: Path) -> None:
         [
             sys.executable,
             "-m",
-            "exomem",
+            "evermatter",
             "install-hook",
             "--uninstall",
             "--hook-dir",
@@ -399,7 +399,7 @@ def test_the_cli_uninstalls_and_reports_json(tmp_path: Path) -> None:
 def test_the_cli_refuses_uninstall_combined_with_check(tmp_path: Path) -> None:
     """Two opposite intents in one invocation is a typo, not a request."""
     completed = subprocess.run(
-        [sys.executable, "-m", "exomem", "install-hook", "--uninstall", "--check"],
+        [sys.executable, "-m", "evermatter", "install-hook", "--uninstall", "--check"],
         capture_output=True,
         text=True,
         timeout=180,

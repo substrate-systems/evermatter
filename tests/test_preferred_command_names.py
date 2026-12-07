@@ -10,7 +10,7 @@ import pytest
 from _public_call import public_call
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     cli_ops,
     commands,
     product_invoke,
@@ -19,7 +19,7 @@ from exomem import (
     server,
     writer_lease,
 )
-from exomem.command_surface import resolve_command
+from evermatter.command_surface import resolve_command
 
 #: The tools a host lists on a local server; Cloud withholds the file transfers and lists its own two.
 _LISTED = set(public_tools.TOOLS) | set(public_surface.DOORS.values()) | {"recall_context"}
@@ -47,11 +47,11 @@ def test_name_resolution_preserves_filtered_command_identity() -> None:
 @pytest.mark.parametrize("cloud", (False, True))
 def test_mcp_lists_the_public_tools_and_each_reaches_guarded_execution(vault, monkeypatch, cloud) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "name-lease"))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1" if cloud else "0")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "name-lease"))
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1" if cloud else "0")
     if cloud:
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "name-proof")
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "a" * 40)
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "name-proof")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "a" * 40)
     mcp = server.build_server(require_auth=False)
 
     async def exercise():
@@ -103,7 +103,7 @@ def test_mcp_lists_the_public_tools_and_each_reaches_guarded_execution(vault, mo
 
 
 def test_cloud_trace_classifies_preferred_writes() -> None:
-    from exomem import cloud_plugin_evals
+    from evermatter import cloud_plugin_evals
 
     created = {"title": "Retry policy", "type": "insight", "content": "# Retry policy\n"}
     edited = {"note": "Retry policy", "why": "Cap changed", "action": "replace_text", "old_text": "a", "new_text": "b"}
@@ -131,7 +131,7 @@ def test_rest_cross_spelling_retry_replays_one_edit(vault, monkeypatch) -> None:
     (vault / relative).write_text(
         "---\ntype: insight\nstatus: active\n---\n\nBefore\n", encoding="utf-8"
     )
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     arguments = {
         "path": relative,
         "why": "correct the same statement once",
@@ -149,7 +149,7 @@ def test_rest_cross_spelling_retry_replays_one_edit(vault, monkeypatch) -> None:
 
 @pytest.mark.parametrize("name", ("ask_memory", "search_memory", "ask-memory", "search-memory"))
 def test_cli_search_spellings_return_the_same_evidence(vault, capsys, name) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     assert main([name, "metabolism", "--mode", "keyword", "--json"]) == 0
     result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
@@ -158,7 +158,7 @@ def test_cli_search_spellings_return_the_same_evidence(vault, capsys, name) -> N
 
 
 def test_cli_help_recommends_preferred_names_only(vault, capsys) -> None:
-    from exomem.__main__ import _core_op_main
+    from evermatter.__main__ import _core_op_main
 
     with pytest.raises(SystemExit) as exit:
         _core_op_main(["--help"])
@@ -173,14 +173,14 @@ def test_cli_help_recommends_preferred_names_only(vault, capsys) -> None:
 @pytest.mark.parametrize("policy", ("cloud", "tier"))
 def test_policy_withholds_both_product_spellings(vault, monkeypatch, policy) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "excluded-lease"))
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1" if policy == "cloud" else "0")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "name-proof")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "a" * 40)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "excluded-lease"))
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1" if policy == "cloud" else "0")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "name-proof")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "a" * 40)
     if policy == "cloud":
         monkeypatch.setattr(commands, "CLOUD_SURFACE_EXCLUSIONS", {"remember": commands.SurfaceExclusion("remember", "fixture exclusion", "fixture removed")})
     else:
-        monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+        monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
         monkeypatch.setattr(commands, "PRODUCT_COMMANDS", tuple(replace(command, tier=2) if command.name == "remember" else command for command in commands.PRODUCT_COMMANDS))
     mcp = server.build_server(require_auth=False)
 
@@ -197,8 +197,8 @@ def test_policy_withholds_both_product_spellings(vault, monkeypatch, policy) -> 
 def test_search_memory_keeps_the_restricted_disclosure(vault, monkeypatch) -> None:
     from test_restricted_refusal_floor import EXTERNAL, _restrict_external, _write_page
 
-    from exomem import freshness, lexstore, memory_refs
-    from exomem.governance import egress, principal
+    from evermatter import freshness, lexstore, memory_refs
+    from evermatter.governance import egress, principal
 
     relative = "Knowledge Base/Notes/Hidden/name-parity.md"
     _write_page(vault, relative, memory_refs.new_id())
@@ -209,7 +209,7 @@ def test_search_memory_keeps_the_restricted_disclosure(vault, monkeypatch) -> No
     lexstore.ensure_fresh(vault)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: replace(EXTERNAL, issuer_family="mcp"))
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "restricted-lease"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "restricted-lease"))
     mcp = server.build_server(require_auth=False)
 
     async def exercise():
@@ -225,8 +225,8 @@ def test_search_memory_keeps_the_restricted_disclosure(vault, monkeypatch) -> No
 
 
 def test_standalone_hooks_keep_the_public_names_in_step_with_the_registry() -> None:
-    from exomem._hooks import evermatter_capture_nudge as capture
-    from exomem._hooks import evermatter_retrieve_nudge as retrieve
+    from evermatter._hooks import evermatter_capture_nudge as capture
+    from evermatter._hooks import evermatter_retrieve_nudge as retrieve
 
     activation = resolve_command("recall_context", commands.PRODUCT_COMMANDS)
     assert retrieve._ANCHOR_TOOL_SUFFIXES == (activation.name, activation.public_name)

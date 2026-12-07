@@ -87,7 +87,7 @@ hybrid retention seam).
   - `hybrid+rerank` — `hybrid` with the cross-encoder reranker on (`rerank=True`;
     reranking is orthogonal to mode, not a fourth mode).
 - **Metrics.** The four the harness already computes per query and mean-aggregates
-  (`src/exomem/eval_metrics.py`): **NDCG@5**, **NDCG@10**, **MRR**, **recall@10**.
+  (`src/evermatter/eval_metrics.py`): **NDCG@5**, **NDCG@10**, **MRR**, **recall@10**.
 - **Latency.** Wall-clock `find()` time is sampled by repeating the golden set
   `--repeat N` times (default 3) per mode and timing each call with
   `time.perf_counter()`. The report shows the **median** and **p90** (nearest-rank

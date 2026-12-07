@@ -6,16 +6,16 @@ runs `warm_all` on a daemon thread while the transport serves requests, and
 (`find`'s vector/CLIP/rerank lanes, `embeddings.upsert_after_write`, and
 `commands.op_find`'s response envelope). This file pins the whole contract:
 
-- `exomem.readiness`: the warm-phase registry (begin/finish/mark_ready/
+- `evermatter.readiness`: the warm-phase registry (begin/finish/mark_ready/
   should_defer/defer/warming_info/wait/reset) and its concurrency guarantees.
-- `exomem.warmup.warm_all` / `start_background`: ordering, soft-fail,
+- `evermatter.warmup.warm_all` / `start_background`: ordering, soft-fail,
   deferred-write-embed draining, and the begin_warm-before-thread-starts +
   finish_warm-in-finally guarantees.
-- `exomem.server.build_server`: EAGER_BOOT / DISABLE_WARMUP dispatch.
-- `exomem.find.find`'s `degraded_out` gates on the vector and rerank lanes.
-- `exomem.commands.op_find`'s "warming" envelope.
-- `exomem.bm25.BM25Index`'s single-build-under-concurrency lock.
-- `exomem.embeddings.upsert_after_write`'s defer-during-warm + exactly-once drain.
+- `evermatter.server.build_server`: EAGER_BOOT / DISABLE_WARMUP dispatch.
+- `evermatter.find.find`'s `degraded_out` gates on the vector and rerank lanes.
+- `evermatter.commands.op_find`'s "warming" envelope.
+- `evermatter.bm25.BM25Index`'s single-build-under-concurrency lock.
+- `evermatter.embeddings.upsert_after_write`'s defer-during-warm + exactly-once drain.
 - `exomem warm` CLI.
 - `exomem doctor`'s "models.cache" check.
 
@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 from test_connector_boundary import SCOPE, configured_boundary  # noqa: F401
 
-from exomem import (
+from evermatter import (
     bm25,
     commands,
     deferred_index,
@@ -47,15 +47,15 @@ from exomem import (
     server,
     warmup,
 )
-from exomem import doctor as doctor_module
-from exomem import find as find_module
-from exomem.__main__ import main
-from exomem.governance.principal import library_scope
+from evermatter import doctor as doctor_module
+from evermatter import find as find_module
+from evermatter.__main__ import main
+from evermatter.governance.principal import library_scope
 
 
 @pytest.fixture(autouse=True)
 def _reset_readiness(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_PRELOAD_MODELS", "1")
+    monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "1")
     # Other test modules may exercise the lean-install soft-fail path first.
     # These tests independently model a fresh process whose warmup can defer
     # embedding work, so they must not inherit that process-global sentinel.
@@ -70,7 +70,7 @@ def _seed_runtime_recall(vault: Path) -> None:
 
 
 # ============================================================================
-# exomem.readiness — the warm-phase registry
+# evermatter.readiness — the warm-phase registry
 # ============================================================================
 
 
@@ -222,7 +222,7 @@ def test_background_promotion_cannot_overwrite_a_newer_demotion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Repair callbacks obey the same proof-generation CAS as health."""
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path.resolve()))
     readiness.manage_runtime()
     readiness.begin_warm()
 
@@ -400,18 +400,18 @@ def test_defer_and_mark_ready_race_no_loss_no_duplication() -> None:
 
 
 # ============================================================================
-# exomem.warmup.warm_all — lexical caches, then model preloads
+# evermatter.warmup.warm_all — lexical caches, then model preloads
 # ============================================================================
 
 
 def test_model_preload_allowed_defaults_lazy_in_normal_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_PRELOAD_MODELS", raising=False)
+    monkeypatch.delenv("EVERMATTER_PRELOAD_MODELS", raising=False)
 
     assert warmup.model_preload_allowed("normal") is False
 
-    monkeypatch.setenv("EXOMEM_PRELOAD_MODELS", "1")
+    monkeypatch.setenv("EVERMATTER_PRELOAD_MODELS", "1")
     assert warmup.model_preload_allowed("normal") is True
 
 
@@ -419,7 +419,7 @@ def test_warm_all_marks_components_ready_in_semantic_lexical_model_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Required semantic write state lands before optional caches and models."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     call_order: list[str] = []
     monkeypatch.setattr(
         warmup,
@@ -429,7 +429,7 @@ def test_warm_all_marks_components_ready_in_semantic_lexical_model_order(
     )
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: call_order.append("lexical") or {})
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         lambda _root: call_order.append("semantic"),
     )
     monkeypatch.setattr(
@@ -460,7 +460,7 @@ def test_warm_all_marks_semantic_corpus_ready_before_optional_cache_warm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mutation admission must not wait behind optional full-corpus caches."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     call_order: list[str] = []
 
     monkeypatch.setattr(
@@ -485,7 +485,7 @@ def test_warm_all_marks_semantic_corpus_ready_before_optional_cache_warm(
         return {}
 
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         _semantic_warm,
     )
     monkeypatch.setattr(warmup, "warm_caches", _optional_caches)
@@ -499,7 +499,7 @@ def test_warm_all_marks_semantic_corpus_ready_before_optional_cache_warm(
 def test_warm_all_marks_catalog_ready_before_optional_cache_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     call_order: list[str] = []
 
     def catalog(_vault_root: Path) -> bool:
@@ -519,7 +519,7 @@ def test_warm_all_marks_catalog_ready_before_optional_cache_work(
     )
     monkeypatch.setattr(warmup, "warm_caches", optional_caches)
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         lambda _root: call_order.append("semantic"),
     )
 
@@ -534,10 +534,10 @@ def test_warm_all_reads_the_store_only_after_the_required_warm_is_done(
 ) -> None:
     """Defect: the store-read warm-up runs inside the required stages, so every request that waits
     for them waits behind a read of the whole vault."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda vr: True, raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
-    monkeypatch.setattr("exomem.semantic_contract.warm_corpus_context", lambda _root: None)
+    monkeypatch.setattr("evermatter.semantic_contract.warm_corpus_context", lambda _root: None)
     required_done: list[bool] = []
     monkeypatch.setattr(
         warmup, "warm_store_reads", lambda _root: required_done.append(readiness.required_warm_finished())
@@ -555,7 +555,7 @@ def test_warm_retrieval_catalog_verifies_kb_and_vault_scopes(
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     calls: list[str] = []
 
@@ -639,7 +639,7 @@ def test_eager_managed_retrieval_warm_waits_for_the_single_repair_owner(
     calls: list[str] = []
     proofs = iter((False, True))
     readiness.manage_runtime()
-    monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
+    monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
     monkeypatch.setattr(lexstore, "maintained_content_index_enabled", lambda: True)
     monkeypatch.setattr(freshness, "event_indexes_enabled", lambda: True)
     monkeypatch.setattr(freshness, "recall_is_live", lambda _root, _scope: True)
@@ -680,8 +680,8 @@ def test_eager_managed_warm_publishes_the_successful_retry_generation(
     proofs = iter((False, True))
     readiness.manage_runtime()
     readiness.begin_warm()
-    monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(lexstore, "maintained_content_index_enabled", lambda: True)
     monkeypatch.setattr(freshness, "event_indexes_enabled", lambda: True)
     monkeypatch.setattr(freshness, "recall_is_live", lambda _root, _scope: True)
@@ -697,7 +697,7 @@ def test_eager_managed_warm_publishes_the_successful_retry_generation(
     monkeypatch.setattr(lexstore, "request_lag_repair", lambda _root: None)
     monkeypatch.setattr(lexstore, "await_repairs_idle", lambda _root: True)
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         lambda _root: None,
     )
     monkeypatch.setattr(warmup, "warm_caches", lambda *_args, **_kwargs: {})
@@ -710,7 +710,7 @@ def test_eager_managed_warm_publishes_the_successful_retry_generation(
 def test_warm_all_does_not_admit_catalog_while_background_repair_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: False)
     monkeypatch.setattr(
         warmup,
@@ -720,7 +720,7 @@ def test_warm_all_does_not_admit_catalog_while_background_repair_runs(
         ),
     )
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         lambda _root: None,
     )
 
@@ -736,7 +736,7 @@ def test_unmanaged_retrieval_warm_does_not_publish_one_shot_live_projections(
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     calls: list[str] = []
 
@@ -771,8 +771,8 @@ def test_unmanaged_retrieval_warm_does_not_publish_one_shot_live_projections(
 def test_warm_all_quiet_mode_still_reconciles_the_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     calls: list[str] = []
     cache_policy: dict = {}
     monkeypatch.setattr(
@@ -787,7 +787,7 @@ def test_warm_all_quiet_mode_still_reconciles_the_catalog(
         lambda _root, **kwargs: cache_policy.update(kwargs) or {},
     )
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         lambda _root: None,
     )
 
@@ -801,12 +801,12 @@ def test_warm_all_quiet_mode_still_reconciles_the_catalog(
 def test_warm_all_skips_model_preloads_when_embeddings_disabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """EXOMEM_DISABLE_EMBEDDINGS must skip ALL model preloads outright — the
+    """EVERMATTER_DISABLE_EMBEDDINGS must skip ALL model preloads outright — the
     bge/reranker/CLIP getters are never even called. The model components are
     marked ready anyway: a lexical-only install has no models to wait for, so
     finds during the lexical warm must not carry a "warming" marker naming
     models this install will never load."""
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
 
     def _forbidden() -> None:
@@ -827,12 +827,12 @@ def test_warm_all_skips_model_preloads_when_embeddings_disabled(
 def test_warm_all_primes_semantic_corpus_even_when_cpu_preload_is_quiet(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     warmed: list[Path] = []
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
     monkeypatch.setattr(
-        "exomem.semantic_contract.warm_corpus_context",
+        "evermatter.semantic_contract.warm_corpus_context",
         lambda root: warmed.append(Path(root)),
     )
 
@@ -849,9 +849,9 @@ def test_warm_all_quiet_mode_skips_preloads_but_marks_ready(
     entirely — the getters are never called — yet marks every model component ready
     so finds during the lexical warm don't carry a bogus "warming" marker. This is
     the idle-VRAM win: no model touches CUDA at boot."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_PRELOAD_MODELS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_PRELOAD_MODELS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     cache_policy: dict = {}
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **kw: cache_policy.update(kw) or {})
 
@@ -876,8 +876,8 @@ def test_warm_all_quiet_mode_replays_deferred_write_embeds(
     """Unlike the DISABLE_EMBEDDINGS leg, quiet mode HAS embeddings (lazy), so a write
     parked via readiness.defer during the brief lexical warm must be replayed through
     embeddings.upsert_after_write — not stranded."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
     drained_calls: list[tuple] = []
 
@@ -902,9 +902,9 @@ def test_warm_caches_gates_matrix_warm_on_preload_models(
 ) -> None:
     """The embedding/CLIP matrix dummy searches are skipped when preload_models is
     False and run when True while CPU cache preloading is otherwise allowed."""
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
 
     calls: list[int] = []
 
@@ -934,9 +934,9 @@ def test_warm_caches_gates_matrix_warm_on_preload_models(
 def test_warm_caches_quiet_skips_cpu_and_vector_warmup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     kb = tmp_path / "Knowledge Base"
     kb.mkdir()
     (kb / "a.md").write_text("# A\n\nbody", encoding="utf-8")
@@ -965,7 +965,7 @@ def test_warm_all_soft_fails_one_step_and_continues_to_later_steps(
 ) -> None:
     """A raising loader must not abort later steps — bge failing leaves only
     "embeddings" unready while reranker/clip still load and mark ready."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
 
     def _boom() -> None:
@@ -995,7 +995,7 @@ def test_warm_all_drains_deferred_write_embeds_after_embeddings_ready(
     """Once bge lands, warm_all must drain whatever upsert_after_write
     parked via readiness.defer("embeddings", ...) during the warm and
     replay it through embeddings.upsert_after_write."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(embeddings, "get_reranker", lambda: object())
@@ -1028,7 +1028,7 @@ def test_warm_all_drains_deferred_write_embeds_even_when_bge_preload_fails(
     drainer) never ran. The fix drains via readiness.drain_deferred() on failure,
     WITHOUT marking the component ready: request paths keep their inline
     lazy-load + soft-degrade fallback, but the parked writes are replayed."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
 
     def _boom() -> None:
@@ -1075,7 +1075,7 @@ def test_warm_all_runs_a_throwaway_encode_after_each_preload(
         def predict(self, pairs, *a, **kw):
             warmed.append("predict")
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
     monkeypatch.setattr(embeddings, "get_model", _FakeST)
     monkeypatch.setattr(embeddings, "get_reranker", _FakeCE)
@@ -1102,7 +1102,7 @@ def test_warm_encode_failure_is_swallowed_and_does_not_block_readiness(
         def predict(self, *a, **kw):
             raise RuntimeError("mps kernel compile failed")
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(warmup, "warm_caches", lambda vr, **_kw: {})
     monkeypatch.setattr(embeddings, "get_model", _Boom)
     monkeypatch.setattr(embeddings, "get_reranker", _Boom)
@@ -1115,7 +1115,7 @@ def test_warm_encode_failure_is_swallowed_and_does_not_block_readiness(
 
 
 # ============================================================================
-# exomem.warmup.start_background — the daemon-thread wrapper
+# evermatter.warmup.start_background — the daemon-thread wrapper
 # ============================================================================
 
 
@@ -1164,7 +1164,7 @@ def test_start_background_runs_finish_warm_in_finally_even_on_crash(
 
 
 # ============================================================================
-# exomem.server.build_server — EAGER_BOOT / DISABLE_WARMUP dispatch
+# evermatter.server.build_server — EAGER_BOOT / DISABLE_WARMUP dispatch
 # ============================================================================
 
 
@@ -1182,10 +1182,10 @@ def _enter_server_lifespan(mcp) -> None:
 def test_build_server_uses_background_warmup_by_default(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No EXOMEM_EAGER_BOOT -> build_server dispatches to start_background,
+    """No EVERMATTER_EAGER_BOOT -> build_server dispatches to start_background,
     never calling warm_all inline (the boot must not block)."""
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.delenv("EXOMEM_EAGER_BOOT", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_EAGER_BOOT", raising=False)
     # build_server() calls load_dotenv(override=True), which walks up from
     # server.py's own directory and can pick up a REAL .env outside this
     # worktree (e.g. the primary checkout's) that sets unrelated vars
@@ -1206,10 +1206,10 @@ def test_build_server_uses_background_warmup_by_default(
 def test_build_server_uses_eager_warmup_when_env_set(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """EXOMEM_EAGER_BOOT=1 -> build_server calls warm_all synchronously,
+    """EVERMATTER_EAGER_BOOT=1 -> build_server calls warm_all synchronously,
     never start_background — the rollback lever for deploys."""
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
-    monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
+    monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)  # see note above
     calls: list[str] = []
     monkeypatch.setattr(warmup, "start_background", lambda vr, stop=None: calls.append("background"))
@@ -1225,10 +1225,10 @@ def test_build_server_uses_eager_warmup_when_env_set(
 def test_build_server_calls_neither_warmup_path_when_disabled(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """EXOMEM_DISABLE_WARMUP set -> neither warm_all nor start_background
+    """EVERMATTER_DISABLE_WARMUP set -> neither warm_all nor start_background
     runs; the boot is pure lazy, matching the pre-feature behavior."""
-    monkeypatch.setenv("EXOMEM_DISABLE_WARMUP", "1")
-    monkeypatch.delenv("EXOMEM_EAGER_BOOT", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.delenv("EVERMATTER_EAGER_BOOT", raising=False)
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: None)  # see note above
     calls: list[str] = []
     monkeypatch.setattr(warmup, "start_background", lambda vr, stop=None: calls.append("background"))
@@ -1241,7 +1241,7 @@ def test_build_server_calls_neither_warmup_path_when_disabled(
 
 
 # ============================================================================
-# exomem.find — degraded_out gates on the vector and rerank lanes
+# evermatter.find — degraded_out gates on the vector and rerank lanes
 # ============================================================================
 
 
@@ -1254,8 +1254,8 @@ def test_find_defers_vector_lane_mid_warm_without_calling_embed_texts(
     degraded_out, and rank identically to the natural post-warm fallback —
     proven below: torch is absent in this sandbox, so the post-warm call
     ImportErrors its way to the exact same BM25/keyword-lane ranking."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     real_embed_texts = embeddings.embed_texts
     guard = {"forbidden": True}
     call_count = {"n": 0}
@@ -1292,7 +1292,7 @@ def test_find_degraded_out_stays_empty_after_finish_warm_natural_fallback(
     (and ImportErrors, since torch isn't installed in this sandbox), the
     silent BM25 fallback applies, and degraded_out stays empty (the
     readiness gate never engages)."""
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     _seed_runtime_recall(vault)
     readiness.begin_warm()
     readiness.mark_ready("retrieval_catalog")
@@ -1312,7 +1312,7 @@ def test_find_defers_rerank_mid_warm_without_calling_rerank_pairs(
     unready (embeddings marked ready so the vector lane runs normally),
     find(rerank=True) must skip rerank_pairs entirely and record
     "reranker" in degraded_out."""
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     call_count = {"n": 0}
 
     def _forbidden(*a, **kw):
@@ -1337,7 +1337,7 @@ def test_find_defers_rerank_mid_warm_without_calling_rerank_pairs(
 
 
 # ============================================================================
-# exomem.commands.op_find — the "warming" envelope
+# evermatter.commands.op_find — the "warming" envelope
 # ============================================================================
 
 
@@ -1346,8 +1346,8 @@ def test_op_find_warming_envelope_mid_warm_then_bare_list_after_finish(
 ) -> None:
     """op_find returns {"hits": [...], "warming": {...}} while a lane was
     deferred mid-warm, and reverts to a bare list once finish_warm() runs."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
     _seed_runtime_recall(vault)
     readiness.begin_warm()
     readiness.mark_ready("retrieval_catalog")
@@ -1364,7 +1364,7 @@ def test_op_find_warming_envelope_mid_warm_then_bare_list_after_finish(
 
 
 # ============================================================================
-# exomem.bm25.BM25Index — single-build-under-concurrency lock
+# evermatter.bm25.BM25Index — single-build-under-concurrency lock
 # ============================================================================
 
 
@@ -1375,7 +1375,7 @@ def test_bm25_build_lock_serializes_concurrent_cold_builds(vault: Path, monkeypa
 
     Pinned to the in-process rung: this lock is a python-rung internal (the
     FTS5 backend has no corpus build to serialize)."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     idx = bm25.BM25Index()
     real_build = idx._build
     call_count = {"n": 0}
@@ -1413,7 +1413,7 @@ def test_bm25_build_lock_serializes_concurrent_cold_builds(vault: Path, monkeypa
 
 
 # ============================================================================
-# exomem.embeddings.upsert_after_write — defer-during-warm + exactly-once drain
+# evermatter.embeddings.upsert_after_write — defer-during-warm + exactly-once drain
 # ============================================================================
 
 
@@ -1423,7 +1423,7 @@ def test_upsert_after_write_defers_during_warm_without_loading_model(
     """Mid-warm, upsert_after_write must park the write via
     readiness.defer("embeddings", ...) instead of touching get_model, and
     mark_ready("embeddings") must return that exact batch exactly once."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _forbidden() -> None:
         raise AssertionError("get_model must not be called while embeddings are warming")
@@ -1448,7 +1448,7 @@ def test_upsert_after_write_defers_during_warm_without_loading_model(
 def test_warm_defer_is_durable_before_in_memory_item_is_visible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     readiness.begin_warm()
     path = tmp_path / "Knowledge Base" / "Notes" / "durable-first.md"
     path.parent.mkdir(parents=True)
@@ -1478,7 +1478,7 @@ def test_warm_defer_is_durable_before_in_memory_item_is_visible(
 def test_warm_defer_stays_in_memory_when_durable_receipt_creation_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     readiness.begin_warm()
     path = tmp_path / "Knowledge Base" / "Notes" / "store-failed.md"
     path.parent.mkdir(parents=True)
@@ -1509,7 +1509,7 @@ def test_warm_defer_stays_in_memory_when_durable_receipt_creation_fails(
 def test_uppercase_markdown_warm_defer_has_durable_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     readiness.begin_warm()
     path = tmp_path / "Knowledge Base" / "Notes" / "uppercase.MD"
     path.parent.mkdir(parents=True)
@@ -1546,8 +1546,8 @@ def test_warm_replay_receipt_outcomes_and_no_second_defer(
     status_name: str,
     receipt_cleared: bool,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", mode_name)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", mode_name)
     monkeypatch.setattr(warmup, "warm_caches", lambda *_a, **_kw: {})
     path = tmp_path / "Knowledge Base" / "Notes" / "warm-replay.md"
     path.parent.mkdir(parents=True)
@@ -1591,7 +1591,7 @@ def test_warm_replay_receipt_outcomes_and_no_second_defer(
 def test_disabled_warm_drains_memory_but_preserves_durable_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(warmup, "warm_caches", lambda *_a, **_kw: {})
     path = tmp_path / "Knowledge Base" / "Notes" / "disabled.md"
     path.parent.mkdir(parents=True)
@@ -1616,7 +1616,7 @@ def test_upsert_after_write_defer_after_embeddable_filter_logmd_defers_nothing(
 ) -> None:
     """The embeddable-path filter runs BEFORE the defer call: passing only
     log.md (excluded from embedding) must defer nothing at all."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     readiness.begin_warm()
     embeddings.upsert_after_write(tmp_path, [tmp_path / "Knowledge Base" / "log.md"])
@@ -1630,7 +1630,7 @@ def test_upsert_after_write_defer_after_embeddable_filter_logmd_defers_nothing(
 
 
 def test_warm_cli_skip_message_when_embeddings_disabled() -> None:
-    """With EXOMEM_DISABLE_EMBEDDINGS set (the suite default), `exomem warm`
+    """With EVERMATTER_DISABLE_EMBEDDINGS set (the suite default), `exomem warm`
     must print a skip message, exit 0, and never import torch.
 
     Runs the CLI in a SUBPROCESS and asserts torch-absence THERE: the contract
@@ -1642,7 +1642,7 @@ def test_warm_cli_skip_message_when_embeddings_disabled() -> None:
     import subprocess
 
     probe = (
-        "import sys; from exomem.__main__ import main; rc = main(['warm']); "
+        "import sys; from evermatter.__main__ import main; rc = main(['warm']); "
         "assert 'torch' not in sys.modules, 'warm CLI imported torch'; "
         "sys.exit(rc)"
     )
@@ -1651,7 +1651,7 @@ def test_warm_cli_skip_message_when_embeddings_disabled() -> None:
         capture_output=True,
         text=True,
         timeout=120,
-        env={**os.environ, "EXOMEM_DISABLE_EMBEDDINGS": "1"},
+        env={**os.environ, "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert "EVERMATTER_DISABLE_EMBEDDINGS" in proc.stdout
@@ -1661,8 +1661,8 @@ def test_warm_cli_success_with_faked_models_clip_left_disabled(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     """`exomem warm` with the models faked light succeeds (exit 0); CLIP
-    stays skipped when EXOMEM_DISABLE_CLIP is left set (the suite default)."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    stays skipped when EVERMATTER_DISABLE_CLIP is left set (the suite default)."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(embeddings, "get_reranker", lambda: object())
     clip_called: list[int] = []
@@ -1680,7 +1680,7 @@ def test_warm_cli_exit_1_when_a_model_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     """A raising model loader makes `exomem warm` report FAILED and exit 1."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _boom() -> None:
         raise RuntimeError("network unreachable")
@@ -1701,7 +1701,7 @@ def test_warm_cli_vault_flag_also_warms_lexical_caches(
     """`exomem warm --vault <path>` also runs warmup.warm_caches for that vault."""
     from conftest import initialize_vault_state_offline
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     initialize_vault_state_offline(tmp_path, source="warm CLI fixture")
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(embeddings, "get_reranker", lambda: object())
@@ -1771,9 +1771,9 @@ def test_corpus_sweep_skipped_mid_warm_without_touching_model(
     (and pack assembly) must skip during warm instead of blocking on the
     model lock — _best_cosine_per_file returns its {} no-op without ever
     reaching embed_texts."""
-    from exomem import corpus_aware
+    from evermatter import corpus_aware
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("embed_texts must not be called during warm")
@@ -1793,7 +1793,7 @@ def test_degraded_find_never_cached_even_without_degraded_out(
     """Internal find() callers (suggest_links, evolution, note/add sweeps)
     pass no degraded_out. A lexical-only ranking produced mid-warm must still
     be kept OUT of the hot cache, or it would be served after the warm ends."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     _seed_runtime_recall(vault)
     readiness.begin_warm()
@@ -1814,9 +1814,9 @@ def test_a_warm_start_leaves_an_armed_vaults_first_create_and_edit_no_corpus_to_
     """Warm-up runs on a thread with no caller. In an armed vault such a caller may not load the
     public registries, and its build withholds pages, so warm-up kept no enrichment. The first create
     and the first edit then each enriched every page, in store mode on the one store thread."""
-    from exomem import commands, schema, state_migration, writer_lease
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vocabulary import registry_specs
+    from evermatter import commands, schema, state_migration, writer_lease
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vocabulary import registry_specs
 
     config, _authenticate = configured_boundary
     written = 20
@@ -1837,7 +1837,7 @@ def test_a_warm_start_leaves_an_armed_vaults_first_create_and_edit_no_corpus_to_
     state_migration.arm_connector_boundary_offline(
         vault, authority=state_migration.assert_offline_migration_authority(source="warm armed vault"),
     )
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     warmup.warm_all(vault)
     enriched = []
     real = semantic_contract.enrich_page_state

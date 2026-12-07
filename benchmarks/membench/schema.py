@@ -31,7 +31,7 @@ every v0.1–v0.2 record has always meant. Defaulting it to ``0`` would assert a
 precision the corpus never had, and would have restamped 300 existing claims
 as "Monday 00:00:00". Omission on serialisation is what keeps every v0.1–v0.2
 corpus byte-identical, and it mirrors the product's own no-backfill rule
-(``src/exomem/temporal.py``): a mixed-precision store is the permanent state,
+(``src/evermatter/temporal.py``): a mixed-precision store is the permanent state,
 not a migration window.
 
 Because precision is data, **ordering is not total** and the oracle compares

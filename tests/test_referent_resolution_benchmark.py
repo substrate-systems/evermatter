@@ -13,10 +13,10 @@ MANIFEST = ROOT / "tests" / "fixtures" / "referent_resolution" / "manifest.json"
 
 @pytest.fixture(autouse=True)
 def _model_free_benchmark(monkeypatch: pytest.MonkeyPatch):
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     find_module.clear_cache()
     yield
     find_module.clear_cache()

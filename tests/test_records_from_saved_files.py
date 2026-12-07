@@ -15,12 +15,12 @@ from test_collection_store_derived import DERIVED
 from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 
-from exomem import commands, envelope, prominence, table_calls
-from exomem.collection_store import importer, tokens, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.operation_entries import unspell_call
-from exomem.writer_lease import invoke_command
+from evermatter import commands, envelope, prominence, table_calls
+from evermatter.collection_store import importer, tokens, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.operation_entries import unspell_call
+from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
 
@@ -28,9 +28,9 @@ OWNER = owner_principal(surface="mcp")
 @pytest.fixture(autouse=True)
 def silent_capture(tmp_path, monkeypatch):
     """The owner's setting at balanced prominence: proactive_capture is silent."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     prominence.write_prominence("balanced")
     assert envelope.active()["proactive_capture"] == "silent"
     with request_scope(OWNER):

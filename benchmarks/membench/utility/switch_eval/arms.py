@@ -84,7 +84,7 @@ def profile_settings(name: str) -> dict[str, str]:
     """
 
     settings = dict(RETRIEVAL_PROFILES[name]().settings)
-    settings["EXOMEM_LEXICAL_BACKEND"] = "fts5"
+    settings["EVERMATTER_LEXICAL_BACKEND"] = "fts5"
     return settings
 
 
@@ -175,7 +175,7 @@ def hook_settings(spec: ArmSpec, *, hook_home: Path) -> dict | None:
 
     if spec.hook_mode is None:
         return None
-    from exomem import install_hook
+    from evermatter import install_hook
 
     item = install_hook._nudge_item(  # noqa: SLF001 - the installer's own rendering of the deployed command
         "evermatter_retrieve_nudge.py",
@@ -192,7 +192,7 @@ def hook_settings(spec: ArmSpec, *, hook_home: Path) -> dict | None:
 def hook_sources_digest() -> str:
     """Digest of the hook sources that render the push, so a format change shows."""
 
-    from exomem import install_hook
+    from evermatter import install_hook
 
     digest = hashlib.sha256()
     for name in (
@@ -209,7 +209,7 @@ def _portable(settings: dict, hook_home: Path) -> dict:
     """The hook settings with the checkout and the slot written as placeholders,
     so the hash names the hook and its mode, not where this run sits."""
 
-    from exomem import install_hook
+    from evermatter import install_hook
 
     text = json.dumps(settings, sort_keys=True)
     text = text.replace(str(install_hook._HOOK_DIR_SRC), "<hook-sources>")  # noqa: SLF001 - see hook_settings

@@ -604,15 +604,15 @@ def test_the_historical_baseline_stays_pinned_to_the_python_rung(monkeypatch) ->
     monkeypatch.setattr(
         module,
         "_measure",
-        lambda *_a, **_k: seen.append(os.environ.get("EXOMEM_LEXICAL_BACKEND")) or {},
+        lambda *_a, **_k: seen.append(os.environ.get("EVERMATTER_LEXICAL_BACKEND")) or {},
     )
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "sentinel")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "sentinel")
 
     module.measure(Path("/synthetic-vault"), 2_000, 5)
 
     assert seen == ["python"]
     # And the caller's own selection is handed back untouched.
-    assert os.environ.get("EXOMEM_LEXICAL_BACKEND") == "sentinel"
+    assert os.environ.get("EVERMATTER_LEXICAL_BACKEND") == "sentinel"
 
 
 def test_the_fast_ack_rows_run_on_the_production_backend_selection(monkeypatch) -> None:
@@ -623,17 +623,17 @@ def test_the_fast_ack_rows_run_on_the_production_backend_selection(monkeypatch) 
     monkeypatch.setattr(
         module.lexstore,
         "ensure_fresh",
-        lambda root: events.append(("ensure_fresh", os.environ.get("EXOMEM_LEXICAL_BACKEND"))),
+        lambda root: events.append(("ensure_fresh", os.environ.get("EVERMATTER_LEXICAL_BACKEND"))),
     )
     monkeypatch.setattr(
         module,
         "_wait_for_lexical_repair_idle",
-        lambda root: events.append(("wait", os.environ.get("EXOMEM_LEXICAL_BACKEND"))),
+        lambda root: events.append(("wait", os.environ.get("EVERMATTER_LEXICAL_BACKEND"))),
     )
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
 
     with module._production_read_backend(Path("/synthetic-vault")):
-        events.append(("sample", os.environ.get("EXOMEM_LEXICAL_BACKEND")))
+        events.append(("sample", os.environ.get("EVERMATTER_LEXICAL_BACKEND")))
 
     # Built and quiet BEFORE the first sample, all three on `auto`.
     assert events == [
@@ -642,7 +642,7 @@ def test_the_fast_ack_rows_run_on_the_production_backend_selection(monkeypatch) 
         ("sample", "auto"),
     ]
     # The surrounding baseline scope is unchanged by the excursion.
-    assert os.environ.get("EXOMEM_LEXICAL_BACKEND") == "python"
+    assert os.environ.get("EVERMATTER_LEXICAL_BACKEND") == "python"
 
 
 def test_the_warmup_wait_is_a_named_budget_and_still_fails_the_run() -> None:
@@ -713,13 +713,13 @@ def test_managed_recall_warmup_actually_admits(tmp_path) -> None:
 
 
 def test_the_file_watcher_switch_does_not_gate_admission(tmp_path, monkeypatch) -> None:
-    """`EXOMEM_DISABLE_FILE_WATCHER` is inert on the admission path.
+    """`EVERMATTER_DISABLE_FILE_WATCHER` is inert on the admission path.
 
     Stated as a test rather than a comment because the gate is run with it set,
     and "we believe it does not matter" is not evidence.
     """
     module = load_module()
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
 
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base" / "Notes").mkdir(parents=True)

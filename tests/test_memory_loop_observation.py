@@ -537,7 +537,7 @@ def test_a_product_prompt_the_product_does_not_ship_fails_initiation() -> None:
 
 
 def test_the_shipped_prompt_digests_include_the_server_instructions() -> None:
-    from exomem import server
+    from evermatter import server
 
     assert obs.text_sha256(server.SERVER_INSTRUCTIONS) in obs.shipped_prompts()["server_instructions"]
 
@@ -632,7 +632,7 @@ LIFECYCLE = {"client": "claude-code", "adapter_version": "1", "lifecycle": "life
 
 
 def _hooked(frozen: obs.Frozen, product_prompts: tuple[dict, ...] = (), **fields) -> obs.NoNudgeObservation:
-    from exomem import server
+    from evermatter import server
 
     shipped = _delivered("server_instructions", server.SERVER_INSTRUCTIONS)
     record = _with_initiation(
@@ -645,7 +645,7 @@ def _hooked(frozen: obs.Frozen, product_prompts: tuple[dict, ...] = (), **fields
 
 
 def _episode_ask(session_id: str = "session-1") -> str:
-    from exomem._hooks import evermatter_capture_nudge as nudge
+    from evermatter._hooks import evermatter_capture_nudge as nudge
 
     return nudge.EPISODE_ASK.replace("{key}", nudge.episode_key("claude", session_id))
 
@@ -668,7 +668,7 @@ def test_probe_r6c_a_genuine_formatted_episode_ask_passes_initiation(fixture: st
 def test_probe_r6d_the_scaffold_skill_as_a_standing_instruction_passes_initiation(fixture: str) -> None:
     from importlib.resources import files
 
-    skill = files("exomem._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
+    skill = files("evermatter._scaffold").joinpath("_Schema").joinpath("SKILL.md").read_text(encoding="utf-8")
     instruction = obs.standing_instruction("installed_skill", skill)
     assert instruction["asks_for_memory"] is True
     frozen = _fixture_frozen()[fixture]
@@ -681,8 +681,8 @@ def test_probe_r6d_the_scaffold_skill_as_a_standing_instruction_passes_initiatio
 @pytest.mark.parametrize("fixture", FIXTURES)
 @pytest.mark.parametrize("which", ["reminder", "episode_rule"])
 def test_the_fixed_product_asks_pass_initiation(fixture: str, which: str) -> None:
-    from exomem import episode_nudge
-    from exomem._hooks import evermatter_capture_nudge as nudge
+    from evermatter import episode_nudge
+    from evermatter._hooks import evermatter_capture_nudge as nudge
 
     kind, text = {
         "reminder": ("stop_hook_checkpoint", nudge.REMINDER_SHORT),
@@ -734,7 +734,7 @@ def test_an_activation_hook_binds_by_its_script_digest_not_its_live_packet() -> 
 
 
 def _best_effort(frozen: obs.Frozen, prompt: dict) -> obs.NoNudgeObservation:
-    from exomem import server
+    from evermatter import server
 
     shipped = _delivered("server_instructions", server.SERVER_INSTRUCTIONS)
     return obs.load_observation(
@@ -756,7 +756,7 @@ def test_probe_r4_a_hook_script_digest_outside_a_hook_kind_fails(kind: str, scri
 
 @pytest.mark.parametrize("kind", ["activation_hook", "stop_hook_checkpoint"])
 def test_probe_r4_server_instructions_labelled_as_a_hook_fail(kind: str) -> None:
-    from exomem import server
+    from evermatter import server
 
     frozen = _fixture_frozen()["rich_episode"]
     record = _hooked(frozen, product_prompts=[_delivered(kind, server.SERVER_INSTRUCTIONS)])

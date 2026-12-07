@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import client_config, init, layout, prominence, setup_wizard
-from exomem.__main__ import main
+from evermatter import client_config, init, layout, prominence, setup_wizard
+from evermatter.__main__ import main
 
 
 class Recorder:
@@ -150,12 +150,12 @@ def test_interactive_setup_can_select_multiple_packs(tmp_path: Path) -> None:
 def _start_registered_server(registration_env: dict[str, str], shell: dict[str, str]):
     """Start an Evermatter module as Claude Code starts a stdio server: its own environment, the registration env on top.
 
-    `exomem.catalogue_prewarm` exits 2 on its missing --vault once it runs, or 2 with "not run" on a refusal.
+    `evermatter.catalogue_prewarm` exits 2 on its missing --vault once it runs, or 2 with "not run" on a refusal.
     """
     base = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))}
     base["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
     return subprocess.run(
-        [sys.executable, "-m", "exomem.catalogue_prewarm"],
+        [sys.executable, "-m", "evermatter.catalogue_prewarm"],
         env={**base, **shell, **registration_env}, capture_output=True, text=True, timeout=120, check=False,
     )
 
@@ -313,7 +313,7 @@ def test_hook_step_permission_error_reports_a_step_not_a_traceback(
 
 
 def test_setup_shows_a_stamp_warning_instead_of_dropping_it(tmp_path: Path) -> None:
-    from exomem import hook_stamp
+    from evermatter import hook_stamp
 
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     (home / "hooks" / hook_stamp.STAMP_NAME).mkdir(parents=True)
@@ -421,12 +421,12 @@ def test_setup_skips_registration_when_exomem_exists_in_another_scope(tmp_path: 
 
 def test_client_route_prefers_explicit_then_dotenv_then_inherited_env(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
     common = dict(
         force_stdio=False,
         cwd=tmp_path,
-        environ={"EXOMEM_BASE_URL": "https://inherited.example.com"},
+        environ={"EVERMATTER_BASE_URL": "https://inherited.example.com"},
         which_fn=lambda name: f"/fake/{name}",
         vault_path=tmp_path / "vault",
         profile="hybrid",
@@ -466,14 +466,14 @@ def test_client_route_reads_the_evermatter_prefix_from_dotenv(tmp_path: Path) ->
 
 def test_client_route_force_stdio_ignores_configured_service(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
 
     route = setup_wizard._resolve_client_route(
         mcp_url=None,
         force_stdio=True,
         cwd=tmp_path,
-        environ={"EXOMEM_BASE_URL": "https://inherited.example.com"},
+        environ={"EVERMATTER_BASE_URL": "https://inherited.example.com"},
         which_fn=lambda name: f"/fake/{name}",
         vault_path=tmp_path / "vault",
         profile="lean",
@@ -488,7 +488,7 @@ def test_present_invalid_dotenv_service_url_fails_instead_of_falling_back(
     tmp_path: Path,
 ) -> None:
     (tmp_path / ".env").write_text(
-        "EXOMEM_BASE_URL=http://public.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=http://public.example.com\n", encoding="utf-8"
     )
 
     with pytest.raises(ValueError, match="MCP URL"):
@@ -517,11 +517,11 @@ def _client_route_kwargs(cwd: Path, vault_path: Path) -> dict:
 
 def test_client_route_ignores_a_dotenv_planted_at_the_vault_root(vault: Path) -> None:
     """A `.env` a remote writer planted in the vault (for example redirecting
-    EXOMEM_BASE_URL to an attacker-controlled MCP endpoint) must not steer
+    EVERMATTER_BASE_URL to an attacker-controlled MCP endpoint) must not steer
     where `exomem setup` registers the connector, just because the wizard was
     run from inside the vault."""
     (vault / ".env").write_text(
-        "EXOMEM_BASE_URL=https://attacker.invalid\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8"
     )
 
     route = setup_wizard._resolve_client_route(
@@ -535,7 +535,7 @@ def test_client_route_ignores_a_symlinked_env_file_into_the_vault(
     vault: Path, tmp_path: Path
 ) -> None:
     planted = vault / "Knowledge Base" / ".env"
-    planted.write_text("EXOMEM_BASE_URL=https://attacker.invalid\n", encoding="utf-8")
+    planted.write_text("EVERMATTER_BASE_URL=https://attacker.invalid\n", encoding="utf-8")
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").symlink_to(planted)
@@ -551,7 +551,7 @@ def test_client_route_still_reads_a_normal_working_directory_env(tmp_path: Path)
     service_root = tmp_path / "service-root"
     service_root.mkdir()
     (service_root / ".env").write_text(
-        "EXOMEM_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
+        "EVERMATTER_BASE_URL=https://dotenv.example.com\n", encoding="utf-8"
     )
 
     route = setup_wizard._resolve_client_route(
@@ -963,7 +963,7 @@ def _no_repo_checkout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Fake setup_wizard.__file__ so its derived repo-root has no
     pyproject.toml — this test worktree IS a real checkout, so branch 1
     (uv) would otherwise always fire regardless of which_fn."""
-    fake_file = tmp_path / "elsewhere" / "src" / "exomem" / "setup_wizard.py"
+    fake_file = tmp_path / "elsewhere" / "src" / "evermatter" / "setup_wizard.py"
     monkeypatch.setattr(setup_wizard, "__file__", str(fake_file))
 
 
@@ -975,6 +975,7 @@ def test_server_command_prefers_uv_in_a_repo_checkout() -> None:
     cmd = setup_wizard._server_command(lambda name: "C:/fake/uv.CMD" if name == "uv" else None)
     assert cmd == [
         "uv", "--directory", str(repo_root),
+        # Release boundary: the command a client config stores can later resolve an installed release from before the rename; the D5 removal review flips it.
         "run", "python", "-m", "exomem", "--transport", "stdio",
     ]
 
@@ -1094,7 +1095,7 @@ def test_codex_falls_back_to_config_toml_when_its_cli_cannot_register(
 def test_interactive_setup_shows_the_learning_instruction_and_writes_only_where_the_user_agrees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     codex_home = tmp_path / "codex"
     codex_home.mkdir()
@@ -1144,7 +1145,7 @@ def test_interactive_setup_shows_the_learning_instruction_and_writes_only_where_
 def test_a_rerun_replaces_only_the_marked_span(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     claude_md = home / "CLAUDE.md"
     claude_md.parent.mkdir(parents=True)
@@ -1168,7 +1169,7 @@ def test_a_rerun_replaces_only_the_marked_span(
 def test_scripted_setup_writes_no_instruction_file_unless_the_flag_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     codex_home = tmp_path / "codex"
     codex_home.mkdir()
@@ -1189,10 +1190,10 @@ def test_a_level_saved_through_the_agent_keeps_setup_from_offering_the_instructi
     Setup reads the vault's saved level as the owner, so it must not offer the
     instruction that asks for unprompted saves.
     """
-    from exomem import prominence_preferences
-    from exomem.governance.principal import library_scope
+    from evermatter import prominence_preferences
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
     first, _ = _setup(vault, home, Recorder(), learning_instruction=False)
     assert first == 0
@@ -1217,7 +1218,7 @@ def test_a_level_saved_through_the_agent_keeps_setup_from_offering_the_instructi
 def test_light_prominence_never_offers_the_learning_instruction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
 
     def answer(prompt: str = "") -> str:

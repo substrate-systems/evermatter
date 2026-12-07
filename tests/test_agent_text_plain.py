@@ -22,9 +22,9 @@ import re
 import typing
 from typing import Any, Mapping
 
-from exomem import public_surface, public_tools, read_next_action
-from exomem import server as server_module
-from exomem._hooks import evermatter_retrieve_nudge as nudge
+from evermatter import public_surface, public_tools, read_next_action
+from evermatter import server as server_module
+from evermatter._hooks import evermatter_retrieve_nudge as nudge
 
 #: The reply keys every tool reply may carry, so a description can name them. `limits` is the recall
 #: reply's not-checked list; `more` and `continuation` page a read; `retry` and `candidates` belong
@@ -181,7 +181,7 @@ def _all_tool_allowed(commands) -> set[str]:
         allowed.update(public_surface._params(command.name))
         allowed.update(_leaf_terms(command.leaf))
     if "activate_context" in commands["registry"]:
-        from exomem import working_set_conversation
+        from evermatter import working_set_conversation
 
         allowed.update(_schema_terms({"properties": {"conversation": working_set_conversation.public_input_schema()}}))
     for ops in commands["surface"].doors.values():
@@ -199,7 +199,7 @@ def _check(texts: Mapping[str, str], allowed: set[str], where: str) -> list[str]
 
 
 def test_every_agent_text_identifier_resolves():
-    from exomem import commands as commands_module
+    from evermatter import commands as commands_module
 
     surface = public_surface.public_surface()
     registry = {c.name: c for c in commands_module.PRODUCT_COMMANDS}
@@ -213,7 +213,7 @@ def test_every_agent_text_identifier_resolves():
         allowed = set(public_surface._params(command))
         allowed.update(_leaf_terms(cmd.leaf))
         if command == "activate_context":
-            from exomem import working_set_conversation
+            from evermatter import working_set_conversation
 
             allowed.update(_schema_terms({"properties": {"conversation": working_set_conversation.public_input_schema()}}))
         allowed.update(public_tools.TOOLS)
@@ -244,7 +244,7 @@ def test_every_agent_text_identifier_resolves():
 
 
 def test_hook_compat_templates_resolve():
-    from exomem import commands as commands_module
+    from evermatter import commands as commands_module
 
     # The registry is what lets a template name an argument or value of a command, such as `trigger`.
     registry = {c.name: c for c in commands_module.PRODUCT_COMMANDS}

@@ -9,18 +9,18 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from exomem import commands, prominence, writer_lease
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands, prominence, writer_lease
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     vault = tmp_path / "cell"
     init_vault(vault)
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
-    for key in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
+    for key in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL"):
         monkeypatch.delenv(key, raising=False)
     return vault
 
@@ -112,7 +112,7 @@ def test_known_request_clients_get_their_surface_default(
     monkeypatch, vault, client, surface, context
 ):
     monkeypatch.setattr(
-        "exomem.command_surface.mcp_caller_identity",
+        "evermatter.command_surface.mcp_caller_identity",
         lambda: {
             "client_name": client,
             "transport": "http",
@@ -152,7 +152,7 @@ def test_a_saved_context_value_applies_to_the_clients_of_that_context(
             context=context,
         )
         monkeypatch.setattr(
-            "exomem.command_surface.mcp_caller_identity",
+            "evermatter.command_surface.mcp_caller_identity",
             lambda: {
                 "client_name": client,
                 "transport": "http",
@@ -179,10 +179,10 @@ def test_request_preference_does_not_leak_after_scope_exit(vault):
 def test_rest_set_and_cli_inspect_share_the_local_owner_preference(vault, monkeypatch, capsys):
     from test_bootstrap import _client
 
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="test-preference-key")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="test-preference-key")
     headers = {"Authorization": "Bearer test-preference-key"}
     denied = client.post("/api/configure_memory", json={"action": "inspect"})
     assert denied.status_code == 401
@@ -225,10 +225,10 @@ def test_rest_set_and_cli_inspect_share_the_local_owner_preference(vault, monkey
 def test_mcp_setting_is_visible_to_a_new_client(vault, monkeypatch, level):
     from fastmcp import Client
 
-    from exomem import server
+    from evermatter import server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     mcp = server.build_server(require_auth=False)
 
     async def scenario():
@@ -333,7 +333,7 @@ def test_clear_through_the_registry_removes_only_that_context(vault):
     ],
 )
 def test_invalid_argument_combinations_are_refused_without_writing(vault, kwargs):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         with pytest.raises(OpError) as failure:
@@ -344,7 +344,7 @@ def test_invalid_argument_combinations_are_refused_without_writing(vault, kwargs
 
 def test_an_unregistered_action_is_refused_before_the_leaf_runs(vault):
     """Selector coverage is default-deny: an action nobody classified never executes."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         with pytest.raises(OpError) as failure:
@@ -355,7 +355,7 @@ def test_an_unregistered_action_is_refused_before_the_leaf_runs(vault):
 
 @pytest.mark.parametrize("context", ["", "CODING", "project"])
 def test_an_unknown_context_is_an_input_error_without_writing(vault, context):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         with pytest.raises(OpError) as failure:
@@ -371,7 +371,7 @@ def test_an_unknown_context_is_an_input_error_without_writing(vault, context):
 
 
 def test_the_operator_override_refuses_a_conflicting_context_set(vault, monkeypatch):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         before = _invoke(vault)
@@ -382,7 +382,7 @@ def test_the_operator_override_refuses_a_conflicting_context_set(vault, monkeypa
             expected_revision=before["revision"],
             context="coding",
         )
-        monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
         with pytest.raises(OpError) as on_set:
             _invoke(
                 vault,
@@ -392,7 +392,7 @@ def test_the_operator_override_refuses_a_conflicting_context_set(vault, monkeypa
                 context="coding",
             )
         assert on_set.value.code == "PREFERENCE_OPERATOR_OVERRIDE"
-        monkeypatch.delenv("EXOMEM_PROMINENCE")
+        monkeypatch.delenv("EVERMATTER_PROMINENCE")
         assert _invoke(vault)["contexts"] == {"coding": "off"}
 
 
@@ -410,7 +410,7 @@ def test_a_clear_proceeds_under_an_operator_override_and_reports_it(vault, monke
             expected_revision=identity_wide["revision"],
             context="coding",
         )
-        monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
         cleared = _invoke(
             vault, action="clear", context="coding", expected_revision=saved["revision"],
             response_detail="full",
@@ -429,10 +429,10 @@ def test_rest_context_set_and_cli_clear_share_the_local_owner_preference(
 ):
     from test_bootstrap import _client
 
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="test-context-key")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="test-context-key")
     headers = {"Authorization": "Bearer test-context-key"}
     before = client.post("/api/configure_memory", json={}, headers=headers)
     assert before.status_code == 200, before.text
@@ -487,13 +487,13 @@ def test_two_clients_of_one_identity_split_by_engagement_context(vault, monkeypa
     """The capability in one sentence: Balanced while coding, Maximal in chat."""
     from fastmcp import Client
 
-    from exomem import server
+    from evermatter import server
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     presenting = {"client_name": "Claude-Code"}
     monkeypatch.setattr(
-        "exomem.command_surface.mcp_caller_identity",
+        "evermatter.command_surface.mcp_caller_identity",
         lambda: {
             "client_name": presenting["client_name"],
             "transport": "http",
@@ -532,11 +532,11 @@ def test_two_clients_of_one_identity_split_by_engagement_context(vault, monkeypa
 
 def test_the_client_name_never_widens_authority(vault, monkeypatch):
     """Context tunes eagerness. Ceilings are product law and do not move with it."""
-    from exomem import envelope as envelope_module
+    from evermatter import envelope as envelope_module
 
     def present(client):
         monkeypatch.setattr(
-            "exomem.command_surface.mcp_caller_identity",
+            "evermatter.command_surface.mcp_caller_identity",
             lambda: {
                 "client_name": client,
                 "transport": "http",
@@ -580,7 +580,7 @@ def test_the_client_name_never_widens_authority(vault, monkeypatch):
 
 def test_the_context_never_selects_the_stored_record(vault):
     """Both contexts live in one record under one identity — no second storage path."""
-    from exomem import prominence_preferences
+    from evermatter import prominence_preferences
 
     caller = RequestPrincipal("principal:person-a", surface="mcp")
     with request_scope(caller):
@@ -606,10 +606,10 @@ def test_the_context_never_selects_the_stored_record(vault):
     "surface,context", [("hosted", "conversation"), ("chatgpt", "conversation"), ("codex", "coding")]
 )
 def test_the_operator_surface_override_decides_the_context(vault, monkeypatch, surface, context):
-    """`EXOMEM_SURFACE` is authoritative over the client's own name."""
+    """`EVERMATTER_SURFACE` is authoritative over the client's own name."""
     caller = RequestPrincipal("principal:person-a", surface="mcp")
     monkeypatch.setattr(
-        "exomem.command_surface.mcp_caller_identity",
+        "evermatter.command_surface.mcp_caller_identity",
         lambda: {
             "client_name": "Claude-Code",
             "transport": "http",
@@ -626,7 +626,7 @@ def test_the_operator_surface_override_decides_the_context(vault, monkeypatch, s
             expected_revision=before["revision"],
             context=context,
         )
-        monkeypatch.setenv("EXOMEM_SURFACE", surface)
+        monkeypatch.setenv("EVERMATTER_SURFACE", surface)
         with prominence.request_scope(vault):
             result = prominence.resolved()
 
@@ -683,8 +683,8 @@ def _busy_boundary(vault, monkeypatch):
 def test_busy_boundary_refuses_a_set_before_the_preference_is_written(
     vault, _busy_boundary
 ):
-    from exomem import prominence_preferences
-    from exomem.cli_ops import OpError
+    from evermatter import prominence_preferences
+    from evermatter.cli_ops import OpError
 
     caller = RequestPrincipal("principal:person-a", surface="mcp")
     with request_scope(caller):
@@ -712,8 +712,8 @@ def test_busy_boundary_refuses_a_set_before_the_preference_is_written(
 def test_busy_boundary_refuses_a_clear_before_the_preference_is_written(
     vault, monkeypatch
 ):
-    from exomem import prominence_preferences
-    from exomem.cli_ops import OpError
+    from evermatter import prominence_preferences
+    from evermatter.cli_ops import OpError
 
     caller = RequestPrincipal("principal:person-a", surface="mcp")
     with request_scope(caller):
@@ -776,7 +776,7 @@ def test_configure_memory_tells_a_hook_capable_client_what_its_hooks_read(
     both is the same: the level you are reading is the server's, and the nudge
     cadence on this machine is not.
     """
-    monkeypatch.setenv("EXOMEM_SURFACE", "claude-code")
+    monkeypatch.setenv("EVERMATTER_SURFACE", "claude-code")
     caller = RequestPrincipal("principal:person-a", surface="mcp")
     with request_scope(caller):
         before = _invoke(vault)
@@ -814,7 +814,7 @@ def test_configure_memory_tells_a_hook_capable_client_what_its_hooks_read(
 
 
 def test_configure_memory_stays_silent_about_hooks_on_a_hookless_client(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_SURFACE", "claude-ai")
+    monkeypatch.setenv("EVERMATTER_SURFACE", "claude-ai")
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         result = _invoke(vault)
 
@@ -822,7 +822,7 @@ def test_configure_memory_stays_silent_about_hooks_on_a_hookless_client(vault, m
 
 
 def test_bootstrap_carries_the_cadence_to_a_hook_capable_client(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_SURFACE", "codex")
+    monkeypatch.setenv("EVERMATTER_SURFACE", "codex")
     bootstrap_command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "bootstrap")
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         payload = writer_lease.invoke_command(bootstrap_command, vault, profile="compact")
@@ -837,7 +837,7 @@ def test_a_surface_without_the_preference_control_is_taught_a_route_it_can_take(
     a command that user has no machine to type it on, so the only honest route
     left is the custom-instructions block.
     """
-    from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
+    from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
 
     descriptor = ActiveSurfaceDescriptor(
         surface="rest",
@@ -897,8 +897,8 @@ def test_an_unreadable_record_withholds_proactive_capture_in_every_projection(
     It held in the gate alone once, and the envelope next to it went on saying
     `silent` -- the same fail-open, moved one key over.
     """
-    from exomem import prominence_preferences
-    from exomem.cli_ops import OpError
+    from evermatter import prominence_preferences
+    from evermatter.cli_ops import OpError
 
     caller = RequestPrincipal("principal:person-a", surface="mcp")
     with request_scope(caller):

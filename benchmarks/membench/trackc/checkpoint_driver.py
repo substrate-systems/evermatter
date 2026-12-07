@@ -7,14 +7,14 @@ same command a client would run (settings entry ``bash
 codex; install_hook.py lines 261-275), with event JSON on stdin.
 
 Contract facts encoded here (line references are into
-src/exomem/_hooks/evermatter_continuation_checkpoint.py):
+src/evermatter/_hooks/evermatter_continuation_checkpoint.py):
 
 - Event envelope (lines 52-62, 80-89, 232-279): PreCompact requires
   ``trigger`` in {manual, auto} and NO ``source``; SessionStart requires
   ``source`` in {compact, resume} and NO ``trigger``; ``session_id`` is
   mandatory; claude additionally supports SessionEnd. Keys may be snake_case
   or camelCase.
-- Home resolution (lines 304-313): EXOMEM_HOOK_HOME wins over
+- Home resolution (lines 304-313): EVERMATTER_HOOK_HOME wins over
   CODEX_HOME / CLAUDE_CONFIG_DIR.
 - State layout (lines 316-324): checkpoints live at
   ``<home>/.cache/exomem-continuation/<client>/<safe>-<digest>/current.json``
@@ -37,7 +37,7 @@ src/exomem/_hooks/evermatter_continuation_checkpoint.py):
   (lines 957-1037), emitted as ``hookSpecificOutput.additionalContext``
   with hookEventName SessionStart (lines 3827-3843).
 - CROSS-CLIENT: a checkpoint written by client A is contractually INVISIBLE
-  to client B even in a shared EXOMEM_HOOK_HOME — the state roots are
+  to client B even in a shared EVERMATTER_HOOK_HOME — the state roots are
   per-client (lines 316-317) and _candidate_matches rejects on client and
   state_root_binding (lines 2845-2850). The cross-client score is therefore
   isolation-respected plus client B's own round trip in the same shared home.
@@ -291,7 +291,7 @@ def round_trip(
     workdir: Path | None = None,
 ) -> RoundTripResult:
     """PreCompact via ``client_a``'s installed hook, SessionStart(compact) via
-    ``client_b``'s, in ONE shared EXOMEM_HOOK_HOME.
+    ``client_b``'s, in ONE shared EVERMATTER_HOOK_HOME.
 
     Same-client: score = planted-marker recall over the restored context.
     Cross-client: the contract PROMISES isolation (see module docstring), so

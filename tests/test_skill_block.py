@@ -18,7 +18,7 @@ from test_skills_context import (
 )
 from test_working_set_withheld_twins import _withhold
 
-from exomem import (
+from evermatter import (
     commands,
     lifecycle_statuses,
     operation_entries,
@@ -26,8 +26,8 @@ from exomem import (
     skill_block,
     vault_skills,
 )
-from exomem.governance import principal
-from exomem.writer_lease import invoke_command
+from evermatter.governance import principal
+from evermatter.writer_lease import invoke_command
 
 MEETING = f"{KB}/Skills/meeting/SKILL.md"
 CHECK = f"{KB}/Skills/check-earlier-notes/SKILL.md"

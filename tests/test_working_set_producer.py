@@ -7,9 +7,9 @@ import pytest
 from test_planning_governance import _write_planning_rule
 from test_working_set_index import _seed_planning
 
-from exomem import planning, working_set_index
-from exomem.governance import egress
-from exomem.governance.principal import (
+from evermatter import planning, working_set_index
+from evermatter.governance import egress
+from evermatter.governance.principal import (
     RequestPrincipal,
     current_principal,
     library_scope,
@@ -19,7 +19,7 @@ from exomem.governance.principal import (
 
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODEL_OFFLINE", "1")
+    monkeypatch.setenv("EVERMATTER_MODEL_OFFLINE", "1")
 
     def refuse_connection(*args, **kwargs):
         raise AssertionError("producer fixture attempted a network connection")

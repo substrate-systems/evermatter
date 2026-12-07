@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import context_roles, lexstore, working_set, working_set_currency, working_set_state
-from exomem._hooks import evermatter_retrieve_nudge as hook
-from exomem.governance import egress
-from exomem.governance.principal import library_scope, request_scope
+from evermatter import context_roles, lexstore, working_set, working_set_currency, working_set_state
+from evermatter._hooks import evermatter_retrieve_nudge as hook
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, request_scope
 from test_governance_egress import _external
 from test_working_set_temporal_currency import _governed_entity_vault
 
@@ -51,8 +51,8 @@ def _ext(vault: Path, turn: str, **kw):
     from test_governance_egress import _external
     from test_working_set_egress import _reset_governance_state
 
-    from exomem import commands
-    from exomem.governance.principal import request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import request_scope
 
     _reset_governance_state(vault)
     with request_scope(_external()):
@@ -62,8 +62,8 @@ def _ext(vault: Path, turn: str, **kw):
 def _owner(vault: Path, turn: str, **kw):
     from test_working_set_egress import _reset_governance_state
 
-    from exomem import commands
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import commands
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _reset_governance_state(vault)
     with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
@@ -684,7 +684,7 @@ def test_own_time_deadline_cue_search_has_a_fixed_window(monkeypatch):
 
 
 def _assert_owner_material(root, path, marker):
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     lexstore.ensure_fresh(root)
     with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
@@ -713,8 +713,8 @@ def test_graph_lane_skips_withheld_neighbours_before_its_connection_cap(tmp_path
 
     from test_context_catalogue import _built, _page
 
-    from exomem import context_roles, epistemic_graph
-    from exomem import working_set as ws
+    from evermatter import context_roles, epistemic_graph
+    from evermatter import working_set as ws
 
     vault = tmp_path / "vault"
     anchor = _page(vault, "entity-page", body="The entity.\n")

@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import activation_conventions
-from exomem._hooks import evermatter_retrieve_nudge as hook
+from evermatter import activation_conventions
+from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 MAP = {"generation": "map", "ref": "exomem://map", "reason": "empty", "items": []}
 
@@ -117,7 +117,7 @@ def test_a_collection_is_listed_under_its_kind_beside_the_skills():
 ])
 def test_the_hook_spends_exactly_what_the_service_counted_for_each_item(kind, summary):
     """The service marks every admitted item delivered; a hook line longer than its count drops an item for good."""
-    from exomem import vault_skills
+    from evermatter import vault_skills
 
     item = {"kind": kind, "name": "review", "summary": summary, "ref": "exomem://memory/00000000-0000-0000-0000-000000000001"}
 
@@ -138,8 +138,8 @@ def _write_native(home: Path, folder: str, text: str) -> None:
 def test_the_hook_names_the_skills_its_client_loads_from_the_clients_own_home(tmp_path, monkeypatch, client, home_variable):
     """A skill's name is its directory name (Agent Skills format), so frontmatter quirks cannot change it."""
     home = tmp_path / f"{client}-home"
-    monkeypatch.delenv("EXOMEM_HOOK_HOME", raising=False)
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", client)
+    monkeypatch.delenv("EVERMATTER_HOOK_HOME", raising=False)
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
     monkeypatch.setenv(home_variable, str(home))
     _write_native(home, "review", '---\nname: "review" # a YAML comment\ndescription: Use when reviewing.\n---\n')
     _write_native(home, "deploy", "---\nname: |\n  deploy\ndescription: Use when deploying.\n---\n")
@@ -151,14 +151,14 @@ def test_the_hook_names_the_skills_its_client_loads_from_the_clients_own_home(tm
 
 
 def test_a_client_without_a_skills_directory_adds_nothing_to_the_attribution(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "empty-home"))
 
     assert hook._native_skill_names() == []
     assert hook._attribution_with_native_skills({"client": "x"}) == {"client": "x"}
 
 
 def test_reading_the_clients_skills_is_bounded_and_never_raises(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     for index in range(hook._NATIVE_SKILLS_MAX + 40):
         _write_native(tmp_path, f"s{index}", f"---\nname: s{index}\n---\n")
 
@@ -171,7 +171,7 @@ def test_reading_the_clients_skills_is_bounded_and_never_raises(tmp_path, monkey
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
 def test_a_pipe_named_skill_md_cannot_stall_the_prompt(tmp_path, monkeypatch):
     """Reading a FIFO with no writer blocks forever; discovery must never open the file."""
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path))
     (tmp_path / "skills" / "piped").mkdir(parents=True)
     os.mkfifo(tmp_path / "skills" / "piped" / "SKILL.md")
     _write_native(tmp_path, "review", "---\nname: review\n---\n")
@@ -190,7 +190,7 @@ def test_a_symlinked_skill_is_named_by_its_entry_and_its_target_is_never_read(tm
     (outside / "SKILL.md").write_text("---\nname: outside-sentinel\n---\n", encoding="utf-8")
     (home / "skills").mkdir(parents=True)
     (home / "skills" / "linked").symlink_to(outside, target_is_directory=True)
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
 
     assert hook._native_skill_names() == ["linked"]
 
@@ -284,7 +284,7 @@ def test_two_selected_methods_render_once_each_and_neither_is_dropped():
 
 def test_the_hook_writes_the_names_exactly_as_the_service_counted_them():
     """The service fits the names to its bound by this text; a hook line that differs could drop names for good."""
-    from exomem import vault_skills
+    from evermatter import vault_skills
 
     names = {"skill": ["mid"], "collection": ["Depot stock", "Tide  log"]}
 
@@ -297,7 +297,7 @@ def test_the_hook_names_bound_is_the_largest_one_a_vault_may_set():
 
 def test_names_at_the_largest_bound_a_vault_may_set_are_all_rendered():
     """The advice sits outside the cap, so a names text the service fitted to the largest bound still renders whole."""
-    from exomem import vault_skills
+    from evermatter import vault_skills
 
     names: dict[str, list[str]] = {"collection": []}
     for index in range(400):

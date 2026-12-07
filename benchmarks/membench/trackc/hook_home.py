@@ -1,9 +1,9 @@
 """Isolated hook homes + ``exomem install-hook`` wiring assertions (Track C).
 
 Installs the shipped hooks into a benchmark-owned home exactly the way a user
-would (``python -m exomem install-hook --client claude|codex`` as a
+would (``python -m evermatter install-hook --client claude|codex`` as a
 subprocess), with FULL isolation via the installer's documented env knobs
-(src/exomem/install_hook.py lines 99-106: EXOMEM_HOOK_HOME wins over
+(src/evermatter/install_hook.py lines 99-106: EVERMATTER_HOOK_HOME wins over
 CLAUDE_CONFIG_DIR / CODEX_HOME, which win over ``~``). HOME is additionally
 pointed at the benchmark base so no code path can reach the real
 ``~/.claude`` / ``~/.codex``.
@@ -11,12 +11,12 @@ pointed at the benchmark base so no code path can reach the real
 Trusted temp root: the installer and the continuation checkpoint refuse
 directories whose ancestor chain is writable by another principal — on this
 host ``/tmp`` is sticky but owned by ``nobody``, which the walk in
-src/exomem/_hooks/evermatter_continuation_checkpoint.py lines 1350-1379 rejects
+src/evermatter/_hooks/evermatter_continuation_checkpoint.py lines 1350-1379 rejects
 (sticky is only trusted for root/self owners, line 1370-1373). Hook homes are
 therefore allocated under ``<repo>/.pytest-tmp`` (gitignored), whose ancestor
 chain is owner-writable only.
 
-Wiring contract asserted here (src/exomem/install_hook.py):
+Wiring contract asserted here (src/evermatter/install_hook.py):
 - claude: config file is ``<home>/settings.json`` (lines 94-96); nudge entries
   are ``bash "<hook_dir>/evermatter-capture-nudge.sh"`` (Stop) and
   ``bash "<hook_dir>/evermatter-retrieve-nudge.sh"`` (UserPromptSubmit) for a
@@ -72,7 +72,7 @@ class HookHome:
 
     client: str
     base: Path  # benchmark-owned parent (also used as HOME)
-    home: Path  # the hook home (EXOMEM_HOOK_HOME + client config dir)
+    home: Path  # the hook home (EVERMATTER_HOOK_HOME + client config dir)
     install_report: dict = field(default_factory=dict)
 
     @property
@@ -94,7 +94,7 @@ class HookHome:
         env = {
             "PATH": _BASE_PATH,
             "HOME": str(self.base),
-            "EXOMEM_HOOK_HOME": str(self.home),
+            "EVERMATTER_HOOK_HOME": str(self.home),
             "CLAUDE_CONFIG_DIR": str(self.home),
             "CODEX_HOME": str(self.home),
             "PYTHONUTF8": "1",
@@ -112,7 +112,7 @@ def install_env(base: Path, home: Path) -> dict[str, str]:
     env = {
         "PATH": _BASE_PATH,
         "HOME": str(base),
-        "EXOMEM_HOOK_HOME": str(home),
+        "EVERMATTER_HOOK_HOME": str(home),
         "CLAUDE_CONFIG_DIR": str(home),
         "CODEX_HOME": str(home),
         "PYTHONPATH": str(SRC_DIR),
@@ -129,9 +129,9 @@ def create_hook_home(
 ) -> HookHome:
     """Create an isolated home and install the shipped hooks into it.
 
-    Runs ``python -m exomem install-hook --client <client> --json`` as a
+    Runs ``python -m evermatter install-hook --client <client> --json`` as a
     subprocess with env-injected isolation, exactly like a user install.
-    Passing an explicit ``home`` lets two clients share one EXOMEM_HOOK_HOME
+    Passing an explicit ``home`` lets two clients share one EVERMATTER_HOOK_HOME
     (the cross-client checkpoint scenario).
     """
     if client not in {"claude", "codex"}:
@@ -142,7 +142,7 @@ def create_hook_home(
         home = base / "hook-home"
     home.mkdir(mode=0o700, exist_ok=True)
     proc = subprocess.run(
-        [sys.executable, "-m", "exomem", "install-hook", "--client", client, "--json"],
+        [sys.executable, "-m", "evermatter", "install-hook", "--client", client, "--json"],
         cwd=REPO_ROOT,
         env=install_env(base, home),
         capture_output=True,
@@ -268,7 +268,7 @@ def ensure_isolated(env: dict[str, str]) -> None:
     real_home = Path(os.path.expanduser("~"))
     forbidden_exact = {str(real_home), str(real_home / ".claude"), str(real_home / ".codex")}
     repo_prefix = str(REPO_ROOT) + os.sep
-    for key in ("EXOMEM_HOOK_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "EXOMEM_VAULT_PATH"):
+    for key in ("EVERMATTER_HOOK_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "EVERMATTER_VAULT_PATH"):
         value = env.get(key)
         if not value:
             continue

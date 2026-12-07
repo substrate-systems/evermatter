@@ -21,8 +21,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from exomem import cloud_grant
-from exomem.cloud_restore_executor import (
+from evermatter import cloud_grant
+from evermatter.cloud_restore_executor import (
     EXECUTOR_SIGNATURE_HEADER,
     PermissionRefused,
     PermissionRequest,

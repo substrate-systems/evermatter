@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import install_hook as hook_module
+from evermatter import install_hook as hook_module
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="posix permissions only")
 
@@ -146,7 +146,7 @@ def test_refresh_wired_profiles_reports_a_hook_error_without_raising(tmp_path: P
 
 
 def test_refresh_wired_profiles_honours_the_opt_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH", "1")
     home = tmp_path / "home"
     profile = home / ".claude"
     profile.mkdir(parents=True)

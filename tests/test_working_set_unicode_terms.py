@@ -32,8 +32,8 @@ import unicodedata
 
 import pytest
 
-from exomem import working_set_index as wsi
-from exomem import working_set_resolve as resolve_module
+from evermatter import working_set_index as wsi
+from evermatter import working_set_resolve as resolve_module
 
 
 def _row(

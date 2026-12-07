@@ -17,8 +17,8 @@ from test_context_catalogue import INSIGHTS, _built, _page, _write
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-import exomem
-from exomem import (
+import evermatter
+from evermatter import (
     commands,
     context_task,
     freshness,
@@ -27,8 +27,8 @@ from exomem import (
     reserved_paths,
     working_set_runtime,
 )
-from exomem.governance import principal
-from exomem.writer_lease import invoke_command
+from evermatter.governance import principal
+from evermatter.writer_lease import invoke_command
 
 REF_ID = "6b1f2c3e-0d4a-4e5f-8a9b-1c2d3e4f5a6b"
 REF = f"evermatter://memory/{REF_ID}"
@@ -38,7 +38,7 @@ STEP = "Inspect optical alignment against the reference target"
 
 @pytest.fixture(autouse=True)
 def _maps(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
 
 
 def _procedure(vault: Path, name: str = "alignment-method", *, ref_id: str | None = REF_ID) -> str:
@@ -131,7 +131,7 @@ def test_an_approved_method_without_an_authored_title_is_named_by_its_ref_never_
 
 
 def _hook():
-    script = Path(exomem.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
+    script = Path(evermatter.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
     spec = importlib.util.spec_from_file_location("evermatter_retrieve_nudge_approval_under_test", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -219,7 +219,7 @@ def test_a_direct_edit_makes_the_approval_stale_for_the_owner_and_unapproved_for
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bytes that changed outside the operation are no longer what the owner endorsed, on every surface."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     other = _page(vault, "private-reference", body="Restricted inspection reference.\n")
     rel = _procedure(vault)
     _withhold(vault, other, ceiling=0)
@@ -242,7 +242,7 @@ def test_a_restricted_reader_sees_approved_or_unapproved_and_never_the_entry(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A reader that is not the owner learns the owner's endorsement and nothing about who gave it."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     other = _page(vault, "private-reference", body="Restricted inspection reference.\n")
     rel = _procedure(vault)
     _withhold(vault, other, ceiling=0)
@@ -262,7 +262,7 @@ def test_a_fenced_owner_connection_sees_two_states_and_no_finding(
     vault: Path, configured_boundary, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner behind a connector that denies a scope reads like a restricted reader on every surface."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     _config, authenticate = configured_boundary
     limited = authenticate("limited")
     rel = _procedure(vault)
@@ -331,7 +331,7 @@ def test_the_serving_paths_never_scan_the_vault_for_holders(vault: Path, monkeyp
     def scan(*_args, **_kwargs):
         raise AssertionError("a serving path scanned for holders")
 
-    monkeypatch.setattr("exomem.memory_refs.paths_for_ids_read_only", scan)
+    monkeypatch.setattr("evermatter.memory_refs.paths_for_ids_read_only", scan)
     assert _method(_activate(vault, turn=TURN, max_chars=8000), rel)["approval"] == "approved"
     assert _read(vault, rel)["approval"] == "approved"
 

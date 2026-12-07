@@ -2,7 +2,7 @@
 
 The tier is optional and default-off, so its ABSENCE is the normal state:
 doctor must be able to say what it is doing without ever failing warm, and the
-retired `EXOMEM_CLAIM_NLI_MODEL` knob must be visible as ignored rather than
+retired `EVERMATTER_CLAIM_NLI_MODEL` knob must be visible as ignored rather than
 silently inert.
 """
 
@@ -15,7 +15,7 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from exomem import claims, doctor
+from evermatter import claims, doctor
 
 _PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 
@@ -54,10 +54,10 @@ def test_uninstalled_extra_is_invisible_apart_from_the_diagnostic_surface(
 ) -> None:
     """Byte-identical degradation: with the extra absent and the gate off, the
     verifier tier reaches nothing but doctor."""
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
     import importlib.util
 
     assert importlib.util.find_spec("sentence_transformers") is None, (
@@ -81,8 +81,8 @@ def test_uninstalled_extra_is_invisible_apart_from_the_diagnostic_surface(
 
 
 def test_doctor_reports_the_absent_tier_without_failing_warm(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
-    monkeypatch.delenv("EXOMEM_CLAIM_NLI_MODEL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_NLI_MODEL", raising=False)
 
     check = doctor._check_frozen_verifier()
     assert check.id == "verifier.frozen_stance"
@@ -92,12 +92,12 @@ def test_doctor_reports_the_absent_tier_without_failing_warm(monkeypatch) -> Non
 
 
 def test_doctor_names_an_ignored_retired_model_knob(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
-    monkeypatch.setenv("EXOMEM_CLAIM_NLI_MODEL", "somebody/some-cross-encoder")
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", "somebody/some-cross-encoder")
 
     check = doctor._check_frozen_verifier()
     assert check.status == "warn"
-    assert "EXOMEM_CLAIM_NLI_MODEL" in check.message
+    assert "EVERMATTER_CLAIM_NLI_MODEL" in check.message
     assert "somebody/some-cross-encoder" in check.message
     assert check.details["ignored_model_env"] == "somebody/some-cross-encoder"
     assert check.remediation
@@ -106,7 +106,7 @@ def test_doctor_names_an_ignored_retired_model_knob(monkeypatch) -> None:
 def test_doctor_reports_a_refusal_with_its_reason_and_still_does_not_fail(
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "VERIFIER_PINS", ())
 
     check = doctor._check_frozen_verifier()
@@ -118,15 +118,15 @@ def test_doctor_reports_a_refusal_with_its_reason_and_still_does_not_fail(
 def test_the_verifier_tier_never_reports_fail(monkeypatch) -> None:
     for gate, pins in (("", ()), ("1", ()), ("1", claims.VERIFIER_PINS)):
         if gate:
-            monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", gate)
+            monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", gate)
         else:
-            monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
+            monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
         monkeypatch.setattr(claims, "VERIFIER_PINS", pins)
         claims.reset_verifier_cache()
         assert doctor._check_frozen_verifier().status != "fail"
 
 
 def test_the_check_is_wired_into_the_doctor_report(vault: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
     report = doctor.doctor(vault=str(vault), profile="lean")
     assert "verifier.frozen_stance" in {check.id for check in report.checks}

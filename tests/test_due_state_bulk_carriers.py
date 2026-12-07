@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from _nag_governance_helpers import overdue_prediction, scratch_page, write
 
-from exomem import client_artifacts, commands, writer_lease
-from exomem import due_state as due_state_module
+from evermatter import client_artifacts, commands, writer_lease
+from evermatter import due_state as due_state_module
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 
@@ -71,7 +71,7 @@ def _adopt(vault: Path, *, directory: str = "legacy", count: int = 12, **kwargs)
 
 
 def _studio_apply(vault: Path, *, directory: str = "Old Notes", **kwargs):
-    from exomem import find
+    from evermatter import find
 
     old = vault / directory
     old.mkdir(parents=True, exist_ok=True)
@@ -390,7 +390,7 @@ def test_a_clean_vault_fix_carries_nothing(tmp_path: Path, monkeypatch) -> None:
     commits NOTHING, so it needs a vault whose indexes are already current, and
     the commit count is asserted rather than assumed.
     """
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
     commands.op_bootstrap(tmp_path, section="all")
     overdue_prediction(tmp_path, "clean-vault-overdue")
     due_state_module.reconcile(tmp_path)
@@ -456,7 +456,7 @@ def test_the_default_dry_run_fix_carries_nothing(vault: Path) -> None:
 
 def test_adoption_studio_previews_carry_nothing(vault: Path) -> None:
     """`plan` must not burn the session's one change-only emission before `apply`."""
-    from exomem import find
+    from evermatter import find
 
     _seed(vault)
     old = vault / "Old Notes"

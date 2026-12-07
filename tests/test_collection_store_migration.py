@@ -32,8 +32,8 @@ from test_collection_store_s1_gate import OLDER, _older, coordinator
 from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service, call
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     held_fs,
     record_formats,
     records,
@@ -43,9 +43,9 @@ from exomem import (
     vault,
     writer_lease,
 )
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     admission,
     authority,
     capability,
@@ -59,11 +59,11 @@ from exomem.collection_store import (
     schema,
     takeover,
 )
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import library_scope
-from exomem.init import init_vault
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import library_scope
+from evermatter.init import init_vault
 
-OPERATOR = "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"
+OPERATOR = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 MIGRATE = frozenset({capability.COLLECTIONS_MIGRATE_V1})
 #: The capabilities this release ships, read before the `env` fixture narrows them to the migration.
 SHIPPED = capability.RELEASED
@@ -202,21 +202,21 @@ def env(tmp_path, monkeypatch):
     """A lease-configured shell over the real coordinator, with the migration fence on."""
     assert Path(connection.__file__).resolve().is_relative_to(Path(__file__).resolve().parents[1] / "src")
     root = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     for name, value in {
-        "EXOMEM_VAULT_PATH": str(root), "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "migrate", "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease", "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
-        "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "migrate", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease", "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
         # Long enough that a loaded runner's late renewal does not let a live owner's lease
         # expire, which fences the owner's own step with WRITER_FENCED. An owner that a test
         # kills, whose step fails and leaves its lease, or whose lease it lets lapse on purpose
         # takes SHORT_LEASE_TTL instead.
-        "EXOMEM_WRITER_LEASE_TTL": "10",
+        "EVERMATTER_WRITER_LEASE_TTL": "10",
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(capability, "RELEASED", MIGRATE)
@@ -333,9 +333,9 @@ def test_an_owner_on_a_connection_the_connector_boundary_limits_hears_why_its_co
     from test_collection_field_admission import GUEST
     from test_governance_egress import SCOPE_ID
 
-    from exomem import commands
-    from exomem.governance import connector_boundary, membership, policy
-    from exomem.governance.principal import local_owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.governance import connector_boundary, membership, policy
+    from evermatter.governance.principal import local_owner_principal, request_scope
 
     root = legacy_vault(env)
     assert migrate(root, "apply") == 0
@@ -471,7 +471,7 @@ def _apply_and_crash(environment, database, cut, released):
     records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
     capability.RELEASED = released
 
-    from exomem.collection_store import owner, takeover
+    from evermatter.collection_store import owner, takeover
 
     def die(*args, **kwargs):
         os._exit(73)
@@ -496,7 +496,7 @@ def _apply_and_crash(environment, database, cut, released):
      "before-fork": lambda: setattr(owner, "record_fork", die),
      "before-staging": lambda: setattr(migration, "_stage", die)}[cut]()
     with coordinator(database), library_scope():
-        cli._collections_main(["migrate", "--vault", environment["EXOMEM_VAULT_PATH"], "--apply"])
+        cli._collections_main(["migrate", "--vault", environment["EVERMATTER_VAULT_PATH"], "--apply"])
     os._exit(0)
 
 
@@ -504,7 +504,7 @@ def _media_authority(environment, database, answer):
     """The media worker's writer-authority probe in a fresh interpreter, as a media child runs it."""
     os.environ.clear()
     os.environ.update(environment)
-    from exomem import media_worker
+    from evermatter import media_worker
 
     with coordinator(database):
         answer.put(media_worker._probe_writer_authority())
@@ -526,7 +526,7 @@ def crash_apply(tmp_path, cut, released=MIGRATE):
 
     spawn = multiprocessing.get_context("spawn")
     child = spawn.Process(target=_apply_and_crash, args=(
-        {**os.environ, OPERATOR: "operator", "EXOMEM_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
+        {**os.environ, OPERATOR: "operator", "EVERMATTER_WRITER_LEASE_TTL": SHORT_LEASE_TTL},
         tmp_path / "coordinator.sqlite", cut, released))
     child.start()
     child.join(120)
@@ -584,7 +584,7 @@ def test_a_write_after_a_cutover_stops_before_its_fence_cut_reaches_the_store(en
     if stop == "refused":
         with monkeypatch.context() as outage:
             # The refused apply's lease stays.
-            outage.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+            outage.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
             outage.setattr(writer_lease.LeaseCoordinatorClient, "transition_collection_store_fence",
                            lambda *args, **kwargs: (_ for _ in ()).throw(OpError(
                                "WRITER_COORDINATOR_UNAVAILABLE", "coordinator unavailable", "retry")))
@@ -761,7 +761,7 @@ def write_from_another_state_dir(monkeypatch, tmp_path, module, name, title, *, 
             def write():
                 # Another process has its own authority context, as this thread's fresh context does.
                 with library_scope(), pytest.MonkeyPatch.context() as shell:
-                    shell.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "other-lease-state"))
+                    shell.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "other-lease-state"))
                     try:
                         written.append(append_to_work(root, title))
                     except Exception as error:  # noqa: BLE001 - the test thread re-raises the writer's error
@@ -1544,7 +1544,7 @@ def test_an_s1_restore_cut_before_its_fork_finishes_on_the_next_apply(s1, capsys
 
     with pytest.MonkeyPatch.context() as short:
         # A stop that fails leaves the lease.
-        short.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+        short.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
         service = Service(root, writer_lease.start_server_lifecycle())
         try:
             # Until the fork, takeover refuses the migration's replica, so the restored store
@@ -1591,7 +1591,7 @@ def test_a_restored_store_that_served_a_write_before_its_migration_went_live_mig
     if stop == "blocked":
         with monkeypatch.context() as patched:
             # The blocked apply's lease stays.
-            patched.setenv("EXOMEM_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+            patched.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
             patched.setattr(legacy_import, "_prove_round_trip", refuse_ledger_round_trip(legacy_import._prove_round_trip))
             assert migrate(root, "apply") == 1  # restored, then the new staging's proof blocks
     else:
@@ -1657,11 +1657,11 @@ def test_every_migration_step_refuses_while_the_release_keeps_it_dark(env, capsy
 def test_an_install_without_lease_coordination_is_not_migratable_and_names_the_setup(tmp_path, monkeypatch, capsys):
     """A stdio install with no lease coordinator that the preflight calls migratable, whose prepare
     or apply then refuses with an unrelated lease code, or that stages or opens a store first (D7)."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
     monkeypatch.delenv(OPERATOR, raising=False)
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     monkeypatch.setattr(capability, "RELEASED", MIGRATE)
     root = legacy_vault(tmp_path / "vault")
     with library_scope():
@@ -1677,8 +1677,8 @@ def test_an_install_without_lease_coordination_is_not_migratable_and_names_the_s
 def test_a_summary_create_without_lease_coordination_names_the_setup_before_enrolment(tmp_path, monkeypatch):
     """A summary create on an install with no lease coordinator that sends the owner to the enrolment
     command, which cannot run there either, instead of to the coordinator setup (D7)."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
     monkeypatch.setattr(capability, "RELEASED", frozenset({capability.RECORDS_SUMMARY_V1}))
     root = tmp_path / "vault"
     init_vault(root)
@@ -1692,9 +1692,9 @@ def test_a_summary_create_without_lease_coordination_names_the_setup_before_enro
 def test_a_summary_create_on_a_cloud_cell_names_no_remedy_its_tenant_cannot_apply(tmp_path, monkeypatch):
     """A Cloud tenant told to set the lease URL, a variable the cell's manifests forbid, after the
     summary release made the create reach the coordination refusal (D7)."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setattr(capability, "RELEASED", frozenset({capability.RECORDS_SUMMARY_V1}))
     root = tmp_path / "vault"
     init_vault(root)
@@ -1713,16 +1713,16 @@ def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(t
 
     from starlette.testclient import TestClient
 
-    from exomem.lease_coordinator import create_app
+    from evermatter.lease_coordinator import create_app
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
-    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
-    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
     root = legacy_vault(tmp_path / "vault")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", "http://localhost")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", "migrate")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "service")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", "lease")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://localhost")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", "migrate")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", "service")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", "lease")
     app = create_app(database=tmp_path / "coordinator.sqlite", bearer_token="lease", operator_token="operator")
     # An older coordinator: the same app before it served the store-fence route.
     app.router.routes = [route for route in app.router.routes
@@ -1740,7 +1740,7 @@ def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(t
         monkeypatch.setattr("urllib.request.urlopen", urlopen)
         with library_scope(), pytest.raises(CollectionStoreError) as refused:
             preflight.preflight(root)
-    from exomem.install_info import installed_version
+    from evermatter.install_info import installed_version
 
     assert refused.value.code == preflight.UPGRADE_REQUIRED
     assert f"upgrade it to Evermatter {installed_version()}" in str(refused.value)
@@ -1749,15 +1749,15 @@ def test_a_coordinator_without_the_store_fence_names_the_release_to_upgrade_to(t
 def test_launcher_refuses_an_actual_older_interpreter_on_a_migrated_fresh_root_copy(env, capsys, tmp_path, monkeypatch):
     """The supported launcher handing a migrated vault, including its log-layout collection,
     to a store-blind older release that would write its files as if they were canonical."""
-    from exomem.service_manager import WorkerRuntime
+    from evermatter.service_manager import WorkerRuntime
 
     root = legacy_vault(env)
     assert migrate(root, "apply") == 0
     assert {entry["layout"] for entry in marker(root)["collections"]} == {"markdown-items", "markdown-log"}
     copy = tmp_path / "copy"
     shutil.copytree(root, copy)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "fresh-state"))
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(copy))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "fresh-state"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(copy))
     runtime = WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=8765)
     target = asyncio.run(runtime.inspect({"python": OLDER, "version": _older()}))
     with pytest.raises(ValueError, match="does not support required state compatibility"):
@@ -1770,7 +1770,7 @@ NESTED = "Knowledge Base/Records/Work/Items/Nested/_collection.md"
 @pytest.mark.parametrize("staging", ["fresh", "prepared", "refresh"])
 def test_migration_with_relationships_can_read_an_existing_governance_sidecar(env, capsys, staging):
     """Valid governance reads must work for fresh imports, retained staging and refreshed material."""
-    from exomem.governance import store
+    from evermatter.governance import store
 
     root = legacy_vault(env, relationships=True)
     store.open_connection(root).close()

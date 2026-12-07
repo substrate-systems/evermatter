@@ -13,9 +13,9 @@ from test_activate_context_maps import _activate
 from test_context_catalogue import _built, _page
 from test_governance_egress import write_rule, write_scope
 
-from exomem import context_task, epistemic_graph, find, lexstore, memory_refs
-from exomem._hooks import evermatter_retrieve_nudge as hook
-from exomem.governance import egress
+from evermatter import context_task, epistemic_graph, find, lexstore, memory_refs
+from evermatter._hooks import evermatter_retrieve_nudge as hook
+from evermatter.governance import egress
 
 TURN = "Inspect the optical alignment before the workshop"
 LEAD_BODY = "Optical alignment workshop: the calibration appointment remains undecided.\n"
@@ -28,9 +28,9 @@ def _linked(vault: Path, name: str, *, frontmatter: str = "") -> str:
 
 
 def _discover_packet(vault: Path, monkeypatch: pytest.MonkeyPatch, *, max_chars: int = 8000, turn_slice: str = "off") -> dict:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The turn slice drops a lead it already carries; with it off, the task context shows discovery itself.
-    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", turn_slice)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", turn_slice)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     return _activate(vault, turn=TURN, max_chars=max_chars)
@@ -170,7 +170,7 @@ def test_a_link_to_a_page_the_caller_may_not_see_is_not_listed(vault: Path, monk
 def test_source_access_narrowed_after_task_compilation_withholds_the_old_packet(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
     target = _linked(vault, "calibration-report")
     lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n- [[{target.removesuffix('.md')}]]\n")
     pin = context_task.pin
