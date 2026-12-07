@@ -313,7 +313,7 @@ def test_cellctl_refuses_an_export_readback_floor_below_one_or_not_whole(monkeyp
     _reconcile_env(monkeypatch)
     monkeypatch.setenv("CELLCTL_EXPORT_READBACK_FLOOR_MIB", bad)
 
-    with pytest.raises(ValueError, match=f"CELLCTL_EXPORT_READBACK_FLOOR_MIB must be a positive whole number"):
+    with pytest.raises(ValueError, match="CELLCTL_EXPORT_READBACK_FLOOR_MIB must be a positive whole number"):
         main.build_reconcile_config()
 
 
