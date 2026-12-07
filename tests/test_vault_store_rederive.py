@@ -34,7 +34,7 @@ from test_vault_store_migration import (  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import commits_since
 
-from exomem import (
+from evermatter import (
     commands,
     epistemic_graph,
     lexstore,
@@ -43,13 +43,13 @@ from exomem import (
     write_intake,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection, preview, runtime, schema
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import connector_boundary
-from exomem.vault_store import (
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview, runtime, schema
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import connector_boundary
+from evermatter.vault_store import (
     derivation,
     derive,
     migrate,
@@ -61,7 +61,7 @@ from exomem.vault_store import (
     verify,
     write,
 )
-from exomem.vocabulary import instances
+from evermatter.vocabulary import instances
 
 POLICY = "Knowledge Base/_access.yaml"
 PROFILES = "Knowledge Base/_Schema/traversal-profiles.yaml"
@@ -122,7 +122,7 @@ def test_unit_links_report_lag_until_the_older_store_finishes_backfill(
 def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_store(
     stored, writer, monkeypatch,  # noqa: F811
 ):
-    from exomem import audit
+    from evermatter import audit
 
     write.commit(writer, write.StoreChange(
         write.Origin.OUTSIDE_EDITOR, "Import the page and its existing block names.", puts=(
@@ -246,7 +246,7 @@ def test_legacy_evidence_hashes_refresh_after_a_store_upgrade(vault, monkeypatch
     from duplicate_fixtures import legacy_evidence_filing
     from test_vault_store_migration import build_indexes
 
-    from exomem import duplicates, freshness, lexstore
+    from evermatter import duplicates, freshness, lexstore
 
     original = b"original retained by an earlier store"
     rel = legacy_evidence_filing(vault, original)
@@ -292,7 +292,7 @@ def test_a_store_migrated_under_an_older_lexical_schema_answers_the_duplicate_in
     from duplicate_fixtures import legacy_evidence_filing
     from test_vault_store_migration import build_indexes
 
-    from exomem import duplicates, freshness, lexstore
+    from evermatter import duplicates, freshness, lexstore
 
     original = b"original kept by a store migrated before the schema bump"
     rel = legacy_evidence_filing(vault, original)
@@ -356,7 +356,7 @@ def test_a_store_with_a_current_owner_version_and_an_old_lexical_catalogue_answe
     from duplicate_fixtures import legacy_evidence_filing
     from test_vault_store_migration import build_indexes
 
-    from exomem import duplicates, freshness, lexstore
+    from evermatter import duplicates, freshness, lexstore
 
     original = b"original kept by a store that a lexical-16 build migrated"
     rel = legacy_evidence_filing(vault, original)
@@ -572,8 +572,8 @@ def test_a_source_kind_save_that_renames_or_edits_a_kind_still_runs_the_pass(
 
 def test_a_domain_tie_commit_derives_no_page_again_and_reads_at_once(stored, writer):  # noqa: F811
     """A whole-vault pass for each tie save, though a tie only ranks its entry at request time."""
-    from exomem import vocabulary_topics
-    from exomem.governance.principal import library_scope
+    from evermatter import vocabulary_topics
+    from evermatter.governance.principal import library_scope
 
     tie = vocabulary_topics.registry_path(stored).relative_to(stored).as_posix()
     body = (

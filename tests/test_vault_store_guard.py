@@ -17,12 +17,12 @@ from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, IDENTITY, restrict_external
 from test_vault_store_scope_sets import OPEN, SECRET, commit, page
 
-from exomem import lexstore, memory_refs, request_budget
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.governance import trusted_views
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, store_guard
+from evermatter import lexstore, memory_refs, request_budget
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.governance import trusted_views
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, store_guard
 
 
 @pytest.fixture(scope="module")

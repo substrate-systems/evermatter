@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import delete_file, mutation_lock, recover_from_trash
-from exomem.governance import lifecycle
+from evermatter import delete_file, mutation_lock, recover_from_trash
+from evermatter.governance import lifecycle
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="native Windows lifecycle contract")
 
@@ -36,7 +36,7 @@ def _write_restricting_policy(vault: Path, pattern: str) -> None:
         f'scope_ids: ["{_SCOPE}"]\naudience: external\nceiling: 4\n',
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()

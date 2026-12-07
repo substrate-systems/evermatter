@@ -30,7 +30,7 @@ from hard_kill import KILLED, kill_self
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA
 
-from exomem import (
+from evermatter import (
     embeddings,
     find,
     find_candidates,
@@ -46,15 +46,15 @@ from exomem import (
     semantic_drain,
     warmup,
 )
-from exomem import vault as vault_module
-from exomem.embedding_index import (
+from evermatter import vault as vault_module
+from evermatter.embedding_index import (
     STORE_CURSOR_REVISION,
     STORE_CURSOR_SEQ,
     EmbeddingIndex,
     StoreStamp,
 )
-from exomem.ranking_config import DEFAULT_RANKING
-from exomem.vault_store import mode, read, vectors, write
+from evermatter.ranking_config import DEFAULT_RANKING
+from evermatter.vault_store import mode, read, vectors, write
 
 # The store-mode vault and its writer are that suite's fixtures; a name here is how pytest finds
 # them.
@@ -96,7 +96,7 @@ class Encoder:
 
 
 def install_encoder(monkeypatch) -> Encoder:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     model = SimpleNamespace(texts_fit=lambda _texts: True)
     monkeypatch.setattr(embeddings, "_MODEL", model)
@@ -424,7 +424,7 @@ def drain_and_die(environment, publications):
         return token
 
     EmbeddingIndex.upsert_batch = upsert_then_die
-    vectors.drain(Path(environment["EXOMEM_VAULT_PATH"]), publication=1)
+    vectors.drain(Path(environment["EVERMATTER_VAULT_PATH"]), publication=1)
     os._exit(0)
 
 
@@ -779,8 +779,8 @@ def test_a_store_mode_vector_and_hybrid_find_return_file_modes_hits_cold_and_war
     """A store-mode find that serves no vector hits, or other ones than file mode on the same pages,
     cold (where a managed service defers the matrix load) or warm."""
     if managed:
-        monkeypatch.setenv("EXOMEM_EAGER_BOOT", "1")
-        monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+        monkeypatch.setenv("EVERMATTER_EAGER_BOOT", "1")
+        monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
 
     def lanes() -> dict:
         answers = {}

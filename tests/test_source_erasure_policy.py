@@ -6,12 +6,12 @@ import json
 
 from test_passage_evidence import passage_tools  # noqa: F401
 
-from exomem import capabilities, cell_identity, commands, source_erasure
+from evermatter import capabilities, cell_identity, commands, source_erasure
 
 
 def test_public_policy_tracks_configuration_without_claiming_the_operation_is_enabled(vault, passage_tools, monkeypatch):
     call, _ = passage_tools
-    monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY", raising=False)
+    monkeypatch.delenv("EVERMATTER_SOURCE_ERASURE_POLICY", raising=False)
     request = {"operation": "sources.erasure_policy", "arguments": {"system": "archive"}}
     disabled = call("inspect_memory", request)
     assert disabled["state"] == "observed" and disabled["enabled"] is False, disabled
@@ -19,7 +19,7 @@ def test_public_policy_tracks_configuration_without_claiming_the_operation_is_en
     surface = capabilities.ActiveSurfaceDescriptor(surface="mcp", profile="product", tier2_enabled=False,
                                                   product_commands=(command.name,), contributing_commands=(command,))
     assert "captured_source_erasure_policy" in cell_identity.service_contract(surface)["operations"]
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", json.dumps({"enabled_systems": ["archive", "another-system"]}))
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", json.dumps({"enabled_systems": ["archive", "another-system"]}))
     enabled = call("inspect_memory", request)
     assert enabled["state"] == "observed" and enabled["enabled"] is True, enabled
     assert enabled["policy_revision"] != disabled["policy_revision"]
@@ -28,7 +28,7 @@ def test_public_policy_tracks_configuration_without_claiming_the_operation_is_en
 
 def test_public_policy_keeps_malformed_configuration_unknown(vault, passage_tools, monkeypatch):
     call, _ = passage_tools
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", "unreadable-policy-sentinel")
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", "unreadable-policy-sentinel")
     result = call("inspect_memory", {"operation": "sources.erasure_policy", "arguments": {"system": "archive"}})
     assert result == {"state": "unknown", "enabled": None, "policy_revision": None,
                       "failure": {"code": "SOURCE_ERASURE_POLICY_UNAVAILABLE"}}, result
@@ -37,10 +37,10 @@ def test_public_policy_keeps_malformed_configuration_unknown(vault, passage_tool
 def test_public_policy_rechecks_namespace_authority_at_terminal_release(vault, passage_tools, monkeypatch):
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance.principal import OWNER_AUDIENCE
+    from evermatter.governance.principal import OWNER_AUDIENCE
 
     call, _ = passage_tools
-    monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", json.dumps({"enabled_systems": ["archive"]}))
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", json.dumps({"enabled_systems": ["archive"]}))
     original = source_erasure.inspect_policy
 
     def revoked(root, **kwargs):

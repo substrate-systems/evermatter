@@ -5,8 +5,8 @@ import json
 import pytest
 from test_connector_boundary import configured_boundary as configured_boundary
 
-from exomem import reserved_paths, state_migration
-from exomem.governance import connector_boundary, principal
+from evermatter import reserved_paths, state_migration
+from evermatter.governance import connector_boundary, principal
 
 
 def test_arming_requires_offline_authority_and_missing_configuration_cannot_disarm(configured_boundary, vault, monkeypatch):
@@ -46,7 +46,7 @@ def test_interrupted_arming_cannot_serve_and_exact_retry_repairs_publication(con
 
 
 def test_arming_preserves_active_selectors_and_detects_same_id_reclassification(configured_boundary, vault):
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     authority = state_migration.assert_offline_migration_authority(source="isolated test stop window")
     state_migration.arm_connector_boundary_offline(vault, authority=authority)
@@ -83,7 +83,7 @@ def test_arming_refuses_a_portable_alias_of_the_capture_namespace(configured_bou
 
 
 def test_maintenance_command_arms_the_configured_boundary(configured_boundary, vault, capsys):
-    from exomem.__main__ import _simple_maintain_main
+    from evermatter.__main__ import _simple_maintain_main
 
     result = _simple_maintain_main(["--vault", str(vault), "--migrate-state", "--offline",
                                     "--arm-connector-boundary", "--json"])

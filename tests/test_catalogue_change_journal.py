@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import call_spans, lexstore
+from evermatter import call_spans, lexstore
 
 
 def _catalogue(path: Path) -> sqlite3.Connection:

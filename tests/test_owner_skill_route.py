@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import server as server_module
-from exomem import vault_skills
-from exomem.vault import parse_frontmatter
+from evermatter import server as server_module
+from evermatter import vault_skills
+from evermatter.vault import parse_frontmatter
 
 SKILL_PATH = "Knowledge Base/Skills/tasting-notes/SKILL.md"
 
@@ -33,8 +33,8 @@ def test_an_owner_skill_saved_and_revised_through_the_public_tools_is_a_skill(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     mcp = server_module.build_server(require_auth=False)
 
     created = _tool(mcp, "manage_memory", {"operation": "files.create", "arguments": {

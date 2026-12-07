@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import dreamer_fixture as fx
 import pytest
 
-from exomem import (
+from evermatter import (
     attention,
     audit,
     commands,
@@ -36,7 +36,7 @@ from exomem import (
     upkeep,
     writer_lease,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 NOW = dt.datetime(2026, 6, 1, 12, 0, tzinfo=dt.UTC)
 TODAY = NOW.date()
@@ -50,7 +50,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     dreamer.reset_for_tests()
     dreamer_store.clear_reader_memo()
     upkeep.reset_delivery_state()
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     yield
     dreamer.reset_for_tests()
     freshness.clear()
@@ -126,7 +126,7 @@ def _structural_off(vault: Path) -> None:
 
 
 def _pause(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DREAMER", "paused")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "paused")
     assert dreamer.setting() == "paused"
 
 
@@ -223,8 +223,8 @@ def test_pressure_holds_upkeep_while_capture_recall_and_integrity_remain_availab
 ) -> None:
     vault = _vault(tmp_path)
     ticks = dreamer.status()["ticks"]
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
-    monkeypatch.setenv("EXOMEM_AUTO_QUIET", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_AUTO_QUIET", "1")
     monkeypatch.setattr(
         resource_status, "gpu_headroom", lambda: {"status": "marginal", "usable": False}
     )

@@ -15,10 +15,10 @@ import json
 import numpy as np
 import pytest
 
-from exomem import commands as commands_module
-from exomem import embeddings, video_frames
-from exomem import server as server_module
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands as commands_module
+from evermatter import embeddings, video_frames
+from evermatter import server as server_module
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 VIDEO = "Knowledge Base/Sources/clip.mp4"
 
@@ -172,7 +172,7 @@ def test_max_frames_floor_is_one(video_vault, monkeypatch) -> None:
 
 def test_cap_env_override(video_vault, monkeypatch) -> None:
     _patch_decode(monkeypatch, duration=100.0)
-    monkeypatch.setenv("EXOMEM_VIDEO_FRAMES_TOOL_CAP", "4")
+    monkeypatch.setenv("EVERMATTER_VIDEO_FRAMES_TOOL_CAP", "4")
     result = video_frames.get_frames(video_vault, VIDEO, max_frames=999)
     assert result.max_frames_effective == 4
     assert len(result.frames) == 4
@@ -180,7 +180,7 @@ def test_cap_env_override(video_vault, monkeypatch) -> None:
 
 def test_cap_env_unparseable_falls_back(video_vault, monkeypatch) -> None:
     _patch_decode(monkeypatch, duration=100.0)
-    monkeypatch.setenv("EXOMEM_VIDEO_FRAMES_TOOL_CAP", "many")
+    monkeypatch.setenv("EVERMATTER_VIDEO_FRAMES_TOOL_CAP", "many")
     result = video_frames.get_frames(video_vault, VIDEO, max_frames=999)
     assert result.max_frames_effective == 16
 
@@ -256,7 +256,7 @@ def test_the_caller_and_the_setting_choose_the_frame_size(video_vault, monkeypat
     assert (_long_sides(PIL_Image, asked), asked.max_side_effective) == ({1200}, 1200)
     original = video_frames.get_frames(video_vault, VIDEO, max_frames=2, max_side="original")
     assert (_long_sides(PIL_Image, original), original.max_side_effective) == ({2000}, None)
-    monkeypatch.setenv("EXOMEM_VIDEO_FRAMES_MAX_SIDE", "1000")
+    monkeypatch.setenv("EVERMATTER_VIDEO_FRAMES_MAX_SIDE", "1000")
     configured = video_frames.get_frames(video_vault, VIDEO, max_frames=2)
     assert _long_sides(PIL_Image, configured) == {1000}
     with pytest.raises(video_frames.VideoFramesError) as error:
@@ -269,7 +269,7 @@ def test_frames_past_the_call_byte_limit_are_listed_not_shown(video_vault, monke
     _patch_photo_frames(monkeypatch)
     one = video_frames.get_frames(video_vault, VIDEO, max_frames=1, max_side="original").frames[0]
     # Room for two original-size frames of four, as base64.
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_MAX_CALL_BYTES", str(int(2.5 * 4 * len(one.jpeg) / 3)))
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_CALL_BYTES", str(int(2.5 * 4 * len(one.jpeg) / 3)))
     mcp = _build_server(monkeypatch)
     result = asyncio.run(mcp.call_tool(
         "inspect_memory",
@@ -284,13 +284,13 @@ def test_frames_past_the_call_byte_limit_are_listed_not_shown(video_vault, monke
 
 def test_a_cloud_read_past_the_call_byte_limit_lists_what_it_left_out(video_vault, monkeypatch) -> None:
     """Defect: the Cloud worker cuts frames at the byte limit and the caller never learns of them."""
-    from exomem import cloud_cell, video_frames_worker
+    from evermatter import cloud_cell, video_frames_worker
 
     frames = [video_frames.Frame(timestamp_sec=float(t), jpeg=b"\xff\xd8" + bytes(1000)) for t in range(4)]
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda: True)
     monkeypatch.setattr(video_frames_worker, "get_frames", lambda *a, **k: video_frames.FramesResult(
         VIDEO, 4.0, frames, 4, 0, 4, max_side_effective=video_frames.CLOUD_MAX_SIDE))
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_MAX_CALL_BYTES", "3000")
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_CALL_BYTES", "3000")
     result = video_frames.get_frames(video_vault, VIDEO, max_frames=4, max_side="original")
     assert [f.timestamp_sec for f in result.frames] == [0.0, 1.0]
     assert result.not_shown == (2.0, 3.0)
@@ -300,7 +300,7 @@ def test_a_cloud_read_past_the_call_byte_limit_lists_what_it_left_out(video_vaul
 def test_a_frame_too_large_for_one_call_is_refused_with_the_remedy(video_vault, monkeypatch) -> None:
     """Defect: a size no frame fits answers an empty result instead of saying what to lower."""
     _patch_decode(monkeypatch, duration=100.0)
-    monkeypatch.setenv("EXOMEM_IMAGE_VIEW_MAX_CALL_BYTES", "4")
+    monkeypatch.setenv("EVERMATTER_IMAGE_VIEW_MAX_CALL_BYTES", "4")
     with pytest.raises(video_frames.VideoFramesError) as error:
         video_frames.get_frames(video_vault, VIDEO, max_frames=2)
     assert error.value.code == "FRAME_TOO_LARGE" and "max_side" in error.value.reason
@@ -353,8 +353,8 @@ def test_real_video_end_to_end(video_vault) -> None:
 
 def _build_server(monkeypatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     return server_module.build_server(require_auth=False)
 
 

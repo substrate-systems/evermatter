@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cell_init, package_skills, state_migration
-from exomem.__main__ import _cell_init_main
-from exomem.governance import store as governance_store
-from exomem.kbdir import kb_dirname
-from exomem.vault import _is_vault
+from evermatter import cell_init, package_skills, state_migration
+from evermatter.__main__ import _cell_init_main
+from evermatter.governance import store as governance_store
+from evermatter.kbdir import kb_dirname
+from evermatter.vault import _is_vault
 
 
 def test_cell_init_on_a_fresh_volume_creates_and_migrates(tmp_path: Path) -> None:
@@ -91,7 +91,7 @@ def test_cell_init_sets_no_custody_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import authorization_custody
+    from evermatter.governance import authorization_custody
 
     names = (
         authorization_custody.KEYRING_FILE_ENV,
@@ -112,7 +112,7 @@ def test_cell_init_runs_no_governance_schema_migration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import schema_migration
+    from evermatter.governance import schema_migration
 
     def forbidden(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("cell-init must not touch governance schema migration")
@@ -314,7 +314,7 @@ def test_cell_init_cli_reports_a_failure_as_one_json_line_no_traceback(
 def test_cell_init_cli_installs_redaction_hook(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import privacy_log
+    from evermatter import privacy_log
 
     calls = {"n": 0}
     monkeypatch.setattr(
@@ -334,7 +334,7 @@ def test_cell_init_cli_never_touches_a_host_root_outside_cloud_mode(
 ) -> None:
     """`Path.home()` is only enforced inside a real cloud cell (D3.1); a bare
     local invocation must never chmod a developer's actual home directory."""
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     real_run = cell_init.run_cell_init
     captured: dict[str, object] = {}
 
@@ -370,7 +370,7 @@ def test_cell_init_cli_enforces_the_passwd_home_root_in_cloud_mode(
     `usermod --home /data/host`) is passed through as `host_root` (design
     D3.1) -- the same entry standalone custody resolves, never `$HOME`, which
     a pod spec can override."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     passwd_home = tmp_path / "passwd-home"
     decoy_home = tmp_path / "decoy-home"
     _fake_passwd_home(monkeypatch, passwd_home)
@@ -447,7 +447,7 @@ def test_the_cli_reports_the_refusal_code_and_nothing_else_as_its_termination_me
     termination_log = tmp_path / "termination-log"
     termination_log.write_text("", encoding="utf-8")
     monkeypatch.setattr(cell_init, "TERMINATION_LOG", termination_log)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_BACKED_UP", "true")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_BACKED_UP", "true")
     vault = tmp_path / "some-specific-absolute-path" / "vault"
 
     code = _cell_init_main(["--vault", str(vault), "--json"])

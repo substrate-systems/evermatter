@@ -1,6 +1,6 @@
 ## Context
 
-A cell's backup Job runs `restic backup` over `/data/vault` and `/data/host` (`BACKUP_PATHS` in `infra/cellctl/src/cellctl/manifests.py`), less `CATALOGUE_BACKUP_EXCLUDES`. The drill supports cells that are not on local storage (`cloud_restore_manifests.py` refuses local cells). For those cells, every backup reads the stopped cell's own volume: the nightly backup, the pre-upgrade backup and the move backup. Hourly backups and upgrade backups from a VolumeSnapshot clone exist only for local cells.
+A cell's backup Job runs `restic backup` over `/data/vault` and `/data/host` (`BACKUP_PATHS` in `infra/cellctl/src/cellctl/manifests.py`), less `STATE_BACKUP_EXCLUDES`: the catalogue staging files, the face index and pending kept copies. The drill supports cells that are not on local storage (`cloud_restore_manifests.py` refuses local cells). For those cells, every backup reads the stopped cell's own volume: the nightly backup, the pre-upgrade backup and the move backup. Hourly backups and upgrade backups from a VolumeSnapshot clone exist only for local cells.
 
 The drill restores a snapshot into a scratch namespace with cellctl's own restore Job. It hashes both restored roots and both reference roots with `cloud_vault_digest.py hash`, then requires an exact match through `compare`. A hash line holds an entry's digest and relative path. A symlink's digest covers its target, and the entry type is recorded. The in-place restore uses the same `hash` and `compare` while the cell is down.
 
@@ -54,7 +54,7 @@ Per root, the log prints `judged=N changed_since=N removed_since=N moved_since=N
 - `hash --ctime` adds each entry's ctime in nanoseconds to its line. Only the drill's reference capture uses it, so plain `hash` lines and `compare`, which the in-place restore uses during downtime, stay as they are.
 - For a regular file, `hash --ctime` takes the ctime from `fstat` on the open file after reading it. A file the cell rewrites during the read then shows its new ctime and is reported, not judged against old content.
 - `judge RESTORED REFERENCE CUTOFF_NS OUT_DIR --root ROOT --exclude PATTERN…` writes names to the private run directory and prints counts only. It exits 0 on pass, 3 on a judged mismatch, 4 on inconclusive, and 1 when it cannot run.
-- `cloud_restore_manifests.py exclude-patterns` prints `CATALOGUE_BACKUP_EXCLUDES`, as `backup-paths` prints `BACKUP_PATHS`, so the list keeps one definition. `judge` keeps the patterns under its `--root`, strips that root, and matches the rest with restic's meaning, in which `*` does not cross `/`. A pattern that uses `**`, a `[` class or a backslash escape reads differently in restic, so `judge` exits 1 on it.
+- `cloud_restore_manifests.py exclude-patterns` prints `STATE_BACKUP_EXCLUDES`, as `backup-paths` prints `BACKUP_PATHS`, so the drill keeps no list of its own. `judge` keeps the patterns under its `--root`, strips that root, and matches the rest with restic's meaning, in which `*` does not cross `/`. A pattern that uses `**`, a `[` class or a backslash escape reads differently in restic, so `judge` exits 1 on it.
 - `cloud_restore.sh` maps each exit code to the verdict, and any code it does not know fails the drill. Tests drive `judge` on fixture trees, as they already drive `compare`.
 
 ## Risks / Trade-offs

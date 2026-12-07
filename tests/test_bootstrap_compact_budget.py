@@ -18,7 +18,7 @@ import tempfile
 import pytest
 from budget_gate import check_budget
 
-from exomem import commands
+from evermatter import commands
 
 #: Ceiling for the compact payload, which since `shrink-bootstrap` is the always-served
 #: CORE (reference detail is served on demand through `bootstrap(section=...)`).
@@ -99,8 +99,8 @@ def test_a_hook_capable_client_still_clears_the_ceiling(monkeypatch):
     level-by-surface matrix, where the hard ceiling is asserted everywhere and
     the margin only at the default level.
     """
-    monkeypatch.setenv("EXOMEM_SURFACE", "claude-code")
-    monkeypatch.delenv("EXOMEM_PROMINENCE", raising=False)
+    monkeypatch.setenv("EVERMATTER_SURFACE", "claude-code")
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     root = pathlib.Path(tempfile.mkdtemp())
     (root / "Knowledge Base").mkdir()
     payload = commands.op_bootstrap(root, profile="compact")

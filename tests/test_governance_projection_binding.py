@@ -6,14 +6,14 @@ from dataclasses import replace
 
 import pytest
 
-from exomem.governance import (
+from evermatter.governance import (
     projected_retrieval,
     projection_store,
     projections,
     schema_v4,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.policy import Policy
+from evermatter.governance.decisions import Decision
+from evermatter.governance.policy import Policy
 
 
 def _key(*, generation: int = 7) -> projections.ProjectionNamespaceKey:

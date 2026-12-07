@@ -16,9 +16,9 @@ from urllib.request import url2pathname
 
 from test_recall_integration import _PageReadSentinel
 
-from exomem import call_spans, find_candidates, lexstore
-from exomem.find_types import FindTimings
-from exomem.governance import egress
+from evermatter import call_spans, find_candidates, lexstore
+from evermatter.find_types import FindTimings
+from evermatter.governance import egress
 
 
 class RequestCounts:

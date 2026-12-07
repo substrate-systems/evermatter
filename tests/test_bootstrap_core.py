@@ -20,7 +20,7 @@ import pytest
 from bootstrap_populated import CUSTOM_ENTITY_TYPES, populated_blocks, populated_root
 from budget_gate import check_budget
 
-from exomem import (
+from evermatter import (
     bootstrap_core,
     capabilities,
     commands,
@@ -85,7 +85,7 @@ def test_full_bootstrap_exposes_public_references_without_growing_compact(monkey
     assert full["references"]
     for name, url in full["references"].items():
         assert name.startswith("references/") and name in sources
-        assert url.endswith("/src/exomem/_scaffold/_Schema/" + name)
+        assert url.endswith("/src/evermatter/_scaffold/_Schema/" + name)
     assert "references" not in _bootstrap(monkeypatch, "balanced", None)
 
 
@@ -102,7 +102,7 @@ def test_bootstrap_reports_due_state_skipped_when_no_time_remains(monkeypatch) -
 
 
 def test_bootstrap_keeps_its_instructions_when_the_due_read_stops_on_a_busy_store(monkeypatch) -> None:
-    from exomem import due_state
+    from evermatter import due_state
 
     def busy(*_args, **_kwargs):
         raise request_budget.ReadBudgetExhausted("bootstrap.due_state")
@@ -125,10 +125,10 @@ def _root() -> pathlib.Path:
 
 def _bootstrap(monkeypatch, level: str, surface: str | None, *, populated: bool = False, **kwargs) -> dict:
     """`populated` serves a vault at the design's maximum bound (`bootstrap_populated`)."""
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     if surface and surface != "cloud":
-        monkeypatch.setenv("EXOMEM_SURFACE", surface)
+        monkeypatch.setenv("EVERMATTER_SURFACE", surface)
     kwargs.setdefault("profile", "compact")
     root = populated_root() if populated else _root()
     with populated_blocks() if populated else contextlib.nullcontext():
@@ -470,7 +470,7 @@ def test_the_sections_and_session_serve_due_state_and_the_latency_advisory(monke
     diagnostics = _bootstrap(monkeypatch, "maximal", None, populated=True, section="diagnostics_reading")
     assert epistemics["due_state"]["top"]
     assert diagnostics["latency"]
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     with populated_blocks():
         session = commands.op_bootstrap(
             populated_root(), profile="session", skill_contract=workflow_skills.skill_contract()
@@ -510,7 +510,7 @@ def test_each_section_stays_under_its_ceiling(monkeypatch, name):
 
 
 def test_the_session_profile_is_live_state_only(monkeypatch):
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     session = commands.op_bootstrap(
         _root(), profile="session", skill_contract=workflow_skills.skill_contract()
     )
@@ -537,9 +537,9 @@ def test_the_bootstrap_names_the_store_it_reaches(monkeypatch):
         session = commands.op_bootstrap(_root(), profile="session", skill_contract=skill_contract)
         return session["store"], commands.op_bootstrap(_root(), section="all")["store"]
 
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     personal = {"kind": "personal", "name": "personal Evermatter"}
     assert served() == (personal, personal)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     cloud = {"kind": "cloud", "name": "Evermatter Cloud"}
     assert served() == (cloud, cloud)

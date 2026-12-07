@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import command_surface, commands, promotions, review_state
-from exomem import due_state as due_state_module
+from evermatter import command_surface, commands, promotions, review_state
+from evermatter import due_state as due_state_module
 
 ENTITIES = "Knowledge Base/Entities/Concepts"
 NOTE = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation.md"
@@ -20,7 +20,7 @@ OTHER_NOTE = "Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization
 
 @pytest.fixture(autouse=True)
 def _clean_emission_state():
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     due_state_module.reset_emission_state()
     with library_scope():
@@ -52,7 +52,7 @@ def _create_entity(vault: Path, name: str, *, ref: str | None = None, **extra) -
 
 
 def _append_relation(vault: Path, path: str, bullet: str) -> None:
-    from exomem.vault import content_hash, parse_frontmatter
+    from evermatter.vault import content_hash, parse_frontmatter
 
     _meta, body, _text = parse_frontmatter((vault / path).read_text(encoding="utf-8"))
     section = "" if "## Relations" in body else "\n## Relations\n"
@@ -149,7 +149,7 @@ def test_a_revert_drains_its_steps_fan_out_once_its_hold_ends(
 ) -> None:
     """A revert holds the vault for its whole plan: draining each step's fan-out inside that hold
     only lengthened it, and every write waiting behind the revert waited longer."""
-    from exomem import curation, writer_lease
+    from evermatter import curation, writer_lease
 
     _as(monkeypatch, "creator")
     first = _create_entity(vault, "Tidal Ledger")
@@ -223,7 +223,7 @@ def test_a_revert_needs_the_current_fingerprint_and_a_stale_one_changes_nothing(
 def test_the_leaf_keeps_an_unrelated_edit_made_after_the_plan_was_read(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import promotion_revert
+    from evermatter import promotion_revert
 
     subject, target, _ref = _edge_vault(vault, monkeypatch)
     page = vault / subject
@@ -240,7 +240,7 @@ def test_the_leaf_keeps_an_unrelated_edit_made_after_the_plan_was_read(
 
 def _link_from(vault: Path, note: str, entity: str) -> None:
     """Make an ordinary note link to an entity, as a later write would."""
-    from exomem.vault import content_hash, parse_frontmatter
+    from evermatter.vault import content_hash, parse_frontmatter
 
     _meta, body, _text = parse_frontmatter((vault / note).read_text(encoding="utf-8"))
     commands.op_edit_memory(
@@ -288,7 +288,7 @@ def test_an_entity_reverts_to_the_trash_and_names_every_link_but_the_one_that_ma
 def test_an_old_entity_promotion_cannot_revert_a_replacement_at_the_same_path(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     _as(monkeypatch, "creator")
     path = _create_entity(vault, "Tidal Replacement")
@@ -310,7 +310,7 @@ def test_an_old_entity_promotion_cannot_revert_a_replacement_at_the_same_path(
 def test_entity_revert_rechecks_the_reviewed_bytes_at_the_trash_boundary(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     _as(monkeypatch, "creator")
     path = _create_entity(vault, "Tidal Preview")
@@ -379,8 +379,8 @@ def test_an_old_edge_notice_cannot_remove_an_edge_added_after_removal(
 ) -> None:
     import datetime as dt
 
-    from exomem import edit, promotion_revert, temporal
-    from exomem.vault import parse_frontmatter
+    from evermatter import edit, promotion_revert, temporal
+    from evermatter.vault import parse_frontmatter
 
     subject, target, ref = _edge_vault(vault, monkeypatch)
     preview = _context(vault, ref)
@@ -417,7 +417,7 @@ def test_an_old_registry_notice_cannot_remove_a_reintroduced_key(
 ) -> None:
     from test_recent_promotions import _save_relation
 
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     _as(monkeypatch, "creator")
     with library_scope():
@@ -451,7 +451,7 @@ def test_registry_undo_survives_an_unrelated_save_and_an_exact_self_loop(
     arguments["why"] = "Undo only the original addition."
     result = commands.op_schema_memory(vault, **arguments)
     assert result["saved"] is not None
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     entries = relation_registry.load_registry(vault).extensions
     assert "vault.accounts_for" not in entries
@@ -463,7 +463,7 @@ def test_a_document_form_promotion_reverts_in_one_call_without_reading_usage(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Catches a registry without a usage check that offers no revert, or one that counts first."""
-    from exomem.vocabulary import usage
+    from evermatter.vocabulary import usage
 
     _as(monkeypatch, "creator")
     inspected = commands.op_schema_memory(vault, subject="document-forms", operation="inspect")
@@ -495,8 +495,8 @@ def test_legacy_registry_history_disables_only_the_promotion_undo(
 
     from test_recent_promotions import _save_relation
 
-    from exomem import registry_history
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import registry_history
+    from evermatter.vocabulary import instances, registry_spec
 
     _as(monkeypatch, "creator")
     _save_relation(vault, "vault.accounts_for", parent="supports")
@@ -520,7 +520,7 @@ def test_pruned_registry_introduction_is_explicitly_unavailable(
 ) -> None:
     from test_recent_promotions import _save_relation
 
-    from exomem import registry_history
+    from evermatter import registry_history
 
     _as(monkeypatch, "creator")
     _save_relation(vault, "vault.accounts_for", parent="supports")
@@ -536,7 +536,7 @@ def test_pruned_registry_introduction_is_explicitly_unavailable(
 def test_incomplete_edge_proof_stays_unavailable_while_ordinary_edits_work(
     vault: Path, monkeypatch: pytest.MonkeyPatch, gap: str,
 ) -> None:
-    from exomem import compiled_history, memory_refs
+    from evermatter import compiled_history, memory_refs
 
     subject, _target, ref = _edge_vault(vault, monkeypatch)
     _append_relation(vault, subject, "- cites [[Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization]]")
@@ -572,8 +572,8 @@ def test_an_exact_compiled_self_loop_keeps_a_continuous_edge_undo_available(
     import json
     import uuid
 
-    from exomem import compiled_history, memory_refs, registry_history
-    from exomem.vault import content_hash
+    from evermatter import compiled_history, memory_refs, registry_history
+    from evermatter.vault import content_hash
 
     subject, _target, ref = _edge_vault(vault, monkeypatch)
     source = (vault / subject).read_text()
@@ -596,8 +596,8 @@ def test_an_exact_compiled_self_loop_keeps_a_continuous_edge_undo_available(
 def test_a_move_gap_with_an_earlier_remove_readd_cycle_cannot_authorize_undo(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import edit, promotion_revert, temporal
-    from exomem.vault import parse_frontmatter
+    from evermatter import edit, promotion_revert, temporal
+    from evermatter.vault import parse_frontmatter
 
     subject, target, ref = _edge_vault(vault, monkeypatch)
     original = (vault / subject).read_bytes()
@@ -625,8 +625,8 @@ def test_edge_undo_guards_the_endpoint_until_the_atomic_commit(
 ) -> None:
     import uuid
 
-    from exomem import memory_refs
-    from exomem import vault as vault_module
+    from evermatter import memory_refs
+    from evermatter import vault as vault_module
 
     subject, target, ref = _edge_vault(vault, monkeypatch)
     context = _context(vault, ref)
@@ -655,9 +655,9 @@ def test_registry_undo_guards_retained_history_until_the_atomic_commit(
 ) -> None:
     from test_recent_promotions import _save_relation
 
-    from exomem import registry_history
-    from exomem import vault as vault_module
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import registry_history
+    from evermatter import vault as vault_module
+    from evermatter.vocabulary import instances, registry_spec
 
     _save_relation(vault, "vault.accounts_for", parent="supports")
     ref = _entry_ref(vault, "registry")
@@ -688,8 +688,8 @@ def test_registry_undo_guards_retained_history_until_the_atomic_commit(
 def test_only_the_opted_in_history_census_binds_internal_files(
     vault: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
-    from exomem import compiled_history, memory_refs
-    from exomem import vault as vault_module
+    from evermatter import compiled_history, memory_refs
+    from evermatter import vault as vault_module
 
     subject, _target, _ref = _edge_vault(vault, monkeypatch)
     parent_ref = memory_refs.ref_from_markdown((vault / subject).read_text())
@@ -715,9 +715,9 @@ def test_a_public_same_path_replacement_does_not_disclose_the_old_private_subjec
     import json
     import uuid
 
-    from exomem import memory_refs
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import memory_refs
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     _as(monkeypatch, "creator")
     path = _create_entity(vault, "Tidal Replacement")
@@ -784,8 +784,8 @@ def test_a_creation_edge_keeps_its_canonical_binding_when_authored_with_an_alias
 def test_current_absence_settles_a_notice_even_when_its_introduction_is_no_longer_retained(
     vault: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
-    from exomem import compiled_history, memory_refs, promotion_revert, registry_history
-    from exomem.vocabulary import instances, registry_spec
+    from evermatter import compiled_history, memory_refs, promotion_revert, registry_history
+    from evermatter.vocabulary import instances, registry_spec
 
     if kind == "edge":
         subject, target, ref = _edge_vault(vault, monkeypatch)

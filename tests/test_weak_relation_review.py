@@ -20,7 +20,7 @@ from test_relation_generator_options import (
     _shared_source_item,
 )
 
-from exomem import (
+from evermatter import (
     commands,
     edit,
     entity_types,

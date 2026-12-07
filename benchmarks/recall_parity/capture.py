@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from exomem.recall_canary import validate_target
+from evermatter.recall_canary import validate_target
 
 from . import private
 

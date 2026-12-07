@@ -45,14 +45,14 @@ from test_collection_store_writer import KEY, OTHER, manifest_path, manifest_tex
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-import exomem
-from exomem import commands, context_refs, memory_refs, records, server, vault
-from exomem.cli_ops import OpError
-from exomem.collection_store import authority
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import runtime
-from exomem.writer_lease import invoke_command
+import evermatter
+from evermatter import commands, context_refs, memory_refs, records, server, vault
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
+from evermatter.writer_lease import invoke_command
 
 OWNER = owner_principal(surface="mcp")
 ERROR_SHAPE = ("code", "at", "expected", "allowed", "repair", "retryable")
@@ -97,13 +97,13 @@ def mcp(tmp_path, monkeypatch):
     Returns the structured result, or the ``error`` object of a refusal envelope.
     """
     vault = tmp_path / "served"
-    shutil.copytree(Path(exomem.__file__).parent / "_scaffold" / "_Schema", vault / ".exomem" / "schema")
+    shutil.copytree(Path(evermatter.__file__).parent / "_scaffold" / "_Schema", vault / ".exomem" / "schema")
     (vault / "Knowledge Base").mkdir()
     initialize_vault_state_offline(vault, source="query route MCP fixture")
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     for feature in ("EMBEDDINGS", "RELEVANCE_CHECK", "MEDIA_EXTRACTION", "CLIP", "FILE_WATCHER"):
-        monkeypatch.setenv(f"EXOMEM_DISABLE_{feature}", "1")
+        monkeypatch.setenv(f"EVERMATTER_DISABLE_{feature}", "1")
     app = server.build_server(require_auth=False)
 
     def call(tool_name, /, **arguments):
@@ -443,7 +443,7 @@ def test_query_engine_chapters_are_bounded_read_only_and_name_what_is_unavailabl
     """A discovery chapter past its byte budget, without a declared capability and version, silent
     about unavailable operations, or one that writes or audits."""
     def vault_files():
-        roots = (mcp.vault, Path(os.environ["EXOMEM_STATE_ROOT"]))  # audit records live in the state root
+        roots = (mcp.vault, Path(os.environ["EVERMATTER_STATE_ROOT"]))  # audit records live in the state root
         return {path: path.read_bytes() for root in roots for path in sorted(root.rglob("*")) if path.is_file()}
 
     before = vault_files()

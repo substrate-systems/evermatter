@@ -188,7 +188,7 @@ def corpus_digest() -> str:
 
 def _build_in_process(root: Path) -> dict[str, str]:
     """Render the vault under ``root``; return logical key -> vault path."""
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     root = Path(root)
     init_vault(root, vault_layout="nested")
@@ -274,7 +274,7 @@ def build_corpus(root: Path) -> dict[str, str]:
         result = runtime / "result.json"
         request.write_text(json.dumps({"root": str(root)}), encoding="utf-8")
         environment = {
-            key: value for key, value in os.environ.items() if not key.startswith("EXOMEM_")
+            key: value for key, value in os.environ.items() if not key.startswith("EVERMATTER_")
         }
         environment.update(
             {
@@ -287,16 +287,16 @@ def build_corpus(root: Path) -> dict[str, str]:
                     )
                     if part
                 ),
-                "EXOMEM_STATE_ROOT": str(paths["state"]),
-                "EXOMEM_CONFIG_PATH": str(runtime / "config.json"),
-                "EXOMEM_LOG_DIR": str(paths["logs"]),
-                "EXOMEM_CALL_LEDGER_DIR": str(paths["call-ledger"]),
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(paths["writer-lease"]),
-                "EXOMEM_LEASE_COORDINATOR_DB": str(runtime / "lease-coordinator.sqlite"),
-                "EXOMEM_VAULT_PATH": str(root),
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
-                "EXOMEM_DISABLE_GRAPH_DRAIN": "1",
-                "EXOMEM_DISABLE_GRAPH_SCHEDULING": "1",
+                "EVERMATTER_STATE_ROOT": str(paths["state"]),
+                "EVERMATTER_CONFIG_PATH": str(runtime / "config.json"),
+                "EVERMATTER_LOG_DIR": str(paths["logs"]),
+                "EVERMATTER_CALL_LEDGER_DIR": str(paths["call-ledger"]),
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(paths["writer-lease"]),
+                "EVERMATTER_LEASE_COORDINATOR_DB": str(runtime / "lease-coordinator.sqlite"),
+                "EVERMATTER_VAULT_PATH": str(root),
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_GRAPH_DRAIN": "1",
+                "EVERMATTER_DISABLE_GRAPH_SCHEDULING": "1",
                 "XDG_STATE_HOME": str(paths["xdg-state"]),
                 "TMPDIR": str(paths["tmp"]),
             }

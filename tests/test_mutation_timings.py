@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     compiled_history,
     memory_refs,
@@ -37,9 +37,9 @@ from exomem import (
     semantic_writes,
     writer_lease,
 )
-from exomem import edit as edit_module
-from exomem import metrics as metrics_module
-from exomem import mutation_timings as mutation_timings_module
+from evermatter import edit as edit_module
+from evermatter import metrics as metrics_module
+from evermatter import mutation_timings as mutation_timings_module
 
 TODAY = dt.date(2026, 6, 1)
 PAGE = "Knowledge Base/Notes/Insights/timings.md"
@@ -168,7 +168,7 @@ def _direct_write(
 
 
 def test_edit_write_reports_every_write_phase(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_WRITE_TIMINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITE_TIMINGS", "1")
 
     payload = _run_edit(tmp_path)
 
@@ -187,10 +187,10 @@ def test_edit_write_reports_every_write_phase(tmp_path: Path, monkeypatch) -> No
 def test_write_response_is_byte_identical_without_the_flag(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_WRITE_TIMINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITE_TIMINGS", raising=False)
     control = _run_edit(tmp_path / "control")
 
-    monkeypatch.setenv("EXOMEM_WRITE_TIMINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITE_TIMINGS", "1")
     instrumented = _run_edit(tmp_path / "instrumented")
 
     assert "timings" not in control
@@ -412,14 +412,14 @@ def _force_walk_confirmed_cache_path(monkeypatch) -> None:
     every call through the census-confirmed reuse path instead, which walks
     exactly once whether it reuses, patches, or rebuilds.
     """
-    monkeypatch.setattr("exomem.freshness.triple", lambda *args, **kwargs: None)
+    monkeypatch.setattr("evermatter.freshness.triple", lambda *args, **kwargs: None)
 
 
 def test_preflight_existing_warm_cache_costs_one_census_walk(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Warm reuse must stay at exactly one walk after threading the census."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _force_walk_confirmed_cache_path(monkeypatch)
     semantic_contract.reset_corpus_context_cache()
     path = _seed(tmp_path)
@@ -474,7 +474,7 @@ def test_preflight_existing_evicted_cache_costs_one_census_walk(
     unrelated multi-walk stabilization a genuinely cold, from-scratch build
     already pays before this fix's seam is ever reached.
     """
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _force_walk_confirmed_cache_path(monkeypatch)
     semantic_contract.reset_corpus_context_cache()
     path = _seed(tmp_path)
@@ -503,9 +503,9 @@ def test_preflight_creation_structural_shares_the_same_one_walk_seam(
     `_evaluate_structural`, and must show the same one-walk behaviour under
     the same evicted-cache condition.
     """
-    from exomem import create_file
+    from evermatter import create_file
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _force_walk_confirmed_cache_path(monkeypatch)
     semantic_contract.reset_corpus_context_cache()
     semantic_contract.build_corpus_context(tmp_path)  # warm the process cache
@@ -583,10 +583,10 @@ def test_creation_commit_survives_a_stale_validity_stamp_at_boundary_entry(
 
 
 def test_corpus_metrics_carry_caller_and_outcome(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     # Force the census-based reuse path: the event-token fast path returns
     # before any walk, so it cannot show the hit-vs-rebuild distinction.
-    monkeypatch.setattr("exomem.freshness.triple", lambda *args, **kwargs: None)
+    monkeypatch.setattr("evermatter.freshness.triple", lambda *args, **kwargs: None)
     _seed(tmp_path)
     # Reset AFTER the seeding write, not before: that write's own publish now
     # populates the cache on miss, and the first build below has to be a
@@ -614,8 +614,8 @@ def test_a_walk_nobody_consumed_is_not_reported_as_a_rebuild(
     """An exception between the census walk and its disposition must not mint
     a `rebuild` sample. Nothing was rebuilt — the call died holding a walk it
     never got to use, and the series has to say so."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.setattr("exomem.freshness.triple", lambda *args, **kwargs: None)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setattr("evermatter.freshness.triple", lambda *args, **kwargs: None)
     semantic_contract.reset_corpus_context_cache()
     _seed(tmp_path)
 
@@ -674,9 +674,9 @@ def test_creation_draft_prepare_costs_one_census_walk(tmp_path: Path, monkeypatc
     corpus a SECOND time. Threading the build's own census makes the eviction
     irrelevant: still exactly one walk.
     """
-    from exomem import relation_review
+    from evermatter import relation_review
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     _force_walk_confirmed_cache_path(monkeypatch)
     semantic_contract.reset_corpus_context_cache()
     existing = tmp_path / _EXISTING_PAGE
@@ -727,9 +727,9 @@ def test_publish_after_an_eviction_leaves_the_next_preflight_warm(
     Against unpatched code the publish is a silent no-op on a cold cache, so
     the preflight below pays a full stat census of the vault.
     """
-    from exomem import freshness, index_sync
+    from evermatter import freshness, index_sync
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     path = _seed(tmp_path)
     freshness.rebaseline(tmp_path)
     # A restart, an eviction, or a Class B projection withdrawal -- any of the
@@ -769,7 +769,7 @@ def test_publish_after_an_eviction_leaves_the_next_preflight_warm(
 
 @contextmanager
 def _call_token(name: str):
-    from exomem import call_spans
+    from evermatter import call_spans
 
     call_spans.reset()
     handle = call_spans.MCP_CALL_TOKEN.set(name)
@@ -782,7 +782,7 @@ def _call_token(name: str):
 def test_the_write_stages_reach_the_ledger_without_the_envelope_flag(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """`EXOMEM_WRITE_TIMINGS` governs the caller's envelope, not the operator's row.
+    """`EVERMATTER_WRITE_TIMINGS` governs the caller's envelope, not the operator's row.
 
     The stages have existed for a year and never reached a ledger row, because
     the one flag gated both. On the 0.84.1 personal service that left 46 s of a
@@ -790,9 +790,9 @@ def test_the_write_stages_reach_the_ledger_without_the_envelope_flag(
     line, while `commit.stamp_check` and its siblings had measured pieces of it
     the whole time and threw them away.
     """
-    from exomem import call_spans
+    from evermatter import call_spans
 
-    monkeypatch.delenv("EXOMEM_WRITE_TIMINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITE_TIMINGS", raising=False)
 
     with _call_token("stage-emission") as token:
         payload = _run_edit(tmp_path)
@@ -825,9 +825,9 @@ def test_a_governed_edit_records_the_advisory_sweep_with_what_it_encoded(
 
     import numpy as np
 
-    from exomem import call_spans, corpus_aware, embeddings
+    from evermatter import call_spans, corpus_aware, embeddings
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.delenv("KB_MCP_DISABLE_EMBEDDINGS", raising=False)
 
     encoded: list[list[str]] = []
@@ -894,14 +894,14 @@ def test_the_leaf_spans_account_for_the_canonical_to_committed_window(
     """
     from types import SimpleNamespace
 
-    from exomem import call_spans, semantic_index
-    from exomem import vault as vault_module
+    from evermatter import call_spans, semantic_index
+    from evermatter import vault as vault_module
 
     # The synchronous fan-out route, deliberately: with fast durable ack on,
     # the derived work moves out of this window and is reported under
     # `derived.acknowledgement` instead, and the umbrella measures the route
     # rather than the work.
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
 
     path = _seed(tmp_path)
     after_source = path.read_text(encoding="utf-8").replace(BEFORE_LINE, AFTER_LINE)
@@ -980,8 +980,8 @@ def test_completion_and_fallback_work_have_exact_timing_spans(
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem import call_spans, file_watcher, graph_sync, index_sync
-    from exomem import vault as vault_module
+    from evermatter import call_spans, file_watcher, graph_sync, index_sync
+    from evermatter import vault as vault_module
 
     clock = [100.0]
     monkeypatch.setattr(

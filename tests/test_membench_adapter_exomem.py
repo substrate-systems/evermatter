@@ -1,7 +1,7 @@
 """Evermatter adapter end-to-end on T00: leaf CI gate + wire smoke.
 
 Drives the real product through its public boundaries against an isolated
-temp vault (EXOMEM_VAULT_PATH is mandatory with no fallback, so a real vault
+temp vault (EVERMATTER_VAULT_PATH is mandatory with no fallback, so a real vault
 cannot be touched). Asserts sentinel survivability through capture→retrieve
 and full env restoration after cleanup.
 """
@@ -35,7 +35,7 @@ def test_leaf_adapter_direct_lifecycle(corpus: Path, tmp_path: Path) -> None:
     exomem_kb.render(view, native_dir)
 
     adapter = ExomemLocalAdapter(mode="leaf")
-    before_vault = os.environ.get("EXOMEM_VAULT_PATH")
+    before_vault = os.environ.get("EVERMATTER_VAULT_PATH")
     adapter.setup(tmp_path / "provider", lexical_profile())
     try:
         results = adapter.ingest(corpus, native_dir)
@@ -58,7 +58,7 @@ def test_leaf_adapter_direct_lifecycle(corpus: Path, tmp_path: Path) -> None:
         assert len(export.pages) >= len(view.sources)
     finally:
         adapter.cleanup()
-    assert os.environ.get("EXOMEM_VAULT_PATH") == before_vault
+    assert os.environ.get("EVERMATTER_VAULT_PATH") == before_vault
 
 
 def test_leaf_run_end_to_end_produces_valid_run_dir(corpus: Path, tmp_path: Path) -> None:
@@ -115,7 +115,7 @@ def test_setup_refusal_restores_the_process_environment(
     query-log/usage-ranking failures in the full lean suite (PR #390 CI at
     d4f511e) that pass in isolation.
     """
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
     from membench.adapters.exomem_local import embeddings_profile
 
@@ -124,7 +124,7 @@ def test_setup_refusal_restores_the_process_environment(
 
     monkeypatch.setattr(embeddings_module, "get_model", _refuse)
     profile = embeddings_profile()
-    watched = sorted(set(profile.settings) | {"EXOMEM_VAULT_PATH", "EXOMEM_LOG_DIR"})
+    watched = sorted(set(profile.settings) | {"EVERMATTER_VAULT_PATH", "EVERMATTER_LOG_DIR"})
     before = {key: os.environ.get(key) for key in watched}
 
     adapter = ExomemLocalAdapter()

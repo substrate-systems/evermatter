@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find, find_corpus, model_reaper, readiness
+from evermatter import find, find_corpus, model_reaper, readiness
 
 
 @pytest.fixture(autouse=True)
 def _evictable(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import mode
+    from evermatter import mode
 
     monkeypatch.setattr(mode, "retain_cpu_caches", lambda: False)
     # These cases pin when a cache counts as idle; the normal-mode pressure gate has its own cases.
@@ -39,8 +39,8 @@ class _Clock:
 def test_cloud_idle_reap_retains_only_the_core_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     loaded = {name: True for name in ("embeddings", "reranker", "cache")}
     slots = [model_reaper.ResourceSlot(
         name, lambda name=name: loaded[name], lambda: 0, lambda: 0,
@@ -117,7 +117,7 @@ def test_a_cache_left_alone_is_reaped_once_the_threshold_after_its_last_use() ->
 
 def test_normal_mode_keeps_an_idle_cache_while_memory_is_plentiful(monkeypatch) -> None:
     """The live cost: every recall after fifteen quiet minutes rebuilt the find caches cold."""
-    from exomem import mode, runtime_resources
+    from evermatter import mode, runtime_resources
 
     monkeypatch.setattr(mode, "release_idle_cpu_caches_only_under_pressure", lambda: True)
     monkeypatch.setattr(runtime_resources, "memory_short", lambda floor: False)
@@ -128,7 +128,7 @@ def test_normal_mode_keeps_an_idle_cache_while_memory_is_plentiful(monkeypatch) 
 
 
 def test_normal_mode_releases_an_idle_cache_once_memory_runs_short(monkeypatch) -> None:
-    from exomem import mode, runtime_resources
+    from evermatter import mode, runtime_resources
 
     short = {"now": False}
     monkeypatch.setattr(mode, "release_idle_cpu_caches_only_under_pressure", lambda: True)
@@ -144,7 +144,7 @@ def test_normal_mode_releases_an_idle_cache_once_memory_runs_short(monkeypatch) 
 
 def test_normal_mode_releases_an_idle_cache_when_memory_cannot_be_read(monkeypatch) -> None:
     """A host that reports no memory keeps today's idle release rather than holding memory blind."""
-    from exomem import mode, runtime_resources
+    from evermatter import mode, runtime_resources
 
     monkeypatch.setattr(mode, "release_idle_cpu_caches_only_under_pressure", lambda: True)
     monkeypatch.setattr(runtime_resources, "memory_short", lambda floor: None)
@@ -155,10 +155,10 @@ def test_normal_mode_releases_an_idle_cache_when_memory_cannot_be_read(monkeypat
 
 
 def test_the_pressure_gate_reads_the_configured_floor(monkeypatch) -> None:
-    from exomem import mode, runtime_resources
+    from evermatter import mode, runtime_resources
 
     floors = []
-    monkeypatch.setenv("EXOMEM_CACHE_RELEASE_AVAILABLE_MIB", "512")
+    monkeypatch.setenv("EVERMATTER_CACHE_RELEASE_AVAILABLE_MIB", "512")
     monkeypatch.setattr(mode, "release_idle_cpu_caches_only_under_pressure", lambda: True)
     monkeypatch.setattr(runtime_resources, "memory_short", lambda floor: floors.append(floor) or False)
     clock = _Clock()
@@ -168,7 +168,7 @@ def test_the_pressure_gate_reads_the_configured_floor(monkeypatch) -> None:
 
 
 def test_memory_is_short_when_the_unit_nears_its_cgroup_limit(tmp_path, monkeypatch) -> None:
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     group = tmp_path / "user.slice" / "exomem.service"
     group.mkdir(parents=True)
@@ -185,7 +185,7 @@ def test_memory_is_short_when_the_unit_nears_its_cgroup_limit(tmp_path, monkeypa
 
 def test_memory_is_short_when_the_unit_nears_a_hard_cap_without_a_throttle(tmp_path, monkeypatch) -> None:
     """A unit capped by memory.max alone (Docker mem_limit, systemd MemoryMax) still reports pressure."""
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     group = tmp_path / "system.slice" / "exomem.service"
     group.mkdir(parents=True)
@@ -202,7 +202,7 @@ def test_memory_is_short_when_the_unit_nears_a_hard_cap_without_a_throttle(tmp_p
 
 def test_reclaimable_file_cache_does_not_count_as_pressure(tmp_path, monkeypatch) -> None:
     """Inactive file cache is what the kernel drops first, so it must not release recall's caches."""
-    from exomem import runtime_resources
+    from evermatter import runtime_resources
 
     group = tmp_path / "user.slice" / "exomem.service"
     group.mkdir(parents=True)
@@ -300,7 +300,7 @@ def test_a_matrix_served_by_catch_up_counts_as_used(tmp_path: Path, monkeypatch)
     """The catch-up branch is the common serve under a moving write generation."""
     import numpy as np
 
-    from exomem import embedding_index, recall_policy, sidecar_store
+    from evermatter import embedding_index, recall_policy, sidecar_store
 
     idx = embedding_index.EmbeddingIndex(tmp_path)
     idx.path.parent.mkdir(parents=True, exist_ok=True)
@@ -344,7 +344,7 @@ def test_a_matrix_served_by_catch_up_counts_as_used(tmp_path: Path, monkeypatch)
 
 
 def test_bm25_counts_only_searches_its_own_corpus_served(tmp_path: Path, monkeypatch) -> None:
-    from exomem import bm25, lexstore
+    from evermatter import bm25, lexstore
 
     index = bm25.BM25Index()
     monkeypatch.setattr(lexstore, "search_bm25", lambda *_a, **_k: [("a.md", 1.0)])

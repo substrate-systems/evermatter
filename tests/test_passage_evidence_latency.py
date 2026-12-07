@@ -24,7 +24,7 @@ def test_inventory_observer_attributes_public_work_but_excludes_background_proof
     """Global work counters misreport normal proof drain as request Source reads or encoding."""
     from fastmcp import Client
 
-    from exomem import capture_inventory, embeddings, server
+    from evermatter import capture_inventory, embeddings, server
 
     source = vault / "Knowledge Base/Sources/reference.md"
     source.write_text("# Reference\n\nPublic fixture words.\n")

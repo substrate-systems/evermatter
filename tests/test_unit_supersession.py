@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     agent_refusal,
     audit_fix,
     capabilities,
@@ -22,8 +22,8 @@ from exomem import (
     public_surface,
     public_tools,
 )
-from exomem import audit as audit_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import audit as audit_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 PAGE_ID = "00000000-0000-4000-8000-000000000091"
 PAGE = "Knowledge Base/Notes/Insights/supersede.md"
@@ -205,7 +205,7 @@ def test_links_on_a_compact_unit_list_the_admitted_kinds(tmp_path: Path) -> None
 
 def test_the_listed_kinds_leave_out_a_kind_this_write_refuses(tmp_path: Path) -> None:
     """A credence kind needs a holder this tool cannot take, so the remediation never offers it."""
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     _write_page(tmp_path, source=_page_source("# Observe\n\nExisting prose.\n"))
 
@@ -240,7 +240,7 @@ def test_a_vault_kind_that_declares_the_dated_default_trait_is_ignored_and_the_d
     tmp_path: Path,
 ) -> None:
     """Catches a second carrier: the shipped kind is always admitted, so a vault carrier would refuse every dated save."""
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     page = _write_page(tmp_path, source=_page_source("# Observe\n\nExisting prose.\n"))
     overlay = semantic_language_registry.registry_path(tmp_path)
@@ -268,7 +268,7 @@ def test_a_vault_kind_that_declares_the_dated_default_trait_is_ignored_and_the_d
 
 
 def test_metadata_on_a_compact_unit_lists_the_admitted_kinds(tmp_path: Path) -> None:
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     _write_page(tmp_path, source=_page_source("# Observe\n\nExisting prose.\n"))
     overlay = semantic_language_registry.registry_path(tmp_path)
@@ -405,7 +405,7 @@ def test_supersede_observation_uses_the_replacement_kind_for_a_compact_target(
 
 @pytest.mark.parametrize(("requested_kind", "stored_kind"), [(None, "correction"), ("reviewed_change", "reviewed_change")])
 def test_a_custom_replacement_kind_does_not_disable_the_default(tmp_path: Path, requested_kind, stored_kind) -> None:
-    from exomem import semantic_language_registry
+    from evermatter import semantic_language_registry
 
     _write_page(tmp_path, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^old-1\n"))
     overlay = semantic_language_registry.registry_path(tmp_path)
@@ -856,8 +856,8 @@ def test_history_counts_a_supersession_through_a_vault_extension(tmp_path: Path)
 
 
 def test_the_currency_dimension_groups_the_same_page_pair(tmp_path: Path) -> None:
-    from exomem import epistemic_graph, graph_sync
-    from exomem import find as find_module
+    from evermatter import epistemic_graph, graph_sync
+    from evermatter import find as find_module
 
     _compact_entity_page(tmp_path)
     with request_scope(owner_principal(surface="cli")):

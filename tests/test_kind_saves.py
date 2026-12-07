@@ -12,9 +12,9 @@ import pytest
 import yaml
 from test_vocabulary_registries import _served
 
-from exomem import commands, freshness, lexstore
-from exomem import semantic_language_registry as slr
-from exomem.governance.principal import library_scope
+from evermatter import commands, freshness, lexstore
+from evermatter import semantic_language_registry as slr
+from evermatter.governance.principal import library_scope
 
 
 def _vault_with_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -46,7 +46,7 @@ def _save(call, subject: str, proposal: dict, why: str = "teach the vault a word
 
 
 def _promoted(vault: Path) -> set[tuple[str, str]]:
-    from exomem import review_state
+    from evermatter import review_state
 
     rows = review_state.ReviewStateStore(vault).load()["promotions"].values()
     return {
@@ -116,7 +116,7 @@ def test_a_reverted_verdict_is_deprecated_in_one_call_and_pages_keep_reading_it(
 ) -> None:
     """Catches a label registry save that cannot write its section, a revert that refuses or
     deletes a verdict that pages store, and a deprecated verdict that a list still offers."""
-    from exomem import semantic_units
+    from evermatter import semantic_units
 
     vault, call = _vault_with_registry(tmp_path, monkeypatch)
 
@@ -228,7 +228,7 @@ def test_a_kind_save_validates_scope_and_traits_as_sent(
 
 
 def _rich_kinds(vault: Path, heading: str) -> list[str | None]:
-    from exomem import semantic_units
+    from evermatter import semantic_units
 
     page = f"## {heading}\n- id: wash-hands\n- category: rule\n\nWash for twenty seconds.\n"
     parsed = semantic_units.parse_semantic_units(
@@ -400,7 +400,7 @@ def test_restoring_a_wider_heading_scope_through_another_registry_requires_revie
     narrower = _save(call, "kinds", {"upsert": {"protocol": {"attributes": {
         "scope": {"page_types": ["insight"]},
     }}}})
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     _pages_under_a_heading(vault, "Protocol", 1, indexed=True)
     count = lexstore.get_store(vault).heading_unit_counts({"protocol"})
     assert count["protocol"].pages == 1

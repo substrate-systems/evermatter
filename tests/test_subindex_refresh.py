@@ -10,9 +10,9 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from exomem import indexes
-from exomem import link as link_module
-from exomem import note as note_module
+from evermatter import indexes
+from evermatter import link as link_module
+from evermatter import note as note_module
 
 TODAY = dt.date(2026, 5, 27)
 

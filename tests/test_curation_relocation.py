@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, curation, move_file, writer_lease
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import commands, curation, move_file, writer_lease
+from evermatter.vault import content_hash, parse_frontmatter
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 NOTES = (
@@ -265,7 +265,7 @@ def test_a_referrer_changed_after_approval_stops_the_rewrite_and_writes_nothing(
     other = _append(vault, NOTES[2], f"Fused with {_link(NOTES[0])}.")
     proposed = _propose(vault, _move_step(NOTES[0]), REPOINT)
     # A budget too short for a second step, so the referrer changes between the move and the rewrite.
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
     curation.apply(
         vault,
         run_id=proposed["run_id"],
@@ -288,7 +288,7 @@ def test_a_source_repoint_the_approved_preview_did_not_list_refuses_and_changes_
 ) -> None:
     """A plan approval taken as covering a Source repoint that its preview never showed, so a
     captured page the plan did not name changes without anyone having seen the change."""
-    from exomem import pointer_write
+    from evermatter import pointer_write
 
     _with_identity(vault, NOTES[0])
     source = _append(vault, SOURCE, f"See {_link(NOTES[0])} for tuning.")
@@ -324,7 +324,7 @@ def test_an_outside_rename_back_after_the_intent_blocks_without_a_second_rename(
 ) -> None:
     """A resume that renames again after someone put the page back, losing whatever happened in
     between, or that guesses the rename never ran."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     proposed = _propose(vault, _move_step(NOTES[0]))
     original = (vault / NOTES[0]).read_bytes()
@@ -371,7 +371,7 @@ def test_a_move_cut_at_any_barrier_resumes_to_one_rename_and_one_lineage_entry(
 ) -> None:
     """A cut that a resume answers with a second rename, a second lineage entry, a lost entry,
     or a page that the reference index or the graph still places at its old path."""
-    from exomem import epistemic_graph, index_sync, memory_refs, reserved_paths
+    from evermatter import epistemic_graph, index_sync, memory_refs, reserved_paths
 
     linker = f"{INSIGHTS}/harbour-log.md"
     _with_identity(vault, NOTES[0])
@@ -432,7 +432,7 @@ def test_a_move_cut_at_any_barrier_resumes_to_one_rename_and_one_lineage_entry(
 
 
 def _prior_rows(vault: Path) -> list[tuple[str, str]]:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     with closing(sqlite3.connect(memory_refs.ReferenceIndex(vault).path)) as conn:
         return sorted(conn.execute("SELECT prior_path, path FROM prior_paths").fetchall())
@@ -512,7 +512,7 @@ def test_a_plan_whose_mention_lookup_could_not_answer_warns_at_its_top_level(
 ) -> None:
     """A preview that buries the unchecked-mentions notice in one step's binding, so the owner
     approves a rehome without knowing that prose mentions of the old paths will stay."""
-    from exomem import path_mentions
+    from evermatter import path_mentions
 
     monkeypatch.setattr(
         path_mentions, "find_pages", lambda _root, _paths: path_mentions.Lookup((), complete)
@@ -532,7 +532,7 @@ def test_a_rename_that_raised_in_this_process_is_retried_by_the_resume(
 ) -> None:
     """A rename that failed before it moved the page and leaves its intent record behind, so the
     resume blocks the run as an unprovable history instead of moving the page."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     _with_identity(vault, NOTES[0])
     proposed = _propose(vault, _move_step(NOTES[0]))
