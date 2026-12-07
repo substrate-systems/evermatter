@@ -892,7 +892,14 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
 
     import httpx
 
-    from . import held_fs, held_uploads, upload_handoff, upload_sessions, upload_tokens
+    from . import (
+        held_fs,
+        held_uploads,
+        upload_handoff,
+        upload_sessions,
+        upload_tokens,
+        wire_headers,
+    )
     from .source_capture import validate_sha256
 
     try:
@@ -930,7 +937,9 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
             if (descriptor["lane"] != "source" or type(size) is not int or size != descriptor["max_bytes"]
                     or transfer["create_url"] != base + upload_sessions.SESSIONS_PATH
                     or transfer["protocol"] != f"tus {upload_sessions.TUS_VERSION}"
-                    or transfer["resend_header"] != upload_sessions.SECRET_HEADER
+                    # A descriptor may name either spelling while writers flip.
+                    or str(transfer["resend_header"]).lower()
+                    not in {spelling.lower() for spelling in wire_headers.spellings(upload_sessions.SECRET_HEADER)}
                     or not isinstance(transfer["metadata"], list)
                     or sorted(transfer["metadata"]) != sorted(upload_sessions.required_metadata("source"))
                     or type(transfer["max_part_bytes"]) is not int
@@ -1101,7 +1110,7 @@ def _send_upload_session(
 
     import httpx
 
-    from . import private_state, upload_sessions
+    from . import private_state, upload_sessions, wire_headers
     from .state_paths import state_store_root
 
     part_bytes = max(1, (max_part_bytes or upload_sessions.MAX_PATCH_BYTES) // 2)
@@ -1140,7 +1149,7 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
-        held = client.head(url, headers={**tus, "Exomem-Upload-Secret": secret})
+        held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
             offset = size
@@ -1181,7 +1190,8 @@ def _send_upload_session(
             except ValueError:
                 payload = None
             return _attach_refused(created, payload)
-        secret = created.headers.get(upload_sessions.SECRET_HEADER, "")
+        # Accepted under the `evermatter-` spelling too; writers flip in a later release.
+        secret = wire_headers.read(created.headers.get, upload_sessions.SECRET_HEADER) or ""
         try:
             url = checked_location(created.headers.get("location", ""), secret)
         except ValueError:
