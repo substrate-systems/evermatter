@@ -467,7 +467,7 @@ def _bound_line(
         # answers `Exomem-Upload-State: saved`, which survives an outcome the gateway rewrites.
         + '; case "${c%% *}" in 2*) cat "$D/r"; '
         f'st=$({_header_read(upload_sessions.STATE_HEADER.lower())}); '
-        'rm -rf "$D"; [ "$st" = saved ];; '
+        f'rm -rf "$D"; [ "$st" = {upload_sessions.STATE_SAVED} ];; '
         f'401) {{ {_outcome_or_spent(chr(34) + "$D/r" + chr(34), status)}; '
         'rm -rf "$D"; exit 1; };; '
         '4*) { m=$(sed -n \'s/^{"outcome":"//p\' "$D/r" | cut -d\'"\' -f1 | head -n1); '
@@ -524,6 +524,8 @@ def _parts_send(base: str, filename: str, status: str) -> str:
     tus = upload_sessions.TUS_VERSION
     secret_header = upload_sessions.SECRET_HEADER
     state_header = upload_sessions.STATE_HEADER.lower()
+    saved, failed = upload_sessions.STATE_SAVED, upload_sessions.STATE_FAILED
+    committed, retryable = upload_sessions.COMMITTED, upload_sessions.RETRYABLE
     offset = 'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\''
     last = f'[ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]'
     # A part that fails before the last keeps nothing yet; the last part may have committed before a cut.
@@ -570,14 +572,14 @@ def _parts_send(base: str, filename: str, status: str) -> str:
         f'-H @"$D/sh" "$loc") || ' + _curl_failed(status)
         + f'; case "$c" in 2*) ;; *) {_body_outcome(chr(34) + "$D/g" + chr(34), _SENT_UNKNOWN)}; exit 1;; esac; '
         f'st=$({_header_read(state_header, chr(34) + "$D/v" + chr(34))}); '
-        'case "$st" in saved|committed|failed|retryable) break;; esac; '
+        f'case "$st" in {saved}|{committed}|{failed}|{retryable}) break;; esac; '
         'sleep 2; i=$((i+1)); done; '
-        'case "$st" in saved|committed|failed|retryable) printf \'%s\\n\' "$(cat "$D/g" 2>/dev/null)";; '
+        f'case "$st" in {saved}|{committed}|{failed}|{retryable}) printf \'%s\\n\' "$(cat "$D/g" 2>/dev/null)";; '
         f'*) echo \'{_SENT_UNKNOWN}\'; {_status_diagnostics(status)}; '
         'echo "diagnostics: $(cat "$D/g" 2>/dev/null)";; esac; '
         # The header is the exit signal: a committed arrival save reads `saved`; a refused or
         # unknown one keeps its own state and the line exits non-zero.
-        'case "$st" in saved|committed|failed) rm -rf "$D";; esac; [ "$st" = saved ]'
+        f'case "$st" in {saved}|{committed}|{failed}) rm -rf "$D";; esac; [ "$st" = {saved} ]'
     )
 
 

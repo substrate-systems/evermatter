@@ -1121,7 +1121,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     saved = status == 201 and bound and "save" not in body and "save" not in diagnostics
     # The served line reads its exit signal from this header, not from a word in the body: a
     # committed arrival save answers `saved`, a refused one nothing.
-    headers = {upload_sessions.STATE_HEADER: "saved"} if saved else None
+    headers = {upload_sessions.STATE_HEADER: upload_sessions.STATE_SAVED} if saved else None
     return JSONResponse(body, status_code=status, headers=headers)
 
 
@@ -2464,9 +2464,9 @@ def register_transfer_routes(
             if header_state == upload_sessions.COMMITTED and upload_handoff.bound_to_save(
                     session.record.get("target") or {}):
                 receipt = session.record.get("receipt")
-                header_state = ("failed" if isinstance(receipt, Mapping) and (
+                header_state = (upload_sessions.STATE_FAILED if isinstance(receipt, Mapping) and (
                     "save" in receipt
-                    or "save" in (receipt.get("diagnostics") or {})) else "saved")
+                    or "save" in (receipt.get("diagnostics") or {})) else upload_sessions.STATE_SAVED)
             return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view},
                                 headers=_tus_headers(session, state=header_state))
         if request.method == "HEAD":

@@ -102,6 +102,10 @@ TUS_VERSION = "1.0.0"
 SECRET_HEADER = "Exomem-Upload-Secret"
 #: The response header that carries a session's state, so a reader needs no body (HEAD has none).
 STATE_HEADER = "Exomem-Upload-State"
+#: STATE_HEADER's verdicts for a save bound to the upload: `saved` when the arrival save kept the
+#: file, `failed` when it did not. An unbound session's send reports its record's own state names.
+STATE_SAVED = "saved"
+STATE_FAILED = "failed"
 #: The default lane of sessions created before lane selection was recorded.
 LANE = "evidence"
 #: `Upload-Metadata` keys that creation requires; `description`, `raw_protection` and
