@@ -85,11 +85,13 @@ class _AllowanceAnswer:
     status: int
     body: dict
     headers: dict[str, str]
+    #: True when the reason already tells the person the upload still works, so no remedy is appended.
+    reason_says_usable: bool = False
 
     def response(self) -> JSONResponse:
         # Raised through `claim_upload` before the ticket is spent, so the ticket is always usable.
         reason = str(self.body.get("reason") or "")
-        outcome = (f"Not sent: {reason.rstrip('.')}." if "still works" in reason
+        outcome = (f"Not sent: {reason.rstrip('.')}." if self.reason_says_usable
                    else upload_handoff.say_ticket(f"Not sent: {reason}", usable=True))
         return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **self.body},
                             status_code=self.status, headers=self.headers)
@@ -143,7 +145,7 @@ async def _ticket_admission(
                            f"{ticket['max_bytes']:,} bytes in a call, this file is at least "
                            f"{declared - _BOUND_FORM_OVERHEAD_BYTES:,} bytes, and it cannot be kept on "
                            "Cloud yet. This upload still works."),
-            }, {}))
+            }, {}, reason_says_usable=True))
     declared_file = ticket.get("declared_file")
     if declared_file is not None:
         answer = await _allowance_refused(
@@ -160,7 +162,7 @@ async def _ticket_admission(
                 "reason": ("the send gave no Content-Length, so the file's size cannot be checked against this "
                            "upload's cap. Send it with a Content-Length; nothing was kept and this upload still "
                            "works"),
-            }, {}))
+            }, {}, reason_says_usable=True))
         return
     if declared > _FORM_OVERHEAD_BYTES:
         answer = await _allowance_refused(
@@ -696,7 +698,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     target = record["target"]
     bound = upload_handoff.bound_to_save(target)
     handoff = record["source_handoff"]
-    status = (handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])) if bound else None
+    status = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"]) if bound else None
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
     handle = held_uploads.existing(vault_root, secret)
     try:
@@ -734,7 +736,7 @@ def _keep_status_with_session(vault_root: Path, record: dict) -> None:
     target = record.get("target") or {}
     handoff = record.get("source_handoff") or {}
     if upload_handoff.bound_to_save(target) and handoff:
-        name = handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])
+        name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
         upload_handoff.extend_status(vault_root, name,
                                      float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
 
@@ -2239,7 +2241,7 @@ def register_transfer_routes(
             # Once the claim has spent the ticket, a refusal says so and settles the ticket's bound status.
             if ticket is not None:
                 handoff = ticket["source_handoff"]
-                name = handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])
+                name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
                 await run_in_threadpool(upload_handoff.end_arrival, vault_root, name,
                                         state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
