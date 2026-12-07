@@ -184,6 +184,8 @@ On the public test cases, one-language windows never stopped early at the engine
 
 The ONNX loop advances to the last timestamp after a window that ends on two timestamps. After a window that ends on a single timestamp it skips to the window's end, which drops the rest of the window in the same way. The loop now advances to that last timestamp instead, and the next window detects its own language. When the advance would make no progress, the loop moves on by the whole window, so it cannot stall. Each window's voice-activity filter still skips silence.
 
+The same filter also decides where a window starts. The loop reads the voice-activity segments it already computes for the coming window: when the first speech segment opens after the window's own start — noise, then speech inside one window — the window starts at that onset instead. Before, any speech in the window decoded the whole window, so a window that opened on noise wrote one segment over the noise and the speech, with words that were never said there, and swallowed the onset's first words. A window that already opens on speech is unchanged, and a window with no speech still advances whole, so nothing can stall. The shift changes what the decoder sees under either switch, so both decoding revisions move and a partial transcript from the older decode is not resumed.
+
 The sequential faster-whisper path, now only the fallback after a CUDA out-of-memory error, keeps the library's splitter and its loss after a single-timestamp ending. The deferral is a Non-Goal above.
 
 Rejected:

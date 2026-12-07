@@ -137,6 +137,21 @@ When the ONNX policy's `decoding.continue_single_timestamp` is true and an ONNX 
 - **WHEN** an ONNX window's decode ends on a single timestamp at the window's start
 - **THEN** the loop advances by the whole window
 
+### Requirement: An ONNX Window Starts On Speech
+
+When an ONNX decoding window would start in non-speech, the transcribe loop SHALL start it at the next voice-activity speech onset instead. A window that already opens on speech SHALL start unchanged.
+
+#### Scenario: Noise, then speech inside one window
+
+- **WHEN** an ONNX decoding window would open on noise and the voice-activity filter hears speech later in its span
+- **THEN** the window starts at the speech's onset
+- **AND** no text is written over the noise
+
+#### Scenario: A window that opens on speech starts unchanged
+
+- **WHEN** an ONNX decoding window opens where the voice-activity filter already hears speech
+- **THEN** the window starts where it would have started
+
 ### Requirement: Only A Request Pins A Language Or A Mode
 
 The speech stage SHALL read a pin only from `asr_language_requested` for a language code and from `asr_language_mode_requested` for a mode, and only a request SHALL write either field. A sidecar written before `asr_language_mode_requested` existed SHALL pin the multilingual mode when it records `asr_language_mode: multilingual` together with `asr_language_source: requested`.

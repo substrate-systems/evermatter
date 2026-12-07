@@ -150,7 +150,7 @@ class _Stopped(Exception):
     pass
 
 
-def _resumable_backend(monkeypatch, recognized, stop_after=None):
+def _resumable_backend(monkeypatch, recognized, stop_after=None, vad_segments=None):
     from exomem import onnx_asr_runtime
 
     window = onnx_asr_runtime.media_models.model_spec("speech")["sample_rate"] * 30
@@ -162,9 +162,12 @@ def _resumable_backend(monkeypatch, recognized, stop_after=None):
     backend._language_ids = {"en": 50259}
     monkeypatch.setattr(backend, "_text", lambda tokens: f"window {tokens[0]}")
 
+    answers = iter(vad_segments) if vad_segments is not None else None
+
     class _Speech:
         def segment_batch(self, *_args):
-            return iter([iter([(0, 1)])])
+            # Each call answers one window's segments; an exhausted script hears speech from the window's start.
+            return iter([iter(next(answers, [(0, 1)]) if answers is not None else [(0, 1)])])
 
     backend._vad = _Speech()
 
@@ -227,6 +230,36 @@ def test_progress_from_another_engine_revision_is_not_resumed(monkeypatch, vault
 
     assert [segment.text for segment in segments] == ["window 0", "window 1", "window 2"]
     assert again == [0, window, 2 * window]
+
+
+def test_a_window_that_opens_on_noise_starts_at_the_speech_onset(monkeypatch, vault):
+    """Noise, then speech inside one window: a decode over the noise wrote words that were never said."""
+    audio = _recording(vault)
+    recognized = []
+    onset = 8 * RATE
+    backend, window = _resumable_backend(
+        monkeypatch, recognized, vad_segments=[[(onset, onset + RATE)]]
+    )
+
+    segments, _label = backend.transcribe(audio, vault_root=vault)
+    segs = list(segments)
+
+    assert recognized == [onset, onset + window, onset + 2 * window]
+    assert segs[0].start == onset / RATE, "no text is written over the noise before the onset"
+
+
+def test_a_window_that_opens_on_speech_starts_where_it_did(monkeypatch, vault):
+    audio = _recording(vault)
+    recognized = []
+    backend, window = _resumable_backend(
+        monkeypatch, recognized, vad_segments=[[(0, 4 * RATE)]]
+    )
+
+    segments, _label = backend.transcribe(audio, vault_root=vault)
+    segs = list(segments)
+
+    assert recognized == [0, window, 2 * window]
+    assert segs[0].start == 0.0
 
 
 ESTONIAN = 50267
@@ -610,7 +643,7 @@ def test_the_speech_policy_ships_both_onnx_mechanisms_off_until_the_held_out_gat
 
     assert decoding["per_window"] is False
     assert decoding["continue_single_timestamp"] is False
-    assert decoding["revision"] == 3 and decoding["revision_without_continuation"] == 2
+    assert decoding["revision"] == 5 and decoding["revision_without_continuation"] == 4
 
 
 def test_by_default_the_engine_detects_once_per_file_and_refuses_the_per_window_mode(monkeypatch, vault):
@@ -667,7 +700,7 @@ def test_by_default_the_decoding_carries_the_previous_revision(monkeypatch, vaul
 
     _segments, label = backend.transcribe(audio, vault_root=vault)
 
-    assert label.endswith(":decoding-2")
+    assert label.endswith(":decoding-4")
 
 
 def test_with_the_continuation_on_the_decoding_carries_the_new_revision(monkeypatch, vault):
@@ -677,4 +710,4 @@ def test_with_the_continuation_on_the_decoding_carries_the_new_revision(monkeypa
 
     _segments, label = backend.transcribe(audio, vault_root=vault)
 
-    assert label.endswith(":decoding-3")
+    assert label.endswith(":decoding-5")

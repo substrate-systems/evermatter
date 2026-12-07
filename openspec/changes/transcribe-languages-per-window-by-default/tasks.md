@@ -10,6 +10,7 @@
 - [x] 1.2 Pin `faster-whisper>=1.2.1,<1.3` and add a test on the real library that fails when either hooked call site moves
 - [x] 1.3 ONNX: detect in every spoken window; carry each segment's language in the segment and the resume record
 - [x] 1.3a ONNX: after a single-timestamp ending, continue from that timestamp; advance by the whole window when that makes no progress
+- [x] 1.3b ONNX: when a decoding window would open on noise, start it at the voice-activity filter's next speech onset instead; a window that opens on speech is unchanged, and both decoding revisions move because the shift changes the decode under either switch
 - [x] 1.4 mlx-whisper: record `asr_language_mode: single` under the default; keep refusing `multilingual: true`
 
 ## 2. Facts and precedence
