@@ -2,7 +2,7 @@
 
 ### Requirement: save_evidence takes an upload for a file on the client's disk
 
-`save_evidence` SHALL accept the `upload` object `save_source` takes. `upload` SHALL exclude `files`, `adoption`, `archive` and `transcriptions`, and the refusal SHALL name the field. The call SHALL validate `scope`, `category` and `description` at issue, and its send SHALL save on arrival as an evidence destination send does.
+`save_evidence` SHALL accept the `upload` object `save_source` takes, with its one list of excluded and carried fields. `upload` SHALL exclude `files`, and each refusal SHALL name the field. The call SHALL validate `scope`, `category` and `description` at issue, with the declared file standing in for `files`. Its send SHALL save on arrival as an evidence destination send does.
 
 #### Scenario: Proof on disk with no attachment
 
@@ -28,23 +28,24 @@ A save-bound ticket's send SHALL accept a `sha256` form field beside `file`, `la
 - **WHEN** a send arrives with no `sha256` field
 - **THEN** the server keeps its own hash of the received bytes
 
-### Requirement: The send's length gate moves ahead of the claim
+### Requirement: A no-length send on a sizeless ticket is refused before the claim
 
-A send with no `Content-Length` on a ticket that declares no size SHALL be refused before the ticket is spent. A send whose declared length exceeds its ticket's bound SHALL be refused before the ticket is spent.
+A send with no `Content-Length` on a ticket that declares no size SHALL be refused before the claim. It SHALL count toward none of the ticket's sends.
 
 #### Scenario: A send without Content-Length on a sizeless ticket
 
 - **WHEN** a send arrives with no `Content-Length` on a ticket that declares no size
-- **THEN** it is refused before the claim and the ticket stays unspent
+- **THEN** it is refused before the claim and the ticket loses no send
 
 ### Requirement: An over-cap upload sends in parts that resume
 
-On a personal server, an `upload` over the one-request cap SHALL serve steps that open a resumable session bound to the save and keep a resumable state file — named after the upload's status name, deleted on commit — in a private temporary folder (`${TMPDIR:-/tmp}`, readable only by the user). A rerun SHALL resume from that file and reuse its stored digest. The session's last part SHALL commit the save on arrival. A `size_bytes` over the session maximum SHALL be refused at issue.
+On a personal server, an `upload` over the one-request cap SHALL be served as the same one send line. The line SHALL open a resumable session bound to the save and send the file in parts. It SHALL keep a resumable state file in a private temporary folder, named after the upload's status name and deleted on commit. A rerun SHALL resume from it and reuse its digest. The last part SHALL commit the save on arrival. An over-max `size_bytes` SHALL be refused at issue.
 
 #### Scenario: A send interrupted partway
 
 - **WHEN** a parts send stops before its last part and is run again
 - **THEN** it resumes at the offset the server reports, and the save commits when the last part lands
+- **AND** the state file lives in `${TMPDIR:-/tmp}`, readable only by the user
 
 ### Requirement: A parts send carries its own digest
 
@@ -57,7 +58,7 @@ The parts line SHALL put the digest it computes in `Upload-Metadata`, and `claim
 
 ### Requirement: A Cloud cell refuses an over-cap upload at issue
 
-On a Cloud cell, which serves no parts send, an `upload` call whose `size_bytes` exceeds the cell's cap SHALL be refused at issue, before any byte moves. The refusal SHALL say plainly that nothing was kept, SHALL name the cap and the file's size, and SHALL say the file cannot be kept on Cloud yet.
+A Cloud cell serves no parts send. An `upload` call whose `size_bytes` exceeds the cell's cap SHALL be refused at issue, before any byte moves. The refusal SHALL say plainly that nothing was kept and name the cap and the file's size. It SHALL say the file cannot be kept on Cloud yet.
 
 #### Scenario: A file over the cell's cap on Cloud
 
