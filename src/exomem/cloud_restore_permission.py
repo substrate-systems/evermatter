@@ -20,8 +20,8 @@ from .cloud_executor_client import (
     MAX_ATTEMPTS,
     RETRY_BUDGET,
     RETRY_DELAY,
-    RETRY_STATUSES,
     retry_after,
+    retryable,
 )
 from .cloud_worker_identity import TOKEN_MAX_BYTES
 from .originals import is_sha256
@@ -154,7 +154,7 @@ async def _exchange_with_retries(client: httpx.AsyncClient, url: httpx.URL, **re
         try:
             return await _exchange(client, url, **request)
         except httpx.HTTPStatusError as error:
-            if error.response.status_code not in RETRY_STATUSES:
+            if not retryable(error.response.status_code):
                 raise
             delay = retry_after(error.response)
             if attempt >= MAX_ATTEMPTS or loop.time() + delay >= give_up:

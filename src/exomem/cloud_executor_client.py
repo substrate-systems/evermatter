@@ -19,6 +19,11 @@ MAX_ATTEMPTS = 10
 RETRY_STATUSES = frozenset({429, 503})
 
 
+def retryable(status: int) -> bool:
+    """Whether the executor's answer asks the caller to try again: a closed set of HTTP status codes."""
+    return status in RETRY_STATUSES
+
+
 def retry_after(response: httpx.Response) -> float:
     """The executor's delay in seconds, capped; a missing or unreadable header is the ordinary retry delay."""
     try:
