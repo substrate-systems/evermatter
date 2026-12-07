@@ -459,8 +459,27 @@ def test_replacing_an_export_without_its_key_downloads_the_new_one(tmp_path, mon
     assert replaced_key.is_file()  # the CLI never removes an old key in this slice
 
 
-@pytest.mark.parametrize("state", ["packing", "ready"])
-def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_path, monkeypatch, state):
+def test_replace_with_the_same_export_id_is_refused_before_any_work(tmp_path, monkeypatch, capsys):
+    """`--replace R --export-id R` names no new export, so it is refused before any key or request."""
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("the colliding ids must be refused before download_export runs")
+
+    monkeypatch.setattr(cloud_export_client, "download_export", forbidden)
+    status = cloud_export_client.main(["--out", str(tmp_path / "out"), "--replace", OLD_EXPORT_ID,
+                                       "--export-id", OLD_EXPORT_ID,
+                                       "--mcp-url", CONFIG.mcp_url, "--api-base-url", CONFIG.api_base_url])
+
+    assert status == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output["error"] == "EXPORT_ID_EQUALS_REPLACE"
+    assert output["export_id"] == OLD_EXPORT_ID and output["replaces_export_id"] == OLD_EXPORT_ID
+    assert "--export-id" in output["message"]
+    assert cloud_export_client._managed_key(CONFIG.api_base_url, OLD_EXPORT_ID) is None
+
+
+def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_path, monkeypatch):
     """`--request` refuses to supersede a live protected export until the owner names it."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
@@ -469,7 +488,7 @@ def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_
 
     def api(request):
         calls.append((request.method, request.url.path))
-        return httpx2.Response(200, json={"export": _display(state=state, format="age-v1",
+        return httpx2.Response(200, json={"export": _display(state="ready", format="age-v1",
                                                             pauses_assistants=True)})
 
     async def run():
@@ -481,7 +500,31 @@ def test_request_with_a_live_protected_export_and_no_key_here_posts_nothing(tmp_
     error = refused.value
     assert error.code == "REPLACE_NEEDS_CONFIRMATION"
     assert f"--replace {EXPORT_ID}" in error.message and "pause" in error.message
-    assert error.effects and any("daily export limit" in line for line in error.effects)
+    assert "daily export limit" in error.message
+    assert calls == [("GET", "/api/exomem/cloud/exports")]
+
+
+def test_request_with_a_failed_protected_export_posts_nothing(tmp_path, monkeypatch):
+    """A failed export can still become ready, so `--request` asks before superseding it."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    calls = []
+
+    def api(request):
+        calls.append((request.method, request.url.path))
+        return httpx2.Response(200, json={"export": _display(state="failed", format="age-v1",
+                                                            error_code="EXPORT_ATTEMPT_ENDED")})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(CONFIG, tmp_path / "out", request_new=True, api=client)
+
+    with pytest.raises(CloudExportError) as refused:
+        asyncio.run(run())
+    error = refused.value
+    assert error.code == "REPLACE_NEEDS_CONFIRMATION" and "failed" in error.message
+    assert f"--replace {EXPORT_ID}" in error.message
     assert calls == [("GET", "/api/exomem/cloud/exports")]
 
 
@@ -509,11 +552,8 @@ def test_request_with_a_live_protected_export_whose_key_is_here_offers_the_downl
     assert calls == [("GET", "/api/exomem/cloud/exports")]
 
 
-@pytest.mark.parametrize(("state", "expires_at"),
-                         [("expired", "2026-10-08T00:05:00Z"), ("expired", None), ("failed", None)],
-                         ids=["expired", "expired-untimed", "failed"])
-def test_request_supersedes_an_ended_protected_export_without_asking(tmp_path, monkeypatch, state, expires_at):
-    """An expired or failed protected export is named as the predecessor, whatever `expires_at` holds."""
+def test_request_supersedes_an_expired_protected_export_without_asking(tmp_path, monkeypatch):
+    """An expired protected export is named as the predecessor without a confirmation."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
@@ -525,7 +565,7 @@ def test_request_supersedes_an_ended_protected_export_without_asking(tmp_path, m
             polls["n"] += 1
             if polls["n"] == 1:
                 return httpx2.Response(200, json={"export": _display(
-                    state=state, format="age-v1", expires_at=expires_at,
+                    state="expired", format="age-v1", expires_at=None,
                     error_code="EXPORT_ATTEMPT_ENDED")})
             return httpx2.Response(200, json={"export": _display(
                 export_id=posts[-1]["export_id"], state="packing", format="age-v1")})
@@ -586,17 +626,56 @@ def test_request_redecides_once_when_another_request_races_in(tmp_path, monkeypa
     assert gets["n"] == 3
 
 
+def test_request_redecides_once_when_a_conflict_races_in(tmp_path, monkeypatch):
+    """A first EXPORT_CONFLICT also triggers one fresh GET and the predecessor decision once more."""
+    if not shutil.which("age-keygen"):
+        pytest.skip("the request requires age-keygen")
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    posts = []
+    gets = {"n": 0}
+
+    def api(request):
+        if request.method == "GET":
+            gets["n"] += 1
+            if gets["n"] == 1:
+                export = {"state": "none", "pauses_assistants": False}
+            elif gets["n"] == 2:
+                export = _display(state="expired", format="age-v1", expires_at=None)
+            else:
+                export = _display(export_id=posts[-1]["export_id"], state="packing", format="age-v1")
+            return httpx2.Response(200, json={"export": export})
+        posts.append(json.loads(request.content))
+        if len(posts) == 1:
+            return httpx2.Response(409, json={"error": {"code": "EXPORT_CONFLICT", "message": "conflict"}})
+        return httpx2.Response(201, json={"export": {
+            "state": "packing", "export_id": posts[-1]["export_id"],
+            "requested_at": "2026-10-01T00:00:00Z", "pauses_assistants": False, "format": "age-v1"}})
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            await cloud_export_client.download_export(
+                CONFIG, tmp_path / "out", request_new=True, api=client, packing_deadline=0)
+
+    with pytest.raises(CloudExportError, match="^EXPORT_STILL_PACKING$"):
+        asyncio.run(run())
+    assert "supersedes_export_id" not in posts[0]
+    assert posts[1]["supersedes_export_id"] == EXPORT_ID
+    assert gets["n"] == 3
+
+
 @pytest.mark.parametrize(
     ("newest", "code", "fragment"),
     [
         (NEW_EXPORT_ID, "EXPORT_KEY_NOT_ON_THIS_MACHINE", "a key this machine does not hold"),
         (OTHER_EXPORT_ID, "EXPORT_ALREADY_REPLACED", "is ready. Nothing was replaced"),
+        (OLD_EXPORT_ID, "EXPORT_ID_TAKEN", "without `--export-id`"),
         (None, "EXPORT_NOTHING_TO_REPLACE", "no export to replace"),
     ],
-    ids=["newest-is-the-new-export", "newest-is-another-export", "no-protected-export"],
+    ids=["newest-is-the-new-export", "newest-is-another-export", "newest-is-the-old-export",
+         "no-protected-export"],
 )
 def test_replace_conflict_uses_one_lookup_to_explain_the_refusal(tmp_path, monkeypatch, newest, code, fragment):
-    """An EXPORT_CONFLICT is resolved by one GET: a new-owner NEW, another current export, or none."""
+    """An EXPORT_CONFLICT is resolved by one GET: a new-owner NEW, another current export, the same export, or none."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     replaced_key = _seeded_identity(tmp_path, monkeypatch, OLD_EXPORT_ID)
@@ -622,11 +701,13 @@ def test_replace_conflict_uses_one_lookup_to_explain_the_refusal(tmp_path, monke
     assert error.code == code and fragment in error.message
     assert calls == [("POST", "/api/exomem/cloud/exports"), ("GET", "/api/exomem/cloud/exports")]
     assert replaced_key.is_file()
+    # The refused run minted NEW's key, so it is removed; an earlier run's key is never touched.
+    assert not cloud_export_client._identity_path(CONFIG.api_base_url, NEW_EXPORT_ID).exists()
     assert list((tmp_path / "out").iterdir()) == []
 
 
-def test_replace_refusal_rate_limited_keeps_the_old_key_and_says_when(tmp_path, monkeypatch, capsys):
-    """RATE_LIMITED replaces nothing, removes no key and names when the owner may export again."""
+def test_replace_refusal_rate_limited_drops_the_minted_key_and_says_when(tmp_path, monkeypatch, capsys):
+    """RATE_LIMITED replaces nothing, removes only the key this run minted, and says when to export again."""
     if not shutil.which("age-keygen"):
         pytest.skip("the request requires age-keygen")
     replaced_key = _seeded_identity(tmp_path, monkeypatch, OLD_EXPORT_ID)
@@ -655,6 +736,7 @@ def test_replace_refusal_rate_limited_keeps_the_old_key_and_says_when(tmp_path, 
     assert OLD_EXPORT_ID in output["message"] and "unchanged" in output["message"]
     assert calls == [("POST", "/api/exomem/cloud/exports")]
     assert replaced_key.is_file()
+    assert not cloud_export_client._identity_path(CONFIG.api_base_url, output["export_id"]).exists()
 
 
 def test_replace_with_a_lost_post_keeps_every_key_and_names_the_exact_retry(tmp_path, monkeypatch, capsys):
@@ -685,6 +767,40 @@ def test_replace_with_a_lost_post_keeps_every_key_and_names_the_exact_retry(tmp_
     assert cloud_export_client._identity_path(CONFIG.api_base_url, new_id).is_file()
 
 
+def test_suggested_commands_carry_the_endpoint_flags_the_owner_typed(tmp_path, monkeypatch, capsys):
+    """A printed retry command replays typed endpoint flags, and never ones that only the environment set."""
+    display = _display(state="packing", format="age-v1")
+
+    def api(request):
+        return httpx2.Response(200, json={"export": display})
+
+    real_download = cloud_export_client.download_export
+
+    async def wrapped(config, out, **kwargs):
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(api)) as client:
+            return await real_download(config, out, api=client, **kwargs)
+
+    monkeypatch.setattr(cloud_export_client, "download_export", wrapped)
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "local-state"))
+    monkeypatch.setenv("EXOMEM_CLOUD_API_BASE_URL", "https://env.example")
+    monkeypatch.setenv("EXOMEM_CLOUD_MCP_URL", "https://env.example/mcp")
+
+    status = cloud_export_client.main(["--out", str(tmp_path / "out"),
+                                       "--api-base-url", CONFIG.api_base_url,
+                                       "--mcp-url", CONFIG.mcp_url])
+
+    typed = json.loads(capsys.readouterr().out)
+    assert status == 1 and typed["error"] == "EXPORT_KEY_NOT_ON_THIS_MACHINE"
+    assert f"--api-base-url {CONFIG.api_base_url}" in typed["message"]
+    assert f"--mcp-url {CONFIG.mcp_url}" in typed["message"]
+
+    status = cloud_export_client.main(["--out", str(tmp_path / "out2")])
+
+    untyped = json.loads(capsys.readouterr().out)
+    assert status == 1 and untyped["error"] == "EXPORT_KEY_NOT_ON_THIS_MACHINE"
+    assert "--api-base-url" not in untyped["message"] and "--mcp-url" not in untyped["message"]
+
+
 def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path):
     """A plain download refuses a keyless protected export at once: no link request and no wait."""
     error, api_requests, storage_requests = _download(
@@ -693,6 +809,6 @@ def test_a_protected_export_without_its_key_is_refused_on_the_first_get(tmp_path
 
     assert error.code == "EXPORT_KEY_NOT_ON_THIS_MACHINE"
     assert f"--replace {EXPORT_ID}" in error.message and "--identity" in error.message
-    assert error.effects and any("only on this machine" in line for line in error.effects)
+    assert "only on this machine" in error.message
     assert api_requests == [("GET", "/api/exomem/cloud/exports")] and storage_requests == []
     assert list((tmp_path / "out").iterdir()) == []
