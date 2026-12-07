@@ -381,9 +381,7 @@ def replaced_log_writes(
     from . import vault
 
     rel = relative_posix(sidecar_path, vault_root).removesuffix(".md")
-    token = "extraction-replaced:{}:{}:{}".format(
-        rel, extraction_digest(before)[:16], content_hash(text)[:16]
-    )
+    token = f"extraction-replaced:{rel}:{extraction_digest(before)[:16]}:{content_hash(text)[:16]}"
     return vault.plan_log_writes(
         vault_root,
         date_iso=date_iso,
