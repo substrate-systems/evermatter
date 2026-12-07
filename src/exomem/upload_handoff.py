@@ -355,7 +355,7 @@ _SENT_EXCHANGE = "Not sent: the claim could not be exchanged. Nothing was kept."
 _SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
 #: A rerun whose ticket was spent: the send's own claim is gone, so the line says the upload may have
 #: been saved and points at its status read instead of claiming a refusal.
-_SENT_SPENT = ("This upload was already used; it may have been saved. "
+SENT_SPENT = ("This upload was already used or has expired; it may have been saved. "
                "Read its status before saving again.")
 
 
@@ -440,8 +440,8 @@ def _bound_line(
         f'--form-string {shlex.quote("filename=" + filename)} '
         '${h:+-F sha256=$h} -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
         + '; case "${c%% *}" in 2*) cat "$D/r"; '
-        'o=$(sed -n \'s/^{"outcome":"Saved /p\' "$D/r" 2>/dev/null); rm -rf "$D"; [ -n "$o" ];; '
-        f'401) {{ echo {shlex.quote(_SENT_SPENT)}; echo \'diagnostics: status={status}\'; exit 1; }};; '
+        'o=$(sed -n \'s/^{"outcome":"Saved //p\' "$D/r" 2>/dev/null); rm -rf "$D"; [ -n "$o" ];; '
+        f'401) {{ echo {shlex.quote(SENT_SPENT)}; echo \'diagnostics: status={status}\'; exit 1; }};; '
         '4*) { m=$(sed -n \'s/^{"outcome":"//p\' "$D/r" | cut -d\'"\' -f1 | head -n1); '
         'if [ -n "$m" ]; then printf \'%s\\n\' "$m"; '
         f'elif [ "${{c##* }}" != 0 ]; then echo \'{_SENT_UNKNOWN}\'; '
@@ -457,7 +457,9 @@ def _bound_line(
             # exchanging again, so a cut send can resume or retry.
             'if [ -f "$D/x" ]; then T=$(sed -n 1p "$D/x"); k=$(sed -n 2p "$D/x"); '
             'u=$(sed -n 3p "$D/x"); else '
-            f'c=$(curl -s -m 60 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' --form-string "claim={credential}" '
+            # The claim reaches curl from a file, so it never sits in a process list.
+            f'printf \'%s\' {shlex.quote(credential)} > "$D/cl"; chmod 600 "$D/cl"; '
+            f'c=$(curl -s -m 60 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' -F "claim=<$D/cl" '
             f'--form-string "size_bytes=$s" {shlex.quote(base + CLAIM_PATH)}) || ' + _curl_failed(status)
             + '; case "$c" in '
             f'2*) T=$({_header_read(EXCHANGE_TOKEN_HEADER.lower())}); '
@@ -536,7 +538,7 @@ def _parts_send(base: str, filename: str, status: str) -> str:
         f'*) echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; '
         'echo "diagnostics: $(cat "$D/g" 2>/dev/null)";; esac; '
         # A committed session whose outcome is not "Saved" — a refused or unknown save — exits non-zero.
-        'o=$(sed -n \'s/^{"outcome":"Saved /p\' "$D/g" 2>/dev/null); '
+        'o=$(sed -n \'s/^{"outcome":"Saved //p\' "$D/g" 2>/dev/null); '
         'case "$st" in committed|failed) rm -rf "$D";; esac; [ "$st" = committed ] && [ -n "$o" ]'
     )
 

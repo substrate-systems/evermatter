@@ -1445,13 +1445,8 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str) 
     if refusal is not None:
         reason = str(refusal.get("reason") or "the save refused it").rstrip(".")
         if refusal.get("state") == "kept":
-            redeem = refusal.get("redeem")
-            operation = ((redeem.get("arguments") or {}).get("operation")
-                         if isinstance(redeem, dict) else None)
-            step = (f"The input is kept as {refusal.get('kept_as')}: redeem it with "
-                    f"{redeem['tool']} operation {operation}." if isinstance(redeem, dict) and redeem.get("tool") and operation
-                    else "The input is kept: redeem it with manage_memory operation review.redeem_save.")
-            outcome = f"Not saved: {reason}. {step}"
+            # The person hears the outcome; the redeem step for the agent stays in diagnostics.save.
+            outcome = f"Not saved: {reason}. Its input is kept for a retry."
         elif refusal.get("state") == "unknown":
             outcome = "Whether it was saved is not known yet."
         else:
@@ -1729,8 +1724,9 @@ def register_transfer_routes(
             reason = message.rstrip() + ("" if message.rstrip().endswith(".") else ".")
             if await run_in_threadpool(upload_handoff.claim_is_live, vault_root, claim):
                 return f"Not sent: {reason} Nothing was kept; the claim still works."
-            return (f"Not sent: {reason} Nothing was kept. This upload can no longer be used; "
-                    "call the save again for a new one.")
+            # A spent claim may have minted a ticket that kept the file, so this refusal cannot say
+            # nothing was kept; it points at the status read instead.
+            return upload_handoff.SENT_SPENT
 
         if upload_handoff.parse_ticket(claim, claim=True) is None or not size_text.isdigit():
             return JSONResponse({"outcome": upload_handoff.outcome_sentence(

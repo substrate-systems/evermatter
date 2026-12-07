@@ -42,13 +42,16 @@ def _save_evidence(upload_env, **arguments):  # noqa: F811
         return commands.op_preserve_artifacts(vault, scope="Test", category="Audio", **arguments)
 
 
-def _run_line(shell: str, listener: tuple[str, int], **values: str) -> str:
-    """Run the reply's send line as served: the loopback listener is the server's public address."""
+def _run_line(shell: str, listener: tuple[str, int], **values: str) -> tuple[int, str]:
+    """Run the reply's send line as served: the loopback listener is the server's public address.
+
+    Returns the exit status with the output: an agent reruns a line that exits non-zero.
+    """
     line = shell.replace("https://capture.example", "http://{}:{}".format(*listener))
     for name, value in values.items():
         line = line.replace(f"<{name}>", value)
     done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120)
-    return done.stdout + done.stderr
+    return done.returncode, done.stdout + done.stderr
 
 
 def _send_once(upload_env, reply: dict, path, **fields):  # noqa: F811
@@ -406,13 +409,19 @@ def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, se
                             lambda value: "http://{}:{}/upload".format(*listener))
         reply = save(upload_env, source_schema, upload={"filename": file.name}) if save is _save_source else save(upload_env, upload={"filename": file.name})
         assert reply["outcome"] == "The file is not kept yet."
-        output = _run_line(reply["send"]["shell"], listener, file=str(file))
+        rc, output = _run_line(reply["send"]["shell"], listener, file=str(file))
+        # A committed save also removes the line's private state folder.
+        folder_left = (tmp_path / "scratch" / f"exomem-upload-{reply['diagnostics']['status']}").exists()
+        # A rerun after the save landed must not tell the person nothing was kept.
+        rerun_rc, rerun = _run_line(reply["send"]["shell"], listener, file=str(file))
 
+    assert rc == 0, output
+    assert rerun_rc != 0 and rerun.startswith("This upload was already used"), rerun
+    assert "Nothing was kept" not in rerun, rerun
     # The reply's body leads with the one plain sentence the agent repeats to the person.
     first = output.splitlines()[0]
     assert first.startswith('{') and f'"outcome":"{sentence}"' in first, output
-    # A committed save also removes the line's private state folder.
-    assert not (tmp_path / "scratch" / f"exomem-upload-{reply['diagnostics']['status']}").exists()
+    assert not folder_left
     # The stored original's digest is the file's own.
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()
@@ -433,8 +442,9 @@ def test_the_served_line_takes_a_path_needing_shell_quotes(
         reply = _save_source(upload_env, source_schema,
                              upload={"filename": file.name, "size_bytes": len(payload)})
         # The run instruction's quoting: inside the line's single quotes, a quote in the path goes as '\''.
-        output = _run_line(reply["send"]["shell"], listener, file=str(file).replace("'", "'\\''"))
+        rc, output = _run_line(reply["send"]["shell"], listener, file=str(file).replace("'", "'\\''"))
 
+    assert rc == 0, output
     digest = hashlib.sha256(payload).hexdigest()
     stored = [p for p in upload_env[0].rglob("*")
               if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == digest]
@@ -453,8 +463,9 @@ def test_the_served_line_sends_a_large_file_in_parts(upload_env, tmp_path, monke
         monkeypatch.setattr(upload_handoff, "upload_endpoint",
                             lambda value: "http://{}:{}/upload".format(*listener))
         reply = _save_source(upload_env, source_schema, upload={"filename": file.name})
-        output = _run_line(reply["send"]["shell"], listener, file=str(file))
+        rc, output = _run_line(reply["send"]["shell"], listener, file=str(file))
 
+    assert rc == 0, output
     assert "committed" in output or "saved" in output, output
     digest = hashlib.sha256(payload).hexdigest()
     vault = upload_env[0]
@@ -638,7 +649,8 @@ def test_the_line_says_one_plain_sentence_when_the_file_is_missing(
         monkeypatch.setattr(upload_handoff, "upload_endpoint",
                             lambda value: "http://{}:{}/upload".format(*listener))
         reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
-        output = _run_line(reply["send"]["shell"], listener, file=str(tmp_path / "gone.bin"))
+        rc, output = _run_line(reply["send"]["shell"], listener, file=str(tmp_path / "gone.bin"))
+    assert rc != 0, output
     assert output.strip().startswith("Not sent:")
 
 
@@ -710,6 +722,7 @@ def test_a_cut_parts_send_resumes_at_the_recorded_offset(
         # The rerun skips the spent claim's exchange and resumes the send at the recorded offset.
         done = subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True, timeout=120)
         output = done.stdout + done.stderr
+        assert done.returncode == 0, output
 
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()
@@ -747,6 +760,7 @@ def test_a_refused_one_send_ticket_is_sent_again_on_rerun(
         # The refusal restored the ticket; the rerun skips the spent claim's exchange and sends again.
         done = subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True, timeout=60)
         output = done.stdout + done.stderr
+        assert done.returncode == 0, output
 
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()
@@ -1093,7 +1107,8 @@ def test_a_refused_part_prints_its_plain_sentence_first(
                             lambda value: "http://{}:{}/upload".format(*listener))
         reply = _save_source(upload_env, source_schema,
                              upload={"filename": file.name, "size_bytes": file.stat().st_size})
-        output = _run_line(reply["send"]["shell"], listener, file=str(file))
+        rc, output = _run_line(reply["send"]["shell"], listener, file=str(file))
+    assert rc != 0, output
     assert output.startswith("Not sent: a part of the file could not be sent."), output
     assert "diagnostics:" in output
 
@@ -1111,7 +1126,8 @@ def test_a_refused_last_part_says_the_outcome_is_not_known(
                             lambda value: "http://{}:{}/upload".format(*listener))
         reply = _save_source(upload_env, source_schema,
                              upload={"filename": file.name, "size_bytes": file.stat().st_size})
-        output = _run_line(reply["send"]["shell"], listener, file=str(file))
+        rc, output = _run_line(reply["send"]["shell"], listener, file=str(file))
+    assert rc != 0, output
     assert output.startswith("Whether it was saved is not known yet."), output
 
 
