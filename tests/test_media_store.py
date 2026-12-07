@@ -562,6 +562,42 @@ def test_a_write_takes_the_boundary_while_the_offload_scan_walks_the_vault(
     assert all(ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) for path in paths)
 
 
+def test_an_offload_scan_reads_the_store_configuration_once(
+    vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each candidate's two `configuration` calls re-read and re-parsed the file.
+
+    On a reconcile pass over many originals that was a file read and a JSON parse per
+    candidate, all on the background thread that shares the interpreter with requests.
+    """
+    from exomem import media_store
+
+    values, config = selected_store
+    # Filing queues an original's offload when a store is bound; file before this
+    # store's selection is visible, so the scan's three candidates are unqueued.
+    monkeypatch.delenv(originals.CONFIG_ENV)
+    for category in ("first", "second", "third"):
+        _preserved(vault, category=category)
+    monkeypatch.setenv(originals.CONFIG_ENV, str(config))
+    reads: list[Path] = []
+    read_text = Path.read_text
+
+    def counted_read(self: Path, *args, **kwargs):
+        reads.append(self)
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted_read)
+    # A rewrite with new content forces the next call past any read the setup already took.
+    config.write_text(json.dumps({"vaults": {str(vault): values}, "note": "rewritten"}))
+
+    assert media_store.enqueue_offloads(vault) == 3
+    assert [path for path in reads if path == config] == [config]
+
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "max_temporary_bytes": 5_000_000}}}))
+    assert originals.configuration(vault)["max_temporary_bytes"] == 5_000_000
+    assert [path for path in reads if path == config] == [config, config]
+
+
 @pytest.mark.parametrize("complete", [True, False], ids=["known-allowance", "unreadable-note"])
 def test_an_existing_allowance_refusal_does_not_make_the_census_hold_up_a_write(
     vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch, complete: bool,

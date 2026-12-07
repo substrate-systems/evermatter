@@ -1317,6 +1317,105 @@ def test_a_view_edit_committed_beside_a_queued_request_re_renders_under_continuo
         demanding.clear()
 
 
+def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, monkeypatch):
+    """Defect: the tick's publication window kept the store thread for its whole run of rows while
+    a request queued, so the request waited out the window. The window ends between rows now, the
+    rest stays pending and owed, and a later tick finishes the publication."""
+    from exomem.collection_store import runtime
+    from exomem.collection_store.writer import CollectionWriter
+
+    root = served.root
+    server = runtime._server(root)
+    release, ticked = threading.Event(), threading.Event()
+    tick = runtime.StoreServer._views_tick
+
+    def one_tick_per_release(current):
+        if not release.is_set():
+            return 0.05
+        release.clear()
+        try:
+            return tick(current)
+        finally:
+            ticked.set()
+
+    def run_one_tick():
+        ticked.clear()
+        release.set()
+        assert ticked.wait(10), "the views tick did not run"
+
+    monkeypatch.setattr(runtime.StoreServer, "_views_tick", one_tick_per_release)
+    receipt = owner(root, "record_memory", action="append", collection=CID,
+                    item={"title": "Stopped", "count": 1}, why="capture", response_detail="full")
+    relative = receipt["diagnostics"]["operational"]["affected_paths"][0]
+    until(lambda: store_rows(root, "SELECT state FROM projection_state WHERE path=?", (relative,)) != [])
+    queued, results = threading.Event(), []
+    reconcile = CollectionWriter.reconcile_views
+
+    def queue_a_request_mid_window(writer, **kwargs):
+        # Only the publication pass is pending_only; edit-back's windows name their paths and are
+        # not the window under test.
+        if kwargs.get("pending_only") and not queued.is_set():
+            queued.set()
+            with server._condition:
+                server._requests.append(runtime._Call(lambda: None, wake_maintenance=False))
+                server._condition.notify_all()
+        result = reconcile(writer, **kwargs)
+        if kwargs.get("pending_only"):
+            results.append(result)
+        return result
+
+    monkeypatch.setattr(CollectionWriter, "reconcile_views", queue_a_request_mid_window)
+    run_one_tick()
+
+    assert queued.is_set(), "the tick never reached its publication window"
+    assert "projection_pending" in results[0]["warnings"]
+    assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] > 0
+    assert server._views_owed, "the stopped pass must stay owed, as the handoff drain leaves it"
+
+    monkeypatch.setattr(runtime.StoreServer, "_views_tick", tick)  # the pass owes; free ticks finish it
+    until(lambda: store_rows(root, "SELECT state FROM projection_state WHERE path=?", (relative,))
+          == [("current",)])
+    # The rest of the stopped pass finishes on later ticks, which may still run when this page is current.
+    until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'")[0][0] == 0)
+
+
+def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monkeypatch):
+    """Defect: a views tick's boundary hold ran under "command" — it counted as an interactive
+    waiter, so background work yielded to itself. The store thread's own writes hold as
+    "background"; a request's write still counts."""
+    import contextlib
+
+    from exomem import mutation_lock
+    from exomem.collection_store.writer import CollectionWriter
+
+    root = served.root
+    entries = []  # every hold's (operation, holder_kind) at entry, re-entrant holds included
+    real_hold = mutation_lock.VaultMutationCoordinator.hold
+
+    @contextlib.contextmanager
+    def spy(self, **kwargs):
+        entries.append((kwargs.get("operation"), kwargs.get("holder_kind")))
+        with real_hold(self, **kwargs):
+            yield
+
+    monkeypatch.setattr(mutation_lock.VaultMutationCoordinator, "hold", spy)
+    owner(root, "record_memory", action="append", collection=CID,
+          item={"title": "Kind", "count": 1}, why="capture")  # a views tick publishes its view
+    # A store-thread views write holds the boundary under its writer method's name; no request
+    # runs these, so "command" there could only be the unfixed default _mutate passed.
+    tick_writes = {CollectionWriter.reconcile_views.__name__,
+                   CollectionWriter.invalidate_history_pages.__name__}
+
+    def named(operation):  # a gated acquire labels the hold "operation:label"
+        return operation.split(":", 1)[0] if isinstance(operation, str) else operation
+
+    until(lambda: any(named(op) in tick_writes for op, _kind in entries))
+    tick_entries = [kind for op, kind in entries if named(op) in tick_writes]
+    assert set(tick_entries) == {"background"}
+    # The append request's own store write holds under its writer method's name.
+    assert (CollectionWriter.append_record.__name__, "command") in [(named(op), kind) for op, kind in entries]
+
+
 def test_an_on_disk_item_edit_becomes_one_governed_view_edit_and_a_stale_save_is_held(served):
     """Defect: the installed service never applies an edit made in a view, applies it twice, loses a
     stale-buffer save, or holds it where inspect, attention and discard cannot reach it."""

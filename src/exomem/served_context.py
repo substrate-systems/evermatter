@@ -299,14 +299,14 @@ def _unknown_usage() -> dict[str, Any]:
     }
 
 
-def _current(root: Path, reference: str) -> dict[str, Any]:
-    try:
-        path = memory_refs.resolve_identifier_read_only(root, reference.split("#", 1)[0])
-        if (root / path).is_file():
-            return {"ref": reference, "state": "resolved", "path": path}
-        return {"ref": reference, "state": "absent"}
-    except (OSError, ValueError):
-        return {"ref": reference, "state": "unavailable"}
+def _current(root: Path, references: list[str]) -> list[dict[str, Any]]:
+    """Where each reference points now, in order, duplicates kept."""
+    pages = memory_refs.current_pages_read_only(root, references)
+    current = []
+    for reference in references:
+        state, path = pages.get(reference, ("unavailable", None))
+        current.append({"ref": reference, "state": state, **({"path": path} if path else {})})
+    return current
 
 
 def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
@@ -346,7 +346,7 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             refs = [*record["stance_refs"], *(item["ref"] for item in record["slice_refs"]),
                     *(item["read_ref"] for item in task_items if item.get("read_ref")),
                     *record["positions"].get("refs", ()), *record["skills_turn_refs"]]
-            return {"state": "ready", "record": record, "current_resolution": [_current(root, ref) for ref in refs],
+            return {"state": "ready", "record": record, "current_resolution": _current(root, refs),
                     "served_context_evidence": _composition_evidence(),
                     "meaning": "Composed authorized response metadata; not proof of client receipt or use. Refs retain no historical text.",
                     "usage": _unknown_usage()}

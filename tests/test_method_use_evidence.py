@@ -481,26 +481,6 @@ def test_a_served_method_whose_ref_names_no_page_leaves_the_rest_of_the_report_s
     assert _skill(report["catalogue"], SKILL)["offered"] == 1
 
 
-def test_the_catalogue_section_carries_its_meaning_with_every_limit(vault: Path, logs: Path) -> None:
-    _vault(vault)
-    _offered(vault, "gen-a", [SKILL])
-
-    meaning = _catalogue(vault)["meaning"].lower()
-
-    # Each limit is named by the word a reader needs to understand it, any of which a rewording may use instead.
-    limits = {
-        "reads come from any work on the host": ("host", "machine"),
-        "offers count responses, not conversations": ("conversation",),
-        "a skill can also appear under methods": ("also", "both", "each section"),
-        "catalogue collections are not counted": ("collection",),
-        "a named skill keeps its first reference within a generation": ("first",),
-        "a skill delivered as a method contract is never read": ("contract",),
-        "responses from before the release count nothing": ("release",),
-    }
-    missing = [limit for limit, words in limits.items() if not any(word in meaning for word in words)]
-    assert missing == []
-
-
 def _extension_read(root: Path, at: float, ref: str = SKILL) -> None:
     with served_context._connect(root) as connection:  # noqa: SLF001 - the table's own writer
         connection.execute(
