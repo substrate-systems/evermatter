@@ -10,6 +10,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks" / "speech_languages"))
 
 import run  # noqa: E402
@@ -231,3 +233,63 @@ def test_the_o1_arm_decodes_with_both_onnx_switches_on_and_o0_with_the_shipped_p
         "decoding": {"per_window": True, "continue_single_timestamp": True}
     }
     assert media_models.model_spec("speech")["decoding"]["per_window"] is False
+
+
+def _speech_part(config):
+    return {"type": "speech", "config": config, "split": "test", "utterances": 1, "language": "x"}
+
+
+def _utterance(sentence_id):
+    return run.Utterance(sentence_id, "f.flac", "t", "t", 16000 * 7, "f")
+
+
+def test_build_refuses_a_case_that_uses_an_excluded_sentence_id():
+    """Protocol 2 section 4 item 5: the build check names the case whose pick is a spent id."""
+    recipes = {"exclude": [{"config": "cs_cz", "sentence_id": 42}],
+               "cases": [{"id": "h2-mono-cs", "category": "monolingual",
+                          "parts": [_speech_part("cs_cz")]},
+                         {"id": "h2-mono-sk", "category": "monolingual",
+                          "parts": [_speech_part("sk_sk")]}]}
+    plan = {"h2-mono-cs": [[_utterance(43)]], "h2-mono-sk": [[_utterance(42)]]}  # 42 spent in cs_cz only
+    run.check_no_excluded(recipes, plan)
+    with pytest.raises(SystemExit, match="h2-mono-cs"):
+        run.check_no_excluded(recipes, {"h2-mono-cs": [[_utterance(42)]],
+                                        "h2-mono-sk": [[_utterance(42)]]})
+
+
+def _noise_between_record(ins, noise_chars, gap_chars, ref_chars=100):
+    return {"status": "ok",
+            "metrics": {"noise_chars": noise_chars, "gap_chars": gap_chars},
+            "char_ops": {"ins": ins},
+            "regions": [{"kind": "noise"}, {"kind": "speech", "ref_chars": ref_chars}]}
+
+
+def test_protocol2_noise_between_scores_noise_and_gap_chars_not_insertions():
+    """Protocol 2 section 2 item 6: noise_chars + gap_chars vs the baseline's + L; an insertion
+    inside speech never reaches the check."""
+    ids = ["nb-1"]
+    base = {"nb-1": _noise_between_record(ins=3, noise_chars=2, gap_chars=2)}
+    # 40 insertions inside speech, the same 4 noise+gap characters as the baseline: passes
+    x = {"nb-1": _noise_between_record(ins=40, noise_chars=2, gap_chars=2)}
+    out = run._noise_gap_over(x, base, ids, 0.01)
+    assert out["verdict"] == "pass" and out["n"] == 1
+    # the same insertions but 3 extra gap characters: 7 > 4 + 1% of 100
+    x = {"nb-1": _noise_between_record(ins=3, noise_chars=2, gap_chars=5)}
+    out = run._noise_gap_over(x, base, ids, 0.01)
+    assert out["verdict"] == "fail" and out["failed"] == ["nb-1"]
+
+
+def test_protocol2_wall_time_uses_the_mean_over_two_draws():
+    """Protocol 2 section 2 item 5: the mean of an arm's draw totals vs the mean of A0's —
+    a single draw's machine swing cannot read the check."""
+    def scored(*walls):
+        return {f"c{i}": {"status": "ok", "metrics": {"wall_seconds": w}}
+                for i, w in enumerate(walls)}
+    ids = ["c0", "c1"]
+    a0 = [scored(50, 50), scored(10, 10)]  # draw totals 100, 20 -> mean 60
+    slow_second = [scored(20, 20), scored(60, 60)]  # 40, 120 -> mean 80 > 1.25 x 60
+    out = run._wall_mean_check(slow_second, a0, ids)
+    assert out["verdict"] == "fail"  # draw 1 alone would pass (40 <= 125)
+    fast = [scored(20, 20), scored(12, 12)]  # 40, 24 -> mean 32
+    out = run._wall_mean_check(fast, a0, ids)
+    assert out["verdict"] == "pass" and out["value"] == 32 and out["baseline"] == 60

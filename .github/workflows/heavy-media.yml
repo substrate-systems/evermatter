@@ -17,8 +17,8 @@ on:
         description: >-
           speech-cpu case set: dev-smoke (two short dev cases, always under the
           job timeout), dev-cpu (the development counterparts of amendments 14-15),
-          or heldout (for the section 8 driver's dispatch only — it builds the
-          held-out set)
+          heldout or heldout-2 (for the section 8 driver's dispatch only — it builds
+          the held-out set)
         required: false
         type: choice
         default: dev-smoke
@@ -26,6 +26,7 @@ on:
           - dev-smoke
           - dev-cpu
           - heldout
+          - heldout-2
       only:
         description: >-
           speech-cpu: restrict every arm to these space-separated case ids; splits a

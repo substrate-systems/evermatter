@@ -15,6 +15,7 @@ the arms before the product changes.
 | `recipes-dev.json` | 27 development cases (FLEURS `dev` split), four of them switching into languages the model detects with low confidence. Iterate against these |
 | `recipes-heldout.json` | 32 held-out cases (FLEURS `test` split, language pairs that dev does not use, including one close pair, two switches into languages the model may detect with low confidence, and three long one-language recordings) |
 | `recipes-mono-long.json` | 6 development cases of about ten minutes each, one language per case (category `monolingual_long`, FLEURS `dev` split, languages that held-out does not use). Build with `--out <root>/cases/mono-long` |
+| `recipes-heldout-2.json` | 131 held-out cases for the second decision run (FLEURS `test` split, seed 20261207). Its `exclude` lists every sentence id the three earlier recipes used; `spent_ids.py` regenerates that list |
 
 Python standard library, numpy and the checkout's own environment (faster-whisper, ctranslate2,
 `huggingface_hub`). The harness adds no dependency. Nothing here ships in the wheel.
@@ -158,6 +159,35 @@ refuses the flag, and so do `--force-batched`, `--chunk-seconds` and `--batch-si
 
 `--force-batched` exists to check the batched capture on a machine without a GPU. It makes the product's
 CUDA branch run on the CPU. Never measure with it.
+
+## Second held-out run
+
+`protocol-heldout-2.md` freezes the second decision run: 131 fresh cases under
+`recipes-heldout-2.json`, with every sentence id the earlier recipes spent listed
+under `exclude` (`spent_ids.py` recomputes that list from the recipes and the FLEURS
+TSVs — it never edits it by hand). The build refuses a case that uses an excluded id
+and the manifest records the exclude count.
+
+1. Build twice and compare manifests (section 4 item 5):
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py build --recipes benchmarks/speech_languages/recipes-heldout-2.json --root <fleurs-root>`
+
+2. Run the GPU half with the driver; it re-launches itself under a `systemd-run`
+   user unit so a terminal restart cannot stop it, and resumes an incomplete run
+   file once:
+
+   `CASES=<cases> RECIPES=benchmarks/speech_languages/recipes-heldout-2.json FLEURS_ROOT=<fleurs-root> PY=<python> benchmarks/speech_languages/driver-heldout.sh <run-dir>`
+
+   The GPU order is A0, A1, A1R, P, OracleRouting, then second draws A0-r2, A1-r2,
+   A1R-r2, P-r2 — the chain arms and OracleIsolated do not run this time.
+
+3. Dispatch the CPU half (S0-cpu and P-cpu; gate O does not run):
+
+   `gh workflow run heavy-media.yml --ref <branch> -f suite=speech-cpu -f cases=heldout-2 -f threads=4`
+
+4. Decide with the second protocol's rules:
+
+   `.venv/bin/python -I benchmarks/speech_languages/run.py decide --protocol 2 --runs <run files> --out decision.json`
 
 ## Metrics
 
