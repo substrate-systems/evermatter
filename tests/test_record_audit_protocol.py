@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture, copy_x3_fixture
 
-from exomem import cli_ops, graph_sync, record_formats, vault, writer_lease
-from exomem import structured_collections as collections
+from evermatter import cli_ops, graph_sync, record_formats, vault, writer_lease
+from evermatter import structured_collections as collections
 
 
 def _activity_log(vault: Path) -> None:
@@ -26,7 +26,7 @@ def _is_caller_target(root: Path, target: Path) -> bool:
 @pytest.fixture(autouse=True)
 def _isolated_writer_lease_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     writer_lease.reset_managers_for_tests()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "lease-state"))
     yield
     writer_lease.reset_managers_for_tests()
 
@@ -42,7 +42,7 @@ def _item(day: str, title: str) -> dict[str, object]:
 
 def test_audit_manifest_head_and_transition_chain_keep_manual_gap_visible(tmp_path: Path) -> None:
     """A later transition must not bless an earlier direct canonical edit."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -84,7 +84,7 @@ def test_append_without_an_optional_container_guard_serializes_same_vault_writer
     tmp_path: Path,
 ) -> None:
     """Append may use the fresh guarded source when the caller has no prior snapshot."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -110,7 +110,7 @@ def test_append_without_an_optional_container_guard_serializes_same_vault_writer
 
 
 def test_audit_history_rejects_conflicting_duplicate_and_unsafe_archive(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -148,7 +148,7 @@ def test_audit_history_rejects_conflicting_duplicate_and_unsafe_archive(tmp_path
 def test_audit_chain_is_archive_order_independent_and_exact_duplicates_dedupe(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -194,7 +194,7 @@ def test_audit_chain_is_archive_order_independent_and_exact_duplicates_dedupe(
 def test_history_caps_and_unsafe_archive_are_bounded_incomplete(
     tmp_path: Path, unsafe: str
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -227,7 +227,7 @@ def test_history_caps_and_unsafe_archive_are_bounded_incomplete(
 def test_history_descriptor_drift_is_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -260,7 +260,7 @@ def test_history_descriptor_drift_is_incomplete(
 def test_agent_audit_history_authorizes_each_file_before_bounded_parse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -315,7 +315,7 @@ def test_agent_audit_history_authorizes_each_file_before_bounded_parse(
 def test_withheld_audit_history_is_incomplete_without_history_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -346,7 +346,7 @@ def test_withheld_audit_history_is_incomplete_without_history_details(
 
 def test_audit_authorization_never_parses_a_withheld_malformed_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A partial markdown-items snapshot cannot stand in for the canonical one."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -375,7 +375,7 @@ def test_audit_history_withholds_when_a_relevant_historical_path_is_denied(
     tmp_path: Path, path_field: str
 ) -> None:
     """A hidden historical path must not yield a partially projected audit chain."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -426,7 +426,7 @@ def test_audit_history_withholds_when_a_relevant_historical_path_is_denied(
 
 def test_audit_history_withholds_for_a_denied_foreign_child_of_the_live_chain(tmp_path: Path) -> None:
     """A foreign child is audit-relevant only once its parent is live."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -463,7 +463,7 @@ def test_audit_history_withholds_for_a_denied_foreign_child_of_the_live_chain(tm
 
 def test_audit_history_withholds_for_a_denied_transition_collision(tmp_path: Path) -> None:
     """A hidden collision must not turn into an exposed conflict gap."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -496,7 +496,7 @@ def test_audit_history_withholds_for_a_denied_transition_collision(tmp_path: Pat
 def test_agent_audit_history_caps_head_to_predecessor_chain_without_value_projection(
     tmp_path: Path,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -528,7 +528,7 @@ def test_agent_audit_history_caps_head_to_predecessor_chain_without_value_projec
 
 
 def test_replay_uses_the_same_rotated_audit_chain(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -565,7 +565,7 @@ def test_replay_uses_the_same_rotated_audit_chain(tmp_path: Path) -> None:
 def test_caught_and_abrupt_publication_prefixes_leave_rollback_or_gap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -633,7 +633,7 @@ def test_caught_and_abrupt_publication_prefixes_leave_rollback_or_gap(
 def test_later_log_update_publication_prefixes_roll_back_or_report_gap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: int
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -692,7 +692,7 @@ def test_later_log_update_publication_prefixes_roll_back_or_report_gap(
 def test_later_log_update_abrupt_prefixes_are_not_normalized(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: int
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -743,7 +743,7 @@ def test_later_log_update_abrupt_prefixes_are_not_normalized(
 def test_item_append_caught_prefixes_restore_exact_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: int
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -795,7 +795,7 @@ def test_item_append_caught_prefixes_restore_exact_files(
 def test_item_append_abrupt_prefixes_remain_inspectable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: int
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_vehicle_maintenance_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -839,7 +839,7 @@ def test_item_append_abrupt_prefixes_remain_inspectable(
 def test_create_rolls_back_caught_failure_and_exposes_abrupt_manifest_residue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -896,7 +896,7 @@ item_schema:
 
 
 def test_create_refuses_nfc_casefold_component_alias(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     (tmp_path / "Knowledge Base/Records/new").mkdir(parents=True)
@@ -936,7 +936,7 @@ item_schema:
 def test_create_transition_requires_null_item_and_declared_source(
     tmp_path: Path, field: str, value: str, status: str
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -975,7 +975,7 @@ def test_audit_marker_sources_are_bounded_after_adapter_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A post-adapter source swap never leaks markers or blocks inspection."""
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1016,7 +1016,7 @@ def test_audit_marker_sources_are_bounded_after_adapter_read(
 def test_post_adapter_marker_source_failures_are_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -1060,7 +1060,7 @@ def test_post_adapter_marker_source_failures_are_incomplete(
 def test_record_create_staging_interrupt_leaves_no_residue_and_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"
@@ -1110,7 +1110,7 @@ def test_record_create_reports_recovery_required_for_unsafe_batch_residue(
     tmp_path: Path,
     scaffold: bool,
 ) -> None:
-    from exomem import records
+    from evermatter import records
 
     _activity_log(tmp_path)
     manifest_path = "Knowledge Base/Records/New/_collection.md"

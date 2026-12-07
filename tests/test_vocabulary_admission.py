@@ -5,13 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem.vocabulary_admission import (
+from evermatter.vocabulary_admission import (
     VocabularyAdmissionError,
     require_mutation_admission,
     require_restore_admission,
     runtime_admission,
 )
-from exomem.vocabulary_authority import AuthorityStatus
+from evermatter.vocabulary_authority import AuthorityStatus
 
 
 class _Authority:
@@ -89,7 +89,7 @@ def test_restore_admission_uses_the_governed_restore_time(tmp_path: Path) -> Non
 def test_portability_refuses_before_offline_publication_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import vault_portability
+    from evermatter import vault_portability
 
     staging = tmp_path / "staging"
     staging.mkdir()
@@ -112,7 +112,7 @@ def test_portability_refuses_before_offline_publication_move(
         ),
     )
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_restore_admission",
+        "evermatter.vocabulary_admission.require_restore_admission",
         lambda _root: (_ for _ in ()).throw(
             VocabularyAdmissionError("VOCABULARY_RESTORE_REQUIRES_AUTHORITY")
         ),
@@ -134,11 +134,11 @@ def test_portability_refuses_before_offline_publication_move(
 def test_writer_guard_refuses_unavailable_authority_before_mutating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.cli_ops import OpError
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_mutation_admission",
+        "evermatter.vocabulary_admission.require_mutation_admission",
         lambda _root, **_kwargs: (_ for _ in ()).throw(
             VocabularyAdmissionError("VOCABULARY_AUTHORITY_UNAVAILABLE")
         ),
@@ -155,11 +155,11 @@ def test_writer_guard_refuses_unavailable_authority_before_mutating(
 def test_writer_guard_uses_attachment_time_for_vocabulary_admission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     received: dict[str, int | None] = {}
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_mutation_admission",
+        "evermatter.vocabulary_admission.require_mutation_admission",
         lambda _root, *, now=None: received.setdefault("now", now),
     )
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
@@ -173,19 +173,19 @@ def test_writer_guard_uses_attachment_time_for_vocabulary_admission(
 def test_writer_guard_uses_the_floor_two_session_open_admission_only_for_session_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     admitted: list[tuple[str, int]] = []
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_session_open_admission",
+        "evermatter.vocabulary_admission.require_session_open_admission",
         lambda _root, *, now: admitted.append(("session-open", now)),
     )
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_mutation_admission",
+        "evermatter.vocabulary_admission.require_mutation_admission",
         lambda _root, *, now: admitted.append(("mutation", now)),
     )
     monkeypatch.setattr(
-        "exomem.governance.authorization_custody.require_standalone_mutation_admission",
+        "evermatter.governance.authorization_custody.require_standalone_mutation_admission",
         lambda _root, *, now: admitted.append(("custody", now)),
     )
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state"))
@@ -203,16 +203,16 @@ def test_writer_guard_uses_the_floor_two_session_open_admission_only_for_session
 def test_writer_invocation_reserves_floor_two_pending_for_session_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.cli_ops import OpError
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.cli_ops import OpError
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     calls: list[str] = []
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_session_open_admission",
+        "evermatter.vocabulary_admission.require_session_open_admission",
         lambda _root, *, now: calls.append("session-open"),
     )
     monkeypatch.setattr(
-        "exomem.vocabulary_admission.require_mutation_admission",
+        "evermatter.vocabulary_admission.require_mutation_admission",
         lambda _root, *, now: (_ for _ in ()).throw(
             VocabularyAdmissionError("VOCABULARY_AUTHORITY_UNAVAILABLE")
         ),

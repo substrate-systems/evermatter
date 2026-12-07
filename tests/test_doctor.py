@@ -18,15 +18,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import doctor as doctor_module
-from exomem import vault
-from exomem.__main__ import main
-from exomem.kbdir import kb_dirname
+from evermatter import doctor as doctor_module
+from evermatter import vault
+from evermatter.__main__ import main
+from evermatter.kbdir import kb_dirname
 
 
 @pytest.fixture(autouse=True)
 def _clear_profile_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_PROFILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_PROFILE", raising=False)
 
 
 def _run(argv: list[str], capsys) -> tuple[int, str, str]:
@@ -52,7 +52,7 @@ def test_doctor_lean_passes_with_fixture_vault(vault: Path) -> None:
 def test_doctor_includes_observability_check(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     report = doctor_module.doctor(vault=str(vault))
     checks = {c.id: c for c in report.checks}
     assert "observability" in checks
@@ -67,7 +67,7 @@ def test_observability_check_fails_when_log_dir_unwritable(
         return tmp_path / "does" / "not" / "exist" / "\x00bad"
 
     monkeypatch.setattr(
-        "exomem.logging_config.resolve_log_dir", boom_resolve_log_dir
+        "evermatter.logging_config.resolve_log_dir", boom_resolve_log_dir
     )
     check = doctor_module._check_observability()
     assert check.status == "fail"
@@ -81,7 +81,7 @@ def test_observability_check_warns_on_stale_service_pile(
     log_dir.mkdir(parents=True)
     for i in range(51):
         (log_dir / f"service.out.log.{i}").write_text("x", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     check = doctor_module._check_observability()
     assert check.status == "warn"
     assert check.details["service_pile_count"] == 51
@@ -93,7 +93,7 @@ def test_observability_check_warns_on_unparseable_jsonl_tail(
     log_dir = tmp_path / "logs"
     log_dir.mkdir(parents=True)
     (log_dir / "queries.jsonl").write_text("not json\n", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     check = doctor_module._check_observability()
     assert check.status == "warn"
     assert "queries.jsonl" in check.message
@@ -113,10 +113,10 @@ _NOTHING_SWEPT = {
 
 @pytest.fixture()
 def _isolated_lease_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from exomem import writer_lease as writer_lease_module
+    from evermatter import writer_lease as writer_lease_module
 
     writer_lease_module.reset_managers_for_tests()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
     yield writer_lease_module.get_manager()
     writer_lease_module.reset_managers_for_tests()
 
@@ -173,7 +173,7 @@ def test_idempotency_store_check_warns_on_stale_live_receipt(_isolated_lease_man
 def test_idempotency_store_check_warns_on_completed_outcome_unknown(
     _isolated_lease_manager,
 ) -> None:
-    from exomem import writer_lease as writer_lease_module
+    from evermatter import writer_lease as writer_lease_module
 
     store = _isolated_lease_manager.idempotency
     with sqlite3.connect(store.path) as connection:
@@ -196,7 +196,7 @@ def test_idempotency_store_check_warns_on_completed_outcome_unknown(
 
 
 def test_managed_hook_refresh_check_passes_when_never_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import install_hook as hook_module
+    from evermatter import install_hook as hook_module
 
     monkeypatch.setattr(hook_module, "read_last_upgrade_refresh", lambda home=None: None)
     check = doctor_module._check_managed_hook_refresh()
@@ -206,7 +206,7 @@ def test_managed_hook_refresh_check_passes_when_never_run(monkeypatch: pytest.Mo
 def test_managed_hook_refresh_check_warns_on_aggregate_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import install_hook as hook_module
+    from evermatter import install_hook as hook_module
 
     report = {"skipped": False, "success": False, "profiles": [], "error": "refresh failed"}
     monkeypatch.setattr(hook_module, "read_last_upgrade_refresh", lambda home=None: report)
@@ -218,7 +218,7 @@ def test_managed_hook_refresh_check_warns_on_aggregate_failure(
 def test_managed_hook_refresh_check_warns_on_a_failed_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import install_hook as hook_module
+    from evermatter import install_hook as hook_module
 
     failed_settings = str(tmp_path / "profile-one" / "settings.json")
     ok_settings = str(tmp_path / "profile-two" / "settings.json")
@@ -241,7 +241,7 @@ def test_managed_hook_refresh_check_warns_on_a_failed_profile(
 def test_managed_hook_refresh_check_passes_when_all_profiles_refreshed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import install_hook as hook_module
+    from evermatter import install_hook as hook_module
 
     report = {
         "skipped": False,
@@ -256,18 +256,18 @@ def test_managed_hook_refresh_check_passes_when_all_profiles_refreshed(
 
 
 def test_managed_hook_refresh_check_passes_when_opted_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import install_hook as hook_module
+    from evermatter import install_hook as hook_module
 
     report = {
         "skipped": True,
-        "reason": "EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH is set",
+        "reason": "EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH is set",
         "profiles": [],
         "success": True,
     }
     monkeypatch.setattr(hook_module, "read_last_upgrade_refresh", lambda home=None: report)
     check = doctor_module._check_managed_hook_refresh()
     assert check.status == "pass"
-    assert "EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH" in check.message
+    assert "EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH" in check.message
 
 
 def _unattended_unit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -278,7 +278,7 @@ def _unattended_unit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     unit = config / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
     unit.write_text(
-        f'ExecStart="/launcher/bin/python" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
+        f'ExecStart="/launcher/bin/python" -m evermatter.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
@@ -367,7 +367,7 @@ def test_unattended_upgrade_check_does_not_read_an_unfinished_or_unconfirmed_run
 def test_unattended_upgrade_check_names_the_resume_after_stop_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import managed_stop
+    from evermatter import managed_stop
 
     runtime = _unattended_unit(tmp_path, monkeypatch)
     _write_unattended_report(runtime, {"outcome": "running", "step": "maintenance:stop"})
@@ -392,7 +392,7 @@ def test_unattended_upgrade_check_names_the_resume_after_stop_dispatch(
 def test_unattended_upgrade_check_reports_an_unreadable_stop_intent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import managed_stop
+    from evermatter import managed_stop
 
     runtime = _unattended_unit(tmp_path, monkeypatch)
     _write_unattended_report(runtime, {"outcome": "running", "step": "maintenance:stop"})
@@ -421,7 +421,7 @@ def test_unattended_upgrade_check_refuses_a_report_other_users_can_write(
 def test_lexical_check_uses_escaped_immutable_query_only_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     vault = tmp_path / "vault #% name"
     sidecar = lexstore.lexical_path(vault)
@@ -459,7 +459,7 @@ def test_lexical_check_uses_escaped_immutable_query_only_snapshot(
 def test_lexical_check_reads_clean_wal_database_without_creating_sidecars(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     sidecar = lexstore.lexical_path(vault)
     conn = sqlite3.connect(sidecar)
@@ -496,7 +496,7 @@ def test_lexical_check_refuses_live_sqlite_companions_without_connecting(
     monkeypatch: pytest.MonkeyPatch,
     live_suffixes: tuple[str, ...],
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     sidecar = lexstore.lexical_path(vault)
     conn = sqlite3.connect(sidecar)
@@ -538,7 +538,7 @@ def test_lexical_check_refuses_live_sqlite_companions_without_connecting(
 def test_lexical_immutable_snapshot_refuses_state_change_during_query(
     vault: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     sidecar = lexstore.lexical_path(vault)
     conn = sqlite3.connect(sidecar)
@@ -586,7 +586,7 @@ def test_lexical_immutable_snapshot_refuses_state_change_during_query(
 def test_media_runtime_requests_diagnostic_snapshot(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     calls: list[bool] = []
 
@@ -606,7 +606,7 @@ def test_media_runtime_requests_diagnostic_snapshot(
 
 
 def test_media_runtime_compute_block_uses_runtime_remediation(vault: Path, monkeypatch) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     monkeypatch.setattr(
         media_jobs,
@@ -624,7 +624,7 @@ def test_media_runtime_compute_block_uses_runtime_remediation(vault: Path, monke
 
 
 def test_media_gpu_check_names_why_the_gpu_is_denied_busy_or_untested(vault: Path, monkeypatch) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     status: dict = {"healthy": True, "counts": {"pending": 2, "blocked": 0, "failed": 0}}
     monkeypatch.setattr(media_jobs, "status", lambda *_args, **_kwargs: status)
@@ -661,7 +661,7 @@ def test_media_gpu_check_names_why_the_gpu_is_denied_busy_or_untested(vault: Pat
 def test_media_gpu_check_says_the_media_child_uses_the_gpu_only_where_one_exists(
     vault: Path, monkeypatch, preflight, hidden, driver: bool, says_child_uses_gpu: bool
 ) -> None:
-    from exomem import media_jobs, resource_status
+    from evermatter import media_jobs, resource_status
 
     status = {
         "healthy": True,
@@ -681,7 +681,7 @@ def test_media_gpu_check_says_the_media_child_uses_the_gpu_only_where_one_exists
 def test_a_crash_loop_of_the_media_child_shows_even_while_an_old_failed_job_is_reported(
     vault: Path, monkeypatch
 ) -> None:
-    from exomem import media_jobs
+    from evermatter import media_jobs
 
     status = {
         "healthy": True,
@@ -719,14 +719,14 @@ def test_doctor_cli_loads_cwd_dotenv_and_promotes_loaded_legacy_env(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     # The loader writes the process environment: have monkeypatch remove what it writes.
-    monkeypatch.setenv("EXOMEM_PROFILE", "removed-below")
-    monkeypatch.delenv("EXOMEM_PROFILE")
+    monkeypatch.setenv("EVERMATTER_PROFILE", "removed-below")
+    monkeypatch.delenv("EVERMATTER_PROFILE")
     monkeypatch.delenv("KB_MCP_PROFILE", raising=False)
     (tmp_path / ".env").write_text("KB_MCP_PROFILE=remote\n", encoding="utf-8")
     seen: dict[str, str | None] = {}
 
     def fake_doctor(**_kwargs):
-        seen["profile"] = os.environ.get("EXOMEM_PROFILE")
+        seen["profile"] = os.environ.get("EVERMATTER_PROFILE")
         return doctor_module.DoctorReport(profile="remote", checks=[])
 
     monkeypatch.setattr(doctor_module, "doctor", fake_doctor)
@@ -738,18 +738,18 @@ def test_doctor_cli_loads_cwd_dotenv_and_promotes_loaded_legacy_env(
 
 
 def test_doctor_infers_profile_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_PROFILE", "hybrid")
+    monkeypatch.setenv("EVERMATTER_PROFILE", "hybrid")
 
     assert doctor_module.infer_profile() == "hybrid"
 
 
 def test_standard_profile_is_valid_for_env_inference(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_PROFILE", "standard")
+    monkeypatch.setenv("EVERMATTER_PROFILE", "standard")
     assert doctor_module.infer_profile() == "standard"
 
 
 def test_doctor_infers_hybrid_from_installed_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         doctor_module,
         "_module_available",
@@ -766,7 +766,7 @@ def test_doctor_infers_hybrid_from_onnx_backend_without_torch(
     Demotion to `lean` is not cosmetic: it is how a hosted cell would come to
     advertise keyword-only recall while carrying the weights for semantic search.
     """
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(
         doctor_module,
         "_module_available",
@@ -778,12 +778,12 @@ def test_doctor_infers_hybrid_from_onnx_backend_without_torch(
 def test_embedding_requirements_follow_the_configured_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
     extra, requirements = doctor_module._embedding_requirements()
     assert extra == "embeddings-onnx"
     assert [name for _, name in requirements] == ["onnxruntime", "tokenizers"]
 
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "torch")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "torch")
     extra, requirements = doctor_module._embedding_requirements()
     assert extra == "embeddings"
     assert "torch" in {name for _, name in requirements}
@@ -793,7 +793,7 @@ def test_embedding_requirements_survive_an_invalid_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """doctor diagnoses configuration; it must not raise on the one it is diagnosing."""
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "tensorflow")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "tensorflow")
     extra, _requirements = doctor_module._embedding_requirements()
     assert extra == "embeddings"
 
@@ -801,7 +801,7 @@ def test_embedding_requirements_survive_an_invalid_backend(
 def test_doctor_omits_torch_probes_on_the_onnx_lane(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
     report = doctor_module.doctor(vault=str(tmp_path), profile="hybrid")
     ids = {check.id for check in report.checks}
 
@@ -814,32 +814,32 @@ def test_doctor_omits_torch_probes_on_the_onnx_lane(
 def test_doctor_infers_media_when_full_stack_is_available(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module, "_module_available", lambda _name: True)
     monkeypatch.setattr(doctor_module.shutil, "which", lambda name: "/usr/bin/tesseract")
     assert doctor_module.infer_profile() == "media"
 
 
 def test_doctor_infers_lean_without_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module, "_module_available", lambda _name: False)
     assert doctor_module.infer_profile() == "lean"
 
 
 def test_doctor_disable_embeddings_forces_lean(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setattr(doctor_module, "_module_available", lambda _name: True)
     assert doctor_module.infer_profile() == "lean"
 
 
 def test_doctor_resolves_profile_explicit_then_env_then_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_PROFILE", "media")
+    monkeypatch.setenv("EVERMATTER_PROFILE", "media")
     monkeypatch.setattr(doctor_module.install_info, "configured_local_profile", lambda: "hybrid")
 
     assert doctor_module.resolve_profile("standard") == "standard"
     assert doctor_module.resolve_profile(None) == "media"
 
-    monkeypatch.delenv("EXOMEM_PROFILE")
+    monkeypatch.delenv("EVERMATTER_PROFILE")
     assert doctor_module.resolve_profile(None) == "hybrid"
 
 
@@ -932,7 +932,7 @@ def test_editable_lock_check_treats_unsupported_safety_flags_as_unverifiable(
 def test_darwin_memory_uses_the_complete_v0_abi_and_physical_footprint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import process_memory
+    from evermatter import process_memory
 
     calls: list[tuple[int, int]] = []
 
@@ -960,7 +960,7 @@ def test_darwin_memory_uses_the_complete_v0_abi_and_physical_footprint(
 def test_darwin_memory_falls_back_to_labelled_rss_on_native_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import process_memory
+    from evermatter import process_memory
 
     class ProcPidRusage:
         def __call__(self, _pid, _flavor, _usage_pointer):
@@ -980,7 +980,7 @@ def test_darwin_memory_falls_back_to_labelled_rss_on_native_failure(
 
 
 def test_process_memory_mixed_rows_keep_physical_and_rss_totals_separate() -> None:
-    from exomem import process_memory
+    from evermatter import process_memory
 
     aggregate = process_memory.aggregate_memory([
         {"pid": 1, "rss_mb": 100.0, "memory_mb": 150.0, "memory_metric": "physical_footprint"},
@@ -998,9 +998,9 @@ def test_process_memory_mixed_rows_keep_physical_and_rss_totals_separate() -> No
 def test_standard_profile_accepts_missing_tesseract_as_degraded_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import extract as extract_module
+    from evermatter import extract as extract_module
 
-    monkeypatch.delenv("EXOMEM_TESSERACT_CMD", raising=False)
+    monkeypatch.delenv("EVERMATTER_TESSERACT_CMD", raising=False)
     monkeypatch.setattr(doctor_module.shutil, "which", lambda _name: None)
     monkeypatch.setattr(extract_module.shutil, "which", lambda _name: None)
     monkeypatch.setattr(extract_module, "TESSERACT_INSTALL_CANDIDATES", ())
@@ -1017,17 +1017,17 @@ def test_doctor_finds_tesseract_at_a_standard_install_location_off_path(
     """#302: doctor FAILed on a host where extraction would have worked.
 
     The UB-Mannheim Windows package installs to a documented location and does
-    not add it to PATH. Doctor checked only EXOMEM_TESSERACT_CMD and PATH, so
+    not add it to PATH. Doctor checked only EVERMATTER_TESSERACT_CMD and PATH, so
     `scripts/upgrade.ps1 -Profile media` refused a safe restart on an install
     whose runtime dependency was present and usable.
     """
-    from exomem import extract as extract_module
+    from evermatter import extract as extract_module
 
     installed = tmp_path / "Tesseract-OCR" / "tesseract.exe"
     installed.parent.mkdir(parents=True)
     installed.write_text("binary", encoding="utf-8")
 
-    monkeypatch.delenv("EXOMEM_TESSERACT_CMD", raising=False)
+    monkeypatch.delenv("EVERMATTER_TESSERACT_CMD", raising=False)
     monkeypatch.setattr(extract_module.shutil, "which", lambda _name: None)
     monkeypatch.setattr(extract_module, "TESSERACT_INSTALL_CANDIDATES", (str(installed),))
 
@@ -1039,7 +1039,7 @@ def test_doctor_finds_tesseract_at_a_standard_install_location_off_path(
 
 def test_doctor_and_runtime_cannot_hold_separate_tesseract_candidate_sets() -> None:
     """The drift guard #302 asks for: one discovery function, not two lists."""
-    from exomem import extract as extract_module
+    from evermatter import extract as extract_module
 
     source = Path(doctor_module.__file__).read_text(encoding="utf-8")
     assert "resolve_tesseract_cmd" in source, "doctor must use the shared resolver"
@@ -1048,7 +1048,7 @@ def test_doctor_and_runtime_cannot_hold_separate_tesseract_candidate_sets() -> N
 
 
 def test_doctor_missing_vault_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
     report = doctor_module.doctor()
 
@@ -1069,7 +1069,7 @@ def test_doctor_profile_missing_dependency_fails(
             return None
         return real_find_spec(name)
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module.importlib.util, "find_spec", fake_find_spec)
 
     report = doctor_module.doctor(vault=str(vault), profile="hybrid")
@@ -1084,7 +1084,7 @@ def test_doctor_human_output_includes_remediation(
     monkeypatch: pytest.MonkeyPatch,
     capsys,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
 
     code, out, err = _run(["doctor"], capsys)
 
@@ -1099,9 +1099,9 @@ def test_doctor_gpu_advisory_is_safe_on_cp1252_stdout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Regression for Windows legacy consoles: advisory text must be encodable."""
-    from exomem import doctor as doctor_module
-    from exomem import mode as mode_module
-    from exomem import resource_status
+    from evermatter import doctor as doctor_module
+    from evermatter import mode as mode_module
+    from evermatter import resource_status
 
     class Cp1252Stdout(io.StringIO):
         encoding = "cp1252"
@@ -1139,7 +1139,7 @@ def test_doctor_unknown_profile_exits_2(capsys) -> None:
 
 
 def _sidecar(vault: Path) -> Path:
-    from exomem import index_paths
+    from evermatter import index_paths
 
     p = index_paths.sidecar_path(vault)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -1158,19 +1158,19 @@ def test_sidecar_present_but_embeddings_disabled_skips_probe(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _sidecar(vault)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")  # conftest default, explicit here
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")  # conftest default, explicit here
 
     check = doctor_module._check_embedding_sidecar(vault)
 
     assert check.status == "warn"
-    assert "EXOMEM_DISABLE_EMBEDDINGS" in check.message
+    assert "EVERMATTER_DISABLE_EMBEDDINGS" in check.message
 
 
 def test_sidecar_present_but_stack_missing_skips_probe(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _sidecar(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module, "_module_available", lambda _m: False)
 
     check = doctor_module._check_embedding_sidecar(vault)
@@ -1192,8 +1192,8 @@ def test_sidecar_probe_uses_the_onnx_lane_when_that_is_what_is_installed(
     readiness, which `docs/benchmark-fairness-contract.md` requires.
     """
     _sidecar(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
     monkeypatch.setattr(
         doctor_module,
         "_module_available",
@@ -1288,7 +1288,7 @@ def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path:
     """No process removes a workspace with files that a hard death left, so without this line its copy
     of the store would hold disk unseen. A running copy's workspace must not be reported as kept, nor
     an empty one, which publication removes at its next attempt."""
-    from exomem.collection_store import replica
+    from evermatter.collection_store import replica
 
     collections = replica.replica_path(tmp_path).parent
     kept = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
@@ -1327,11 +1327,11 @@ def test_warm_exits_zero_when_only_the_withheld_torch_models_are_unavailable(
     design, which is the documented trade-off, not a failure. Reporting it as
     one also called the install "lean".
     """
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
 
     def _no_sentence_transformers():
         raise ImportError("No module named 'sentence_transformers'")
@@ -1353,12 +1353,12 @@ def test_warm_skips_the_image_tower_on_an_onnx_lane_without_pillow(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     """The image tower cannot run without Pillow, so warm must not fetch its artifact."""
-    from exomem import __main__ as main_module
-    from exomem import embeddings as embeddings_module
+    from evermatter import __main__ as main_module
+    from evermatter import embeddings as embeddings_module
 
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(main_module, "_module_available", lambda name: name != "PIL")
     loaded: list[str] = []
 
@@ -1387,9 +1387,9 @@ def test_models_cache_does_not_demand_torch_models_on_the_onnx_lane(
     `exomem warm` — the stated remediation — cannot fetch them there either, so
     the WARN is permanent noise that no action clears.
     """
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
     monkeypatch.setattr(embeddings_module, "MODEL_NAME", "BAAI/bge-base-en-v1.5")
     monkeypatch.setattr(
         doctor_module, "_model_cached", lambda _hub, dirname: "bge-base" in dirname
@@ -1406,8 +1406,8 @@ def test_sidecar_present_but_model_not_cached_skips_probe(
 ) -> None:
     """doctor never downloads: an uncached model → skip the live probe, not fetch."""
     _sidecar(vault)
-    monkeypatch.setenv("EXOMEM_RECALL_REEMBED", "off")  # Keep the legacy probe on an empty sidecar.
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_RECALL_REEMBED", "off")  # Keep the legacy probe on an empty sidecar.
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module, "_module_available", lambda _m: True)
     monkeypatch.setattr(doctor_module, "_model_cached", lambda _hub, _dir: False)
 
@@ -1421,11 +1421,11 @@ def test_sidecar_present_but_probe_raises_fails(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A present-but-broken sidecar (embed/search raises) → fail, not a false pass."""
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
     _sidecar(vault)
-    monkeypatch.setenv("EXOMEM_RECALL_REEMBED", "off")  # Keep the legacy probe on an empty sidecar.
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_RECALL_REEMBED", "off")  # Keep the legacy probe on an empty sidecar.
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module, "_module_available", lambda _m: True)
     monkeypatch.setattr(doctor_module, "_model_cached", lambda _hub, _dir: True)
 
@@ -1448,11 +1448,11 @@ def test_sidecar_probe_reports_the_resident_encoder_s_fingerprint(
     `model|cls|l2` a served model's vectors are not stored under."""
     import numpy as np
 
-    from exomem import embedding_backend
-    from exomem import embeddings as embeddings_module
+    from evermatter import embedding_backend
+    from evermatter import embeddings as embeddings_module
 
     _sidecar(vault)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(doctor_module, "_module_available", lambda _m: True)
     monkeypatch.setattr(doctor_module, "_model_cached", lambda _hub, _dir: True)
     profile = embedding_backend.EncoderProfile(
@@ -1495,9 +1495,9 @@ def test_sidecar_live_probe_passes_on_built_sidecar(
     # runs every test, so the @pytest.mark.embeddings marker alone doesn't
     # deselect this; the importorskip is what its siblings use to skip cleanly.
     pytest.importorskip("sentence_transformers")
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     embeddings_module._IMPORT_FAILED = False
     embeddings_module.clear_embedding_indexes()
     rows = embeddings_module.get_embedding_index(vault).rebuild_all()
@@ -1510,7 +1510,7 @@ def test_sidecar_live_probe_passes_on_built_sidecar(
 
 
 def test_resource_posture_check_cpu_unknown_is_supported(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import resource_status
+    from evermatter import resource_status
 
     monkeypatch.setattr(
         resource_status,
@@ -1533,7 +1533,7 @@ def test_resource_posture_check_cpu_unknown_is_supported(monkeypatch: pytest.Mon
 def test_resource_posture_check_marginal_gpu_warns_for_hybrid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import resource_status
+    from evermatter import resource_status
 
     monkeypatch.setattr(
         resource_status,
@@ -1558,9 +1558,9 @@ def test_resource_posture_check_marginal_gpu_warns_for_hybrid(
 def test_resource_posture_reports_container_variant_without_cuda_import(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import resource_status
+    from evermatter import resource_status
 
-    monkeypatch.setenv("EXOMEM_CONTAINER_VARIANT", "cuda")
+    monkeypatch.setenv("EVERMATTER_CONTAINER_VARIANT", "cuda")
     monkeypatch.setattr(
         resource_status,
         "gpu_headroom",
@@ -1591,8 +1591,8 @@ def test_runtime_process_check_warns_for_multiple_stdio_servers(
         doctor_module,
         "_list_exomem_processes",
         lambda: [
-            {"pid": 101, "rss_mb": 4096.0, "command": "python -m exomem --transport stdio"},
-            {"pid": 102, "rss_mb": 4096.0, "command": "python -m exomem --transport stdio"},
+            {"pid": 101, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
+            {"pid": 102, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
         ],
     )
 
@@ -1610,20 +1610,20 @@ def test_runtime_process_check_recommends_a_lever_the_reader_can_pull(
     """The remedy has to be reachable from the machine that is running out of memory.
 
     It used to lead with HTTP service mode, which will not start without
-    EXOMEM_BASE_URL, a GitHub OAuth app and its credentials (#482). So a laptop
+    EVERMATTER_BASE_URL, a GitHub OAuth app and its credentials (#482). So a laptop
     user with seven sessions and 8 GB resident was told to obtain a public
     hostname to solve a purely local problem (#597). `mode quiet` needs nothing
     external and is the policy the old text was gesturing at.
     """
-    from exomem import mode as mode_module
+    from evermatter import mode as mode_module
 
     monkeypatch.setattr(mode_module, "resolve_mode", lambda: "performance")
     monkeypatch.setattr(
         doctor_module,
         "_list_exomem_processes",
         lambda: [
-            {"pid": 101, "rss_mb": 4096.0, "command": "python -m exomem --transport stdio"},
-            {"pid": 102, "rss_mb": 4096.0, "command": "python -m exomem --transport stdio"},
+            {"pid": 101, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
+            {"pid": 102, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
         ],
     )
 
@@ -1646,15 +1646,15 @@ def test_runtime_process_check_does_not_recommend_the_mode_already_in_use(
     It reads as "you have not tried the fix" when they have, and hides that the
     remaining cost is per-process and structural rather than a setting.
     """
-    from exomem import mode as mode_module
+    from evermatter import mode as mode_module
 
     monkeypatch.setattr(mode_module, "resolve_mode", lambda: "quiet")
     monkeypatch.setattr(
         doctor_module,
         "_list_exomem_processes",
         lambda: [
-            {"pid": 101, "rss_mb": 4096.0, "command": "python -m exomem --transport stdio"},
-            {"pid": 102, "rss_mb": 4096.0, "command": "python -m exomem --transport stdio"},
+            {"pid": 101, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
+            {"pid": 102, "rss_mb": 4096.0, "command": "python -m evermatter --transport stdio"},
         ],
     )
 
@@ -1679,7 +1679,7 @@ def test_runtime_process_check_names_physical_footprint_when_complete(
                 "memory_mb": 275.0,
                 "memory_metric": "physical_footprint",
                 "physical_footprint_mb": 275.0,
-                "command": "python -m exomem --transport streamable-http",
+                "command": "python -m evermatter --transport streamable-http",
             }
         ],
     )
@@ -1693,7 +1693,7 @@ def test_runtime_process_check_names_physical_footprint_when_complete(
 
 
 def test_mps_headroom_reports_policy_controls(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import extract, mode, warmup
+    from evermatter import extract, mode, warmup
 
     monkeypatch.setattr(doctor_module, "_mps_available_for_doctor", lambda: True)
     monkeypatch.setattr(mode, "resolve_mode", lambda: "normal")
@@ -1734,11 +1734,11 @@ def _fake_cpu_torch() -> SimpleNamespace:
 
 @pytest.fixture
 def _cpu_torch(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import cuda_containment
+    from evermatter import cuda_containment
 
     monkeypatch.setattr(doctor_module, "_module_available", lambda name: True)
     monkeypatch.setitem(sys.modules, "torch", _fake_cpu_torch())
-    monkeypatch.delenv("EXOMEM_ALLOW_CPU_TORCH", raising=False)
+    monkeypatch.delenv("EVERMATTER_ALLOW_CPU_TORCH", raising=False)
     # These tests are about the wheel, not the driver: the throwaway CUDA process is stubbed to pass.
     monkeypatch.setattr(cuda_containment, "preflight", lambda env, **_kwargs: cuda_containment.Preflight(True))
 
@@ -1772,7 +1772,7 @@ def test_torch_cuda_escape_hatch_downgrades_the_failure_to_a_warning(
 ) -> None:
     """Opting into CPU on a GPU host is legitimate; it just has to be deliberate."""
     monkeypatch.setattr(doctor_module.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
-    monkeypatch.setenv("EXOMEM_ALLOW_CPU_TORCH", "1")
+    monkeypatch.setenv("EVERMATTER_ALLOW_CPU_TORCH", "1")
 
     check = doctor_module._check_torch_cuda()
 
@@ -1781,7 +1781,7 @@ def test_torch_cuda_escape_hatch_downgrades_the_failure_to_a_warning(
 
 def test_doctor_reports_a_cuda_fault_instead_of_dying_of_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On a host whose CUDA initialization segfaults, a probe in the doctor process ended doctor, the TUI and the wizard."""
-    from exomem import resource_status
+    from evermatter import resource_status
 
     (tmp_path / "torch.py").write_text("import os, signal\nos.kill(os.getpid(), signal.SIGSEGV)\n")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
@@ -1794,7 +1794,7 @@ def test_doctor_reports_a_cuda_fault_instead_of_dying_of_it(tmp_path: Path, monk
 
     canary = SimpleNamespace(cuda=SimpleNamespace(is_available=in_process_cuda_probe), backends=SimpleNamespace(mps=None))
     monkeypatch.setitem(sys.modules, "torch", canary)
-    monkeypatch.setenv("EXOMEM_DEVICE", "gpu")  # the setting that makes a device choice probe CUDA
+    monkeypatch.setenv("EVERMATTER_DEVICE", "gpu")  # the setting that makes a device choice probe CUDA
 
     probe = doctor_module._gpu_probe()
     cuda = doctor_module._check_torch_cuda(probe)
@@ -1835,8 +1835,8 @@ def test_both_platform_censuses_share_one_filter(
     invisible -- each platform would look correct on its own runner.
     """
     samples = [
-        (101, 300 * 1024 * 1024, "python -m exomem --transport stdio", None),
-        (102, 50 * 1024 * 1024, "python -m exomem.media_worker_child --parent 101", None),
+        (101, 300 * 1024 * 1024, "python -m evermatter --transport stdio", None),
+        (102, 50 * 1024 * 1024, "python -m evermatter.media_worker_child --parent 101", None),
         (103, 90 * 1024 * 1024, "python -m http.server", None),
         (104, 10 * 1024 * 1024, "notepad.exe exomem-notes.txt", None),
     ]
@@ -1886,8 +1886,8 @@ def test_the_windows_census_parses_pipes_inside_a_command_line(
         doctor_module,
         "_run_process_census",
         lambda _command, _timeout: (
-            "101|314572800|3900000000|python -m exomem --transport stdio --log 'a|b'\n"
-            "notanumber|1|1|python -m exomem\n"
+            "101|314572800|3900000000|python -m evermatter --transport stdio --log 'a|b'\n"
+            "notanumber|1|1|python -m evermatter\n"
             "\n"
             "103|1048576|2048|\n"
         ),
@@ -1896,7 +1896,7 @@ def test_the_windows_census_parses_pipes_inside_a_command_line(
     samples = doctor_module._windows_process_samples()
 
     assert samples == [
-        (101, 314572800, "python -m exomem --transport stdio --log 'a|b'", 3900000000)
+        (101, 314572800, "python -m evermatter --transport stdio --log 'a|b'", 3900000000)
     ]
 
 
@@ -1961,7 +1961,7 @@ def test_a_trimmed_working_set_does_not_read_as_a_free_process(
                 "memory_mb": 1.1,
                 "memory_metric": "rss",
                 "private_commit_mb": 3677.0,
-                "command": "python -m exomem --transport stdio",
+                "command": "python -m evermatter --transport stdio",
             }
         ],
     )
@@ -1980,7 +1980,7 @@ def test_the_shared_service_advice_matches_the_gate_that_admits_it(
 
     This check exists to be acted on, and its one structural remedy for a
     per-process model cost is a shared service. Before #482 that genuinely did
-    require EXOMEM_BASE_URL and a GitHub OAuth app, so the advice said so --
+    require EVERMATTER_BASE_URL and a GitHub OAuth app, so the advice said so --
     which is how a laptop with seven sessions and 8 GB resident was told to
     obtain a public hostname for a purely local problem (#597).
 
@@ -1988,7 +1988,7 @@ def test_the_shared_service_advice_matches_the_gate_that_admits_it(
     this test is what keeps the two together: the conditions doctor names are
     asserted against the gate itself, not against a copy of what it used to do.
     """
-    from exomem import server
+    from evermatter import server
 
     monkeypatch.setattr(
         doctor_module,
@@ -1999,7 +1999,7 @@ def test_the_shared_service_advice_matches_the_gate_that_admits_it(
                 "rss_mb": 1000.0,
                 "memory_mb": 1000.0,
                 "memory_metric": "rss",
-                "command": "python -m exomem --transport stdio",
+                "command": "python -m evermatter --transport stdio",
             }
         ],
     )
@@ -2014,23 +2014,23 @@ def test_the_shared_service_advice_matches_the_gate_that_admits_it(
     assert "if this machine has a public base URL and a GitHub OAuth app" not in check.message
     # And the replacement actually tells the reader what to run.
     assert "no public hostname or GitHub OAuth app is needed" in check.message
-    assert "EXOMEM_REST_API_KEY" in check.message
-    assert "EXOMEM_BASE_URL unset" in check.message
+    assert "EVERMATTER_REST_API_KEY" in check.message
+    assert "EVERMATTER_BASE_URL unset" in check.message
     assert "--host 127.0.0.1" in check.message
 
     # And the gate really does admit exactly what the advice describes.
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "local-key")
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "local-key")
     assert server.local_http_allowed("127.0.0.1") is True
 
     # Each condition the advice names is load-bearing, so a reader following it
     # partially gets a refusal rather than a surprise.
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://example.invalid")
     assert server.local_http_allowed("127.0.0.1") is False
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     assert server.local_http_allowed("127.0.0.1") is False
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "local-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "local-key")
     assert server.local_http_allowed("0.0.0.0") is False
 
 
@@ -2044,7 +2044,7 @@ def test_the_shared_service_advice_appears_in_quiet_mode_too(
     removes it. That branch previously ended on the requirement that no longer
     exists.
     """
-    from exomem import mode as mode_module
+    from evermatter import mode as mode_module
 
     monkeypatch.setattr(mode_module, "resolve_mode", lambda: "quiet")
     monkeypatch.setattr(
@@ -2056,7 +2056,7 @@ def test_the_shared_service_advice_appears_in_quiet_mode_too(
                 "rss_mb": 1000.0,
                 "memory_mb": 1000.0,
                 "memory_metric": "rss",
-                "command": "python -m exomem --transport stdio",
+                "command": "python -m evermatter --transport stdio",
             }
         ],
     )
@@ -2065,7 +2065,7 @@ def test_the_shared_service_advice_appears_in_quiet_mode_too(
 
     assert check is not None
     assert check.details["mode"] == "quiet"
-    assert "EXOMEM_REST_API_KEY" in check.message
+    assert "EVERMATTER_REST_API_KEY" in check.message
     assert "127.0.0.1" in check.message
     assert "run one shared HTTP service if this machine has a public base URL" not in check.message
 
@@ -2087,7 +2087,7 @@ def test_a_platform_without_a_commit_figure_says_nothing_about_one(
                 "rss_mb": 300.0,
                 "memory_mb": 300.0,
                 "memory_metric": "rss",
-                "command": "python -m exomem --transport stdio",
+                "command": "python -m evermatter --transport stdio",
             }
         ],
     )
@@ -2101,11 +2101,11 @@ def test_a_platform_without_a_commit_figure_says_nothing_about_one(
 
 def test_warm_fails_when_the_multilingual_query_artifact_is_unavailable(monkeypatch, capsys):
     """A warm success must prepare ordinary image queries for offline use."""
-    from exomem import embeddings
-    from exomem.embedding_backend import ModelFilesUnavailable
+    from evermatter import embeddings
+    from evermatter.embedding_backend import ModelFilesUnavailable
 
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(embeddings, "get_reranker", lambda: object())
@@ -2123,8 +2123,8 @@ def test_warm_fails_when_the_multilingual_query_artifact_is_unavailable(monkeypa
 
 def test_doctor_names_the_selected_onnx_speech_backend(monkeypatch):
     """An ONNX-only deployment must not report an unavailable torch engine."""
-    from exomem import extract
-    from exomem.onnx_asr_runtime import OnnxWhisperBackend
+    from evermatter import extract
+    from evermatter.onnx_asr_runtime import OnnxWhisperBackend
 
     monkeypatch.setattr(extract, "get_transcriber", OnnxWhisperBackend)
 
@@ -2136,9 +2136,9 @@ def test_doctor_names_the_selected_onnx_speech_backend(monkeypatch):
 
 def test_doctor_reports_a_missing_multilingual_query_artifact(monkeypatch):
     """A populated HF cache alone no longer prepares ordinary image queries."""
-    from exomem import embeddings, media_models
+    from evermatter import embeddings, media_models
 
-    monkeypatch.setenv("EXOMEM_EMBED_BACKEND", "onnx")
+    monkeypatch.setenv("EVERMATTER_EMBED_BACKEND", "onnx")
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     monkeypatch.setattr(doctor_module, "_model_cached", lambda *_: True)
     monkeypatch.setattr(media_models, "media_model_cached", lambda _: False)

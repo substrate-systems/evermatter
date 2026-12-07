@@ -27,6 +27,7 @@ The fakes stand in for `uv` and for the service venv's interpreter, so nothing
 here touches a real environment, index, or service.
 """
 
+# Release boundary: every module string here stays `exomem`; its stubs and assertions name the modules that the operator scripts keep as `exomem`; the D5 removal review flips it.
 from __future__ import annotations
 
 import json

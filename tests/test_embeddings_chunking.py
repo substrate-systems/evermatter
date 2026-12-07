@@ -16,7 +16,7 @@ import random
 
 import pytest
 
-from exomem import embeddings
+from evermatter import embeddings
 
 
 def _legacy_chunk_text(title: str, body: str) -> list[str]:
@@ -238,7 +238,7 @@ _ADVERSARIAL = {
 def test_no_character_capped_chunk_exceeds_the_encoder_limit(case: str) -> None:
     tokenizers = pytest.importorskip("tokenizers")
     huggingface_hub = pytest.importorskip("huggingface_hub")
-    from exomem import embedding_backend
+    from evermatter import embedding_backend
 
     # The embeddings job fetches the pinned tokenizer; a cold, offline cache
     # fails here instead of skipping, so the bound is never silently unchecked.

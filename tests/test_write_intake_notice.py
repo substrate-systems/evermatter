@@ -15,8 +15,8 @@ import pytest
 import test_write_intake
 from test_write_no_loss import _mcp, _mcp_call
 
-from exomem import write_intake, write_intake_notice
-from exomem import write_intake_kept as kept
+from evermatter import write_intake, write_intake_notice
+from evermatter import write_intake_kept as kept
 
 drainer = test_write_intake.drainer
 managers = test_write_intake.managers
@@ -110,7 +110,7 @@ def test_a_kept_row_joins_the_notice_when_its_grace_ends_with_no_store_change(
 def test_a_full_kept_cap_shows_its_line_alone(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: a scope at its kept cap lost every later input with no word to the person until a
     save of theirs was refused."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
 

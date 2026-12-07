@@ -118,7 +118,7 @@ def identifiers(case: dict, vault: Path | None = None) -> dict[str, list[str]]:
     matter, which search results and ``read_page`` calls carry. A row reference may appear as its item key.
     A wikilink to a page is matched by ``linked_pages``, not here.
     """
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     keys = {row.get("ref"): row.get("item_key") for row in case.get("decisive_rows") or []}
     out = {}
@@ -154,8 +154,8 @@ def linked_pages(result: str, vault: Path, resolver) -> set[str]:
     The product's own parser reads the wikilinks and its resolver resolves them, so a link counts exactly when
     the product would follow it: by title in any case, by file name, or by path.
     """
-    from exomem.find_results import wikilink_references
-    from exomem.vault import normalize_wikilink
+    from evermatter.find_results import wikilink_references
+    from evermatter.vault import normalize_wikilink
 
     try:
         texts = _texts(json.loads(result))
@@ -180,7 +180,7 @@ def marks(steps: list[dict], case: dict, vault: Path | None = None) -> dict[str,
     pages = {ref.removesuffix(".md"): ref for ref in case["decisive_refs"] if ref.endswith(".md")}
     resolver = None
     if vault is not None and pages:
-        from exomem.vault import WikilinkResolver
+        from evermatter.vault import WikilinkResolver
 
         resolver = WikilinkResolver(vault)  # built once per trace: it walks the frozen vault
     number = 0

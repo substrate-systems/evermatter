@@ -26,7 +26,7 @@ def test_recording_pins_only_the_requested_profile_and_refuses_a_different_cache
     worker.write_text(
         "import json, os, sys\nfrom pathlib import Path\n"
         "Path(sys.argv[3]).write_text(json.dumps({'shapes': {}, 'seen': "
-        "{k: v for k, v in os.environ.items() if k.startswith('EXOMEM_')}}))\n"
+        "{k: v for k, v in os.environ.items() if k.startswith(('EXOMEM_', 'EVERMATTER_'))}}))\n"
     )
     scenario_path = tmp_path / "scenario.json"
     scenario_path.write_text(json.dumps({
@@ -38,13 +38,13 @@ def test_recording_pins_only_the_requested_profile_and_refuses_a_different_cache
     monkeypatch.setattr(recording, "WORKER", worker)
     monkeypatch.setattr(recording, "checkout_sha", lambda root: "same-product")
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", "/outside/vault")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", "/outside/vault")
     out = tmp_path / "run"
     target = out / "shapes" / "test" / "profile.json"
     arm = Arm("test", ROOT)
     assert recording.record(scenario, arm, target, tmp_path / "scratch", activation_packet=packet) == []
     recorded = recording.load_recording(target)
-    assert recorded["seen"] == ({"EXOMEM_ACTIVATION_PACKET": packet} if packet else {})
+    assert recorded["seen"] == ({recording.PACKET_SETTING: packet} if packet else {})
     assert recorded.get("activation_packet") == packet
     assert recording.record(scenario, arm, target, tmp_path / "scratch", activation_packet=packet) == []
     problems = recording.record(scenario, arm, target, tmp_path / "scratch", activation_packet="maps")
@@ -66,7 +66,7 @@ def test_recording_pins_only_the_requested_profile_and_refuses_a_different_cache
 def test_full_plugin_run_pins_the_server_and_records_the_selected_profile(tmp_path, monkeypatch, packet):
     """The full session's server must use the requested profile, while outside settings stay scrubbed."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setenv("EXOMEM_UNRELATED_SETTING", "outside")
+    monkeypatch.setenv("EVERMATTER_UNRELATED_SETTING", "outside")
     seed = tmp_path / "seed"
     seed.mkdir()
     case = session_close.Case("probe", "Profile probe", seed, "balanced", ("A request",), tmp_path / "case.json")
@@ -79,8 +79,8 @@ def test_full_plugin_run_pins_the_server_and_records_the_selected_profile(tmp_pa
     def drive(argv, cwd, env, turns, stream_path, hook_turn=None):
         config = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())
         server_env = config["mcpServers"]["exomem"]["env"]
-        assert server_env.get("EXOMEM_ACTIVATION_PACKET") == packet
-        assert "EXOMEM_UNRELATED_SETTING" not in server_env
+        assert server_env.get(recording.PACKET_SETTING) == packet
+        assert "EVERMATTER_UNRELATED_SETTING" not in server_env
         stream = json.dumps({"type": "system", "subtype": "init", "mcp_servers": [{"name": "exomem", "status": "connected"}]}) + "\n"
         stream += json.dumps({"type": "result", "subtype": "success", "result": "An answer"}) + "\n"
         stream_path.write_text(stream)
@@ -96,7 +96,7 @@ def test_full_plugin_run_pins_the_server_and_records_the_selected_profile(tmp_pa
     dry = tmp_path / "dry"
     assert session_close.dry_run(case, Arm("test", ROOT), dry, activation_packet=packet) == []
     server = json.loads((dry / "plugin" / "test-probe" / "mcp.json").read_text())
-    assert server["mcpServers"]["exomem"]["env"].get("EXOMEM_ACTIVATION_PACKET") == packet
+    assert server["mcpServers"]["exomem"]["env"].get(recording.PACKET_SETTING) == packet
 
 
 @pytest.mark.parametrize("suite", ["import", "session-close"])

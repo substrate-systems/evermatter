@@ -21,15 +21,15 @@ import pytest
 from _public_call import public_call
 from test_cloud_cell import LEGACY_VERSION, TOKEN, _build_cloud_server, _teardown_activation
 
-from exomem import call_ledger, cloud_cell, command_surface, prominence, server
+from evermatter import call_ledger, cloud_cell, command_surface, prominence, server
 
 
 @pytest.fixture
 def cell(vault, monkeypatch, tmp_path):
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    for key in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL",
-                "EXOMEM_DISABLE_CALL_LEDGER"):
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    for key in ("EVERMATTER_PROMINENCE", "EVERMATTER_SURFACE", "EVERMATTER_HOSTED_CELL",
+                "EVERMATTER_DISABLE_CALL_LEDGER"):
         monkeypatch.delenv(key, raising=False)
     call_ledger.reset_chain_cache()  # an earlier test's failed append is not this cell's
     mcp, _ = _build_cloud_server(monkeypatch)
@@ -194,7 +194,7 @@ def test_a_save_whose_path_the_server_chose_still_reports_its_note(cell, tool, a
 def test_an_edit_that_names_its_page_by_reference_counts_that_page_once(cell, vault):
     """An assistant may address a page by its `exomem://` reference. The commit
     then reports the page's path, which is the same page under another name."""
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     async def scenario(client):
         saved = await _call(client, "remember", {
@@ -264,10 +264,10 @@ def test_a_recall_the_ledger_could_not_record_is_never_inside_an_idle_interval(
 def _probe(monkeypatch, *, cloud: bool, headers: dict[str, str]) -> dict:
     """What one real HTTP tool call sees as its caller and its applied context."""
     if cloud:
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     else:
-        monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
-    monkeypatch.delenv("EXOMEM_SURFACE", raising=False)
+        monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
     mcp = server.ExomemFastMCP("caller-probe")
 
     @mcp.tool(name="caller_probe")

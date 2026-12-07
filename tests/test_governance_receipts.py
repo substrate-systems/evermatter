@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     delete_directory,
     delete_file,
@@ -38,9 +38,9 @@ from exomem import (
     state_paths,
     writer_lease,
 )
-from exomem import reconcile as reconcile_module
-from exomem.governance import egress, receipts, store
-from exomem.governance.principal import library_scope
+from evermatter import reconcile as reconcile_module
+from evermatter.governance import egress, receipts, store
+from evermatter.governance.principal import library_scope
 
 #: How long a deadlock valve waits before declaring a thread stuck.
 #:
@@ -68,7 +68,7 @@ _IDEMPOTENCY_SQLITE_MEMBER = re.compile(
 @pytest.fixture(autouse=True)
 def receipt_state_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "machine-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(root))
     return root
 
 
@@ -111,7 +111,7 @@ def _write_restricting_policy(vault: Path, pattern: str) -> None:
         f"scope_ids: [\"{_LIFECYCLE_SCOPE}\"]\naudience: external\nceiling: 4\n",
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -129,7 +129,7 @@ def _receipt_records(vault: Path) -> list[dict[str, object]]:
 
 def test_a_candidate_lookup_does_not_emit_a_nested_disclosure_receipt(vault: Path) -> None:
     """Only the outer command's selected text was released and belongs in the event stream."""
-    from exomem.collection_store.preview import canonical_read
+    from evermatter.collection_store.preview import canonical_read
 
     @canonical_read(receipt_boundary="candidate_lookup")
     def candidate(root):
@@ -395,7 +395,7 @@ def test_a_failed_held_open_invalidates_the_catalogue_after_creating_a_part(vaul
 
 
 def test_queued_disclosure_leaves_at_its_deadline_during_part_registration(vault, monkeypatch):
-    from exomem.query_engine import runtime as query_runtime
+    from evermatter.query_engine import runtime as query_runtime
 
     receipts.append_event(
         vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
@@ -432,7 +432,7 @@ def test_queued_disclosure_leaves_at_its_deadline_during_part_registration(vault
 
 
 def test_disclosure_deadline_applies_while_waiting_for_a_new_receipt_part(vault):
-    from exomem.writer_lease import active_manager
+    from evermatter.writer_lease import active_manager
 
     receipts.append_event(
         vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
@@ -470,7 +470,7 @@ def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(
 
     copy = tmp_path / "copy"
     shutil.copytree(vault, copy)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "other-machine-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "other-machine-state"))
     report = receipts.verify_chain(copy)
 
     assert report["valid"] is True
@@ -484,7 +484,7 @@ def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(
     assert (copy / finding.path).resolve() == Path(instance["path"]).resolve()
     assert not Path(finding.path).is_absolute()
 
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(receipt_state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(receipt_state_root))
     assert receipts.verify_chain(vault)["unanchored_instances"] == 0
 
 
@@ -516,7 +516,7 @@ def test_staged_evidence_requires_its_destination_authority(vault: Path, tmp_pat
 def test_events_follow_the_configured_knowledge_base_directory(
     vault: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Vault")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Vault")
     (vault / "Vault").mkdir()
 
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
@@ -638,13 +638,13 @@ def test_critical_intents_are_receipt_first_exactly_once_and_reconcilable(vault:
 
 def test_same_instance_process_appenders_serialize_sequences(vault: Path) -> None:
     script = (
-        "from pathlib import Path; from exomem.governance import receipts; "
+        "from pathlib import Path; from evermatter.governance import receipts; "
         "import sys; receipts.append_event(Path(sys.argv[1]), event_type='disclosure', payload={'outcomes': []})"
     )
     processes = [
         subprocess.Popen(
             [sys.executable, "-c", script, str(vault)],
-            env={**os.environ, "PYTHONPATH": "src", "EXOMEM_DISABLE_EMBEDDINGS": "1"},
+            env={**os.environ, "PYTHONPATH": "src", "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
         )
         for _ in range(4)
     ]
@@ -667,7 +667,7 @@ def test_fresh_sidecar_appenders_bootstrap_once_under_a_shared_lock(tmp_path: Pa
     root = tmp_path / "fresh"
     (root / "Knowledge Base").mkdir(parents=True)
     script = (
-        "from pathlib import Path; from exomem.governance import receipts; import sys,time; "
+        "from pathlib import Path; from evermatter.governance import receipts; import sys,time; "
         "time.sleep(.1); "
         "receipts.append_event(Path(sys.argv[1]), event_type='disclosure', payload={'outcomes': []})"
     )
@@ -1390,7 +1390,7 @@ def test_reconcile_dry_run_keeps_evidence_and_operational_files_byte_identical(v
     derivative = vault / "Knowledge Base" / "Notes" / "derived.bin"
     derivative.parent.mkdir(exist_ok=True)
     derivative.write_bytes(b"unchanged")
-    state_root = Path(os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"])
+    state_root = Path(os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"])
     before = _semantic_snapshot(
         vault,
         state_root,
@@ -1528,7 +1528,7 @@ def test_barrier_synchronized_first_label_digests_are_process_safe(
     go = tmp_path / "go"
     script = (
         "import os,sys,time; from pathlib import Path; "
-        "from exomem.governance import receipts; "
+        "from evermatter.governance import receipts; "
         "vault,ready,go=map(Path,sys.argv[1:4]); "
         "original=receipts.os.urandom; "
         "receipts.os.urandom=lambda n:(ready.joinpath('secret-'+str(os.getpid())).touch(),time.sleep(.25),original(n))[2]; "
@@ -1539,8 +1539,8 @@ def test_barrier_synchronized_first_label_digests_are_process_safe(
     env = {
         **os.environ,
         "PYTHONPATH": "src",
-        "EXOMEM_DISABLE_EMBEDDINGS": "1",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(receipt_state_root),
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(receipt_state_root),
     }
     processes = [
         subprocess.Popen(
@@ -2142,7 +2142,7 @@ def test_governed_file_delete_records_lifecycle_before_terminal_and_keeps_lineag
 
 
 def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(vault):
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/identity-lifecycle.md"
     (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Governed lifecycle\n", encoding="utf-8")
@@ -2179,8 +2179,8 @@ def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(va
 
 @pytest.mark.parametrize("changed", ["destination", "temporary"])
 def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, monkeypatch, changed):
-    from exomem import held_fs
-    from exomem.governance import lifecycle
+    from evermatter import held_fs
+    from evermatter.governance import lifecycle
 
     root = lifecycle._tombstone_root(vault)
     root.mkdir(parents=True)
@@ -2213,7 +2213,7 @@ def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, 
 def test_a_busy_lifecycle_domain_refuses_a_marker_write_as_a_lifecycle_error(vault, monkeypatch, tmp_path):
     """Delete and recovery roll back on a LifecycleError; a busy domain escaping as another type
     skipped that rollback and left the marker's temporary file in the governance tree."""
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     root = lifecycle._tombstone_root(vault)
     root.mkdir(parents=True)
@@ -2250,9 +2250,9 @@ def test_a_delete_refused_by_a_busy_lifecycle_domain_tells_the_client_when_to_re
 ):
     """A client answers a busy domain by waiting `retry_after_ms`; the delete refusal dropped that
     and the committed=false flag, leaving "MUTATION_BUSY: ..." text with nothing to retry on."""
-    from exomem import commands
-    from exomem.cli_ops import OpError, error_dict
-    from exomem.governance import lifecycle
+    from evermatter import commands
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/busy-delete.md"
     (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Busy delete\n", encoding="utf-8")
@@ -2292,9 +2292,9 @@ def test_a_delete_refused_by_a_busy_lifecycle_domain_tells_the_client_when_to_re
 def test_a_delete_refused_busy_at_its_rename_tells_the_client_when_to_retry(vault, monkeypatch):
     """The rename step takes every identity domain, and its conversion dropped the busy details that
     the marker write already kept, so a refusal there reached the client as plain text."""
-    from exomem import commands
-    from exomem.cli_ops import OpError, error_dict
-    from exomem.governance import lifecycle
+    from evermatter import commands
+    from evermatter.cli_ops import OpError, error_dict
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/busy-rename.md"
     (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Busy rename\n", encoding="utf-8")
@@ -2317,8 +2317,8 @@ def test_a_delete_refused_busy_at_its_rename_tells_the_client_when_to_retry(vaul
 
 
 def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatch):
-    from exomem import held_fs
-    from exomem.governance import lifecycle
+    from evermatter import held_fs
+    from evermatter.governance import lifecycle
 
     root = lifecycle._tombstone_root(vault)
     root.mkdir(parents=True)
@@ -2348,7 +2348,7 @@ def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatc
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ancestor rename while a descendant handle is open")
 def test_lifecycle_removal_preserves_markers_when_an_ancestor_is_exchanged(vault, monkeypatch):
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     root = lifecycle._tombstone_root(vault)
     root.mkdir(parents=True)
@@ -2375,7 +2375,7 @@ def test_lifecycle_removal_preserves_markers_when_an_ancestor_is_exchanged(vault
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink exchange during directory creation")
 def test_lifecycle_directory_creation_refuses_a_redirected_ancestor(vault, tmp_path, monkeypatch):
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     tombstones = lifecycle._tombstone_root(vault)
     tombstones.mkdir(parents=True)
@@ -2423,7 +2423,7 @@ def _write_restriction_shape(vault: Path, pattern: str, *, shape: str) -> None:
         )
     elif rule.exists():
         rule.unlink()
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -2448,7 +2448,7 @@ def test_deleting_a_restricted_item_tombstones_it_however_the_restriction_is_wri
     wikilink to it renders in the clear. It also removes governed material with
     no `governed_delete` audit record.
     """
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/restricted-delete.md"
     (vault / rel).write_text(
@@ -2483,7 +2483,7 @@ def test_a_tombstoned_path_stays_withheld_after_the_policy_is_removed(
     shutil.rmtree(governance / "scopes")
     if (governance / "rules").exists():
         shutil.rmtree(governance / "rules")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -2528,7 +2528,7 @@ def test_tombstone_suppresses_stale_page_before_empty_policy_and_not_same_hash_s
     governance = vault / "Knowledge Base" / "_Governance"
     shutil.rmtree(governance / "scopes")
     shutil.rmtree(governance / "rules")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -2557,7 +2557,7 @@ def test_recovery_uses_committed_deletion_lineage_after_policy_disappears(
     governance = vault / "Knowledge Base" / "_Governance"
     shutil.rmtree(governance / "scopes")
     shutil.rmtree(governance / "rules")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -2651,7 +2651,7 @@ def test_lifecycle_refuses_operational_state_and_every_ancestor(
 def test_recovery_terminal_crash_is_finalized_from_marker_without_replaying_move(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/recovery-crash.md"
     target = vault / rel
@@ -2690,8 +2690,8 @@ def test_recovery_terminal_crash_is_finalized_from_marker_without_replaying_move
 def test_direct_residue_probe_blocks_terminal_even_when_fanout_claims_success(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import index_sync
-    from exomem.governance import lifecycle
+    from evermatter import index_sync
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/stale-row.md"
     target = vault / rel
@@ -2781,7 +2781,7 @@ def test_direct_residue_probes_each_low_level_sidecar(
     schema: str,
     insert: str,
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/probe.md"
     item = lifecycle.ManifestItem(rel, "Knowledge Base/_trash/probe.md", "a" * 64, 1, "file", f"sha256:{'a' * 64}")
@@ -2798,7 +2798,7 @@ def test_direct_residue_probes_each_low_level_sidecar(
 
 
 def test_direct_residue_probes_scene_frame_files(vault: Path) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Evidence/Video/probe.mp4"
     frame_dir = vault / f"{rel}.frames"
@@ -2812,7 +2812,7 @@ def test_direct_residue_probes_scene_frame_files(vault: Path) -> None:
 def test_atomic_delete_refuses_cross_device_before_moving_content(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/cross-device.md"
     target = vault / rel
@@ -2838,7 +2838,7 @@ def test_atomic_delete_refuses_cross_device_before_moving_content(
 def test_directory_census_drift_after_tombstone_refuses_atomic_move(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Scratch/census-drift"
     root = vault / rel
@@ -2877,7 +2877,7 @@ def test_tombstone_gates_registered_and_explicit_routes_without_policy(
     governance = vault / "Knowledge Base" / "_Governance"
     shutil.rmtree(governance / "scopes")
     shutil.rmtree(governance / "rules")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -2931,7 +2931,7 @@ def test_repeat_delete_recover_delete_cycles_have_distinct_persisted_identity(
 def test_governed_delete_retains_tombstone_when_graph_failure_handle_is_returned(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/failed-graph-delete.md"
     target = vault / rel
@@ -2987,7 +2987,7 @@ def test_governed_recovery_retains_markers_when_graph_failure_handle_is_returned
 
 def _coerce_legacy_void_index_callbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the production fan-out's legacy void-callback adaptation."""
-    from exomem import claims, deferred_index, epistemic_graph, graph_sync, lexstore, memory_refs
+    from evermatter import claims, deferred_index, epistemic_graph, graph_sync, lexstore, memory_refs
 
     checkpoint = graph_sync.GraphSyncCheckpoint.create(
         generation=1,
@@ -3017,7 +3017,7 @@ def _coerce_legacy_void_index_callbacks(monkeypatch: pytest.MonkeyPatch) -> None
 def test_governed_delete_keeps_tombstone_for_legacy_void_index_callbacks(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/unverified-legacy-delete.md"
     target = vault / rel
@@ -3080,7 +3080,7 @@ def test_governed_recovery_keeps_markers_for_legacy_void_index_callbacks(
 
 
 def test_index_report_exactness_requires_closed_accepted_codes() -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     assert lifecycle._index_report_is_exact(
         {
@@ -3117,7 +3117,7 @@ def test_index_report_exactness_requires_closed_accepted_codes() -> None:
 
 
 def test_same_cycle_retry_reuses_persisted_operation_identity(vault: Path) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/retry-cycle.md"
     (vault / rel).write_text("# Retry same intent\n", encoding="utf-8")
@@ -3149,7 +3149,7 @@ def test_deletion_crash_windows_reconcile_once_in_receipt_order(
     crash_point: str,
     expected_terminal: str,
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = f"Knowledge Base/Notes/Insights/crash-{crash_point}.md"
     (vault / rel).write_text("# Crash-safe\n", encoding="utf-8")
@@ -3198,7 +3198,7 @@ def test_recovery_crash_windows_reconcile_without_replaying_restore(
     crash_point: str,
     expected_terminal: str,
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = f"Knowledge Base/Notes/Insights/crash-{crash_point}.md"
     target = vault / rel
@@ -3278,7 +3278,7 @@ def test_governed_multi_item_directory_delete_and_inverse_recovery(vault: Path) 
     governance = vault / "Knowledge Base" / "_Governance"
     shutil.rmtree(governance / "scopes")
     shutil.rmtree(governance / "rules")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -3321,7 +3321,7 @@ def test_hypothetical_restore_frontmatter_can_govern_without_deletion_lineage(
         f"scope_ids: [\"{_LIFECYCLE_SCOPE}\"]\naudience: external\nceiling: 4\n",
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -3339,7 +3339,7 @@ def test_explicit_l6_only_material_is_an_ungoverned_lifecycle_noop(vault: Path) 
     _write_restricting_policy(vault, "Notes/Insights/explicit-l6.md")
     rule = vault / "Knowledge Base" / "_Governance" / "rules" / "lifecycle.yaml"
     rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 4", "ceiling: 6"), encoding="utf-8")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -3359,7 +3359,7 @@ def test_blocked_policy_treats_deleted_material_as_governed(vault: Path) -> None
     _write_restricting_policy(vault, "Notes/Insights/blocked-policy.md")
     rule = vault / "Knowledge Base" / "_Governance" / "rules" / "lifecycle.yaml"
     rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 4", "ceiling: 9"), encoding="utf-8")
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -3387,7 +3387,7 @@ def test_stable_memory_ref_remains_tombstoned_after_source_disappears(vault: Pat
     governance = vault / "Knowledge Base" / "_Governance"
     shutil.rmtree(governance / "scopes")
     shutil.rmtree(governance / "rules")
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     policy._CACHE.clear()
 
@@ -3397,7 +3397,7 @@ def test_stable_memory_ref_remains_tombstoned_after_source_disappears(vault: Pat
 def test_media_recovery_stays_hidden_until_clip_is_rebuilt(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     rel = "Knowledge Base/Notes/Insights/recover-image.png"
     target = vault / rel
     target.write_bytes(b"not-a-real-image-but-an-exact-artifact")
@@ -3418,7 +3418,7 @@ def test_media_recovery_stays_hidden_until_clip_is_rebuilt(
 def test_media_recovery_can_activate_when_clip_is_explicitly_disabled(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     rel = "Knowledge Base/Notes/Insights/recover-disabled-image.png"
     target = vault / rel
     target.write_bytes(b"exact-disabled-artifact")
@@ -3444,7 +3444,7 @@ def test_media_recovery_can_activate_when_clip_is_explicitly_disabled(
 def test_staged_recovery_tombstones_a_custom_restore_path(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     original = "Knowledge Base/Notes/Insights/custom-origin.md"
     custom = "Knowledge Base/Notes/Insights/custom-target.md"
@@ -3472,7 +3472,7 @@ def test_staged_recovery_tombstones_a_custom_restore_path(
 def test_directory_target_with_uncaptured_extra_file_is_not_exact(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Scratch/target-census"
     root = vault / rel
@@ -3509,10 +3509,10 @@ def test_directory_target_with_uncaptured_extra_file_is_not_exact(
 def test_scene_enabled_video_recovery_finalizes_after_exact_scene_rebuild(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    monkeypatch.setenv("EXOMEM_VIDEO_SCENE_FRAMES", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     rel = "Knowledge Base/Notes/Insights/recover-video.mp4"
     (vault / rel).write_bytes(b"video-recovery-artifact")
     _write_restricting_policy(vault, "Notes/Insights/recover-video.mp4")
@@ -3546,7 +3546,7 @@ def test_scene_enabled_video_recovery_finalizes_after_exact_scene_rebuild(
 
 
 def test_corrupt_lifecycle_marker_fails_closed_for_stale_egress(vault: Path) -> None:
-    from exomem.governance import lifecycle, membership, policy
+    from evermatter.governance import lifecycle, membership, policy
 
     rel = "Knowledge Base/Notes/Insights/corrupt-marker.md"
     (vault / rel).write_text("# Corrupt marker secret\n", encoding="utf-8")
@@ -3578,7 +3578,7 @@ def test_corrupt_lifecycle_marker_fails_closed_for_stale_egress(vault: Path) -> 
 
 
 def test_redirected_lifecycle_marker_manifest_fails_closed(vault: Path) -> None:
-    from exomem.governance import lifecycle, membership, policy
+    from evermatter.governance import lifecycle, membership, policy
 
     rel = "Knowledge Base/Notes/Insights/redirected-marker.md"
     (vault / rel).write_text("# Redirected marker secret\n", encoding="utf-8")
@@ -3639,7 +3639,7 @@ def test_lifecycle_tombstone_root_symlink_is_refused_before_intent_or_move(
 def test_tombstone_projection_validates_receipt_binding_once_per_snapshot(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/snapshot-cache.md"
     (vault / rel).write_text("# Snapshot cache\n", encoding="utf-8")
@@ -3672,7 +3672,7 @@ def test_tombstone_projection_validates_receipt_binding_once_per_snapshot(
 def test_lifecycle_reuses_closed_receipt_evidence_after_an_append(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     receipts.append_event(
         vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
@@ -3709,7 +3709,7 @@ def test_lifecycle_reuses_closed_receipt_evidence_after_an_append(
 def test_marker_revision_tracks_pending_edits_but_skips_ordinary_disclosure(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     empty = lifecycle.tombstone_snapshot(vault)
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
@@ -3754,8 +3754,8 @@ def test_marker_revision_tracks_pending_edits_but_skips_ordinary_disclosure(
 def test_tombstone_replay_honors_a_background_stop_without_a_read_budget(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import foreground_priority
-    from exomem.governance import lifecycle
+    from evermatter import foreground_priority
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/stopped-replay.md"
     (vault / rel).write_text("# Retired\n", encoding="utf-8")
@@ -3783,7 +3783,7 @@ def test_tombstone_replay_honors_a_background_stop_without_a_read_budget(
 def test_reconcile_refuses_marker_redirected_away_from_original_source(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/reconcile-original.md"
     original = vault / rel
@@ -3834,8 +3834,8 @@ def test_reconcile_refuses_marker_redirected_away_from_original_source(
 def test_video_deletion_proves_scene_child_sidecar_residue_absent(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import scene_frames
-    from exomem.governance import lifecycle
+    from evermatter import scene_frames
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Insights/scene-residue.mp4"
     target = vault / rel
@@ -3880,10 +3880,10 @@ def test_video_deletion_proves_scene_child_sidecar_residue_absent(
 def test_scene_recovery_is_explicitly_disabled_with_clip(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_VIDEO_SCENE_FRAMES", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     rel = "Knowledge Base/Notes/Insights/recover-video-disabled.mp4"
     (vault / rel).write_bytes(b"disabled-video-recovery")
     _write_restricting_policy(vault, "Notes/Insights/recover-video-disabled.mp4")
@@ -3961,7 +3961,7 @@ def _active_receipt_part(vault: Path) -> Path:
 
 
 def test_lifecycle_read_survives_concurrent_ordinary_appends(vault: Path) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = _lifecycle_vault_with_deletion(vault)
     assert rel in lifecycle.tombstoned_paths(vault)
@@ -4022,7 +4022,7 @@ def test_lifecycle_read_survives_concurrent_ordinary_appends(vault: Path) -> Non
 
 
 def test_active_part_in_place_tamper_fails_lifecycle_reads_closed(vault: Path) -> None:
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     rel = _lifecycle_vault_with_deletion(vault)
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
@@ -4188,7 +4188,7 @@ def test_a_transient_failure_on_an_oversized_active_part_gets_no_retry(
 def test_the_locked_retry_respects_the_bound_disclosure_budget(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import request_budget
+    from evermatter import request_budget
 
     receipts.begin_event(vault, operation="delete", prior=_PRIOR, target=_TARGET)
 

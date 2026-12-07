@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import (
+from evermatter import (
     commands,
     context_roles,
     lexstore,
@@ -13,7 +13,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.working_set_resolve import analyze_turn
+from evermatter.working_set_resolve import analyze_turn
 
 
 def _write(root: Path, rel: str, text: str) -> str:
@@ -752,7 +752,7 @@ def test_a_short_budget_keeps_baseline_instead_of_starting_task_matching(
     material_vault: Path, crowded_project: str, monkeypatch,
 ):
     # A request can afford ordinary completion while lacking the optional task reserve.
-    from exomem import request_budget
+    from evermatter import request_budget
 
     monkeypatch.setattr(request_budget.RequestBudget, "remaining", lambda self: 2.5)
     token = request_budget.set_current(request_budget.RequestBudget(seconds=2.5))

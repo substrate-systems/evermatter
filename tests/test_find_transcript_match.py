@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_mod
-from exomem import scene_frames
-from exomem.embeddings import Scene
-from exomem.find import find
+from evermatter import find as find_mod
+from evermatter import scene_frames
+from evermatter.embeddings import Scene
+from evermatter.find import find
 
 VIDEO_REL = "Knowledge Base/Evidence/Test/clips/standup.mp4"
 
@@ -125,7 +125,7 @@ def test_non_media_page_never_localizes(vault: Path) -> None:
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
 def test_read_at_a_transcript_offset_opens_the_whole_reported_passage(vault: Path, newline: str) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     path = "Knowledge Base/Sources/workshop.md"
     source = vault / path

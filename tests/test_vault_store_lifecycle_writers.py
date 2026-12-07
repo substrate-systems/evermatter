@@ -35,7 +35,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_rederive import PROFILES, settle_to_the_end
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
-from exomem import (
+from evermatter import (
     delete_directory,
     delete_file,
     layout,
@@ -43,16 +43,16 @@ from exomem import (
     recover_from_trash,
     semantic_contract,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import connection
-from exomem.governance import receipts
-from exomem.governance.principal import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.governance import receipts
+from evermatter.governance.principal import (
     library_scope,
     most_restrictive_principal,
     request_scope,
 )
-from exomem.vault_store import (
+from evermatter.vault_store import (
     availability,
     batch,
     derivation,
@@ -518,7 +518,7 @@ def test_a_recovery_to_a_path_the_store_does_not_own_refuses_in_validation_and_a
 
 HARBOUR = "Knowledge Base/Projects/Harbour"
 #: The folder size of the folder-trash cases; the latency drill sets it to 200.
-FOLDER_PAGES = int(os.environ.get("EXOMEM_LIFECYCLE_DRILL_PAGES", "40"))
+FOLDER_PAGES = int(os.environ.get("EVERMATTER_LIFECYCLE_DRILL_PAGES", "40"))
 
 
 def store_folder(root, pages, folder=HARBOUR, related=False):

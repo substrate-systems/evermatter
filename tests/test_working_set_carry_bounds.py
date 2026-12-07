@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from test_working_set_carry import _write, seed_ordinary_notes
 
-from exomem import (
+from evermatter import (
     call_spans,
     lexstore,
     lifecycle_statuses,
@@ -253,8 +253,8 @@ def _seed_withheld_twin(vault: Path, folder: str = PRIVATE, *, audience: str = "
 def _carry(vault: Path, principal) -> tuple:
     """Both rungs' answers, scores included, for `principal`: the reader's
     own view when one exists, else whatever the owner's walk admits."""
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
 
     with request_scope(principal), state_paths.resolution_scope():
         basis = lifecycle_statuses.Basis(vault)
@@ -271,8 +271,8 @@ def _carry(vault: Path, principal) -> tuple:
 def _withholds(vault: Path, principal, path: str) -> bool:
     """Whether `principal`'s admission withholds `path`, asked while it exists:
     a path naming no file withholds nothing."""
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
 
     assert (vault / path).exists()
     with request_scope(principal), state_paths.resolution_scope():
@@ -306,7 +306,7 @@ def test_a_restricted_readers_carry_ranks_as_if_the_withheld_page_were_absent(
     identical to the last digit. Ranked on the catalogue's statistics once
     nothing is withheld, the second would differ. Raw material is never a
     carry row, but the catalogue's statistics count it."""
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     reader = RequestPrincipal(audience_id="external", surface="mcp")
     _seed_withheld_twin(vault, folder)
@@ -349,7 +349,7 @@ def test_the_owners_carry_ranks_as_if_a_page_its_walk_withholds_were_absent(
     governance policy is configured, so the owner ranks on the pages it
     admits whether that page is present or deleted, and both answers are
     identical to the last digit."""
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     owner = owner_principal()
     if source == "owner-rule":
@@ -392,7 +392,7 @@ def test_an_excluded_page_leaves_the_owners_carry_unmoved(vault: Path) -> None:
     """An excluded page never enters the catalogue, so the owner's walk has
     nothing to withhold and the owner ranks on the catalogue's statistics
     with the page present or deleted."""
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     owner = owner_principal()
     _seed_access_policy(vault)
@@ -406,8 +406,8 @@ def test_an_excluded_page_leaves_the_owners_carry_unmoved(vault: Path) -> None:
 
 
 def _statistics_rebuilt(vault: Path, principal) -> int:
-    from exomem.governance import egress
-    from exomem.governance.principal import request_scope
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
 
     with (
         call_spans.meter(call_spans.STATS_REBUILT) as measured,
@@ -427,7 +427,7 @@ def test_after_a_write_an_owner_whose_configuration_cannot_withhold_rebuilds_not
     """Each catalogue write gives the catalogue a new revision. With no
     governance policy, only an access policy, the owner ranks on the
     catalogue's own statistics and rebuilds none."""
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     owner = owner_principal()
     _seed_access_policy(vault)
@@ -439,7 +439,7 @@ def test_after_a_write_an_owner_whose_configuration_cannot_withhold_rebuilds_not
 
 
 def test_a_reader_rebuilds_statistics_only_when_its_admitted_inputs_change(vault: Path) -> None:
-    from exomem.governance.principal import RequestPrincipal
+    from evermatter.governance.principal import RequestPrincipal
 
     reader = RequestPrincipal(audience_id="external", surface="mcp")
     _seed_withheld_twin(vault)
@@ -464,7 +464,7 @@ def test_a_reader_rebuilds_statistics_only_when_its_admitted_inputs_change(vault
 def test_incremental_statistics_equal_a_full_rebuild_after_an_add_an_edit_and_a_delete() -> None:
     """The figures built from the previous corpus's pages equal `CorpusStatistics.of` over the new corpus: the same
     counts, the same first-seen order of words (the idf floor sums in it) and the same page lengths."""
-    from exomem import bm25
+    from evermatter import bm25
 
     texts = {
         "a.md": "alpha beta gamma beta",
@@ -513,7 +513,7 @@ def test_a_corpus_past_the_word_bound_keeps_no_base_and_its_figures_stay_exact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A corpus of mostly unique tokens keeps no base, so its word maps do not stay in memory; it still ranks exactly."""
-    from exomem import bm25
+    from evermatter import bm25
 
     monkeypatch.setattr(lexstore, "_ADMITTED_BASE_WORDS_MAX", 4)
     texts = {"b.md": "f3a9 77c1 beta", "a.md": "alpha 09de beta"}
@@ -566,7 +566,7 @@ def test_incremental_statistics_stay_bit_exact_over_seeded_adds_edits_deletes_an
     """
     import random
 
-    from exomem import bm25
+    from evermatter import bm25
 
     def figures(statistics) -> tuple:
         return (
@@ -610,7 +610,7 @@ def test_incremental_statistics_stay_bit_exact_over_seeded_adds_edits_deletes_an
 
 def test_a_corpus_past_the_base_bound_keeps_no_base_and_its_figures_stay_exact(monkeypatch) -> None:
     """Past the bound no base is kept, so the build counts every page in first-seen order without introducers."""
-    from exomem import bm25
+    from evermatter import bm25
 
     rows = {"a.md": "kappa alpha beta", "b.md": "beta delta delta epsilon", "c.md": "gamma alpha zeta"}
     digests = {path: lexstore._text_digest(text) for path, text in rows.items()}
@@ -758,7 +758,7 @@ def test_a_withheld_row_under_catalogue_ranking_ranks_on_admission(
     # Warm the structural rows, then change admission without changing those rows.
     ranked(True)
     denied.add(withheld)
-    with caplog.at_level(logging.WARNING, logger="exomem.lexstore"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.lexstore"):
         claimed = ranked(True)
     assert lexstore.CATALOGUE_RANKING_CONTRACT_VIOLATION in caplog.text
     assert withheld not in [path for path, _score in claimed]
@@ -779,8 +779,8 @@ def _owner_packet(vault: Path) -> dict:
 
     from test_governance_egress import _reset_caches
 
-    from exomem import commands, working_set_index
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, working_set_index
+    from evermatter.governance.principal import owner_principal, request_scope
 
     _settle(vault)
     working_set_index.WorkingSetIndex(vault).rebuild()
@@ -824,7 +824,7 @@ def test_a_catalogue_query_in_a_carry_scope_stops_when_the_request_budget_is_spe
     """A running query ends within milliseconds of the deadline, with no value and a `deadline` status, instead
     of scanning on after the client has gone. Outside the scope a spent budget changes nothing, and a budget
     with time left stops nothing inside it."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     scan = (
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000000) SELECT count(*) FROM n"
@@ -860,7 +860,7 @@ def test_a_title_listing_the_budget_refuses_is_a_gap_not_a_turn_that_names_nothi
 ) -> None:
     """The title listing asks the budget after the carry named nothing. A refusal leaves the compile with no
     anchor, which reads as a turn that names nothing; the packet names the gap so the slice can say it did not look."""
-    from exomem import request_budget
+    from evermatter import request_budget
 
     _seed_turn_pages(vault)
     _settle(vault)

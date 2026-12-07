@@ -27,8 +27,8 @@ from typing import Any
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness, lexstore, path_mentions, request_budget
+from evermatter import find as find_module
+from evermatter import freshness, lexstore, path_mentions, request_budget
 
 needs_fts5 = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"
@@ -525,7 +525,7 @@ def test_ordinary_read_does_not_negotiate_journal_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write_page(tmp_path, "Knowledge Base/a.md", "journal policy searchable payload")
-    from exomem import bm25
+    from evermatter import bm25
 
     snapshot = find_module.FreshnessSnapshot(tmp_path)
     # Warm build (setup/rebuild MAY negotiate journal mode) before we start

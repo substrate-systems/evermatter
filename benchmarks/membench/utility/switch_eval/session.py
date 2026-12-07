@@ -261,7 +261,7 @@ def session_env(parent: Mapping[str, str], slot: Slot, spec: ArmSpec) -> dict[st
         env.update(CLIENT_PINS)
         return env
     env.update(product_env(slot, spec))
-    env["EXOMEM_RETRIEVE_INJECT_CLI"] = "1"
+    env["EVERMATTER_RETRIEVE_INJECT_CLI"] = "1"
     env.update(CLIENT_PINS)
     # Discovery waits at the tap's ready gate. Let that bounded setup finish
     # before the client gives up connecting (MCP_TIMEOUT is in milliseconds).
@@ -295,7 +295,7 @@ class SessionInputs:
         product = {
             key: self.env[key]
             for key in sorted(self.env)
-            if key.startswith("EXOMEM_") or key in ("PATH", "MCP_TIMEOUT")
+            if key.startswith("EVERMATTER_") or key in ("PATH", "MCP_TIMEOUT")
         }
         return sha256_text(
             canonical_json(
@@ -485,7 +485,7 @@ def hook_push(event: Mapping) -> str:
 def _fallback_push() -> str:
     """The retrieve hook's own text for a working-set ladder that reached nothing."""
 
-    from exomem._hooks import exomem_retrieve_nudge
+    from evermatter._hooks import exomem_retrieve_nudge
 
     return exomem_retrieve_nudge._MCP_ACTIVATION  # noqa: SLF001 - the hook's own fallback constant
 

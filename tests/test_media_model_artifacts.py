@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from exomem import embedding_backend as backend
+from evermatter import embedding_backend as backend
 
 
 def test_cold_media_artifact_fetches_the_declared_graph_weights_and_metadata(tmp_path, monkeypatch):
@@ -67,9 +67,9 @@ def test_a_face_model_entry_that_drops_its_licence_sources_is_refused():
     import copy
     from importlib.resources import files
 
-    from exomem import media_models
+    from evermatter import media_models
 
-    shipped = json.loads(files("exomem").joinpath("media_models.json").read_text(encoding="utf-8"))
+    shipped = json.loads(files("evermatter").joinpath("media_models.json").read_text(encoding="utf-8"))
     entry = copy.deepcopy(shipped["face-embed"])
     media_models.check_entry("face-embed", entry)
     del entry["source"]["license_sources"]

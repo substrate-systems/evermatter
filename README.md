@@ -648,10 +648,10 @@ years after it is published. Earlier versions stay AGPL-3.0-or-later;
 | Path | Licence |
 |---|---|
 | `plugins/` (the Claude Code and Evermatter Cloud client plugins) | Apache-2.0, see [`plugins/claude-code/LICENSE`](plugins/claude-code/LICENSE) |
-| `src/exomem/_scaffold/` (the starter skill and vault scaffold) | Apache-2.0, see [`src/exomem/_licenses/Apache-2.0.txt`](src/exomem/_licenses/Apache-2.0.txt) |
+| `src/evermatter/_scaffold/` (the starter skill and vault scaffold) | Apache-2.0, see [`src/evermatter/_licenses/Apache-2.0.txt`](src/evermatter/_licenses/Apache-2.0.txt) |
 | `infra/topolvm/` | Apache-2.0, upstream's own licence |
 
-The plugin hooks under `plugins/claude-code/hooks/` are copies of `src/exomem/_hooks/`. The
+The plugin hooks under `plugins/claude-code/hooks/` are copies of `src/evermatter/_hooks/`. The
 source stays FSL-1.1-ALv2; the copies the plugin ships are Apache-2.0.
 
 Evermatter Cloud offers its source from the app and from the MCP handshake, which names the

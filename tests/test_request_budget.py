@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import command_surface, request_budget
+from evermatter import command_surface, request_budget
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +68,7 @@ def test_a_malformed_override_falls_back_to_the_default_with_one_warning(
 ) -> None:
     """A typo in an operator variable must not remove the bound entirely."""
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, "soon-ish")
-    with caplog.at_level(logging.WARNING, logger="exomem.request_budget"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.request_budget"):
         for index in range(3):
             with command_surface.mcp_request_context(f"req-{index}", tool="ask_memory"):
                 budget = request_budget.current()
@@ -78,7 +78,7 @@ def test_a_malformed_override_falls_back_to_the_default_with_one_warning(
     warnings = [
         record
         for record in caplog.records
-        if record.levelno >= logging.WARNING and record.name == "exomem.request_budget"
+        if record.levelno >= logging.WARNING and record.name == "evermatter.request_budget"
     ]
     assert len(warnings) == 1
     assert request_budget.BUDGET_ENV_VAR in warnings[0].getMessage()
@@ -157,7 +157,7 @@ def test_no_tool_exposes_a_budget_argument() -> None:
     """
     import inspect
 
-    from exomem import commands
+    from evermatter import commands
 
     offenders = [
         (command.name, name)

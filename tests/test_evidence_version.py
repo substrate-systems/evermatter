@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, memory_refs, semantic_index
-from exomem.episode_recovery import EpisodeInputOwner
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.writer_lease import invoke_command
+from evermatter import commands, memory_refs, semantic_index
+from evermatter.episode_recovery import EpisodeInputOwner
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
 
 _REL = "Knowledge Base/Sources/material-version.md"
 _ID = "12345678-1234-5678-1234-567812345678"
@@ -92,7 +92,7 @@ def test_material_version_requires_a_complete_page_or_current_exact_unit(vault: 
 @pytest.mark.parametrize("metadata", ["capture: .nan\n", "capture: 1\ncapture: 2\n"])
 def test_invalid_material_metadata_has_no_binding(vault: Path, metadata: str) -> None:
     """Nonfinite values and duplicate YAML keys cannot masquerade as retained inputs."""
-    from exomem.provenance import evidence_version
+    from evermatter.provenance import evidence_version
 
     path = _write(vault, metadata)
     with pytest.raises(ValueError):
@@ -140,7 +140,7 @@ def test_unrepresentable_timestamp_does_not_break_page_or_recap_binding(vault: P
 @pytest.mark.parametrize("scalar", ["!!timestamp invalid", "!!bool invalid"])
 def test_invalid_explicit_scalar_has_the_binding_failure_contract(scalar: str) -> None:
     """Malformed typed scalars cannot escape as parser implementation exceptions."""
-    from exomem.provenance import evidence_version
+    from evermatter.provenance import evidence_version
 
     with pytest.raises(ValueError, match="EVIDENCE_VERSION_INVALID"):
         evidence_version(f"---\ncapture: {scalar}\n---\n\nRetained evidence.\n")

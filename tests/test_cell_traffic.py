@@ -11,7 +11,7 @@ from pathlib import Path
 
 from cellctl_cell_readiness import cell_readiness
 
-from exomem.cell_traffic import RETENTION_HOURS, CellTraffic
+from evermatter.cell_traffic import RETENTION_HOURS, CellTraffic
 
 HOUR = 3600
 # 2025-11-10T10:00:00Z, an hour boundary.

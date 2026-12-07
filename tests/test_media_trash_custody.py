@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import list_trash, originals
-from exomem import vault as vault_module
+from evermatter import list_trash, originals
+from evermatter import vault as vault_module
 
 
 @pytest.mark.parametrize("body", ["", "Independent content that must remain visible."])

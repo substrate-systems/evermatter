@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     adopt,
     adoption_plan,
     adoption_run,
@@ -28,10 +28,10 @@ from exomem import (
     source_taxonomy,
     writer_lease,
 )
-from exomem import (
+from evermatter import (
     vault as vault_module,
 )
-from exomem.vault import parse_frontmatter
+from evermatter.vault import parse_frontmatter
 
 TODAY = dt.date(2026, 7, 14)
 SOURCES = "Knowledge Base/Sources"
@@ -145,7 +145,7 @@ def test_an_apply_call_logs_its_sources_read_and_its_first_chunk_so_a_long_hold_
     vault = _vault(tmp_path, {f"Coll/note-{n}.md": f"# Note {n}\n\ntext {n}\n" for n in range(3)})
     run_id, planned = _import(vault, path="Coll", include=["Coll"])
 
-    with caplog.at_level("INFO", logger="exomem.adoption_run"):
+    with caplog.at_level("INFO", logger="evermatter.adoption_run"):
         adoption_run.apply(vault, run_id=run_id, plan_id=planned["plan"]["plan_id"], today=TODAY)
 
     (opening,) = [r for r in caplog.records if getattr(r, "event", None) == "adoption_apply_opening"]
@@ -640,16 +640,16 @@ def test_default_detail_result_carries_what_a_caller_needs_to_continue(
 ) -> None:
     from starlette.testclient import TestClient
 
-    from exomem import server
+    from evermatter import server
 
     old = vault / "Old Notes"
     old.mkdir()
     for n in range(2):
         (old / f"note-{n}.md").write_text(f"# Note {n}\n", encoding="utf-8")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "studio-key")
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "studio-key")
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     client = TestClient(server.build_server(require_auth=False).http_app())
 
     def call(body: dict) -> dict:
@@ -1074,7 +1074,7 @@ def test_the_plan_and_apply_replies_carry_the_plan_warning_and_the_apply_reply_t
 ) -> None:
     from starlette.testclient import TestClient
 
-    from exomem import server
+    from evermatter import server
 
     for root in ("first", "second"):
         (vault / "_Imports" / root / "Coll").mkdir(parents=True)
@@ -1082,9 +1082,9 @@ def test_the_plan_and_apply_replies_carry_the_plan_warning_and_the_apply_reply_t
     run_id, planned = _import(vault, path="_Imports/first", include=["_Imports/first"])
     _apply_all(vault, run_id, planned["plan"]["plan_id"])
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "studio-key")
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("EXOMEM_CF_ACCESS_AUD", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "studio-key")
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_CF_ACCESS_AUD", raising=False)
     client = TestClient(server.build_server(require_auth=False).http_app())
 
     def call(body: dict, *, detail: str = "compact") -> dict:
@@ -1520,7 +1520,7 @@ def test_a_raw_protected_source_is_not_rewritten_to_record_an_import_path(tmp_pa
 
     from duplicate_fixtures import source_filing
 
-    from exomem import duplicates
+    from evermatter import duplicates
 
     vault = _vault(tmp_path, {})
     text = "text that an owner keeps raw-protected"

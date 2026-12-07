@@ -16,8 +16,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem import local_ingress, server_auth
-from exomem.__main__ import _attach_main, main
+from evermatter import local_ingress, server_auth
+from evermatter.__main__ import _attach_main, main
 
 OWNER_ID = 4242
 
@@ -29,12 +29,12 @@ def operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.chdir(tmp_path)  # the CLI loads the working directory's `.env`: this one has none
     monkeypatch.setattr(settings, "home", tmp_path / "fastmcp-home")
-    for name in ("EXOMEM_OAUTH_STORAGE_URL", "EXOMEM_WRITER_LEASE_URL"):
+    for name in ("EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_WRITER_LEASE_URL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://memory.example")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "cli-signing-root")
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(OWNER_ID))
-    monkeypatch.setenv("EXOMEM_GITHUB_USERNAME", "example-owner")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", "cli-signing-root")
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(OWNER_ID))
+    monkeypatch.setenv("EVERMATTER_GITHUB_USERNAME", "example-owner")
     return tmp_path
 
 
@@ -88,7 +88,7 @@ def test_auth_sessions_lists_local_sessions_by_ingress(
 def test_revoke_one_and_revoke_all_end_local_sessions(
     operator: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.auth_sessions import secrets
+    from evermatter.auth_sessions import secrets
 
     token_urlsafe = secrets.token_urlsafe
     session_ids = iter(("-synthetic-home-session", "synthetic-codex-session"))
@@ -151,10 +151,10 @@ def test_issue_local_rejects_a_client_label_that_is_not_a_plain_identifier(
 def test_issue_local_needs_the_owner_identity(
     operator: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("EXOMEM_GITHUB_USERNAME")
+    monkeypatch.delenv("EVERMATTER_GITHUB_USERNAME")
 
     assert main(["auth", "issue-local", "--client", "home", "--output", str(operator / "t")]) == 2
-    assert "EXOMEM_GITHUB_USERNAME" in capsys.readouterr().err
+    assert "EVERMATTER_GITHUB_USERNAME" in capsys.readouterr().err
     assert not (operator / "t").exists()
 
 
@@ -239,8 +239,8 @@ def test_attach_reads_its_token_and_port_from_the_environment(
 ) -> None:
     source = tmp_path / "a.txt"
     source.write_text("hello")
-    monkeypatch.setenv("EXOMEM_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
-    monkeypatch.setenv("EXOMEM_LOCAL_PORT", "9123")
+    monkeypatch.setenv("EVERMATTER_LOCAL_TOKEN_FILE", str(_token_file(tmp_path)))
+    monkeypatch.setenv("EVERMATTER_LOCAL_PORT", "9123")
     urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -303,25 +303,25 @@ def test_attach_reports_an_unreachable_listener(
 def test_attach_needs_a_token_file_and_a_valid_port(
     argv: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOCAL_TOKEN_FILE", raising=False)
-    monkeypatch.delenv("EXOMEM_LOCAL_PORT", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOCAL_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOCAL_PORT", raising=False)
     with pytest.raises(SystemExit) as exc:
         _attach_main(argv)
     assert exc.value.code == 2
 
 
 def test_attach_is_a_cli_only_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem.__main__ import _CLI_ONLY_SUBCOMMANDS
+    from evermatter.__main__ import _CLI_ONLY_SUBCOMMANDS
 
     assert "attach" in _CLI_ONLY_SUBCOMMANDS
-    monkeypatch.delenv("EXOMEM_LOCAL_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOCAL_TOKEN_FILE", raising=False)
     with pytest.raises(SystemExit):
         main(["attach", str(tmp_path / "missing.txt")])
 
 
 def _service_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **env: str):
     """The real service app in process; it authorizes the CLI's bearer as it would a local client token."""
-    from exomem import server, server_transfer
+    from evermatter import server, server_transfer
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
 
@@ -329,8 +329,8 @@ def _service_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **env: str):
         return function(*args, **kwargs)
 
     monkeypatch.setattr(server_transfer, "run_in_threadpool", inline_threadpool)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "exo_s1.synthetic-local-token")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "exo_s1.synthetic-local-token")
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     return server.build_server(require_auth=False).http_app()
@@ -374,7 +374,7 @@ def test_attach_resumes_an_interrupted_archive_upload_on_its_next_run(
     import io
     import zipfile
 
-    from exomem.state_paths import state_store_root
+    from evermatter.state_paths import state_store_root
 
     app = _service_app(tmp_path, monkeypatch)
     buffer = io.BytesIO()
@@ -419,7 +419,7 @@ def test_attach_reconciles_a_timed_out_part_before_continuing(
     """A proxy timeout after accepted bytes must resume their offset without another upload session."""
     import hashlib
 
-    from exomem import upload_sessions
+    from evermatter import upload_sessions
 
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 1024)
     app = _service_app(tmp_path, monkeypatch)
@@ -451,7 +451,7 @@ def test_attach_sends_smaller_parts_after_a_proxy_times_out_on_a_large_one(
     """A proxy that drops every part above its limit ends a run that retries at the full part size."""
     import hashlib
 
-    from exomem import upload_sessions
+    from evermatter import upload_sessions
 
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 1024)
     app = _service_app(tmp_path, monkeypatch)
@@ -489,7 +489,7 @@ def test_attach_keeps_the_speaker_label_choice(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     option: str, resumable: bool, expected: bool,
 ) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
     source = tmp_path / "recording.wav"
     source.write_bytes(b"recording bytes")
@@ -514,7 +514,7 @@ def test_attach_sends_a_file_the_listener_refuses_as_too_large_through_a_session
     """The service reads its cap from its own environment file, which the CLI never sees. A CLI
     that trusts its own reading sends to `/upload`, gets 413 and exits."""
     # The CLI's bearer reaches the public path in process, whose cap stands for the listener's.
-    app = _service_app(tmp_path, monkeypatch, EXOMEM_UPLOAD_MAX_BYTES="64")
+    app = _service_app(tmp_path, monkeypatch, EVERMATTER_UPLOAD_MAX_BYTES="64")
     source = tmp_path / "samples.json"
     source.write_bytes(b'{"heart_rate": [61, 62, 63]}' * 20)
     transport = _ServiceTransport(app)
@@ -536,7 +536,7 @@ def test_attach_keeps_an_upload_whose_commit_found_the_disk_full_and_commits_it_
     import errno
     import threading
 
-    from exomem import preserve, upload_sessions
+    from evermatter import preserve, upload_sessions
 
     app = _service_app(tmp_path, monkeypatch)
     real, calls = preserve.preserve_stream, []
@@ -626,8 +626,8 @@ def test_attach_reports_a_persistent_commit_failure_without_losing_the_held_byte
     import errno
     import threading
 
-    from exomem import preserve, upload_sessions
-    from exomem.state_paths import state_store_root, vault_state_dir
+    from evermatter import preserve, upload_sessions
+    from evermatter.state_paths import state_store_root, vault_state_dir
 
     app = _service_app(tmp_path, monkeypatch)
 
