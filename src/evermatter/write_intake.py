@@ -7,8 +7,9 @@ serving HTTP process an eligible save is accepted instead: its arguments go to
 ``queued`` receipt. One drainer thread applies the queued saves, through
 ``writer_lease.invoke_command``, as the principal that sent each one, so every
 ordinary check still runs. Logins take turns: each login's saves apply in
-acceptance order, and one login's backlog delays another login's save by at
-most one save (`_claim_head`).
+acceptance order. A login's append or create waits for at most one save of
+each other login's backlog of appends; any other save keeps acceptance order
+with the earlier saves of other logins (`_claim_head`, `_held_by_order`).
 
 Exactly once: the drainer replays a save under its own explicit identity,
 ``intake:<id>``, which the idempotency store keeps for 24 hours. Before the
