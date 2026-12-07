@@ -1141,8 +1141,12 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
     elif details.get("save") is not None:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if details["save"].get("state") == "unknown" else "held"
-        upload_handoff.update_status(vault_root, name, state=state, code=details["save"].get("code"),
-                                     file=details.get("file"))
+        fields: dict[str, Any] = {"state": state, "code": details["save"].get("code")}
+        if details.get("file") is not None:
+            fields["file"] = details["file"]
+        if isinstance(details["save"].get("diagnostics"), Mapping):
+            fields["diagnostics"] = details["save"]["diagnostics"]
+        upload_handoff.update_status(vault_root, name, **fields)
     else:
         upload_handoff.update_status(vault_root, name, state="saved", receipt=details.get("receipt", body))
 
@@ -1452,7 +1456,7 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> di
     place, so the reply carries the held handle and the refusal, and the agent can still redeem it with
     `save_source`.
     """
-    from . import commands, duplicates, schema
+    from . import commands, schema
     from .cli_ops import OpError
     from .writer_lease import invoke_command
 
@@ -1462,36 +1466,6 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> di
         return invoke_command(command, vault_root, response_detail="full",
                               source_schema=schema.load_source_schema(vault_root), **kwargs)
 
-    def committed_outcome() -> dict | None:
-        """The stored receipt of a save that committed but whose reply was withheld, read at its destination.
-
-        The store-mode worker answers `{request_id, withheld, committed: true}` when the read that
-        releases a committed reply gets no turn, so the save's own write is recovered through the
-        duplicate lookup the save itself runs rather than from the reply.
-        """
-        try:
-            found = duplicates.find_duplicate(
-                vault_root, sha256=held["hash"], lane=duplicates.SOURCES,
-                protected=bool(arguments.get("raw_protection")), keeps_original=True)
-        except (OSError, ValueError, OpError):
-            return None
-        hit = found.hit if found.available else None
-        if hit is None or hit.payload.artifact_path is None:
-            return None
-        return {
-            "outcome": "stored",
-            "stored_path": hit.payload.artifact_path,
-            "path": hit.payload.artifact_path,
-            "page": hit.path,
-            "ref": hit.ref,
-            "hash": held["hash"],
-            "hash_algorithm": "sha256",
-            "size": held["size"],
-            "content_type": held["content_type"],
-            # This door did not watch the stored page's fan-out, so it cannot say that it completed.
-            "derived_sync": "pending",
-        }
-
     try:
         result = capture(files=[held["file"]], **arguments)
         rows = ([row for row in result.get("files") or [] if isinstance(row, Mapping)]
@@ -1499,16 +1473,21 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> di
         row = rows[0] if rows else {}
         if (row.get("outcome") or row.get("state")) in ("stored", "replayed", "already_stored"):
             return row
-        if isinstance(result, Mapping) and result.get("committed") is True:
-            stored = committed_outcome()
-            if stored is not None:
-                return stored
-            withheld = result.get("withheld")
-            code = withheld.get("reason") if isinstance(withheld, Mapping) else None
-            failure = {"state": "unknown", "code": code or "REPLY_WITHHELD",
-                       "reason": "the save committed but its reply could not be read; "
-                                 "whether the file is filed is not known yet"}
-        elif not row:
+        if (isinstance(result, Mapping) and result.get("committed") is True
+                and isinstance(result.get("withheld"), Mapping)):
+            # The save committed and its hold is spent. No lookup can name where it filed: every
+            # Source capture makes its own page, so a digest lookup could name another capture's.
+            # It answers honestly unknown, with the worker's withheld reason in diagnostics and no
+            # redeem step.
+            return {
+                "state": "unknown", "lane": held["lane"],
+                "save": {"state": "unknown", "code": "REPLY_WITHHELD",
+                         "reason": "the save committed but its reply could not be read; "
+                                   "whether the file is filed is not known yet",
+                         "diagnostics": {"withheld": dict(result["withheld"])}},
+                "size": held["size"], "hash": held["hash"], "hash_algorithm": held["hash_algorithm"],
+            }
+        if not row:
             failure = {"state": "unknown", "code": "REPLY_WITHOUT_OUTCOME",
                        "reason": "the save's reply carried no outcome; "
                                  "whether the file is filed is not known yet"}

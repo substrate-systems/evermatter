@@ -4559,8 +4559,8 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_never_reports_failed(
     """Defect, as for the Evidence ticket above: a save-bound ticket's `capture_source` committed on
     the store thread and its reply came back `{request_id, withheld, committed: true}`. The reply
     carries no `files` row, so an empty lookup read the committed save as `failed` and the person
-    heard "Not saved". The save answers from the Source the store holds, or says the outcome is
-    unknown — it never reports a committed save as failed."""
+    heard "Not saved". No lookup can name the page the committed capture left — every Source
+    capture makes its own — so the save says the outcome is unknown, never that it failed."""
     from exomem import schema as schema_module
     from exomem import upload_handoff
     from exomem.governance import principal
@@ -4587,18 +4587,59 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_never_reports_failed(
 
     assert arrived.status_code == 201, arrived.text
     body = arrived.json()
-    assert not body["outcome"].startswith("Not saved"), body
-    assert status["state"] != "failed", status
-    if body["outcome"].startswith("Saved "):
-        receipt = body["diagnostics"]["receipt"]
-        assert receipt["outcome"] == "stored" and receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
-        assert receipt["derived_sync"] == "pending"
-        assert status["state"] == "saved", status
-        assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
-    else:
-        assert body["outcome"] == "Whether it was saved is not known yet.", body
-        assert body["diagnostics"]["save"]["state"] == "unknown", body
-        assert status["state"] == "unknown", status
+    assert body["outcome"] == "Whether it was saved is not known yet.", body
+    save = body["diagnostics"]["save"]
+    assert save["state"] == "unknown" and save["code"] == "REPLY_WITHHELD", body
+    assert save["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken", body
+    # The committed save spent its hold, so the reply carries no file handle to redeem.
+    assert "file" not in body["diagnostics"], body
+    assert status["state"] == "unknown" and status["code"] == "REPLY_WITHHELD", status
+
+
+def test_a_source_save_whose_withheld_reply_cannot_recover_by_digest_names_no_page(
+        stored, upload_env, monkeypatch):  # noqa: F811
+    """Two Source captures of the same bytes make two pages, so a digest lookup for the second
+    save's withheld reply can name the first capture's page — a receipt for a page this save did
+    not write. The withheld reply names no page and reads unknown."""
+    from exomem import schema as schema_module
+    from exomem import upload_handoff
+    from exomem.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            first = commands.op_capture_source(
+                root, source_schema=schema_module.load_source_schema(root),
+                title="First kept recording", source_kind="session",
+                upload={"filename": "label.png", "size_bytes": len(LABEL)},
+            )
+            second = commands.op_capture_source(
+                root, source_schema=schema_module.load_source_schema(root),
+                title="Second kept recording", source_kind="session",
+                upload={"filename": "label.png", "size_bytes": len(LABEL)},
+            )
+        arrived_first = _send(app, first["diagnostics"]["token"], lane="source")
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, second["diagnostics"]["token"], lane="source")
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, second["diagnostics"]["status"])
+
+    assert arrived_first.status_code == 201, arrived_first.text
+    first_page = arrived_first.json()["diagnostics"]["receipt"]["page"]
+    assert arrived.status_code == 201, arrived.text
+    body = arrived.json()
+    assert body["outcome"] == "Whether it was saved is not known yet.", body
+    assert body["diagnostics"]["save"]["state"] == "unknown", body
+    assert "receipt" not in body["diagnostics"], body
+    assert first_page not in json.dumps(body), body
+    assert status["state"] == "unknown", status
 
 
 def test_a_stored_artifact_is_read_from_the_store_right_after_its_commit(stored, monkeypatch):
