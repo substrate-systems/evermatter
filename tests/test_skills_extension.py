@@ -224,6 +224,31 @@ def test_a_caller_with_a_restricted_view_is_offered_no_skill_and_cannot_read_one
     assert refused.value.error.code == mcp_types.INVALID_PARAMS
 
 
+def test_a_file_released_below_full_disclosure_is_neither_listed_nor_read(trip_vault):
+    """An excerpt-level ceiling keeps a file in listings but cannot serve its bytes: a `skill://` read is a download."""
+    rules = trip_vault / KB / "_Governance"
+    (rules / "scopes").mkdir(parents=True, exist_ok=True)
+    (rules / "rules").mkdir(parents=True, exist_ok=True)
+    (rules / "scopes" / "scripts.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Scripts\n"
+        'paths: ["Skills/plan-a-trip/scripts/**"]\n',
+        encoding="utf-8",
+    )
+    (rules / "rules" / "scripts.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        f"audience: owner\nceiling: {egress.LEVEL_EXCERPT}\n",
+        encoding="utf-8",
+    )
+    _refresh(trip_vault)
+
+    entry = _entry(trip_vault, "plan-a-trip")
+    uris = [resource["uri"] for resource in entry["resources"]]
+    assert "skill://plan-a-trip/scripts/book.py" not in uris
+    assert "skill://plan-a-trip/references/checklist.md" in uris
+    with pytest.raises(Exception, match="not found"):
+        _bytes(trip_vault, "skill://plan-a-trip/scripts/book.py")
+
+
 def test_the_owner_is_served_when_a_bound_store_gives_its_view_a_filter(trip_vault, monkeypatch):
     """A bound store filters the owner's walk too; that filter must not read as a restricted caller."""
     unbound = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]

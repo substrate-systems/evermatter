@@ -328,6 +328,12 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
         if files is not None:
             reusable = prior is not None and prior.served is not None and prior.files == files
             served = prior.served if reusable and prior.served.stamp == (skill.signature, offer.skillset) else _build(root, offer, skill, files)
+            if served is not None:
+                # The manifest must not promise a page the read refuses; the listing consult leaves no receipt.
+                with egress.decide_without_receipt(root):
+                    allowed = egress.release_allows_download(root, skill.path, snapshot=served.skill_md)
+                if not allowed:
+                    served = None
         built[skill.name] = served
         with _LOCK:
             if len(_HELD) >= _CACHE_MAX:
@@ -415,17 +421,21 @@ def read_skill_file(root: Path, who: principal.RequestPrincipal, name: str, path
     with principal.request_scope(who):
         offer, skill, served = _located(root, who, name)
         if path == vault_skills.SKILL_FILE:
-            served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=offer.view.binding)
-            data, mime = served.skill_md, "text/markdown"
+            ref, data, mime = skill.path, served.skill_md, "text/markdown"
         else:
-            data = _current_file(root, who, name, path, offer, served)
+            ref, data = _current_file(root, who, name, path, offer, served)
             mime = mimetypes.guess_type(path)[0] or "text/plain"
+        # A read hands over a file's complete bytes, so it needs full disclosure, not the listing floor.
+        if not egress.release_allows_download(root, ref, principal=who, snapshot=data):
+            raise NotFoundError(f"Skill file not found: {uri(name, path)!r}")
+        if path == vault_skills.SKILL_FILE:
+            served_context.record_invocation(root, ref=skill.ref, audience=who.audience_id, binding=offer.view.binding)
     text = _text(data)
     return ResourceResult([ResourceContent(data if text is None else text, mime_type=mime if text is not None else "application/octet-stream")])
 
 
-def _current_file(root: Path, who: principal.RequestPrincipal, name: str, path: str, offer: _Offer, served: _Served) -> bytes:
-    """The served bytes of a supporting file, as the manifest of the caller's current offer digests them."""
+def _current_file(root: Path, who: principal.RequestPrincipal, name: str, path: str, offer: _Offer, served: _Served) -> tuple[str, bytes]:
+    """A supporting file's vault-relative ref and its served bytes, as the manifest of the caller's current offer digests them."""
     for attempt in range(2):
         file = served.files.get(path)
         try:
@@ -435,7 +445,7 @@ def _current_file(root: Path, who: principal.RequestPrincipal, name: str, path: 
         if file is None or snapshot is None:
             break
         if (len(snapshot.data), snapshot.mtime) == (file.size, file.modified):
-            return _served_bytes(snapshot.data)
+            return file.ref, _served_bytes(snapshot.data)
         if attempt == 0:
             with _LOCK:
                 if _OFFERS.get(offer.key) is offer:

@@ -96,15 +96,27 @@ def walk_folders(root: Path, skill_paths: Iterable[str]) -> dict[str, Walk]:
 
 
 def release_folders(root: Path, walks: dict[str, Walk]) -> dict[str, FolderFiles | None]:
-    """The served files of each walked folder, as `served_files` gives them, after one egress pass over all of them."""
+    """The served files of each walked folder, after one egress pass over all of them.
+
+    The manifest's read hands over a file's complete bytes, so a file the caller's release does not
+    reach FULL for is left out as well: the listing floor alone would advertise a file the read refuses.
+    """
     owed = [file.ref for walk in walks.values() if not walk.released for file in walk.files]
     kept: set[str] = set()
     if owed:
         payload = egress.filter_withheld_entries(root, {"entries": [{"path": ref} for ref in owed]})
         kept = {entry["path"] for entry in payload.get("entries") or ()}
+    # A listing consult hands no bytes over, so it is decided without a download receipt.
+    with egress.decide_without_receipt(root):
+        downloadable = {
+            file.ref
+            for walk in walks.values()
+            for file in walk.files
+            if (walk.released or file.ref in kept) and egress.release_allows_download(root, file.ref)
+        }
     return {
         path: _served(_files(
-            walk if walk.released else walk._replace(files=tuple(file for file in walk.files if file.ref in kept)),
+            walk._replace(files=tuple(file for file in walk.files if file.ref in downloadable)),
             SERVED_MAX_FILES - 1,
         ))
         for path, walk in walks.items()
