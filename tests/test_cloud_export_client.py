@@ -263,8 +263,10 @@ def test_a_key_written_under_the_previous_cloud_origin_still_decrypts_the_export
     identity, archive, sealed, binding = encrypted_export
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     kept = cloud_export_client._identity_path("https://substratesystems.io", EXPORT_ID)
-    kept.parent.mkdir(parents=True)
+    kept.parent.mkdir(parents=True, mode=0o700)
+    kept.parent.chmod(0o700)  # mkdir's mode is masked by the umask; the client refuses a folder others can read
     kept.write_bytes(identity.read_bytes())
+    kept.chmod(0o600)
 
     result, _, _ = _download(tmp_path, storage=lambda request: _served(sealed), binding=binding,
                              display=_display(archive_bytes=1, archive_sha256=None),
