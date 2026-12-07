@@ -414,8 +414,9 @@ def _bound_line(
         'h=$(sha256sum "$f" 2>/dev/null | cut -d\' \' -f1); '
         '[ -n "$h" ] || h=$(shasum -a 256 "$f" 2>/dev/null | cut -d\' \' -f1); '
         f'[ "$s" -le {cap} ] || {{ echo "{over}"; exit 1; }}; '
-        # curl's -F parses `;` as a parameter separator, so a semicolon in the path goes escaped.
-        'e=$(printf %s "$f" | sed \'s/;/\\\\;/g\')',
+        # curl's -F parses `;` and `,` as parameter separators; a quoted filename takes them
+        # literally, with `"` and `\` escaped inside the quotes.
+        'e=$(printf %s "$f" | sed \'s/[\\\\"]/\\\\&/g\')',
         # The private state folder: the exchanged ticket and a cut session's resume point.
         f'D="${{TMPDIR:-/tmp}}/exomem-upload-{status}"; mkdir -m 0700 -p "$D" || '
         f'{{ echo \'{_SENT_FILE}\'; exit 1; }}',
@@ -424,7 +425,7 @@ def _bound_line(
         f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' -H "Authorization: Bearer $T" '
         f'-F lane={shlex.quote(lane)} -F hold=1 '
         f'--form-string {shlex.quote("filename=" + filename)} '
-        '${h:+-F sha256=$h} -F "file=@$e" "$u") || ' + _curl_failed(status, file_bytes=True)
+        '${h:+-F sha256=$h} -F "file=@\\"$e\\"" "$u") || ' + _curl_failed(status, file_bytes=True)
         + '; case "$c" in 2*) cat "$D/r"; rm -rf "$D";; '
         f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; esac'
     )
