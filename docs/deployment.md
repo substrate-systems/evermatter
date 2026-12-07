@@ -421,7 +421,7 @@ pwsh -File scripts/install-service.ps1 -Release
 #   nssm stop exomem && nssm remove exomem confirm
 # Restart (after .env edits): elevated shell required
 #   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'stop','exomem'
-#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','exomem'
+#   Start-Process -Verb RunAs -Wait sc.exe -ArgumentList 'start','evermatter'
 ```
 
 **Upgrading after a release — run this, not a bare `uv pip install`:**
@@ -442,7 +442,7 @@ nothing is the failure this catches — #578), repairs the CUDA torch build, gat
 `doctor`, restarts, and then asserts the **live** `/health` version matches what it
 just installed. It then records a
 non-secret managed-install manifest and, in the default `auto` mode, aligns an
-existing uv-managed `exomem`/`kb` command to that exact verified release. `auto`
+existing uv-managed `evermatter`/`kb` command to that exact verified release. `auto`
 never installs a command that was absent; `always` may install it; `never` leaves
 CLI management alone. `-SkipRestart` stages only the service venv and deliberately
 defers CLI alignment until a later run verifies the live release. No elevation is
@@ -520,7 +520,7 @@ no other symptom. `doctor` now fails on that state when an NVIDIA driver is pres
 
 Boxes provisioned **before the `kb-mcp` → `exomem` rename** still run the Windows
 service under the old name `kb-mcp`. The code (and `install-service.ps1` /
-`restart.ps1`, which now default to `exomem`) are renamed, but the installed NSSM
+`restart.ps1`, which now default to `evermatter`) are renamed, but the installed NSSM
 service isn't — it must be re-registered once per box. `restart.ps1` falls back to
 the legacy `kb-mcp` name automatically so it keeps working until you migrate; to
 finish the rename, run these in an **elevated** PowerShell (the old service must be
@@ -534,7 +534,7 @@ pwsh -File scripts/install-service.ps1   # installs + starts 'exomem', re-grants
 
 The cloudflared tunnel/funnel targets the **port** (127.0.0.1:8765), not the
 service name, so it keeps working across the rename. Verify with
-`sc.exe query exomem` (RUNNING) and `sc.exe query kb-mcp` (should not exist).
+`sc.exe query evermatter` (RUNNING) and `sc.exe query kb-mcp` (should not exist).
 
 ## 7. Add to claude.ai
 
@@ -2031,7 +2031,7 @@ A client then points at `http://127.0.0.1:8764/mcp` with
 
 Other clients can use the same sessions at `/upload/sessions` on either
 listener through the tus 1.0 protocol, with one addition that a stock tus
-client does not make. The client must capture the `Exomem-Upload-Secret`
+client does not make. The client must capture the `Evermatter-Upload-Secret`
 header that creation returns and send it on every later request; the secret
 never goes in a URL. Create a session with the credential that `/upload` takes
 on that listener. The credential fixes the lane; metadata cannot change it.
@@ -2515,8 +2515,8 @@ resolved log directory instead — see § Logs below).
 the service, so day-to-day restarts don't need UAC:
 
 ```powershell
-sc.exe stop exomem
-sc.exe start exomem
+sc.exe stop evermatter
+sc.exe start evermatter
 $logDir = ((evermatter doctor --json | ConvertFrom-Json).checks | Where-Object { $_.id -eq 'observability' }).details.log_dir
 Get-Content "$logDir\exomem.log" -Tail 6
 ```
@@ -2535,14 +2535,14 @@ missing.
 On a box still running the pre-rename `kb-mcp` service, `scripts/restart.ps1`
 auto-falls back to that name; use `sc.exe stop/start kb-mcp` for the manual form,
 and see [Renaming an existing `kb-mcp` service](#renaming-an-existing-kb-mcp-service)
-to migrate it to `exomem`.
+to migrate it to `evermatter`.
 
 For a stuck restart (orphan python processes holding port 8765), force-clean:
 
 ```powershell
-sc.exe stop exomem
+sc.exe stop evermatter
 Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
-sc.exe start exomem
+sc.exe start evermatter
 ```
 
 ## Logs
@@ -2562,14 +2562,14 @@ sc.exe start exomem
   concern from the app's own structured logging). On Windows NSSM writes and
   rotates these; launchd/systemd write them but do **not** rotate them (the
   app's own `exomem.log` is the durable, self-rotating record). On Linux,
-  `journalctl --user -u exomem` is the primary stdout/stderr view.
+  `journalctl --user -u evermatter` is the primary stdout/stderr view.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | claude.ai "Couldn't reach the MCP server" during connector add | OAuth discovery failed | `curl.exe -i https://<your-host>/.well-known/oauth-authorization-server` should return JSON (or run `evermatter doctor --profile remote --probe`, which checks this plus the bare well-known path). If 404, the OAuthProxy isn't mounted — most likely `EVERMATTER_BASE_URL` has a trailing slash or includes `/mcp`. |
-| GitHub redirects to "The redirect_uri MUST match…" error | OAuth App callback URL mismatch | At github.com/settings/developers → your OAuth App (`Evermatter` by default; `exomem` if created earlier), set the callback to exactly `https://<your-host>/auth/callback` (no trailing slash). |
+| GitHub redirects to "The redirect_uri MUST match…" error | OAuth App callback URL mismatch | At github.com/settings/developers → your OAuth App (`Evermatter` by default; `evermatter` if created earlier), set the callback to exactly `https://<your-host>/auth/callback` (no trailing slash). |
 | GitHub: "The redirect_uri is not associated with this application" on a *second* machine | Reused another host's OAuth App client ID/secret (the app's one callback points at the other host) | Create a per-host OAuth App with callback `https://<this-host>.example.com/auth/callback`, put its client ID/secret in this `.env`, restart the service. See § Deploying on a second machine. |
 | claude.ai connector connects but every tool call returns 401 | Wrong GitHub user | `EVERMATTER_GITHUB_USERNAME` must equal the login of the GitHub account you authorized with. Check the Evermatter log for `rejecting token for github login=...`. |
 | Existing client receives one `401 invalid_token` after the durable-session cutover | Legacy FastMCP reference JWT is intentionally not dual-read | Complete one final login without deleting or changing the connector URL. If a durable session later gets 401, inspect it with `evermatter auth sessions`. |

@@ -148,7 +148,7 @@ documented in [deployment.md](deployment.md).
    docker compose -f compose.yaml -f compose.cuda.yaml --profile cloudflared up -d
    ```
 
-   With **no** `--profile` flag, only the `exomem` service starts: no host
+   With **no** `--profile` flag, only the `evermatter` service starts: no host
    port published, no tunnel sidecar running — useful for a LAN-only or
    locally-debugged setup. Uncomment the `ports:` line in `compose.yaml` to
    bind `127.0.0.1:8765` for local access.
@@ -156,10 +156,10 @@ documented in [deployment.md](deployment.md).
 5. Verify:
 
    ```bash
-   docker compose exec exomem evermatter doctor --profile remote
+   docker compose exec evermatter evermatter doctor --profile remote
    ```
 
-`docker compose ps` reports `exomem` healthy once
+`docker compose ps` reports `evermatter` healthy once
 `GET /.well-known/oauth-protected-resource` (the same unauthenticated route
 claude.ai uses for OAuth discovery) returns `200` — no separate `/health`
 endpoint exists.

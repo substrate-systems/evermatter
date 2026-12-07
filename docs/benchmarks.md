@@ -261,7 +261,7 @@ Reading it honestly:
   changes no ranking.
 - **Binary quantization diverges at scale.** overlap@10 fell from 0.86 (10k) to
   0.68 (50k) on this corpus. It stays strictly opt-in
-  (`EVERMATTER_VEC_QUANT=binary`, default off); the golden retrieval floors are its
+  (`EXOMEM_VEC_QUANT=binary`, default off); the golden retrieval floors are its
   promotion gate (it clears them on the fixture corpus — both parametrized
   passes of `tests/test_retrieval_golden.py`).
 - **The loudest finding is about a different lane entirely:** at 50k notes the

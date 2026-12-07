@@ -10,7 +10,7 @@ Subcommands:
 - `personalize` — scan a vault and generate a starter `_access.yaml` (readonly/excluded siblings)
 - `install-hook` — wire the KB capture + retrieval hooks into Claude Code or Codex
 - `demo` — the packaged 30-second proof: doctor → find → get → audit against a
-  bundled sample vault, no clone/config/vault needed (`uvx exomem demo`)
+  bundled sample vault, no clone/config/vault needed (`uvx evermatter demo`)
 - `studio` — print the local Review Studio URL; `--open` launches it explicitly
 - `tui` — launch the interactive terminal UI over the same product commands
   (requires the optional `tui` extra; needs an interactive terminal)

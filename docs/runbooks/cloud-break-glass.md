@@ -27,7 +27,7 @@ sops exec-file infra/secrets/escrow/k3s-server-token.v1.sops.json \
 ## Verify
 
 ```bash
-test -z "$(find "${EVERMATTER_SECRET_TMPFS_DIR}" -maxdepth 1 -name '*exomem*' -print -quit)"
+test -z "$(find "${EVERMATTER_SECRET_TMPFS_DIR}" -maxdepth 1 -name '*evermatter*' -print -quit)"
 unset SOPS_AGE_KEY_FILE EVERMATTER_SECRET_TMPFS_DIR
 ```
 

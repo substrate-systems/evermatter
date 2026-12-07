@@ -114,7 +114,7 @@ The skills inside it are `evermatter-*`.
 ### Move an existing install to the Evermatter names
 
 After you update the package, an install made before the rename keeps working until you run
-`evermatter setup` or `evermatter install-skill`. Its `exomem` server key, tool names,
+`evermatter setup` or `evermatter install-skill`. Its `evermatter` server key, tool names,
 hooks, permission rules and managed instruction block still match. Those two commands
 install the `evermatter` skills. They move each old `exomem` skill folder, with your
 edits, to `exomem-retired-skills` beside the client's `skills` folder, where the client
@@ -177,9 +177,9 @@ evermatter setup --vault "/path/to/your/Obsidian"
 ```
 
 Replace `<version>` with the newest release on
-[PyPI](https://pypi.org/project/evermatter/). An existing install named `exomem`
+[PyPI](https://pypi.org/project/evermatter/). An existing install named `evermatter`
 keeps upgrading under that name: rerun the one-line installer or
-`uv tool upgrade exomem`, and do not install `evermatter` beside it.
+`uv tool upgrade evermatter`, and do not install `exomem` beside it.
 `evermatter --version --json` is a model-free provenance check, so it also works in
 the intentional lean CLI paired with a fuller managed service.
 

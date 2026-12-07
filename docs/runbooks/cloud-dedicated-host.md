@@ -228,7 +228,7 @@ rules.
 6. If the cluster has agents, run the same command without `--limit`. `site.yml` converges every node's firewall first, then the server, then each agent one at a time. Do not converge an agent with `--limit`: its join check reads every node's firewall, and a node outside the limit still admits only the old backend's port. Pod traffic between the server and an agent stops until that agent's run ends. *Rehearsed: k3s-link check 13.*
 7. Read every node's flannel backend: `kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.annotations.flannel\.alpha\.coreos\.com/backend-type}{"\n"}{end}'`. *Rehearsed: k3s-link check 13.*
 8. On each node, read flannel's WireGuard device and its peers: `ssh exomem-admin@<node> 'sudo wg show flannel-wg listen-port; sudo wg show flannel-wg endpoints; cat /sys/class/net/flannel-wg/mtu; grep FLANNEL_MTU /run/flannel/subnet.env; ls /sys/class/net'`. *Rehearsed: k3s-link check 13.*
-9. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Exomem K3s inter-node' | grep udp`.
+9. On each node, list the inter-node UDP rules: `ssh exomem-admin@<node> 'sudo ufw show added' | grep 'Evermatter K3s inter-node' | grep udp`.
 10. List the cell pods: `kubectl get pods --all-namespaces --selector app.kubernetes.io/name=exomem-cell`. For a pod that is not `Running` and `1/1` ready, follow [Cell unavailable](#cell-unavailable).
 11. Only if the cluster has agents, and outside the 02:00–05:00 UTC backup window, restart the platform workloads on the pod network with the loop of step 7 of the MTU rollout. *Rehearsed: k3s-link check 14.*
 
@@ -671,7 +671,7 @@ Steps, with `CELL_ID` set to the cell's ID:
    ```bash
    NS="exo-cell-$CELL_ID"
    VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
-   kubectl -n "$NS" exec cell-0 -c exomem -- evermatter governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
+   kubectl -n "$NS" exec cell-0 -c evermatter -- evermatter governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
    ```
 
    `$VOLUME` must be the row's `volume_id`. A mark naming any other volume moves nothing.
@@ -1200,9 +1200,9 @@ Steps:
    printf '%s' "$certificate" | base64 -d > "$work/cert.pem"
    openssl x509 -in "$work/cert.pem" -noout -enddate
    admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.pem"
-   k3s kubectl --kubeconfig "$probe" config set-cluster exomem --server="$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')" --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
+   k3s kubectl --kubeconfig "$probe" config set-cluster evermatter --server="$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')" --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
    k3s kubectl --kubeconfig "$probe" config set-credentials probe --client-certificate="$work/cert.pem" --client-key="$work/key.pem" --embed-certs=true >/dev/null
-   k3s kubectl --kubeconfig "$probe" config set-context probe --cluster=exomem --user=probe >/dev/null
+   k3s kubectl --kubeconfig "$probe" config set-context probe --cluster=evermatter --user=probe >/dev/null
    k3s kubectl --kubeconfig "$probe" config use-context probe >/dev/null
    k3s kubectl --kubeconfig "$probe" auth whoami -o jsonpath='{.status.userInfo.username}'; echo
    )

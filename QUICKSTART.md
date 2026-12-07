@@ -52,7 +52,7 @@ If you're comfortable in Claude Code, this is ~20–30 minutes.
 After step 1 below (clone + `uv sync`), everything else is a single command:
 
 ```bash
-uv run python -m exomem setup
+uv run python -m evermatter setup
 ```
 
 It prompts for your vault, **scans it and shows what's already there** —
@@ -72,7 +72,7 @@ local fallback with `--stdio`. Existing registrations are preserved unless you
 confirm replacement or pass `--replace-client-registration`.
 
 Non-interactive (scripts/CI):
-`uv run python -m exomem setup --yes --vault "/path/to/vault" --lean`
+`uv run python -m evermatter setup --yes --vault "/path/to/vault" --lean`
 
 `--yes` edits no instruction file. Add `--learning-instruction` to place the
 learning instruction too.
@@ -253,7 +253,7 @@ contract, and the typed `Sources/ Notes/{…} Entities/{…} Evidence/` tree —
 your vault:
 
 ```bash
-uv run python -m exomem init --vault "/path/to/your/Obsidian"
+uv run python -m evermatter init --vault "/path/to/your/Obsidian"
 ```
 
 It refuses if a `Knowledge Base/` already exists, so it won't clobber anything.
@@ -314,9 +314,9 @@ forces CPU (e.g. to avoid thermal throttling on a fanless Air during a big backf
 Preflight the selected path before wiring Claude:
 
 ```bash
-uv run python -m exomem doctor --vault "/path/to/your/Obsidian" --profile lean
+uv run python -m evermatter doctor --vault "/path/to/your/Obsidian" --profile lean
 # or, after installing embeddings:
-uv run python -m exomem doctor --vault "/path/to/your/Obsidian" --profile hybrid
+uv run python -m evermatter doctor --vault "/path/to/your/Obsidian" --profile hybrid
 ```
 
 ### Resource modes
@@ -326,8 +326,8 @@ whole-vault cache preload, and idle reclamation enabled. For gaming or other
 foreground work, quiet additionally defers expensive indexing:
 
 ```bash
-uv run python -m exomem mode quiet
-uv run python -m exomem status --resources --json
+uv run python -m evermatter mode quiet
+uv run python -m evermatter status --resources --json
 ```
 
 Quiet skips heavy startup warm-up, makes large caches evictable, and defers
@@ -335,9 +335,9 @@ expensive semantic/CLIP indexing while keeping cheap freshness/inbound/resolver
 updates live. After foreground work, return to `normal` or run an explicit heal:
 
 ```bash
-uv run python -m exomem mode normal
-uv run python -m exomem index --vault "/path/to/your/Obsidian"
-uv run python -m exomem reconcile --vault "/path/to/your/Obsidian"
+uv run python -m evermatter mode normal
+uv run python -m evermatter index --vault "/path/to/your/Obsidian"
+uv run python -m evermatter reconcile --vault "/path/to/your/Obsidian"
 ```
 
 Use `performance` only when you explicitly want GPU-capable bulk/model work. It
@@ -349,7 +349,7 @@ are in the local HuggingFace cache, and whether the next load resolves from that
 cache instead of revalidating it over the network.
 
 ```bash
-uv run python -m exomem mode performance
+uv run python -m evermatter mode performance
 ```
 
 ---
@@ -360,7 +360,7 @@ If an Evermatter HTTP service already runs on this machine or behind your tunnel
 reuse it instead of starting one model-capable process per Claude session:
 
 ```bash
-uv run python -m exomem setup \
+uv run python -m evermatter setup \
   --vault "/path/to/your/Obsidian" \
   --mcp-url https://<host>/mcp
 ```
@@ -373,7 +373,7 @@ manual equivalent is:
 claude mcp add evermatter \
   --env EVERMATTER_VAULT_PATH="/path/to/your/Obsidian" \
   --env EVERMATTER_DISABLE_EMBEDDINGS=1 \
-  -- uv --directory "$PWD" run python -m exomem --transport stdio
+  -- uv --directory "$PWD" run python -m evermatter --transport stdio
 ```
 
 (Drop the `EVERMATTER_DISABLE_EMBEDDINGS` line for hybrid. If you use the pip
@@ -390,7 +390,7 @@ Or by hand in `.mcp.json` (project) / your Claude Code settings:
   "mcpServers": {
     "evermatter": {
       "command": "uv",
-      "args": ["--directory", "/path/to/evermatter", "run", "python", "-m", "exomem", "--transport", "stdio"],
+      "args": ["--directory", "/path/to/evermatter", "run", "python", "-m", "evermatter", "--transport", "stdio"],
       "env": {
         "EVERMATTER_VAULT_PATH": "/path/to/your/Obsidian",
         "EVERMATTER_DISABLE_EMBEDDINGS": "1"
@@ -403,7 +403,7 @@ Or by hand in `.mcp.json` (project) / your Claude Code settings:
 Restart Claude Code; you should see the Evermatter tools, named `mcp__evermatter__<tool>` in permission
 rules (`bootstrap`,
 `search_memory`, `read_memory`, `create_note`, `capture_source`, `review_memory`,
-`maintain_memory`, …). Quick test before wiring: `uv run python -m exomem
+`maintain_memory`, …). Quick test before wiring: `uv run python -m evermatter
 --transport stdio` should start and wait on stdin without error.
 
 ---
@@ -417,7 +417,7 @@ installs it straight from the repo into Claude Code's skills folder (no vault
 path needed — it ships in the package):
 
 ```bash
-uv run python -m exomem install-skill
+uv run python -m evermatter install-skill
 ```
 
 That writes the core skill to `~/.claude/skills/evermatter/` and installs the named
@@ -477,13 +477,13 @@ pulled in. This command installs those two reliability nudges plus a local
 continuation checkpoint for compaction and resume:
 
 ```bash
-uv run python -m exomem install-hook
+uv run python -m evermatter install-hook
 ```
 
 Codex CLI can use the same bundled Evermatter hook scripts:
 
 ```bash
-uv run python -m exomem install-hook --client codex
+uv run python -m evermatter install-hook --client codex
 ```
 
 If you maintain alternate Claude settings files with yadm, wire each active
@@ -524,7 +524,7 @@ Code to activate. Triggers log to `~/.claude/evermatter-capture-nudge.log` and
 `~/.claude/evermatter-retrieve-nudge.log` so you can see the real rate. For Codex,
 the same scripts go to `~/.codex/hooks/`, wire into `~/.codex/hooks.json`, and
 log under `~/.codex/`. Prefer to wire it by hand?
-`uv run python -m exomem install-hook --print-only` writes the scripts and prints
+`uv run python -m evermatter install-hook --print-only` writes the scripts and prints
 the snippet to paste.
 
 The read hook is a nudge, not a forced retrieval policy. The agent should still
@@ -534,7 +534,7 @@ current conversation already contains the needed KB evidence.
 To verify the deployed hooks without changing anything:
 
 ```bash
-uv run python -m exomem install-hook --check
+uv run python -m evermatter install-hook --check
 ```
 
 That checks both Claude Code and Codex by default. Use `--client claude` or
@@ -559,7 +559,7 @@ up changed valid config, and is otherwise idempotent.
 To roll it back:
 
 ```bash
-uv run python -m exomem install-hook --uninstall
+uv run python -m evermatter install-hook --uninstall
 ```
 
 That removes only the entries this installed — recognised the same way the
