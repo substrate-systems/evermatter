@@ -386,8 +386,13 @@ def test_the_translations_carry_upload_to_the_leaf(upload_env):  # noqa: F811
 
 
 @needs_shell
-@pytest.mark.parametrize("save", [_save_source, _save_evidence], ids=["source", "evidence"])
-def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, source_schema, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(
+    ("save", "sentence"),
+    # The Source's outcome names it by the save's title, the Evidence save by the file's name.
+    [(_save_source, "Saved Held recording."), (_save_evidence, "Saved recording.bin.")],
+    ids=["source", "evidence"],
+)
+def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, sentence, source_schema, monkeypatch):  # noqa: F811
     payload = b"held bytes \x00\xff\n"
     file = tmp_path / "recording.bin"
     file.write_bytes(payload)
@@ -401,7 +406,7 @@ def test_the_served_line_sends_and_saves_the_file(upload_env, tmp_path, save, so
 
     # The reply's body leads with the one plain sentence the agent repeats to the person.
     first = output.splitlines()[0]
-    assert first.startswith('{') and '"outcome":"Saved ' in first, output
+    assert first.startswith('{') and f'"outcome":"{sentence}"' in first, output
     # The stored original's digest is the file's own.
     vault = upload_env[0]
     digest = hashlib.sha256(payload).hexdigest()

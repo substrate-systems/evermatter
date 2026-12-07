@@ -1441,10 +1441,12 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
         row = _save_on_arrival(vault_root, held, save["arguments"], idempotency_key=idempotency_key)
     else:
         row = _save_source_on_arrival(vault_root, held, save["arguments"], idempotency_key=idempotency_key)
+    # The sentence the agent repeats names the save by the title the call gave it, never a path or ref.
+    label = save["arguments"].get("title") or row.get("title") or held["file"]["file_name"]
     refusal = row.get("save")
     if refusal is not None:
         if refusal.get("state") == "kept":
-            outcome = f"The file is kept with {refusal['kept_as']}."
+            outcome = f"The file is kept with {label}."
         elif refusal.get("state") == "unknown":
             outcome = "Whether it was saved is not known yet."
         else:
@@ -1453,7 +1455,6 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
         return {"outcome": upload_handoff.outcome_sentence(outcome),
                 "diagnostics": {"save": refusal, "status": name,
                                 **({"file": row.get("file")} if row.get("file") else {})}}
-    label = row.get("title") or held["file"]["file_name"]
     return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
             "diagnostics": {"receipt": row, "status": name}}
 
