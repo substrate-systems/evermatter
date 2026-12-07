@@ -4629,6 +4629,43 @@ def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stor
     assert (stored / receipt["stored_path"]).read_bytes() == LABEL
 
 
+def test_an_upload_session_commit_whose_recovery_misses_retries_to_the_true_receipt(stored, monkeypatch):
+    """A resumable evidence session whose committed reply nothing recovers must not record the
+    honest-unknown receipt as final: the commit ends retryable, and a retry without the fault
+    finishes the session with the true receipt."""
+    from evermatter import server_transfer, upload_sessions
+
+    worker_writes(monkeypatch)
+    digest = hashlib.sha256(LABEL).hexdigest()
+    target = {"lane": "evidence", "filename": "label.png", "scope": "northwind-hp7",
+              "category": "warranty", "description": None, "raw_protection": False,
+              "archive": None, "diarize": None}
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        session, _secret = upload_sessions.create(
+            stored, binding="withheld-commit-miss", length=len(LABEL), sha256=digest, target=target,
+            max_bytes=upload_sessions.DEFAULT_MAX_BYTES,
+        )
+        patch = upload_sessions.Patch(session, 0, len(LABEL))
+        patch.write(LABEL)
+        patch.close()
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            cut.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
+            with pytest.raises(upload_sessions.CommitFailed) as outcome:
+                server_transfer.commit_session(stored, session.part, session.record)
+        assert outcome.value.retryable
+        receipt = server_transfer.commit_session(stored, session.part, session.record)
+
+    assert receipt["state"] in ("stored", "already_stored"), receipt
+    assert receipt["hash"] == digest
+    assert (stored / (receipt.get("stored_path") or receipt["path"])).read_bytes() == LABEL
+
+
 def test_a_source_upload_whose_reply_is_withheld_after_its_commit_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
     """A committed Source capture whose reply is withheld answers the honest unknown receipt:
     `unknown` with `REPLY_WITHHELD` and the worker's reason in diagnostics, no redeem step. A

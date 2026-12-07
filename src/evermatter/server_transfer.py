@@ -794,31 +794,35 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
                     description=target.get("description"),
                     sha256=record["sha256"],
                 )
-                return receipt
-            try:
-                result = _preserve_under_guard(
-                    vault_root,
-                    preserve_module.preserve_stream,
-                    scope=target["scope"],
-                    category=target["category"],
-                    filename=target["filename"],
-                    stream=stream,
-                    description=target.get("description"),
-                    max_bytes=int(record["length"]),
-                    raw_protection=bool(target.get("raw_protection")),
-                    media_pending=True,
-                    diarize=target.get("diarize"),
-                )
-            except preserve_module.PreserveError as exc:
-                stored = _stored_already(vault_root, record) if exc.code == "ARTIFACT_EXISTS" else None
-                if stored is None:
-                    raise
-                # This door did not run the stored page's fan-out, so it cannot say that it completed.
-                receipt = {**stored, "derived_sync": "pending"}
             else:
-                receipt = result
+                try:
+                    receipt = _preserve_under_guard(
+                        vault_root,
+                        preserve_module.preserve_stream,
+                        scope=target["scope"],
+                        category=target["category"],
+                        filename=target["filename"],
+                        stream=stream,
+                        description=target.get("description"),
+                        max_bytes=int(record["length"]),
+                        raw_protection=bool(target.get("raw_protection")),
+                        media_pending=True,
+                        diarize=target.get("diarize"),
+                    )
+                except preserve_module.PreserveError as exc:
+                    stored = _stored_already(vault_root, record) if exc.code == "ARTIFACT_EXISTS" else None
+                    if stored is None:
+                        raise
+                    # This door did not run the stored page's fan-out, so it cannot say that it completed.
+                    receipt = {**stored, "derived_sync": "pending"}
     except preserve_module.PreserveError as exc:
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=exc.code == media_capacity.UPLOAD_SPACE_BUSY) from exc
+    if receipt.get("code") == "REPLY_WITHHELD":
+        # A committed reply the destination cannot account for is replayed, so a retry ends the
+        # session with the true receipt instead of recording the unknown one for good.
+        raise upload_sessions.CommitFailed(
+            "EVIDENCE_OUTCOME_UNKNOWN", "the Evidence outcome is unknown. Uploaded bytes remain held",
+            retryable=True)
     return receipt
 
 
