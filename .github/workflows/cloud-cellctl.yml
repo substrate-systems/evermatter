@@ -367,7 +367,8 @@ jobs:
             test_protected_import_waits_for_real_cleanup_pod_gc or
             test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
             test_source_cell_subcommands_back_up_prune_and_restore or
-            test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm
+            test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm or
+            test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_registers
         run: |
           selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then
