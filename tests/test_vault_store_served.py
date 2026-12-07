@@ -4554,6 +4554,213 @@ def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_sto
     assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
 
 
+def test_a_plain_upload_whose_reply_is_withheld_after_its_commit_reports_it_stored(stored, upload_env, monkeypatch):  # noqa: F811
+    """The `/upload` door takes the same receipt recovery as the arrival save: its save committed on
+    the store thread, the reply was withheld, and indexing `result["path"]` on it answered 500 while
+    the file was filed. The door must answer the outcome it recovers at the destination."""
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload-withheld")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    async def post_plain():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer sekret"},
+                files={"file": ("receipt.png", LABEL, "image/png")},
+                data={"scope": "northwind-hp7", "category": "receipts"},
+            )
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            posted = asyncio.run(post_plain())
+
+    assert posted.status_code == 201, posted.text
+    receipt = posted.json()
+    assert receipt["state"] == "stored", receipt
+    assert receipt["stored_path"].endswith("Evidence/northwind-hp7/receipts/receipt.png")
+    assert receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert hashlib.sha256((root / receipt["stored_path"]).read_bytes()).hexdigest() == receipt["hash"]
+
+
+def test_an_upload_session_commit_whose_reply_is_withheld_reports_it_stored(stored, monkeypatch):
+    """A resumable evidence session's commit takes the same receipt: its save committed on the
+    store thread and its reply was withheld, so the commit reports the stored outcome it
+    recovers at the destination."""
+    from evermatter import server_transfer, upload_sessions
+
+    worker_writes(monkeypatch)
+    digest = hashlib.sha256(LABEL).hexdigest()
+    target = {"lane": "evidence", "filename": "label.png", "scope": "northwind-hp7",
+              "category": "warranty", "description": None, "raw_protection": False,
+              "archive": None, "diarize": None}
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        session, _secret = upload_sessions.create(
+            stored, binding="withheld-commit", length=len(LABEL), sha256=digest, target=target,
+            max_bytes=upload_sessions.DEFAULT_MAX_BYTES,
+        )
+        patch = upload_sessions.Patch(session, 0, len(LABEL))
+        patch.write(LABEL)
+        patch.close()
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            receipt = server_transfer.commit_session(stored, session.part, session.record)
+
+    assert receipt["state"] == "stored", receipt
+    assert receipt["hash"] == digest
+    assert (stored / receipt["stored_path"]).read_bytes() == LABEL
+
+
+def test_a_source_upload_whose_reply_is_withheld_after_its_commit_never_reports_failure(stored, upload_env, monkeypatch):  # noqa: F811
+    """The Source door reads the same save reply: a committed capture whose reply is withheld
+    answers the outcome the digest lookup recovers, or an honest unknown — never a failure while
+    the Source is filed."""
+    import httpx
+    from fastmcp import FastMCP
+
+    from evermatter import server_transfer, upload_tokens
+
+    root, _who, _app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "sekret")
+    plain = FastMCP("plain-upload-source-withheld")
+    server_transfer.register_transfer_routes(plain, vault_root=root, media_worker=None)
+    handoff = upload_tokens.mint_for_endpoint("sekret", "https://capture.example", lane="source")
+    data = b"Raw material kept for a later note."
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    async def post_source():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=plain.http_app()), base_url="https://capture.example",
+        ) as client:
+            return await client.post(
+                "/upload", headers={"Authorization": "Bearer " + handoff["token"]},
+                files={"file": ("material.bin", data, "application/octet-stream")},
+                data={"source_kind": "session", "title": "Captured material"},
+            )
+
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            posted = asyncio.run(post_source())
+
+    assert posted.status_code == 201, posted.text
+    receipt = posted.json()
+    assert receipt.get("state") != "failed", receipt
+    if receipt.get("state") == "unknown":
+        assert receipt["code"] == "REPLY_WITHHELD", receipt
+        assert receipt["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
+    else:
+        assert receipt["path"].startswith("Knowledge Base/Sources/")
+        assert (root / receipt["artifact_path"]).read_bytes() == data
+
+
+def test_a_committed_arrival_save_the_name_lookup_misses_reports_already_stored(stored, upload_env, monkeypatch):  # noqa: F811
+    """A save whose commit only added its family to an earlier page left no artifact at its own
+    name, so the name lookup alone read the committed outcome as unknown and the reply named a
+    spent hold for a redeem that cannot work. The digest lookup finds the outcome."""
+    from evermatter import upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            first = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+            second = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="manuals",
+            )
+        stored_reply = _send(app, first["token"])
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, second["token"])
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, second["status"])
+
+    assert stored_reply.status_code == 201, stored_reply.text
+    assert stored_reply.json()["state"] == "stored", stored_reply.json()
+    assert arrived.status_code == 201, arrived.text
+    receipt = arrived.json()
+    assert receipt["state"] == "already_stored", receipt
+    assert receipt["family_added"] is True, receipt
+    assert receipt["families"] == [
+        {"scope": "northwind-hp7", "category": "warranty"},
+        {"scope": "northwind-hp7", "category": "manuals"},
+    ]
+    assert receipt["hash"] == hashlib.sha256(LABEL).hexdigest()
+    assert "next" not in receipt and "file" not in receipt
+    assert status["state"] == "saved", status
+
+
+def test_a_committed_arrival_save_that_nothing_finds_reports_unknown(stored, upload_env, monkeypatch):  # noqa: F811
+    """When no destination read finds a committed save, the reply's top-level state is `unknown`
+    with `REPLY_WITHHELD`, the worker's internal reason stays in diagnostics, and the reply
+    carries no spent hold or redeem step."""
+    from evermatter import server_transfer, upload_handoff
+    from evermatter.governance import principal
+
+    root, who, app = upload_env
+    worker_writes(monkeypatch)
+    monkeypatch.setattr(server_transfer, "_recovered_evidence_receipt", lambda *a, **k: None)
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    with store_thread(stored):
+        with principal.request_scope(who):
+            ticket = commands.op_transfer_artifact(
+                root, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
+            )
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            arrived = _send(app, ticket["token"])
+        with principal.request_scope(who):
+            status = upload_handoff.read_status(root, ticket["status"])
+
+    assert arrived.status_code == 201, arrived.text
+    receipt = arrived.json()
+    assert receipt["state"] == "unknown", receipt
+    assert receipt["save"] == {
+        "state": "unknown",
+        "code": "REPLY_WITHHELD",
+        "reason": "the save committed but where it was filed is not known yet",
+        "diagnostics": {"withheld": {"state": "unavailable", "reason": "terminal_read_not_taken"}},
+    }
+    assert "next" not in receipt and "file" not in receipt
+    assert status["state"] == "unknown", status
+    assert status["code"] == "REPLY_WITHHELD"
+    assert status["diagnostics"]["withheld"]["reason"] == "terminal_read_not_taken"
+
+
 def test_a_stored_artifact_is_read_from_the_store_right_after_its_commit(stored, monkeypatch):
     """`stored_artifact` must find a save's page before the projector writes it.
 
