@@ -36,11 +36,20 @@ class Binding:
     """One unit's binding: the file that holds it and the state root it names ("" for none)."""
 
     def __init__(
-        self, platform: str, path: Path, existing: str, *, payload: dict[str, Any] | None = None, lines: list[str] | None = None
+        self,
+        platform: str,
+        path: Path,
+        existing: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        lines: list[str] | None = None,
+        original: bytes | None = None,
     ) -> None:
         self.platform, self.path, self.existing = platform, path, existing
         self._payload = payload if payload is not None else {}
         self._lines = lines if lines is not None else []
+        #: The file's bytes when it was read, for a rollback that must not re-read it mid-transaction.
+        self._original = original
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -80,25 +89,36 @@ def _env_values(lines: list[str]) -> dict[str, str]:
 def read(unit: Path, platform: str) -> Binding:
     """Read the unit's binding. Raise `BindingError` or `OSError` when it cannot be read; never guess."""
     if platform == "Darwin":
-        payload = plistlib.loads(unit.read_bytes())
+        data = unit.read_bytes()
+        payload = plistlib.loads(data)
         environment = payload.setdefault("EnvironmentVariables", {})
         existing = _resolve_existing({name: str(environment[name]) for name in NAMES if name in environment}, str(unit))
-        return Binding(platform, unit, existing, payload=payload)
+        return Binding(platform, unit, existing, payload=payload, original=data)
     if platform == "Windows":
         # `unit` is the managed service's dotenv itself: the pin is a line in the NSSM app
         # directory's `.env` (scripts/_service-common.ps1's Get-ExomemDotenvStateRootBinding).
         if not unit.is_file():
             raise BindingError("the managed service dotenv is missing")
-        lines = unit.read_text(encoding="utf-8").splitlines()
-        return Binding(platform, unit, _resolve_existing(_env_values(lines), str(unit)), lines=lines)
+        text = unit.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        return Binding(
+            platform, unit, _resolve_existing(_env_values(lines), str(unit)), lines=lines, original=text.encode("utf-8")
+        )
     text = unit.read_text(encoding="utf-8")
     match = re.search(r"(?m)^EnvironmentFile=([^\n]+)$", text)
     if not match:
         raise BindingError("managed systemd unit has no EnvironmentFile")
     encoded = match.group(1).strip().lstrip("-")
     env_path = Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), encoded))
-    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
-    return Binding(platform, env_path, _resolve_existing(_env_values(lines), str(env_path)), lines=lines)
+    env_text = env_path.read_text(encoding="utf-8") if env_path.exists() else None
+    lines = env_text.splitlines() if env_text is not None else []
+    return Binding(
+        platform,
+        env_path,
+        _resolve_existing(_env_values(lines), str(env_path)),
+        lines=lines,
+        original=env_text.encode("utf-8") if env_text is not None else None,
+    )
 
 
 def _windows_env_lines(lines: list[str], value: str) -> list[str]:

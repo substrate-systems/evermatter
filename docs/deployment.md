@@ -570,8 +570,8 @@ new path, and refuses while another process or an unfinished service upgrade use
 the data. `--undo` renames everything back and leaves a link at each new path;
 `--dry-run` shows the moves and what happens to each service. The Windows
 machine-wide folder (`%PROGRAMDATA%\exomem`, with the mode config, logs and
-custody root) moves through the installer path, not this command; on Windows only the per-user
-state home and journals move here. The vault
+custody root) is planned to move through the installer path, not this command; on Windows only the
+per-user state home and journals move here. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused

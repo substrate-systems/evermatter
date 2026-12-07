@@ -21,7 +21,8 @@ state home:
 
 An explicit setting (`EXOMEM_STATE_ROOT`, `EXOMEM_CONFIG_PATH`) wins over all of this in its
 caller and never reaches here. The Windows machine-wide directory (mode config, logs and the
-standalone custody root) never moves, so it has its own constant.
+standalone custody root) keeps its name until the installer moves it (task 5.4), so it has its own
+constant.
 
 Three scripts cannot import this module and mirror the decision: the hooks under `_hooks/`,
 `scripts/_service-common.sh` (`exomem_state_home`) and `scripts/_service-common.ps1`
@@ -40,7 +41,9 @@ NAME = "evermatter"
 #: reviews it, with the links that `move-state` leaves, after a review of their use.
 LEGACY_NAME = "exomem"
 #: The Windows machine-wide directory under %PROGRAMDATA%. It holds the mode config, the logs and
-#: the standalone custody root, which a LocalSystem service shares with the user's CLI, so it never moves.
+#: the standalone custody root, which the LocalSystem service and every account's CLI share, so it
+#: keeps its name until the elevated installer moves it for all of them in one step (task 5.4), on
+#: its own decision anchored on %PROGRAMDATA% — never on one account's state home.
 WINDOWS_MACHINE_DIR = "exomem"
 
 CONFIG_FILE = "config.json"
@@ -144,7 +147,7 @@ def _old_locations(base: Path, home: Path | None) -> list[Path]:
     if home is None:
         return []  # with no home there is nowhere to look for the config file or the macOS journals
     if system() == "windows":
-        return []  # the journals sit inside the state home, and the machine-wide directory never moves
+        return []  # the journals sit inside the state home; the machine-wide directory is the installer's to move (task 5.4), not this command's
     old_home = base / LEGACY_NAME
     journals = [_journal_home(LEGACY_NAME, home, base) / folder for folder in JOURNAL_FOLDERS]
     return [config_dir(LEGACY_NAME, home) / CONFIG_FILE, *(path for path in journals if not path.is_relative_to(old_home))]

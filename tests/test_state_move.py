@@ -780,6 +780,110 @@ def test_a_unit_that_is_not_the_product_and_pins_nothing_is_left_alone(
     assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
 
 
+def test_a_running_product_unit_without_a_pin_is_stopped_and_started(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No pin means the state home itself is the store: it moves, so the unit stops and starts like a pinned one."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "watch-exomem.service").write_text(
+        "[Service]\nExecStart=/venv/bin/python -m exomem.lease_coordinator --quiet\n", encoding="utf-8"
+    )
+    worker_pid = _spawn_worker()
+    (tmp_path / "worker-watch-exomem.pid").write_text(str(worker_pid), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    restarted = 0
+    try:
+        assert cli.main(["move-state"]) == 0
+        out = capsys.readouterr().out
+        calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()
+        restarted = int((tmp_path / "worker-watch-exomem.pid").read_text(encoding="utf-8"))
+    finally:
+        for pid in {worker_pid, restarted} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    verbs = {
+        verb: next(i for i, c in enumerate(calls) if c.split() == ["--user", verb, "watch-exomem"])
+        for verb in ("stop", "start")
+    }
+    assert verbs["stop"] < verbs["start"]
+    assert restarted not in (0, worker_pid)
+    assert "is left alone" not in out
+    assert "started again (watch-exomem" in out
+
+
+def test_a_pin_that_cannot_be_put_back_reports_partly_moved_and_stays_down(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stranded pin names a store the rollback emptied: the unit is not started and the report says so."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_one, env_two = tmp_path / "one.env", tmp_path / "two.env"
+    env_one.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    env_two.write_text(f'EXOMEM_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    # `exomem2` sorts after `exomem.service`, so the first pin is already rewritten when the second fails.
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_one}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    (unit_dir / "exomem2.service").write_text(
+        f"[Service]\nEnvironmentFile={env_two}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    worker_pids = {}
+    for name in ("exomem", "exomem2"):
+        worker_pids[name] = _spawn_worker()
+        (tmp_path / f"worker-{name}.pid").write_text(str(worker_pids[name]), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+
+    real_write = service_state_binding.write
+
+    def fail_second(binding: service_state_binding.Binding, value: str) -> None:
+        if binding.path == env_two:
+            raise OSError(13, "Permission denied")
+        real_write(binding, value)
+
+    def fail_restore(binding: service_state_binding.Binding, original: bytes) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(service_state_binding, "write", fail_second)
+    monkeypatch.setattr(service_state_binding, "restore", fail_restore)
+
+    restarted: dict[str, int] = {}
+    try:
+        assert cli.main(["move-state"]) == 1
+        report = capsys.readouterr().err
+        calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()
+        restarted = {
+            name: int((tmp_path / f"worker-{name}.pid").read_text(encoding="utf-8")) for name in worker_pids
+        }
+    finally:
+        for pid in {*worker_pids.values(), *restarted.values()} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    assert report.startswith("Partly moved:")
+    assert "could not be put back" in report
+    assert "was NOT started again" in report
+    assert _readers() == machine.old()  # the renames still rolled back
+    # The stranded pin keeps the rewrite that could not be undone; the untouched one still names the old store.
+    assert env_one.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert env_two.read_text(encoding="utf-8") == f'EXOMEM_STATE_ROOT="{machine.old()["state"]}"\n'
+    assert all(call.split() != ["--user", "start", "exomem"] for call in calls)
+    verbs = {verb: next(i for i, c in enumerate(calls) if c.split() == ["--user", verb, "exomem2"]) for verb in ("stop", "start")}
+    assert verbs["stop"] < verbs["start"]
+    assert restarted["exomem2"] not in (0, worker_pids["exomem2"])
+
+
 def test_the_windows_move_finds_a_service_by_what_it_runs_not_its_name(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -810,6 +914,8 @@ def test_the_windows_move_finds_a_service_by_what_it_runs_not_its_name(
             "AppDirectory": str(tmp_path / "other-app"),
         },
         "plain-svc": None,
+        # A Parameters key without an Application value is not NSSM: it earns no line at all.
+        "not-really-nssm": {"AppDirectory": str(tmp_path / "other-app"), "Description": "something else"},
     }
     monkeypatch.setattr(state_move, "_windows_service_names", lambda: list(params))
     monkeypatch.setattr(state_move, "_windows_service_parameters", params.get)
@@ -826,7 +932,9 @@ def test_the_windows_move_finds_a_service_by_what_it_runs_not_its_name(
     calls = log.read_text(encoding="utf-8").splitlines()
     assert calls.index("stop my-helper-svc") < calls.index("start my-helper-svc")
     assert all("print-thing" not in call and "plain-svc" not in call for call in calls)
+    assert all("not-really-nssm" not in call for call in calls)
     assert "service: print-thing is left alone" in out
+    assert "not-really-nssm" not in out
     assert "service: my-helper-svc state root setting now" in out
 
 

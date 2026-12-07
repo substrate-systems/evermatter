@@ -11,15 +11,16 @@ store, which is why each service's own state root setting is rewritten rather th
 link. `--undo` removes the old-path links and leaves a link at each new path, so a process the
 scan missed writes through it into the restored store instead of recreating a real directory that
 the name decision would prefer over it. The Windows machine-wide folder under %ProgramData% (the
-mode config, logs and custody root) moves through the installer path, not this command; only the
-per-user locations move here.
+mode config, logs and custody root) is planned to move through the installer path (task 5.4), not
+this command; only the per-user locations move here.
 
 The command moves nothing while the data may be in use. It finds every installed unit that runs the
 product — systemd user units, launchd agents, and every Windows service whose application runs the
-product, whatever its name — and stops each one whose state root pin lies inside a moving location,
-then starts it again afterwards, whatever happens between. A unit that merely wears the name but
-runs no product entry point and pins nothing is left alone, and a unit pinned outside the moving
-locations is left running: neither touches the state. The pins change all together or not at all: a
+product, whatever its name — and stops each one whose state lies inside a moving location: its pin
+names one, or it has no pin and follows the state home. Each is started again afterwards, whatever
+happens between. A unit that merely wears the name but runs no product entry point and pins nothing
+is left alone, and a unit pinned outside the moving locations is left running: neither touches the
+state. The pins change all together or not at all: a
 failed rewrite restores every pin already written before the renames revert, so no service restarts
 onto a pin that names a store the rollback emptied. The command refuses when both names hold data,
 when a rename would cross filesystems, while a service upgrade or install is unfinished or running,
@@ -85,7 +86,7 @@ def plan(undo: bool = False) -> list[Move]:
     base, layout = machine_paths.state_base(), machine_paths.system()
     old_home, new_home = base / machine_paths.LEGACY_NAME, base / machine_paths.NAME
     pairs: list[tuple[str, str, Path, Path, Path, bool]] = [("state-home", "state directory", old_home, old_home, new_home, False)]
-    if layout != "windows":  # the Windows mode config sits in the machine-wide directory, which never moves
+    if layout != "windows":  # the Windows mode config sits in the machine-wide directory, which this command does not move
         # The whole directory moves, so the link stays valid when the mode writer atomically replaces the file.
         old_config, new_config = (machine_paths.config_dir(name) for name in (machine_paths.LEGACY_NAME, machine_paths.NAME))
         pairs.append(("mode-config", "mode config directory", old_config, old_config, new_config, False))
@@ -481,7 +482,9 @@ def _windows_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
             problems.append(f"{name}: its service parameters cannot be read ({error})")
             continue
         if params is None:
-            continue  # no NSSM Parameters subkey: the service script never installed it
+            continue  # no Parameters subkey at all: nothing to inspect
+        if not params.get("Application", "").strip():
+            continue  # a Parameters key with no Application is not NSSM: the service script never installed it
         args = [params.get("Application", ""), *params.get("AppParameters", "").split()]
         if not _runs_product(args):
             unrewritable = _moving_args_in(args, pending)
@@ -495,11 +498,15 @@ def _windows_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
             problems.append(f"{name}: its service parameters name no AppDirectory, so its .env state root cannot be read")
             continue
         env = Path(app_directory) / ".env"
-        try:
-            binding = service_state_binding.read(env, "Windows")
-        except (service_state_binding.BindingError, OSError, UnicodeError) as error:
-            problems.append(f"{name}: could not read {env} or its state root setting ({error})")
-            continue
+        if not env.is_file():
+            # No .env means no pin: the service follows the state home, and its state moves with it.
+            binding = service_state_binding.Binding("Windows", env, "")
+        else:
+            try:
+                binding = service_state_binding.read(env, "Windows")
+            except (service_state_binding.BindingError, OSError, UnicodeError) as error:
+                problems.append(f"{name}: could not read {env} or its state root setting ({error})")
+                continue
         for word in _moving_args_in(args, pending):
             problems.append(f"{name}: {word} (service parameter) names a path that moves; set it yourself")
         for line in _env_moving_args(binding._lines, pending):
@@ -600,11 +607,15 @@ def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
             # A setting that cannot be read never counts as no setting: the service could start on an empty store.
             binding = service_state_binding.read(unit, platform)
         except (service_state_binding.BindingError, OSError, UnicodeError, ValueError, KeyError) as error:
-            problems.append(
-                f"Could not read the service unit {unit} or its state root setting ({error}). "
-                "Nothing can prove which store the service uses."
-            )
-            continue
+            if platform == "Linux" and runs and not has_env_file:
+                # No EnvironmentFile means no pin: the unit follows the state home, and its state moves with it.
+                binding = service_state_binding.Binding(platform, unit, "")
+            else:
+                problems.append(
+                    f"Could not read the service unit {unit} or its state root setting ({error}). "
+                    "Nothing can prove which store the service uses."
+                )
+                continue
         unrewritable = _plist_moving_args(binding._payload, pending) if platform == "Darwin" else _unit_moving_args(text, pending)
         for word in unrewritable:
             problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
@@ -994,6 +1005,10 @@ class Run:
     notes: list[str] = field(default_factory=list)
     #: Set when a service failed to start again after the move; the exit code reports it.
     failed_start: bool = False
+    #: Services whose pin could not be put back during a rollback: they are left stopped, and the
+    #: run reports partly moved — their pin still names the store the rollback emptied.
+    skip_start: set[str] = field(default_factory=set)
+    stranded_pins: bool = False
 
     def pending(self) -> list[Move]:
         return [move for move in self.moves if self.statuses[move.key] == MOVE]
@@ -1069,30 +1084,34 @@ def _check(run: Run, *, scan: bool) -> None:
 
 
 def _service_plan(run: Run) -> tuple[list[Service], list[str]]:
-    """The services this run stops — those pinned inside a location that moves — and each one's line."""
+    """The services this run stops — those whose state lies inside a location that moves — and each one's line."""
     services = run.services
     if not services:
         return [], ["service: none installed"]
-    pinned = [s for s in services if _pin_target_in_moves(s.binding.existing, run.moves) is not None]
-    loose = [s for s in services if s not in pinned]
+    moving = [
+        s
+        for s in services
+        if _pin_target_in_moves(s.binding.existing, run.moves) is not None or not s.binding.existing
+    ]
+    loose = [s for s in services if s not in moving]
     if run.args.service_stopped:
-        running = [s.service_id for s in pinned if s.running]
+        running = [s.service_id for s in moving if s.running]
         if running:
             raise Refusal(f"--service-stopped was given, but the service {', '.join(running)} runs.")
         stops = []
     else:
-        unknown = next((s for s in pinned if s.running is None), None)
+        unknown = next((s for s in moving if s.running is None), None)
         if unknown is not None:
             raise Refusal(
                 f"Could not read whether the service {unknown.service_id} runs ({unknown.state_error}). Stop it "
                 "yourself, then run it with --service-stopped."
             )
-        stops = [s for s in pinned if s.running]
+        stops = [s for s in moving if s.running]
     lines = [
         f"service: {service.service_id} is stopped before the move and started again after it"
         if service in stops
         else f"service: {service.service_id} is not running and stays stopped"
-        for service in pinned
+        for service in moving
     ]
     lines += [f"service: {service.service_id} is left alone (its state root setting does not move)" for service in loose]
     return stops, lines
@@ -1168,6 +1187,13 @@ def _main(run: Run) -> int:
             outcome = _transact(run.moves, run.statuses, lambda: _rewrite_pins(run))
         finally:
             for service in stopped:
+                if service.service_id in run.skip_start:
+                    run.failed_start = True
+                    run.notes.append(
+                        f"service: {service.service_id} was NOT started again — its state root could not be "
+                        "put back; point it at the restored store and start it yourself"
+                    )
+                    continue
                 try:
                     run.notes.append(f"service: started again ({service.service_id}, {_start(service)})")
                 except ServiceError as error:
@@ -1185,7 +1211,7 @@ def _main(run: Run) -> int:
         again = "" if run.args.undo else " Undo it with `evermatter move-state --undo`."
         print(f"Moved {outcome.moved} location(s) from the `{run.frm}` name to `{run.to}`.{again}\n{report}")
         return 1 if run.failed_start else 0
-    status = "Partly moved" if outcome.left_moved else "Rolled back, nothing is moved"
+    status = "Partly moved" if outcome.left_moved or run.stranded_pins else "Rolled back, nothing is moved"
     print(f"{status}: {outcome.failure}.\n{report}", file=sys.stderr)
     return 1
 
@@ -1199,23 +1225,23 @@ def _rewrite_pins(run: Run) -> str | None:
     restores every pin already written before `_transact` reverts the renames — a unit never restarts
     onto a pin that names a store the rollback emptied.
     """
-    written: list[tuple[Service, bytes | None]] = []
+    written: list[Service] = []
     failure = ""
     for service in run.services:
         target = _pin_target_in_moves(service.binding.existing, run.moves)
         if target is None:
             continue
-        original = service.binding.path.read_bytes() if os.path.lexists(service.binding.path) else None
         try:
             service_state_binding.write(service.binding, target)
         except OSError as error:
             failure = f"could not set the {service.service_id} service's state root to {target} ({error})"
             break
-        written.append((service, original))
+        written.append(service)
         run.notes.append(f"service: {service.service_id} state root setting now {target}")
     if not failure:
         return None
-    for service, original in written:
+    for service in written:
+        original = service.binding._original  # captured when the binding was read, before any rename ran
         try:
             if original is None:
                 service.binding.path.unlink()
@@ -1223,6 +1249,8 @@ def _rewrite_pins(run: Run) -> str | None:
                 service_state_binding.restore(service.binding, original)
         except OSError as error:
             failure += f"; and the {service.service_id} service's state root could not be put back ({error})"
+            run.stranded_pins = True
+            run.skip_start.add(service.service_id)
         else:
             run.notes.append(
                 f"service: {service.service_id} state root setting back on {service.binding.existing}"
