@@ -198,11 +198,10 @@ class EdgeStore:
         # header always was — never a damage finding on stored data.
         if not originals.is_sha256(sha256):
             raise _unavailable("the media edge answered without a size and digest")
-        try:
-            return ObjectHead(int(size), sha256,
-                              condemned=status == STATUS_CONDEMNED)
-        except ValueError as error:
-            raise _unavailable("the media edge answered without a size and digest") from error
+        # int() also accepts '-1', '+16' and '1_6'; a malformed size is an outage, not damage.
+        if not (size.isascii() and size.isdigit()):
+            raise _unavailable("the media edge answered without a size and digest")
+        return ObjectHead(int(size), sha256, condemned=status == STATUS_CONDEMNED)
 
     @contextmanager
     def open(self, name: str, version: str, *, deadline: float | None = None):

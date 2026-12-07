@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import functools
-import importlib.util
 import json
 import os
 import sys
@@ -67,23 +65,18 @@ def _fetch(target: str, timeout_seconds: int) -> _Response:
     return opener.open(request, timeout=timeout_seconds)  # noqa: S310
 
 
-@functools.cache
-def _wire_headers() -> Any:
-    """`src/exomem/wire_headers.py`, loaded by path: the script runs from a bare
-    checkout, and the module imports only the standard library."""
-    path = Path(__file__).resolve().parent.parent.parent / "src" / "exomem" / "wire_headers.py"
-    spec = importlib.util.spec_from_file_location("exomem_wire_headers", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _freshness_value(headers: Any, name: str) -> str | None:
     """The freshness header under either spelling; a conflicting pair reads empty."""
-    # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
-    return _wire_headers().read(headers.get, name)
+    # Mirrors src/exomem/wire_headers.read for this one header family. The probe runs
+    # from a bare checkout and must not depend on the package's layout, which the
+    # package rename moves; delete this copy when writers flip and only x-evermatter-
+    # names are read.
+    legacy = name.lower()
+    renamed = "x-evermatter-" + legacy[len("x-exomem-"):] if legacy.startswith("x-exomem-") else None
+    values = {value for value in (headers.get(legacy), headers.get(renamed) if renamed else None) if value is not None}
+    if not values:
+        return None
+    return values.pop() if len(values) == 1 else ""
 
 
 def _exact_https_target(target: str) -> bool:
@@ -136,7 +129,10 @@ def observe(
                         ok = False
                         reason = "freshness-threshold-exceeded"
     except (OSError, TimeoutError, urllib.error.URLError, ValueError):
-        pass
+        # A failure after the status check must never leave the observation healthy.
+        if ok:
+            ok = False
+            reason = "freshness-signal-invalid" if maximum_age_header is not None else "transport-failed"
     duration_ms = max(0, round((time.monotonic() - started) * 1000))
     return Observation(name=name, ok=ok, status_code=status, duration_ms=duration_ms, reason=reason)
 

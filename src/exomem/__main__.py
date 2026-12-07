@@ -1149,7 +1149,7 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
-        held = client.head(url, headers={**tus, "Exomem-Upload-Secret": secret})
+        held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
             offset = size
