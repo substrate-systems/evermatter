@@ -632,6 +632,90 @@ def test_a_refused_one_send_ticket_is_sent_again_on_rerun(
     assert stored, output
 
 
+@needs_shell
+def test_a_refused_send_prints_the_outcome_sentence_and_exits_non_zero(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """An allowance refusal answers non-2xx: the line prints its outcome first, not a raw body."""
+    from exomem import media_store
+
+    monkeypatch.setattr(
+        media_store, "upload_refusal",
+        lambda *args, **kwargs: None if kwargs.get("before_body") else "the allowance is full")
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    first = output.splitlines()[0] if output.splitlines() else ""
+    assert done.returncode != 0, output
+    assert first.startswith("Not sent:") and "allowance is full" in first, output
+    assert not first.startswith("{"), output
+
+
+@needs_shell
+def test_an_empty_refusal_body_prints_the_fixed_sentence(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    """A refusal with no body at all leads with the fixed sentence, never silence or markup."""
+    from starlette.applications import Starlette
+    from starlette.responses import Response
+    from starlette.routing import Route
+
+    async def refuse(request):
+        return Response(status_code=403)
+
+    app = Starlette(routes=[Route("/upload", refuse, methods=["POST"])])
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    with _listening(app) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == "Not sent: Evermatter refused the file. Nothing was kept.", output
+
+
+@needs_shell
+def test_an_unreachable_server_on_the_send_path_says_so(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    monkeypatch.setattr(upload_handoff, "upload_endpoint", lambda value: "http://127.0.0.1:1/upload")
+    reply = _save_source(upload_env, source_schema,
+                         upload={"filename": file.name, "size_bytes": file.stat().st_size})
+    done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                          capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == "Not sent: this sandbox could not reach Evermatter. Nothing was kept.", output
+
+
+@needs_shell
+def test_a_path_the_line_cannot_read_says_the_file_sentence(
+        upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
+    file = tmp_path / "x.bin"
+    file.write_bytes(b"data")
+    file.chmod(0)
+    with _listening(upload_env[-1]) as listener:
+        monkeypatch.setattr(upload_handoff, "upload_endpoint",
+                            lambda value: "http://{}:{}/upload".format(*listener))
+        reply = _save_source(upload_env, source_schema,
+                             upload={"filename": file.name, "size_bytes": file.stat().st_size})
+        done = subprocess.run(["sh", "-c", reply["send"]["shell"].replace("<file>", str(file))],
+                              capture_output=True, text=True, timeout=60)
+    output = done.stdout + done.stderr
+    assert done.returncode != 0, output
+    assert output.splitlines()[0] == "Not sent: the file was not found or could not be read. Nothing was kept.", output
+
+
 def _stub_sessions_app(*, refuse_from: int):
     """The tus endpoints the served parts line calls: open, the offset read, one refused part, the settle read."""
     from starlette.applications import Starlette

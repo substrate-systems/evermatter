@@ -87,7 +87,12 @@ class _AllowanceAnswer:
     headers: dict[str, str]
 
     def response(self) -> JSONResponse:
-        return JSONResponse(self.body, status_code=self.status, headers=self.headers)
+        # Raised through `claim_upload` before the ticket is spent, so the ticket is always usable.
+        reason = str(self.body.get("reason") or "")
+        outcome = (f"Not sent: {reason.rstrip('.')}." if "still works" in reason
+                   else upload_handoff.say_ticket(f"Not sent: {reason}", usable=True))
+        return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **self.body},
+                            status_code=self.status, headers=self.headers)
 
 
 class _AllowanceStop(Exception):  # deliberately no ValueError, which claim_upload callers answer as an unusable ticket
@@ -1100,7 +1105,9 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if bound:
         _record_send_outcome(vault_root, name, status, body, restored=restored)
     if status != 201:
-        body = {**body, "reason": upload_handoff.say_ticket(body["reason"], usable=restored)}
+        reason = upload_handoff.say_ticket(body["reason"], usable=restored)
+        body = {"outcome": upload_handoff.outcome_sentence(f"Not sent: {reason}"),
+                **body, "reason": reason}
     return JSONResponse(body, status_code=status)
 
 
@@ -1412,15 +1419,19 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str) 
         else:
             outcome = (f"Not kept: {refusal.get('reason') or 'the save refused it'} "
                        f"The file is held for a while; `{tool}` with this `file` in `files` keeps it.")
-        return {"outcome": outcome,
+        return {"outcome": upload_handoff.outcome_sentence(outcome),
                 "diagnostics": {"save": refusal, "status": name,
                                 **({"file": row.get("file")} if row.get("file") else {})}}
-    label = row.get("title") or row.get("stored_path") or held["file"]["file_name"]
-    return {"outcome": f"Saved {label}.", "diagnostics": {"receipt": row, "status": name}}
+    label = row.get("title") or held["file"]["file_name"]
+    return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
+            "diagnostics": {"receipt": row, "status": name}}
 
 
 def _handoff_unavailable() -> JSONResponse:
-    return JSONResponse({"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
+    return JSONResponse({
+        "outcome": upload_handoff.outcome_sentence(
+            "Not sent: no usable upload handoff; this upload can no longer be used."),
+        "code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
 
 
 def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
@@ -1441,7 +1452,11 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
             return _handoff_unavailable()
         # Refused before the claim, so a read-only window leaves the ticket usable.
         if cloud_cell.cloud_read_only_enabled():
-            return JSONResponse({"code": "CLOUD_CELL_READ_ONLY", "reason": "this Evermatter Cloud cell is serving read-only"}, status_code=503)
+            return JSONResponse({"outcome": upload_handoff.outcome_sentence(
+                                    "Not sent: this Evermatter Cloud cell is serving read-only. "
+                                    "Nothing was kept and this upload still works."),
+                                 "code": "CLOUD_CELL_READ_ONLY",
+                                 "reason": "this Evermatter Cloud cell is serving read-only"}, status_code=503)
         with cloud_origin.bound(request_origin):
             try:
                 claimed = await upload_handoff.claim_upload(
@@ -1658,9 +1673,9 @@ def register_transfer_routes(
     async def _upload_claim(request: Request) -> Response:
         """Exchange one save-bound claim and the file's measured size for the ticket that send needs.
 
-        The answer arrives only in response headers (token, kind, send target), so the served line reads
-        them with `curl -D` and parses no body. A refusal is a JSON body whose `outcome` the line prints;
-        a refused issue puts the claim back, so the line can be run again.
+        The answer arrives only in response headers (token, kind, send target); a refusal is a JSON body
+        whose `outcome` the served line prints. A refused issue puts the claim back, so the line can be
+        run again.
         """
         from .cli_ops import OpError, error_dict, http_status_for
 
@@ -1680,25 +1695,27 @@ def register_transfer_routes(
                     "call the save again for a new one.")
 
         if upload_handoff.parse_ticket(claim, claim=True) is None or not size_text.isdigit():
-            return JSONResponse({"outcome": "Not sent: this claim cannot be exchanged. This upload can no "
-                                            "longer be used; call the save again for a new one.",
+            return JSONResponse({"outcome": upload_handoff.outcome_sentence(
+                                    "Not sent: this claim cannot be exchanged. This upload can no "
+                                    "longer be used; call the save again for a new one."),
                                  "code": "UPLOAD_HANDOFF_UNAVAILABLE"}, status_code=401)
         try:
             issued = await run_in_threadpool(
                 upload_handoff.exchange_claim, vault_root, claim, size_bytes=int(size_text))
         except upload_handoff.SourceOriginBusy:
-            return JSONResponse({"outcome": "Not sent: the issuing login cannot be checked yet. "
-                                          "Nothing was kept; the claim still works.",
+            return JSONResponse({"outcome": upload_handoff.outcome_sentence(
+                                    "Not sent: the issuing login cannot be checked yet. "
+                                    "Nothing was kept; the claim still works."),
                                  "code": "UPLOAD_ORIGIN_BUSY"}, status_code=503)
         except OpError as exc:
             error = error_dict(exc)
-            outcome = await claim_outcome(error["message"])
+            outcome = upload_handoff.outcome_sentence(await claim_outcome(error["message"]))
             return JSONResponse({"outcome": outcome,
                                  "code": exc.code}, status_code=http_status_for(exc.code))
         except ValueError as exc:
             error = error_dict(exc)
             status_code = http_status_for(str(exc).split(":", 1)[0].split()[-1]) if ":" in str(exc) else 503
-            outcome = await claim_outcome(error.get("message") or str(exc))
+            outcome = upload_handoff.outcome_sentence(await claim_outcome(error.get("message") or str(exc)))
             return JSONResponse({"outcome": outcome,
                                  "code": error.get("code") or "UPLOAD_HANDOFF_UNAVAILABLE"},
                                 status_code=status_code if status_code >= 400 else 503)
@@ -1970,12 +1987,18 @@ def register_transfer_routes(
         }
         if session is not None:
             headers["Upload-Expires"] = formatdate(session.expires, usegmt=True)
+            # The session's state rides in a header, so a HEAD read answers it without a body.
+            headers[upload_sessions.STATE_HEADER] = session.record["state"]
         return headers
 
     def _tus_refusal(code: str, reason: str, status: int, *, handoff_spent: bool = False, **extra: str) -> JSONResponse:
-        body: dict[str, str | bool] = {"code": code, "reason": reason}
         if handoff_spent:
-            body["reason"] = f"{reason}. Request a new handoff before trying again"
+            reason = f"{reason}. Request a new handoff before trying again"
+        body: dict[str, str | bool] = {
+            "outcome": upload_handoff.outcome_sentence(f"Not sent: {reason.rstrip('.')}."),
+            "code": code, "reason": reason,
+        }
+        if handoff_spent:
             body["handoff_spent"] = True
         return JSONResponse(body, status_code=status, headers=_tus_headers(**extra))
 
@@ -2282,7 +2305,14 @@ def register_transfer_routes(
                         "reason": ("the Source receipt check is pending" if released is None
                                    else "the Source receipt cannot be released"),
                     }
-            return JSONResponse(view, headers=_tus_headers(session))
+            # A view without a receipt leads with a one-sentence outcome, as every reply does.
+            outcome = view.get("outcome") or {
+                upload_sessions.COMMITTED: "The file is kept.",
+                upload_sessions.FAILED: f"Not kept: {view.get('reason') or 'the save failed'}",
+                upload_sessions.RETRYABLE: "Whether it was saved is not known yet.",
+            }.get(view.get("state"), "The file is not kept yet.")
+            return JSONResponse({"outcome": upload_handoff.outcome_sentence(outcome), **view},
+                                headers=_tus_headers(session))
         if request.method == "HEAD":
             if state == upload_sessions.FAILED:
                 return Response(status_code=410, headers=_tus_headers(session))

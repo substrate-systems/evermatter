@@ -100,6 +100,8 @@ SESSIONS_PATH = "/upload/sessions"
 TUS_VERSION = "1.0.0"
 #: The session secret travels only in this header, never in a URL.
 SECRET_HEADER = "Exomem-Upload-Secret"
+#: The response header that carries a session's state, so a reader needs no body (HEAD has none).
+STATE_HEADER = "Exomem-Upload-State"
 #: The default lane of sessions created before lane selection was recorded.
 LANE = "evidence"
 #: `Upload-Metadata` keys that creation requires; `description`, `raw_protection` and

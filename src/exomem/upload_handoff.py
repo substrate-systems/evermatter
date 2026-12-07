@@ -337,11 +337,44 @@ _SENT_PART = "Not sent: a part of the file could not be sent. The file is not ke
 _SENT_UNKNOWN = "Whether it was saved is not known yet."
 _SENT_OPEN = "Not sent: the upload could not be opened. Nothing was kept."
 _SENT_EXCHANGE = "Not sent: the claim could not be exchanged. Nothing was kept."
+_SENT_REFUSED = "Not sent: Evermatter refused the file. Nothing was kept."
+
+
+def outcome_sentence(text: object) -> str:
+    """Every outcome a served line may print: one line with no `"` or `\\`, so its sed read is exact."""
+    return " ".join(str(text).split()).replace('"', "'").replace("\\", "/")
 
 
 def _header_read(name: str, source: str = '"$D/h"') -> str:
     """One header's value from a `curl -D` dump, for the served line's `$(...)`."""
-    return f'awk \'tolower($1)=="{name}:"{{sub(/\\r$/,"",$2);print $2}}\' {source}'
+    return f'awk \'tolower($1)=="{name}:"{{sub(/[[:space:]]+$/,"",$2);print $2}}\' {source}'
+
+
+def _body_outcome(body: str, fallback: str) -> str:
+    """Print a refusal body's `outcome` or the fixed sentence, then keep the body in diagnostics.
+
+    POSIX sh has no JSON parser and the Cloud gateway relays only JSON bodies, so the line takes the
+    server's own top-level `outcome` field with a sed cut; `outcome_sentence` keeps `"` and `\\` out of it.
+    """
+    return (f'm=$(sed -n \'s/.*"outcome":"\\([^"]*\\)".*/\\1/p\' {body} | head -n1); '
+            f'[ -n "$m" ] || m={shlex.quote(fallback)}; printf \'%s\\n\' "$m"; '
+            f'echo "diagnostics: $(cat {body} 2>/dev/null)"')
+
+
+def _curl_failed(status: str, *, part: bool = False, file_bytes: bool = False) -> str:
+    """The exit path of a curl that returned no HTTP status (the served line's `||` branch).
+
+    Connect-class errors (6, 7, 35) mean no byte moved; 56 is counted with them only where the
+    request carries no file bytes, since on a send it may have failed after bytes moved.
+    """
+    network = "6|7|35" if file_bytes else "6|7|35|56"
+    last = f'[ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]'
+    unknown = f"echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'"
+    if part:
+        unknown = f"if {last}; then {unknown}; else echo '{_SENT_PART}'; fi"
+    return ('{ e=$?; case "$e" in ' + network + ') echo ' + shlex.quote(_SENT_NETWORK)
+            + ';; 26) echo ' + shlex.quote(_SENT_FILE) + ';; *) ' + unknown
+            + ';; esac; exit 1; }')
 
 
 def _bound_line(
@@ -361,24 +394,23 @@ def _bound_line(
     blocks = [
         # The file must be there before anything moves; then its measured size and digest.
         f'f=\'<file>\'; [ -f "$f" ] && [ -r "$f" ] || {{ echo \'{_SENT_FILE}\'; exit 1; }}; '
-        's=$(wc -c <"$f" 2>/dev/null | tr -d \' \\n\'); '
+        's=$(wc -c <"$f" 2>/dev/null | tr -d \'[:space:]\'); '
         f'[ -n "$s" ] || {{ echo \'{_SENT_FILE}\'; exit 1; }}; '
         'h=$(sha256sum "$f" 2>/dev/null | cut -d\' \' -f1); '
         '[ -n "$h" ] || h=$(shasum -a 256 "$f" 2>/dev/null | cut -d\' \' -f1); '
         f'[ "$s" -le {cap} ] || {{ echo "{over}"; exit 1; }}',
-    ]
-    unknown = f"{{ echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'; exit 1; }}"
-    send = (
-        'curl -s -m 600 -H "Authorization: Bearer $T" -F lane=' + shlex.quote(lane) + ' -F hold=1 '
-        f'--form-string {shlex.quote("filename=" + filename)} '
-        '${h:+-F sha256=$h} -F "file=@$f" "$u" || ' + unknown
-    )
-    state_dir = (
+        # The private state folder: the exchanged ticket and a cut session's resume point.
         f'D="${{TMPDIR:-/tmp}}/exomem-upload-{status}"; mkdir -m 0700 -p "$D" || '
-        f'{{ echo \'{_SENT_FILE}\'; exit 1; }}'
+        f'{{ echo \'{_SENT_FILE}\'; exit 1; }}',
+    ]
+    send = (
+        f'c=$(curl -s -m 600 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' -H "Authorization: Bearer $T" '
+        f'-F lane={shlex.quote(lane)} -F hold=1 '
+        f'--form-string {shlex.quote("filename=" + filename)} '
+        '${h:+-F sha256=$h} -F "file=@$f" "$u") || ' + _curl_failed(status, file_bytes=True)
+        + '; case "$c" in 2*) cat "$D/r"; rm -rf "$D";; '
+        f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; esac'
     )
-    if exchange or kind == "session":
-        blocks.append(state_dir)
     base = endpoint.removesuffix("/upload")
     if exchange:
         blocks.append(
@@ -386,29 +418,29 @@ def _bound_line(
             # exchanging again, so a cut send can resume or retry.
             'if [ -f "$D/x" ]; then T=$(sed -n 1p "$D/x"); k=$(sed -n 2p "$D/x"); '
             'u=$(sed -n 3p "$D/x"); else '
-            f'curl -s -m 60 -D "$D/h" -o "$D/r" --form-string "claim={credential}" '
-            f'--form-string "size_bytes=$s" {shlex.quote(base + CLAIM_PATH)} || '
-            f'{{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
-            f'T=$({_header_read(EXCHANGE_TOKEN_HEADER.lower())}); '
+            f'c=$(curl -s -m 60 -D "$D/h" -o "$D/r" -w \'%{{http_code}}\' --form-string "claim={credential}" '
+            f'--form-string "size_bytes=$s" {shlex.quote(base + CLAIM_PATH)}) || ' + _curl_failed(status)
+            + '; case "$c" in '
+            f'2*) T=$({_header_read(EXCHANGE_TOKEN_HEADER.lower())}); '
             f'k=$({_header_read(EXCHANGE_KIND_HEADER.lower())}); '
             f'u=$({_header_read("location")}); '
             f'case "$u" in /*) u={shlex.quote(base)}"$u";; esac; '
             '[ -n "$T" ] && [ -n "$k" ] && [ -n "$u" ] || { '
-            'm=$(sed -n \'s/.*"outcome":"//;s/".*//p\' "$D/r" | head -n1); '
-            f'[ -n "$m" ] || m={shlex.quote(_SENT_EXCHANGE)}; printf \'%s\\n\' "$m"; '
-            'echo "diagnostics: $(cat "$D/r" 2>/dev/null)"; exit 1; }; '
-            'printf \'%s\\n%s\\n%s\\n\' "$T" "$k" "$u" > "$D/x"; chmod 600 "$D/x"; fi'
+            f'{_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_EXCHANGE)}; exit 1; }}; '
+            'printf \'%s\\n%s\\n%s\\n\' "$T" "$k" "$u" > "$D/x"; chmod 600 "$D/x";; '
+            f'*) {_body_outcome(chr(34) + "$D/r" + chr(34), _SENT_REFUSED)}; exit 1;; '
+            'esac; fi'
         )
         blocks.append(f'if [ "$k" = {EXCHANGE_SESSION_KIND} ]; then '
-                      + _parts_send(base, filename, status, unknown) + '; else ' + send + '; fi')
+                      + _parts_send(base, filename, status) + '; else ' + send + '; fi')
     else:
         target = base + upload_sessions.SESSIONS_PATH if kind == "session" else endpoint
         blocks.append(f'T={shlex.quote(credential)}; u={shlex.quote(target)}')
-        blocks.append(_parts_send(base, filename, status, unknown) if kind == "session" else send)
+        blocks.append(_parts_send(base, filename, status) if kind == "session" else send)
     return "; ".join(blocks)
 
 
-def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
+def _parts_send(base: str, filename: str, status: str) -> str:
     """Resume-or-open the session, send the file in parts, then read the server's outcome.
 
     The state file under a private `${TMPDIR:-/tmp}` folder is named after the upload's status name; it
@@ -417,49 +449,56 @@ def _parts_send(base: str, filename: str, status: str, unknown: str) -> str:
     """
     tus = upload_sessions.TUS_VERSION
     secret_header = upload_sessions.SECRET_HEADER
+    state_header = upload_sessions.STATE_HEADER.lower()
+    offset = 'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\''
+    last = f'[ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]'
     # A part that fails before the last keeps nothing yet; the last part may have committed before a cut.
-    failed = (f'{{ if [ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]; then '
-              f'echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
-              f'echo \'{_SENT_PART}\'; echo "diagnostics: part_offset=$p"; fi; exit 1; }}')
-    # A refused part answers the same way, with the server's body kept in the marked diagnostics part.
-    refused = (f'{{ if [ "$((p + {upload_sessions.PART_BYTES}))" -ge "$s" ]; then '
-               f'echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
-               f'echo \'{_SENT_PART}\'; fi; echo "diagnostics: part_offset=$p"; '
-               'echo "diagnostics: $(cat "$D/p" 2>/dev/null)"; exit 1; }')
+    refused = (f'{{ if {last}; then echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; else '
+               f'{_body_outcome(chr(34) + "$D/p" + chr(34), _SENT_PART)}; fi; '
+               'echo "diagnostics: part_offset=$p"; exit 1; }')
     return (
         'if [ -f "$D/state" ]; then loc=$(sed -n 1p "$D/state"); sec=$(sed -n 2p "$D/state"); '
         's=$(sed -n 3p "$D/state"); h=$(sed -n 4p "$D/state"); else '
-        f'curl -s -m 60 -D "$D/o" -o "$D/c" -X POST -H "Authorization: Bearer $T" '
+        f'c=$(curl -s -m 60 -D "$D/o" -o "$D/c" -w \'%{{http_code}}\' -X POST -H "Authorization: Bearer $T" '
         f'-H \'Tus-Resumable: {tus}\' -H "Upload-Length: $s" '
-        f'-H "Upload-Metadata: filename $(printf %s {shlex.quote(filename)} | base64 | tr -d \'\\n\'),'
-        f'sha256 $(printf %s "$h" | base64 | tr -d \'\\n\')" "$u" || {{ echo \'{_SENT_NETWORK}\'; exit 1; }}; '
-        'loc=$(awk \'tolower($1)=="location:"{sub(/\\r$/,"",$2);print $2}\' "$D/o"); '
+        f'-H "Upload-Metadata: filename $(printf %s {shlex.quote(filename)} | base64 | tr -d \'[:space:]\'),'
+        f'sha256 $(printf %s "$h" | base64 | tr -d \'[:space:]\')" "$u") || ' + _curl_failed(status)
+        + f'; case "$c" in 2*) ;; *) {_body_outcome(chr(34) + "$D/c" + chr(34), _SENT_OPEN)}; exit 1;; esac; '
+        f'loc=$({_header_read("location", chr(34) + "$D/o" + chr(34))}); '
         f'case "$loc" in /*) loc={shlex.quote(base)}"$loc";; esac; '
         f'sec=$({_header_read(secret_header.lower(), chr(34) + "$D/o" + chr(34))}); '
         f'[ -n "$loc" ] && [ -n "$sec" ] || {{ echo \'{_SENT_OPEN}\'; '
         'echo "diagnostics: $(cat "$D/c" 2>/dev/null)"; exit 1; }; '
         'printf \'%s\\n%s\\n%s\\n%s\\n\' "$loc" "$sec" "$s" "$h" > "$D/state"; chmod 600 "$D/state"; fi; '
-        'o=$(curl -s -m 30 -D - -o "$D/n" -X HEAD '
-        f'-H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc" | '
-        'awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
-        f'[ -n "$o" ] || {{ echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; '
-        '[ -s "$D/n" ] && echo "diagnostics: $(cat "$D/n" 2>/dev/null)"; exit 1; }; '
+        f'c=$(curl -s -m 30 -I -D "$D/y" -o /dev/null -w \'%{{http_code}}\' '
+        f'-H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || ' + _curl_failed(status)
+        + f'; case "$c" in 2*) ;; *) {_unknown(status)};; esac; '
+        f'o=$({offset} "$D/y"); [ -n "$o" ] || {_unknown(status)}; '
         f'while [ "$o" -lt "$s" ]; do p=$o; '
-        f'r=$(tail -c +$((o+1)) "$f" | head -c {upload_sessions.PART_BYTES} | '
-        f'curl -s -m 600 -D - -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
-        '-H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' --data-binary @- "$loc") '
-        f'|| {failed}; '
-        'o=$(printf %s "$r" | awk -F\': *\' \'tolower($1)=="upload-offset"{print $2+0}\'); '
+        f'tail -c +$((o+1)) "$f" | head -c {upload_sessions.PART_BYTES} | '
+        f'curl -s -m 600 -D "$D/y" -o "$D/p" -X PATCH -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" '
+        '-H "Upload-Offset: $o" -H \'Content-Type: application/offset+octet-stream\' --data-binary @- "$loc" '
+        f'|| {_curl_failed(status, part=True, file_bytes=True)}; '
+        f'o=$({offset} "$D/y"); '
         f'[ "${{o:-$p}}" -gt "$p" ] || {refused}; done; '
         f'[ "$o" -eq "$s" ] || {refused}; '
-        'v=""; i=0; while [ "$i" -lt 60 ]; do '
-        f'v=$(curl -s -m 30 -H \'Tus-Resumable: {tus}\' -H "{secret_header}: $sec" "$loc") || {unknown}; '
-        # The view is compact JSON; whitespace goes before the state check.
-        'case $(printf %s "$v" | tr -d \' \\t\\n\') in '
-        '*\'"state":"committed"\'*|*\'"state":"failed"\'*|*\'"state":"retryable"\'*) break;; esac; '
-        'sleep 2; i=$((i+1)); done; printf \'%s\\n\' "$v"; '
-        'case $(printf %s "$v" | tr -d \' \\t\\n\') in *\'"state":"committed"\'*) rm -f "$D/state";; esac'
+        'st=""; i=0; while [ "$i" -lt 60 ]; do '
+        f'c=$(curl -s -m 30 -D "$D/v" -o "$D/g" -w \'%{{http_code}}\' -H \'Tus-Resumable: {tus}\' '
+        f'-H "{secret_header}: $sec" "$loc") || ' + _curl_failed(status)
+        + f'; case "$c" in 2*) ;; *) {_body_outcome(chr(34) + "$D/g" + chr(34), _SENT_UNKNOWN)}; exit 1;; esac; '
+        f'st=$({_header_read(state_header, chr(34) + "$D/v" + chr(34))}); '
+        'case "$st" in committed|failed|retryable) break;; esac; '
+        'sleep 2; i=$((i+1)); done; '
+        'case "$st" in committed|failed|retryable) printf \'%s\\n\' "$(cat "$D/g" 2>/dev/null)";; '
+        f'*) echo \'{_SENT_UNKNOWN}\'; echo \'diagnostics: status={status}\'; '
+        'echo "diagnostics: $(cat "$D/g" 2>/dev/null)";; esac; '
+        'case "$st" in committed|failed) rm -rf "$D";; esac; [ "$st" = committed ]'
     )
+
+
+def _unknown(status: str) -> str:
+    """The served line's 'was it saved is not known' exit, with the status read the agent can check."""
+    return f"{{ echo '{_SENT_UNKNOWN}'; echo 'diagnostics: status={status}'; exit 1; }}"
 
 
 def _bound_reply(
@@ -472,7 +511,7 @@ def _bound_reply(
     run = ("Run this one line in a shell, replacing <file> with the file's path. It sends the file once and "
            "prints what was kept.")
     return {
-        "outcome": "The file is not kept yet.",
+        "outcome": outcome_sentence("The file is not kept yet."),
         "send": {"run": run, "shell": line},
         "diagnostics": {
             "claim" if exchange else "token": credential, "status": status, "lane": lane,
