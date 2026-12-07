@@ -112,7 +112,7 @@ def test_a_claimed_job_ranks_its_own_terms_then_matching_then_unscoped_vocabular
     resolved = _resolved(vault)
 
     assert [(term.term, term.source) for term in resolved.terms] == [
-        ("Vantor", "recording"), ("Jarn", "vocabulary"), ("Kestrel", "vocabulary"),
+        ("Vantor", "recording"), ("Jarn", "vocabulary_scoped"), ("Kestrel", "vocabulary_unscoped"),
     ]
     assert resolved.state == "ok"
 
@@ -261,20 +261,42 @@ def _preserved(vault: Path, name: str) -> str:
     return held.sidecar_path
 
 
-def test_a_vocabulary_layer_switched_off_feeds_no_terms_and_the_sidecar_says_so(
+def test_an_unscoped_vocabulary_layer_switched_off_feeds_no_terms_and_the_sidecar_says_so(
     vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 30)
     _vocabulary(vault, "Every recording", "Kestrel")
+    _vocabulary(vault, "Rental names", "Jarn", match={"tags": ["rental"]})
     binary = _recording(vault, "call.mp3", hints=["Vantor"])
     _publish(vault)
-    _switch_layers(monkeypatch, request, vocabulary=False)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
 
     facts = _transcribed(vault, binary)
 
-    assert whisper[0][2]["hotwords"] == "Vantor"
-    assert facts["asr_hints"] == [{"term": "Vantor", "source": "recording"}]
-    assert facts["asr_hints_layers_off"] == ["vocabulary"]
+    assert whisper[0][2]["hotwords"] == "Vantor, Jarn"
+    assert [(term["term"], term["source"]) for term in facts["asr_hints"]] == [
+        ("Vantor", "recording"), ("Jarn", "vocabulary_scoped"),
+    ]
+    assert facts["asr_hints_layers_off"] == ["vocabulary_unscoped"]
+
+
+def test_a_scoped_vocabulary_layer_switched_off_feeds_no_terms_and_the_sidecar_says_so(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 30)
+    _vocabulary(vault, "Rental names", "Jarn", match={"tags": ["rental"]})
+    _vocabulary(vault, "Every recording", "Kestrel")
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    _publish(vault)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+
+    facts = _transcribed(vault, binary)
+
+    assert whisper[0][2]["hotwords"] == "Vantor, Kestrel"
+    assert [(term["term"], term["source"]) for term in facts["asr_hints"]] == [
+        ("Vantor", "recording"), ("Kestrel", "vocabulary_unscoped"),
+    ]
+    assert facts["asr_hints_layers_off"] == ["vocabulary_scoped"]
 
 
 def test_the_recording_layer_switched_off_drops_only_the_declared_terms(
@@ -289,7 +311,9 @@ def test_the_recording_layer_switched_off_drops_only_the_declared_terms(
     facts = _transcribed(vault, binary)
 
     assert whisper[0][2]["hotwords"] == "Kestrel"
-    assert [(term["term"], term["source"]) for term in facts["asr_hints"]] == [("Kestrel", "vocabulary")]
+    assert [(term["term"], term["source"]) for term in facts["asr_hints"]] == [
+        ("Kestrel", "vocabulary_unscoped")
+    ]
     assert facts["asr_hints_layers_off"] == ["recording"]
     sidecar = binary.with_name(binary.name + ".md")
     assert preserve.speech_hints_pin(sidecar.read_text(encoding="utf-8")) == ["Vantor"]  # declaration kept

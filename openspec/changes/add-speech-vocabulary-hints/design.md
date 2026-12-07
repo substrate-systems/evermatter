@@ -117,7 +117,7 @@ Each name carries its page's disclosure class, and an Entity marked `name_mentio
 
 Candidate order for the first decode becomes: the recording's own terms, matching vocabularies, the channel prior, vocabularies without `match`. An Entity reaches the prompt only through the channel prior, as its title: a vault's Entities outnumber the budget many times over, and a name that no note of the channel links has no signal that it belongs to this recording, so adding it is the distractor arm of decision 7. Aliases stay in the catalogue for `name_mentions`, which finds a name the transcript already spells. A recurring name therefore reaches the first decode at no extra cost, and an Entity created while compiling one recording reaches the next recording of that channel once a note links it.
 
-Each layer ships one on/off value in the hints policy (`speech.hints.layers.<layer>`), all on, because the evaluation decides each layer separately and a layer that fails must go off alone. Claim-time resolution and the catalogue skip a layer that is off, so packing never sees its terms and none of its names counts as withheld. The sidecar records the layers a decode ran without in `asr_hints_layers_off`, and a reply to a call that used an off layer says the written value is kept and which route still works, through the same reply-note mechanism as the engine's own hints-off note.
+Each layer ships one on/off value in the hints policy (`speech.hints.layers.<layer>`), all on, because the evaluation decides each layer separately and a layer that fails must go off alone. The layer list is the candidate order above — `recording`, `vocabulary_scoped`, `channel`, `vocabulary_unscoped` — with the vocabulary split in two kinds: a `match` scopes one to some recordings and the other reaches every recording, and the two carry different risks, so a failure of one kind switches that kind off alone. Claim-time resolution and the catalogue skip a layer that is off, so packing never sees its terms and none of its names counts as withheld. The sidecar records the layers a decode ran without in `asr_hints_layers_off`, and a reply to a call that used an off layer says the written value is kept and which route still works, through the same reply-note mechanism as the engine's own hints-off note.
 
 ### 9. Deferred: a targeted second decode
 
@@ -130,7 +130,7 @@ A second decode of the windows where a catalogue name looks missing is the route
 
 ### 10. Provenance per term
 
-`asr_hints` records each applied term with its source (`recording`, `vocabulary` or `channel`; a `channel` term names its Entity page) and the page or collection it came from. The compile proposal shows the applied terms and their sources, so the compiling agent knows which names the decoder was told to expect. When a name is still wrong, the agent fixes the Entity title or alias and links it from the note; explicit lists remain for names that have no page.
+`asr_hints` records each applied term with its source (`recording`, `vocabulary_scoped`, `vocabulary_unscoped` or `channel`; a `channel` term names its Entity page) and the page or collection it came from. The compile proposal shows the applied terms and their sources, so the compiling agent knows which names the decoder was told to expect. When a name is still wrong, the agent fixes the Entity title or alias and links it from the note; explicit lists remain for names that have no page.
 
 ### 11. Revert safety
 

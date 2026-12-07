@@ -60,10 +60,10 @@ def _switch_layers(
 # --- vocabulary collections --------------------------------------------------------------------------------------
 
 
-def _vocabulary(vault: Path, match: dict | None = None) -> None:
+def _vocabulary(vault: Path, match: dict | None = None, title: str = "Lexicon") -> None:
     declaration = {"term": "term", **({"match": match} if match else {})}
     commands.op_record_memory(
-        vault, "append", collection="Lexicon", item={"term": "Vantor"}, why=WHY,
+        vault, "append", collection=title, item={"term": "Vantor"}, why=WHY,
         new_collection={"natural_key": ["term"], "speech_hints": declaration},
     )
 
@@ -253,7 +253,8 @@ def test_recording_terms_rank_first_and_everything_dedupes_case_insensitively() 
 
     assert resolved.strings == ("VANTOR", "Own", "Jarn", "Kestrel")
     assert [(t.source, t.origin) for t in resolved.terms] == [
-        ("recording", None), ("recording", None), ("vocabulary", "matched"), ("vocabulary", "open"),
+        ("recording", None), ("recording", None),
+        ("vocabulary_scoped", "matched"), ("vocabulary_unscoped", "open"),
     ]
     assert resolved.withheld == 0
 
@@ -277,7 +278,9 @@ def test_the_channel_prior_ranks_after_matched_vocabularies_and_before_unscoped_
     resolved = _resolved(doc, {"type": "source", "tags": ["field"]})
 
     assert resolved.strings == ("Matched", "Prior", "Open")
-    assert [t.source for t in resolved.terms] == ["vocabulary", "channel", "vocabulary"]
+    assert [t.source for t in resolved.terms] == [
+        "vocabulary_scoped", "channel", "vocabulary_unscoped"
+    ]
 
 
 def test_a_candidate_under_other_readers_is_withheld_and_counted_never_named() -> None:
@@ -326,10 +329,10 @@ def test_a_zero_hint_budget_in_the_engine_policy_marks_the_engine_as_disabled(
 # --- the per-layer switches --------------------------------------------------------------------------------------
 
 
-def test_an_off_vocabulary_layer_contributes_no_terms_and_withholds_none(
+def test_an_off_scoped_vocabulary_layer_contributes_no_terms_and_withholds_none(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    _switch_layers(monkeypatch, request, vocabulary=False)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
     doc = _doc(
         vocabularies=[("matched", {"tags": ["field"]}, [("Jarn", "k"), ("Hidden", "other")]),
                       ("open", None, [("Kestrel", "k"), ("Kept", "other")])],
@@ -339,11 +342,30 @@ def test_an_off_vocabulary_layer_contributes_no_terms_and_withholds_none(
     resolved = _resolved(doc, {"type": "source", "tags": ["field"], "speech_hints": ["Own"]})
 
     assert [(term.term, term.source) for term in resolved.terms] == [
-        ("Own", "recording"), ("Prior", "channel"),
+        ("Own", "recording"), ("Prior", "channel"), ("Kestrel", "vocabulary_unscoped"),
     ]
-    # The off layer's rows are not candidates, so its two unreadable rows withhold nothing.
-    assert resolved.withheld == 0
-    assert resolved.layers_off == ("vocabulary",)
+    # The off kind's row is not a candidate and withholds nothing; the on kind's still counts.
+    assert resolved.withheld == 1
+    assert resolved.layers_off == ("vocabulary_scoped",)
+
+
+def test_an_off_unscoped_vocabulary_layer_contributes_no_terms_and_withholds_none(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
+    doc = _doc(
+        vocabularies=[("matched", {"tags": ["field"]}, [("Jarn", "k"), ("Hidden", "other")]),
+                      ("open", None, [("Kestrel", "k"), ("Kept", "other")])],
+        entities=[_entity_entry("e", "Prior", "k", [("n", "k", {"tags": ["field"]})])],
+    )
+
+    resolved = _resolved(doc, {"type": "source", "tags": ["field"], "speech_hints": ["Own"]})
+
+    assert [(term.term, term.source) for term in resolved.terms] == [
+        ("Own", "recording"), ("Jarn", "vocabulary_scoped"), ("Prior", "channel"),
+    ]
+    assert resolved.withheld == 1  # the scoped kind's unreadable row still counts
+    assert resolved.layers_off == ("vocabulary_unscoped",)
 
 
 def test_an_off_channel_prior_contributes_no_terms(
@@ -359,7 +381,7 @@ def test_an_off_channel_prior_contributes_no_terms(
     resolved = _resolved(doc, {"type": "source", "tags": ["field"], "speech_hints": ["Own"]})
 
     assert [(term.term, term.source) for term in resolved.terms] == [
-        ("Own", "recording"), ("Open", "vocabulary"),
+        ("Own", "recording"), ("Open", "vocabulary_unscoped"),
     ]
     assert resolved.withheld == 0
     assert resolved.layers_off == ("channel",)
@@ -373,19 +395,23 @@ def test_an_off_recording_layer_drops_the_declared_terms(
 
     resolved = _resolved(doc, {"type": "source", "tags": [], "speech_hints": ["Vantor"]})
 
-    assert [(term.term, term.source) for term in resolved.terms] == [("Kestrel", "vocabulary")]
+    assert [(term.term, term.source) for term in resolved.terms] == [
+        ("Kestrel", "vocabulary_unscoped")
+    ]
     assert resolved.layers_off == ("recording",)
 
 
 def test_an_unreadable_snapshot_with_every_catalogue_layer_off_is_not_a_fault(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
-    _switch_layers(monkeypatch, request, vocabulary=False, channel=False)
+    _switch_layers(
+        monkeypatch, request, vocabulary_scoped=False, vocabulary_unscoped=False, channel=False
+    )
 
     resolved = _resolved(None, {"speech_hints": ["Vantor"], "tags": []})
 
     assert resolved.strings == ("Vantor",) and resolved.state == "ok"
-    assert resolved.layers_off == ("vocabulary", "channel")
+    assert resolved.layers_off == ("vocabulary_scoped", "channel", "vocabulary_unscoped")
 
 
 def test_the_catalogue_build_leaves_out_the_layers_the_policy_switches_off(
@@ -393,12 +419,40 @@ def test_the_catalogue_build_leaves_out_the_layers_the_policy_switches_off(
 ) -> None:
     _vocabulary(vault)
     _family(vault)
-    _switch_layers(monkeypatch, request, vocabulary=False, channel=False)
+    _switch_layers(
+        monkeypatch, request, vocabulary_scoped=False, vocabulary_unscoped=False, channel=False
+    )
 
     doc = speech_hints_catalogue.build(vault)
 
     assert doc["vocabularies"] == [] and doc["entities"] == []
-    assert doc["layers_off"] == ["vocabulary", "channel"]
+    assert doc["layers_off"] == ["vocabulary_scoped", "channel", "vocabulary_unscoped"]
+
+
+def test_the_catalogue_build_keeps_the_vocabulary_kind_still_on(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault)
+    _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+
+    doc = speech_hints_catalogue.build(vault)
+
+    assert [entry["title"] for entry in doc["vocabularies"]] == ["Lexicon"]
+    assert doc["layers_off"] == ["vocabulary_scoped"]
+
+
+def test_the_catalogue_build_drops_the_unscoped_kind_and_keeps_the_scoped(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault)
+    _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
+
+    doc = speech_hints_catalogue.build(vault)
+
+    assert [entry["title"] for entry in doc["vocabularies"]] == ["Field names"]
+    assert doc["layers_off"] == ["vocabulary_unscoped"]
 
 
 def test_an_update_empties_a_layer_switched_off_and_refills_one_switched_on(
@@ -409,13 +463,13 @@ def test_an_update_empties_a_layer_switched_off_and_refills_one_switched_on(
     speech_hints_catalogue.rebuild(vault)
     assert [row["term"] for row in speech_hints_catalogue.load(vault)["vocabularies"][0]["terms"]] == ["Vantor"]
 
-    _switch_layers(monkeypatch, request, vocabulary=False)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
     speech_hints_catalogue.update(vault)
     doc = speech_hints_catalogue.load(vault)
 
-    assert doc["vocabularies"] == [] and doc["layers_off"] == ["vocabulary"]
+    assert doc["vocabularies"] == [] and doc["layers_off"] == ["vocabulary_unscoped"]
 
-    _switch_layers(monkeypatch, request, vocabulary=True)
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=True)
     speech_hints_catalogue.update(vault)
     doc = speech_hints_catalogue.load(vault)
 
@@ -423,16 +477,73 @@ def test_an_update_empties_a_layer_switched_off_and_refills_one_switched_on(
     assert "layers_off" not in doc
 
 
-def test_a_vocabulary_write_while_its_layer_is_off_says_the_name_is_kept_not_used(
+def test_an_update_keeps_the_vocabulary_kind_still_on(
+    vault: Path, live_vault, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault)
+    _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
+    live_vault()
+    speech_hints_catalogue.rebuild(vault)
+    assert {entry["title"] for entry in speech_hints_catalogue.load(vault)["vocabularies"]} == {
+        "Lexicon", "Field names"
+    }
+
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+    speech_hints_catalogue.update(vault)
+    doc = speech_hints_catalogue.load(vault)
+
+    assert [entry["title"] for entry in doc["vocabularies"]] == ["Lexicon"]
+    assert doc["layers_off"] == ["vocabulary_scoped"]
+
+    _switch_layers(monkeypatch, request, vocabulary_scoped=True)
+    speech_hints_catalogue.update(vault)
+    doc = speech_hints_catalogue.load(vault)
+
+    assert {entry["title"] for entry in doc["vocabularies"]} == {"Lexicon", "Field names"}
+    assert "layers_off" not in doc
+
+
+def test_an_unscoped_vocabulary_write_while_its_kind_is_off_says_the_name_is_kept_not_used(
     vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     _vocabulary(vault)
-    _switch_layers(monkeypatch, request, vocabulary=False)
+    _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
+    _switch_layers(monkeypatch, request, vocabulary_unscoped=False)
 
     reply = commands.op_record_memory(vault, "append", collection="Lexicon", item={"term": "Kestrel"}, why=WHY)
 
-    assert any("does not use vocabularies yet" in str(warning) for warning in reply.get("warnings", ()))
+    assert any(
+        "does not use vocabularies that apply to every recording yet" in str(warning)
+        for warning in reply.get("warnings", ())
+    )
     assert len(_item_files(vault)) == 3  # the row lands: the vocabulary keeps the name
+
+    # The kind still on carries no note.
+    reply = commands.op_record_memory(
+        vault, "append", collection="Field names", item={"term": "Jarn"}, why=WHY
+    )
+    assert not any("does not use vocabularies" in str(warning) for warning in reply.get("warnings", ()))
+
+
+def test_a_scoped_vocabulary_write_while_its_kind_is_off_says_the_name_is_kept_not_used(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    _vocabulary(vault, match={"tags": ["field"]}, title="Field names")
+    _vocabulary(vault)
+    _switch_layers(monkeypatch, request, vocabulary_scoped=False)
+
+    reply = commands.op_record_memory(
+        vault, "append", collection="Field names", item={"term": "Jarn"}, why=WHY
+    )
+
+    assert any(
+        "does not use vocabularies that apply to some recordings yet" in str(warning)
+        for warning in reply.get("warnings", ())
+    )
+
+    # A write to the unscoped kind carries no note while only the scoped kind is off.
+    reply = commands.op_record_memory(vault, "append", collection="Lexicon", item={"term": "Kestrel"}, why=WHY)
+    assert not any("does not use vocabularies" in str(warning) for warning in reply.get("warnings", ()))
 
 
 # --- the channel prior over the real graph ------------------------------------------------------------------------

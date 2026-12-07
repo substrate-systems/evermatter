@@ -109,7 +109,8 @@ def build(vault_root: Path, published: Mapping[str, Any] | None = None) -> dict[
 
     A store-held vocabulary the store will not serve now keeps its entry from `published`, rather than
     leaving the catalogue until the store admits a writer. A candidate layer the hints policy switches
-    off (`layers_off`) is not read and leaves an empty section, so no off-layer name is published.
+    off (`layers_off`) is not read and leaves an empty section — and a vocabulary whose kind is off
+    keeps no entry — so no off-layer name is published.
     """
     from . import speech_hints
 
@@ -118,8 +119,8 @@ def build(vault_root: Path, published: Mapping[str, Any] | None = None) -> dict[
     # Whole: a held entry stands in only for a refused read, so a new bound applies at the next start.
     vocabularies, store_unread = (
         ([], False)
-        if speech_hints.LAYER_VOCABULARY in off
-        else _vocabulary_section(vault_root, held, by_version=False)
+        if speech_hints.VOCABULARY_LAYERS <= off
+        else _vocabulary_section(vault_root, held, by_version=False, off=off)
     )
     doc: dict[str, Any] = {
         "format": _FORMAT,
@@ -219,24 +220,34 @@ def _held_store_versions(doc: Mapping[str, Any] | None) -> dict[str, str | None]
 
 
 def _vocabulary_section(
-    vault_root: Path, held: Sequence[Mapping[str, Any]] = (), *, by_version: bool = True
+    vault_root: Path,
+    held: Sequence[Mapping[str, Any]] = (),
+    *,
+    by_version: bool = True,
+    off: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Every declared speech vocabulary, and whether a store-held one could not be read now.
+    """Every declared speech vocabulary whose kind the hints policy leaves on, and whether a store-held
+    one could not be read now.
 
     With `by_version`, a store-held vocabulary whose version equals its `held` entry's keeps that
     entry without a row read. Where the store refuses the read, the files are read as they are and
     each store-held vocabulary keeps its `held` entry; the maintainer reads again once the store
-    admits a writer.
+    admits a writer. A vocabulary whose kind `off` names is not read and publishes no entry: the
+    section then holds only the kind still on.
     """
+    from . import speech_hints
+
+    if speech_hints.VOCABULARY_LAYERS <= off:
+        return [], False  # neither kind reaches prompts: no manifest is read at all
     try:
-        return _served(vault_root, lambda: _read_vocabularies(vault_root, held, by_version))
+        return _served(vault_root, lambda: _read_vocabularies(vault_root, held, by_version, off))
     except _StoreRefused:
         log.debug("speech hints catalogue: the collection store could not be read now", exc_info=True)
-        return _read_vocabularies(vault_root, held, by_version)
+        return _read_vocabularies(vault_root, held, by_version, off)
 
 
 def _read_vocabularies(
-    vault_root: Path, held: Sequence[Mapping[str, Any]], by_version: bool
+    vault_root: Path, held: Sequence[Mapping[str, Any]], by_version: bool, off: frozenset[str]
 ) -> tuple[list[dict[str, Any]], bool]:
     from . import record_formats, speech_hints, structured_collections
     from .cli_ops import OpError
@@ -259,11 +270,15 @@ def _read_vocabularies(
     for row in unreadable:
         if row.code == structured_collections.STORE_UNAVAILABLE:
             unread = True
-            if (kept := by_manifest.get(row.path)) is not None and kept.get("store"):
+            if (
+                (kept := by_manifest.get(row.path)) is not None
+                and kept.get("store")
+                and speech_hints.vocabulary_layer(kept.get("match")) not in off
+            ):
                 out.append(dict(kept))
     for manifest in manifests:
         declaration = manifest.speech_hints
-        if declaration is None:
+        if declaration is None or speech_hints.vocabulary_layer(declaration.match) in off:
             continue
         entry: dict[str, Any] = {
             "collection": manifest.collection_id,
@@ -778,7 +793,7 @@ class HintTerm:
     """One applied term and where it came from — the source `asr_hints` records (H2)."""
 
     term: str
-    source: str  #: "recording" | "vocabulary" | "channel"
+    source: str  #: "recording" | "vocabulary_scoped" | "vocabulary_unscoped" | "channel"
     #: The vocabulary's collection id or the Entity's vault-relative path; None for the recording's own.
     origin: str | None = None
 
@@ -822,7 +837,7 @@ def resolve(
     off_listed = tuple(layer for layer in speech_hints.HINT_LAYERS if layer in off)
     if doc is None:
         # An unreadable catalogue is a fault only when a catalogue layer was still wanted.
-        wanted = {speech_hints.LAYER_VOCABULARY, speech_hints.LAYER_CHANNEL} - off
+        wanted = (speech_hints.VOCABULARY_LAYERS | {speech_hints.LAYER_CHANNEL}) - off
         state = "vocabulary_unreadable" if wanted else "ok"
         if speech_hints.LAYER_RECORDING in off:
             return ResolvedHints((), 0, state=state, layers_off=off_listed)
@@ -841,7 +856,7 @@ def resolve(
         for term in _recording_terms(frontmatter):
             take(term, speech_hints.LAYER_RECORDING)
 
-    if speech_hints.LAYER_VOCABULARY not in off:
+    if speech_hints.LAYER_VOCABULARY_SCOPED not in off:
         for entry in doc.get("vocabularies") or ():
             # `unreadable` marks the read state, never the terms: an entry keeps serving what it last published.
             declared = collection_claims.normalize_match(entry.get("match"))
@@ -853,7 +868,7 @@ def resolve(
                 if recording_key is None or row.get("d") != recording_key:
                     withheld += 1  # its readers cannot be shown to be the recording's
                     continue
-                take(row.get("term"), speech_hints.LAYER_VOCABULARY, entry.get("collection"))
+                take(row.get("term"), speech_hints.LAYER_VOCABULARY_SCOPED, entry.get("collection"))
 
     if speech_hints.LAYER_CHANNEL not in off:
         channel_terms, channel_withheld = _channel_terms(doc, facets, recording_key)
@@ -861,7 +876,7 @@ def resolve(
         for term, origin in channel_terms:
             take(term, speech_hints.LAYER_CHANNEL, origin)
 
-    if speech_hints.LAYER_VOCABULARY not in off:
+    if speech_hints.LAYER_VOCABULARY_UNSCOPED not in off:
         for entry in doc.get("vocabularies") or ():
             if entry.get("match"):
                 continue  # unscoped: applies to every recording, after the channel prior
@@ -869,7 +884,7 @@ def resolve(
                 if recording_key is None or row.get("d") != recording_key:
                     withheld += 1
                     continue
-                take(row.get("term"), speech_hints.LAYER_VOCABULARY, entry.get("collection"))
+                take(row.get("term"), speech_hints.LAYER_VOCABULARY_UNSCOPED, entry.get("collection"))
 
     return ResolvedHints(
         tuple(terms), withheld, digest=str(doc.get("digest") or "") or None, layers_off=off_listed
@@ -1018,7 +1033,8 @@ def update(vault_root: Path, *, resweep: bool = False) -> dict[str, Any] | None:
     policy stamp recomputes every stored disclosure key. A `resweep` also finds the vocabularies again,
     which catches a store vocabulary created since the last build. A missing catalogue or checkpoint,
     or a delta the event feed cannot bridge, means a full build. A hint layer the policy switched off
-    since the last publication empties its section; switched on again, the section is read whole.
+    since the last publication empties its section — a vocabulary whose kind switched off keeps no
+    entry, while the kind still on stays served; switched on again, the section is read whole.
     """
     from . import freshness, speech_hints
 
@@ -1052,14 +1068,16 @@ def update(vault_root: Path, *, resweep: bool = False) -> dict[str, Any] | None:
         sections.add("policy")
     if held.get("channel") == _CHANNEL_UNAVAILABLE:
         sections.add("channel")  # the graph was unreadable at the last build: read it again now
-    # A layer that stays off publishes nothing for its changes: its section is empty by definition.
-    if speech_hints.LAYER_VOCABULARY in off:
+    # A layer that stays off publishes nothing for its changes: its section is empty by definition,
+    # or holds only the vocabulary kind still on — a changed path cannot tell the kinds apart, so one
+    # off kind still republishes the section it shares.
+    if speech_hints.VOCABULARY_LAYERS <= off:
         sections.discard("vocab")
     if speech_hints.LAYER_CHANNEL in off:
         sections.discard("channel")
     if was_off != off:  # a switch moved: republish, so the flipped sections empty or read again
         for layer in was_off | off:
-            if layer == speech_hints.LAYER_VOCABULARY:
+            if layer in speech_hints.VOCABULARY_LAYERS:
                 sections.add("vocab")
             elif layer == speech_hints.LAYER_CHANNEL:
                 sections.add("channel")
@@ -1071,15 +1089,14 @@ def update(vault_root: Path, *, resweep: bool = False) -> dict[str, Any] | None:
         held["policy"] = stamp
         _refresh_disclosures(vault_root, held)
     if "vocab" in sections:
-        if speech_hints.LAYER_VOCABULARY in off:
-            held["vocabularies"] = []
-            held.pop("store_unread", None)
+        # The section filters by kind: a vocabulary whose kind is off keeps no entry and is not read.
+        held["vocabularies"], store_unread = _vocabulary_section(
+            vault_root, held.get("vocabularies") or (), off=off
+        )
+        if store_unread:
+            held["store_unread"] = True
         else:
-            held["vocabularies"], store_unread = _vocabulary_section(vault_root, held.get("vocabularies") or ())
-            if store_unread:
-                held["store_unread"] = True
-            else:
-                held.pop("store_unread", None)
+            held.pop("store_unread", None)
     if "channel" in sections:
         if speech_hints.LAYER_CHANNEL in off:
             held["entities"] = []

@@ -111,7 +111,7 @@ The speech stage SHALL withhold from every prompt a catalogue name whose page, v
 
 ### Requirement: Each Candidate Layer Switches Off Alone
 
-The hints policy SHALL carry one on/off value per candidate layer (`speech.hints.layers.recording`, `speech.hints.layers.vocabulary`, `speech.hints.layers.channel`), each on by default. Claim-time resolution and the name catalogue SHALL skip a layer that is off: none of its terms reaches a prompt and none of its names counts as withheld.
+The hints policy SHALL carry one on/off value per candidate layer under `speech.hints.layers` (`recording`, `vocabulary_scoped`, `channel`, `vocabulary_unscoped`), each on by default; the two vocabulary layers split on `match` presence so one kind's failure switches it off alone. Claim-time resolution and the name catalogue SHALL skip a layer that is off: none of its terms reaches a prompt and none of its names counts as withheld.
 
 #### Scenario: A recording's own terms off
 
@@ -119,11 +119,19 @@ The hints policy SHALL carry one on/off value per candidate layer (`speech.hints
 - **THEN** the sidecar keeps the declaration
 - **AND** the decode receives none of the declared terms
 
-#### Scenario: Vocabularies off
+#### Scenario: Scoped vocabularies off
 
-- **WHEN** `speech.hints.layers.vocabulary` is off and a vocabulary declares `speech_hints`
-- **THEN** the decode receives none of the vocabulary's terms
-- **AND** no name of that vocabulary counts as withheld
+- **WHEN** `speech.hints.layers.vocabulary_scoped` is off and a `match`-scoped vocabulary declares `speech_hints`
+- **THEN** the decode receives none of that vocabulary's terms
+- **AND** an unscoped vocabulary's terms still reach the decode
+- **AND** no name of the scoped vocabulary counts as withheld
+
+#### Scenario: Unscoped vocabularies off
+
+- **WHEN** `speech.hints.layers.vocabulary_unscoped` is off and a vocabulary without `match` declares `speech_hints`
+- **THEN** the decode receives none of that vocabulary's terms
+- **AND** a matching `match`-scoped vocabulary's terms still reach the decode
+- **AND** no name of the unscoped vocabulary counts as withheld
 
 #### Scenario: The channel prior off
 
@@ -136,11 +144,12 @@ The sidecar SHALL record the layers a decode ran without in `asr_hints_layers_of
 
 #### Scenario: The decode records the off layers
 
-- **WHEN** a decode runs with `speech.hints.layers.vocabulary` and `speech.hints.layers.channel` off
-- **THEN** the sidecar records `asr_hints_layers_off: [vocabulary, channel]`
+- **WHEN** a decode runs with `speech.hints.layers.vocabulary_scoped` and `speech.hints.layers.channel` off
+- **THEN** the sidecar records `asr_hints_layers_off: [vocabulary_scoped, channel]`
 
-#### Scenario: A write into a vocabulary while vocabularies are off
+#### Scenario: A write into a vocabulary while its kind is off
 
-- **WHEN** `speech.hints.layers.vocabulary` is off and an agent adds a name to a declared vocabulary
+- **WHEN** `speech.hints.layers.vocabulary_unscoped` is off and an agent adds a name to a declared vocabulary that applies to every recording
 - **THEN** the vocabulary keeps the name
-- **AND** the reply says the speech engine does not use vocabularies yet
+- **AND** the reply says the speech engine does not use vocabularies that apply to every recording yet
+- **AND** a write to a `match`-scoped vocabulary carries no off-layer note

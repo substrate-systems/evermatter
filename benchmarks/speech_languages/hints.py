@@ -370,7 +370,7 @@ def term_arms(hints: dict) -> dict[str, tuple]:
     if hints["kind"] == "member":
         return {"none": ()}  # a member's turns only teach the prior what a no-hints decode gets right
     true = tuple(HintTerm(entry["term"], "recording") for entry in hints["terms"])
-    noise = tuple(HintTerm(term, "vocabulary") for term in hints["distractors"])
+    noise = tuple(HintTerm(term, "vocabulary_unscoped") for term in hints["distractors"])
     arms = {"none": (), "true": true, "true+distractors": true + noise, "distractors": noise}
     return {name: arms[name] for name in TERM_ARMS if arms[name] or name == "none"} if true else {n: arms[n] for n in ("none", "distractors")}
 
@@ -660,7 +660,7 @@ def _draw_terms(hints: dict, arm: str, drawn: list[str]) -> tuple:
     """One draw's ranked terms for a distractor-bearing arm: the true terms first for `true+distractors`."""
     from exomem.speech_hints_catalogue import HintTerm
 
-    noise = tuple(HintTerm(term, "vocabulary") for term in drawn)
+    noise = tuple(HintTerm(term, "vocabulary_unscoped") for term in drawn)
     if arm == "true+distractors":
         return tuple(HintTerm(entry["term"], "recording") for entry in hints["terms"]) + noise
     return noise

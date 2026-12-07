@@ -584,14 +584,17 @@ def _name_unapplied_rows(result: Any) -> Any:
 def _vocabulary_layer_note(manifest: Any, result: Any) -> Any:
     """The reply note a write to a declared speech vocabulary carries while its hint layer is off.
 
-    The write keeps landing either way; while `speech.hints.layers.vocabulary` is off the reply says
-    the name is kept but the speech engine does not route vocabularies yet.
+    The write keeps landing either way; while `speech.hints.layers` switches the vocabulary's kind
+    off — `match`-scoped or applying to every recording — the reply says the name is kept but the
+    speech engine does not route vocabularies of that kind yet.
     """
-    if getattr(manifest, "speech_hints", None) is None or not isinstance(result, dict):
+    declaration = getattr(manifest, "speech_hints", None)
+    if declaration is None or not isinstance(result, dict):
         return result
     from . import speech_hints
 
-    if (note := speech_hints.used_layer_note(speech_hints.LAYER_VOCABULARY)) is None:
+    layer = speech_hints.vocabulary_layer(declaration.match)
+    if (note := speech_hints.used_layer_note(layer)) is None:
         return result
     return {**result, "warnings": [*(result.get("warnings") or ()), note]}
 

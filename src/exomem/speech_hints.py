@@ -18,13 +18,24 @@ if TYPE_CHECKING:
     from .speech_hints_catalogue import HintTerm
 
 #: The layers a candidate term can come from, in the product's candidate order (design decision 8):
-#: the recording's own declaration, the vocabularies and the channel prior. A closed set: the spec
-#: fixes it, and `HintTerm.source` names each term's layer. `speech.hints.layers` switches each on
-#: or off alone, for the hints evaluation's per-layer gate.
+#: the recording's own declaration, each vocabulary its `match` scopes to the recording, the channel
+#: prior, then the vocabularies that apply to every recording. A closed set: the spec fixes it, and
+#: `HintTerm.source` names each term's layer. `speech.hints.layers` switches each on or off alone,
+#: for the hints evaluation's per-layer gate; the two vocabulary kinds carry different risks, so a
+#: failure of one kind switches that kind off and leaves the other reaching prompts.
 LAYER_RECORDING = "recording"
-LAYER_VOCABULARY = "vocabulary"
+LAYER_VOCABULARY_SCOPED = "vocabulary_scoped"
 LAYER_CHANNEL = "channel"
-HINT_LAYERS = (LAYER_RECORDING, LAYER_VOCABULARY, LAYER_CHANNEL)
+LAYER_VOCABULARY_UNSCOPED = "vocabulary_unscoped"
+HINT_LAYERS = (LAYER_RECORDING, LAYER_VOCABULARY_SCOPED, LAYER_CHANNEL, LAYER_VOCABULARY_UNSCOPED)
+
+#: The candidate layers a declared vocabulary answers to: `match`-scoped or applying to every recording.
+VOCABULARY_LAYERS = frozenset({LAYER_VOCABULARY_SCOPED, LAYER_VOCABULARY_UNSCOPED})
+
+
+def vocabulary_layer(match: object) -> str:
+    """The candidate layer a vocabulary answers to: a `match` scopes it to some recordings, none reaches all."""
+    return LAYER_VOCABULARY_SCOPED if match else LAYER_VOCABULARY_UNSCOPED
 
 
 class HintDeclarationError(ValueError):
@@ -159,8 +170,13 @@ _LAYER_OFF_NOTES = {
         "The recording keeps the declaration; "
         "the speech engine does not use a recording's own terms yet."
     ),
-    LAYER_VOCABULARY: (
-        "The vocabulary keeps the name; the speech engine does not use vocabularies yet."
+    LAYER_VOCABULARY_SCOPED: (
+        "The vocabulary keeps the name; "
+        "the speech engine does not use vocabularies that apply to some recordings yet."
+    ),
+    LAYER_VOCABULARY_UNSCOPED: (
+        "The vocabulary keeps the name; "
+        "the speech engine does not use vocabularies that apply to every recording yet."
     ),
     LAYER_CHANNEL: (
         "The note keeps the link; the speech engine does not use the channel prior yet."
