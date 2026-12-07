@@ -2059,17 +2059,19 @@ _CORPUS_CONTEXT_CACHE_LOCK = threading.Lock()
 # Enrichment for a caller who admits every page, per structural cache key and
 # per whether the caller supplied registries: (structural context, (status,
 # note-type, page-definition, supplied-registry) dependencies consulted, enriched
-# context, enriched states). Bases that re-admit to the same dependencies, under
-# unchanged page definitions and supplied registry identities, reuse the whole
-# context when the structural object is unchanged, and otherwise reuse each page
-# whose structural state object is unchanged, so a write re-enriches only the
-# pages it changed. The supplied slot serves armed vaults, whose writers keep an
-# explicit public corpus registry (`corpus_registry_overrides`).
+# context, enriched states, the structural census the enrichment was built at).
+# Bases that re-admit to the same dependencies, under unchanged page definitions
+# and supplied registry identities, reuse the whole context when the structural
+# object is unchanged, and otherwise reuse each page whose structural state
+# object is unchanged or whose census entry stands, so a write re-enriches only
+# the pages it changed. The supplied slot serves armed vaults, whose writers keep
+# an explicit public corpus registry (`corpus_registry_overrides`).
 _EnrichedMemo = tuple[
     SemanticCorpusContext,
     tuple[tuple[str, str], tuple[str, str], tuple, tuple],
     SemanticCorpusContext,
     dict[str, SemanticPageState],
+    tuple | None,
 ]
 _ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
 # Only an exact matching publication can use these candidates. Two alternatives per resident
@@ -4395,6 +4397,7 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
             flight.done.wait()
         return _store_resident_entry(root, key, registry, language) is not None
     try:
+        started = time.perf_counter()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             previous = _CORPUS_CONTEXT_CACHE.get(key)
         built = collect_store_corpus(root)
@@ -4419,6 +4422,11 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
                 _CORPUS_CONTEXT_LANGUAGE_HASHES[key] = built.language_hash
                 _drop_corpus_caption_locked(key)
                 _trim_corpus_cache_locked(key)
+        log.info(
+            "semantic store corpus published pages=%d build_ms=%.1f",
+            len(built.context.pages),
+            (time.perf_counter() - started) * 1000.0,
+        )
         flight.result = built.context
         flight.census = built.census
         return True
@@ -4773,8 +4781,12 @@ def advance_corpus_to_audit_point(
     """
     from .vault_store import read
 
-    if not corpus_context_cache_enabled():
+    def declined(reason: str) -> bool:
+        log.info("semantic corpus advance declined reason=%s", reason)
         return False
+
+    if not corpus_context_cache_enabled():
+        return declined("entry_gone")
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
     moved = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
@@ -4783,22 +4795,22 @@ def advance_corpus_to_audit_point(
         with _CORPUS_CONTEXT_CACHE_LOCK:
             walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
         if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
-            return False
+            return declined("entry_gone" if walked is None else "census_moved")
         moved = (*moved, *found)
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
         if entry is None or (point := _store_census_point(entry[0])) is None:
-            return False
+            return declined("entry_gone")
         if for_reader and entry is not walked:
-            return False
+            return declined("census_moved")
         relation_definitions = relation_registry.core_registry()
         language = semantic_language_registry.core_registry()
         if language_hash != f"{language.schema_version}:{language.content_hash}" or (
             entry[1].registry.core_version, entry[1].registry.extension_hash,
         ) != (relation_definitions.core_version, relation_definitions.extension_hash):
-            return False
+            return declined("census_moved")
         # A commit's hook reads past its caller's preflight pin, which can predate the commit.
         with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
             named = view.pages_changed_since(point)
@@ -4808,11 +4820,11 @@ def advance_corpus_to_audit_point(
                 or _without_commit_point(config)
                 != _without_commit_point(_stored_config_census(entry[0]))
             ):
-                return False
+                return declined("too_many_audit_rows" if named is None else "census_moved")
             delta = set(named[1])
             delta.update(moved)
             if len(delta) > _PAGE_DELTA_LIMIT:
-                return False
+                return declined("too_many_pages_named")
             changed = tuple(sorted(delta))
             if changed:
                 context = _reconcile_markdown_delta(
@@ -4832,14 +4844,14 @@ def advance_corpus_to_audit_point(
                 if context is entry[1] and config == _stored_config_census(entry[0]):
                     return True
             if context is None:
-                return False
+                return declined("census_moved")
             patched = _patch_markdown_census(
                 root, entry[0], changed_paths=changed, deleted_paths=()
             )
         census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return False
+                return declined("census_moved")
             _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
             # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
             # kept caption always matches and every build would be an event hit that never proves
@@ -5337,6 +5349,14 @@ def build_corpus_context_with_census(
             return context, census
         previous = memo[0].pages if memo is not None else {}
         reused = memo[3] if memo is not None else {}
+        moved = (
+            _markdown_census_delta(memo[4], census)
+            if memo is not None
+            and memo[0] is not context
+            and memo[4] is not None
+            and census is not None
+            else None
+        )
 
         def enrich(path: str, state: SemanticPageState) -> SemanticPageState:
             parse = None
@@ -5363,8 +5383,11 @@ def build_corpus_context_with_census(
             path: (
                 state
                 if path in withheld
+                # A background publish re-parses every page into new objects, so identity alone matches none; the census delta names the pages that actually changed.
                 else reused[path]
-                if previous.get(path) is state
+                if previous.get(path) is state or (
+                    moved is not None and path in reused and path not in moved
+                )
                 else enrich(path, state)
             )
             for path, state in foreground_priority.yielding_in_bulk(context.pages.items())
@@ -5459,7 +5482,13 @@ def build_corpus_context_with_census(
         request_budget.checkpoint()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             cached = _CORPUS_CONTEXT_CACHE.get(memo_key[0])
-            result = (context, dependency, enriched, states)
+            result = (
+                context,
+                dependency,
+                enriched,
+                states,
+                cached[0] if cached is not None and cached[1] is context else None,
+            )
             if prospective is not None:
                 if selection.applied_prospective and writer_visibility is None and cached is not None:
                     alternatives = _PREPARED_ENRICHMENT.setdefault(memo_key, {})

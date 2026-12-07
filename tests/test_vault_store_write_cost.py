@@ -24,6 +24,7 @@ import test_vault_store_write_path as write_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_served import worker_writes
 
 from exomem import commands, entity_recurrence, semantic_contract
 from exomem import vault as vault_module
@@ -510,6 +511,83 @@ def test_warm_store_saves_share_the_disk_census_and_count_indexes_without_listin
         if save[name] > limit
     ]
     assert not excessive, f"(pages, save, count, observed, limit): {excessive}"
+
+
+@pytest.mark.timeout(300)
+def test_a_save_keeps_enrichment_across_a_background_corpus_publish(
+    served, writer, corpus_cache_on, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: the background builder's publish re-parses every stored page, so
+    the enrichment memo's identity reuse matched none of them, and the next save enriched the whole
+    vault on the store thread. After a bulk commit that the commit hook cannot advance and a
+    publish, a save enriches only the pages the census names moved and shows a moved page's new
+    content. An overlay commit is a configuration move: every page still enriches again."""
+    worker_writes(monkeypatch)
+    grow(writer, 1, 70, on_disk=served)
+    edit(served, create(served, "Warm-up"))
+    probe = create(served, "Probe")
+
+    # As an outside sweep commits them: more edited pages than the commit hook's advance holds.
+    moved = "Knowledge Base/Notes/Note 7.md"
+    puts = []
+    for number in range(1, semantic_contract._PAGE_DELTA_LIMIT + 2):
+        if number % 4 == 0:
+            rel = f"Knowledge Base/Entities/People/Person {number}.md"
+            body = (
+                f"---\ntitle: Person {number}\ntype: entity\nentity_type: person\n"
+                f"status: active\n---\n# Person {number}\n\nA keeper of the tide ledger, twice.\n"
+            )
+        else:
+            rel = f"Knowledge Base/Notes/Note {number}.md"
+            title = "Bulk-changed title" if rel == moved else f"Note {number}"
+            body = (
+                f"---\ntitle: {title}\ntype: insight\nstatus: active\n---\n"
+                f"# {title}\n\nThe tide fell, as [[Note {max(number - 1, 1)}]] records.\n"
+            )
+        puts.append(write.PagePut(rel, body.encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "outside edits", puts=tuple(puts)))
+
+    # What the S1 background builder publishes once the hook has left the corpus behind.
+    assert semantic_contract.publish_store_corpus(served)
+
+    counts = SaveCounts(monkeypatch)
+    enriched_paths = []
+    real_enrich = semantic_contract.enrich_page_state
+
+    def recording(root_, state, *args, **kwargs):
+        enriched_paths.append(state.path)
+        return real_enrich(root_, state, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "enrich_page_state", recording)
+    counts.take()
+    edit(served, probe)
+    measured = counts.take()
+    assert measured["whole_derives"] == 0, json.dumps(measured)
+    # A bulk commit also moves the store's derived pages (its two indexes and its log), so
+    # the census delta names them too; the edit's own page enriches once per build the save
+    # runs. Every untouched page keeps the enrichment the memo already held.
+    expected = {put.rel for put in puts} | {probe} | {
+        "Knowledge Base/index.md",
+        "Knowledge Base/Notes/index.md",
+        "Knowledge Base/log.md",
+    }
+    unexpected = sorted(set(enriched_paths) - expected)
+    assert not unexpected, json.dumps((measured, unexpected))
+    assert measured["enrichments"] <= len(expected) + 4, json.dumps((measured, enriched_paths))
+
+    enriched, _ = semantic_contract.build_corpus_context_with_census(served)
+    assert enriched.pages[moved].title == "Bulk-changed title"
+
+    counts.take()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "type overlay", puts=(
+        write.PagePut("Knowledge Base/_Schema/note-types.yaml", (
+            b"schema_version: 1\nentries:\n  harbour-log:\n    label: Harbour log\n"
+            b"    description: A log of the harbour.\n"
+            b"    attributes:\n      role: compiled\n      folder: Notes/Harbour\n"
+        )),
+    )))
+    semantic_contract.build_corpus_context_with_census(served)
+    assert counts.take()["enrichments"] >= page_count(served)
 
 
 def _commit_reviewed_draft(root, number, between, *, while_validating=lambda: None):
