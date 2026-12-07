@@ -48,6 +48,14 @@ WRITE_BOUND_SECONDS = 0.2
 _KEY_SHARE = 0.5
 #: The schema version of the kept indexes and totals. An older store is upgraded and recounted.
 FORMULA_VERSION = 6
+#: The index of a failed queued save's exact target key, which a later save of that target looks up (`failure_target`).
+FAILED_TARGET_INDEX = "intake_failed_target"
+#: The count of failed queued saves per scope that a later save of their target answered. Triggers keep it, so the
+#: block reads one row per scope whatever the backlog.
+LATER_COUNTS = "intake_later_counts"
+#: The wait for a failed save's target key, on the drainer's thread after the replay. A read that needs longer leaves
+#: the failure unkeyed, listed as not confirmed.
+_FAILURE_KEY_SECONDS = 1.0
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -202,6 +210,47 @@ def _resendable_target_sql() -> str:
     return f"(state = '{KEPT}' OR (state = '{FAILED}' AND error_code = '{NOT_LANDED_CODE}'))"
 
 
+def _answerable_failure_sql() -> str:
+    """A failed queued save with no custody whose failure proves that nothing committed.
+
+    A failure that may have committed (`unresolved_effect_sql`), a partly stored batch and a confirmed cleanup
+    keep their own next step, whatever target they name.
+    """
+    from .write_intake import FAILED, INCOMPLETE_SAVE
+    from .write_intake_access import CONFIRMED_CLEANUP, unresolved_effect_sql
+
+    return (f"state = '{FAILED}' AND kept_custody = 0 AND NOT {unresolved_effect_sql()} "
+            f"AND error_code IS NOT '{INCOMPLETE_SAVE}' AND error_code IS NOT '{CONFIRMED_CLEANUP}'")
+
+
+def _install_later_save(conn: sqlite3.Connection) -> None:
+    """The column, index and per-scope count that mark a failed queued save answered by a later save."""
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                    (LATER_COUNTS,)).fetchone() is not None:
+        return
+    if "later_save_at" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        conn.execute("ALTER TABLE intake ADD COLUMN later_save_at REAL")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {FAILED_TARGET_INDEX} "
+                 "ON intake(target_collection, target_item, scope) WHERE state = 'failed' AND kept_custody = 0")
+    conn.execute("DROP INDEX IF EXISTS intake_later_save")  # an unreleased build counted marks on this index
+    conn.execute(f"CREATE TABLE {LATER_COUNTS} (scope TEXT PRIMARY KEY, n INTEGER NOT NULL)")
+    member = "{row}.state = 'failed' AND {row}.later_save_at IS NOT NULL"
+    add = (f"INSERT INTO {LATER_COUNTS} (scope, n) SELECT COALESCE(NEW.scope, ''), 1 WHERE {member.format(row='NEW')} "
+           "ON CONFLICT(scope) DO UPDATE SET n = n + 1")
+    remove = (f"UPDATE {LATER_COUNTS} SET n = n - 1 "
+              f"WHERE {member.format(row='OLD')} AND scope = COALESCE(OLD.scope, '')")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS intake_later_insert AFTER INSERT ON intake "
+                 f"WHEN {member.format(row='NEW')} BEGIN {add}; END")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS intake_later_update AFTER UPDATE OF state, later_save_at, scope ON intake "
+                 f"WHEN ({member.format(row='OLD')}) OR ({member.format(row='NEW')}) BEGIN {remove}; {add}; END")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS intake_later_delete AFTER DELETE ON intake "
+                 f"WHEN {member.format(row='OLD')} BEGIN {remove}; END")
+    # Marks only land on rows of the failed-target index (`_answerable_failure_sql` needs kept_custody 0).
+    conn.execute(f"INSERT INTO {LATER_COUNTS} (scope, n) SELECT COALESCE(scope, ''), COUNT(*) "
+                 f"FROM intake INDEXED BY {FAILED_TARGET_INDEX} "
+                 "WHERE state = 'failed' AND kept_custody = 0 AND later_save_at IS NOT NULL GROUP BY 1")
+
+
 def _charge(row: str, sign: str) -> list[str]:
     # One statement per totals row: the row's scope and the cell. A row without the mark charges zero.
     statements = []
@@ -300,6 +349,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
     current = ready(conn)
     if current and write_intake_capacity.formula_current(conn):
+        # Added after the kept formula: an idempotent install upgrades a current store, where a rebuild would recount.
+        _install_later_save(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -324,6 +375,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target "
                  f"ON intake(target_collection, target_item, state, scope, {_resendable_target_sql()}) "
                  "WHERE target_collection IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
+    _install_later_save(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_links ON intake(links_until) "
                  "WHERE links_until IS NOT NULL")
@@ -949,19 +1001,20 @@ def _written_key(vault_root: Path, attempt: Attempt,
     return target, None, None
 
 
-def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture | None:
+def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling: bool = False) -> Capture | None:
     """The input of a covered save that the intake may keep, or None where it keeps nothing.
 
     None for a call inside an intake replay or a redeem (its own row is the entry), a caller whose
     authority the intake may not replay (a delegated session has no stored principal, so no scope),
-    a read-only Cloud cell, and a call that is no covered save.
+    a read-only Cloud cell, and a call that is no covered save. `settling` reads a committed save's identity to
+    settle the rows it answers: a replay runs under the login that sent it, so its commit settles like an inline one.
     """
     from . import cloud_cell, write_intake, write_intake_access
     from .commands import save_custody
     from .governance import principal as principal_module
     from .governance.egress import is_vault_root
 
-    if write_intake._REPLAY.get() is not None or cloud_cell.cloud_read_only_enabled():  # noqa: SLF001
+    if (write_intake._REPLAY.get() is not None and not settling) or cloud_cell.cloud_read_only_enabled():  # noqa: SLF001
         return None
     if write_intake._REDEEM.get() is not None:  # noqa: SLF001
         return None  # a redeem's outcome is written onto its own row
@@ -1131,6 +1184,63 @@ def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id
         log.debug("a failed queued save's call could not be recorded", exc_info=True)
 
 
+def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
+                   principal: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    """The scope and exact target key of a queued save that failed, for a later save of its target to name it.
+
+    Read when the failure is written, never at acceptance: the key may read a Records collection, and acceptance
+    runs inside the caller's answer budget. None where the save names no target, its login has no scope, or the
+    key cannot be read in time. Never raises.
+    """
+    from . import commands, request_budget, write_intake, write_intake_access, write_intake_target
+    from .governance.principal import request_scope
+
+    if not write_intake_access.scopes(principal):
+        return None  # an invalid scope matches no later caller
+    check = request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=_FAILURE_KEY_SECONDS), bound_store_reads=True,
+    )
+    try:
+        command = write_intake.command_named(name)
+        custody = None if command is None else commands.save_custody(command, arguments)
+        # An append's target is its container, such as a page or a collection: a later save there says nothing
+        # about whether this content landed. The values are `operation_entries.EffectKind`, a closed set.
+        if custody is None or custody.effect == "append":
+            return None
+        with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
+            key = write_intake_target.key(vault_root, custody, arguments, for_resend=True)
+    except Exception:  # noqa: BLE001 - a failure without a key stays listed as not confirmed
+        log.debug("a failed queued save's target key could not be read", exc_info=True)
+        return None
+    if key is None or key[1] is None:
+        return None
+    return write_intake_access.recorded_scope(principal), key[0], key[1]
+
+
+def record_failure_target(conn: sqlite3.Connection, intake_id: str, generation: int,
+                          target: tuple[str, str, str]) -> None:
+    """Key the failed row `intake_id` in the caller's write transaction, once its failure is final.
+
+    Only a failure that proves nothing committed takes the key (`_answerable_failure_sql`). A store whose kept
+    columns are not installed yet keeps the failure unkeyed.
+    """
+    try:
+        _install_later_save(conn)
+        conn.execute(
+            "UPDATE intake SET scope = ?, target_collection = ?, target_item = ? "
+            f"WHERE id = ? AND generation = ? AND {_answerable_failure_sql()}", (*target, intake_id, generation),
+        )
+    except sqlite3.OperationalError:
+        log.debug("a failed queued save could not be keyed by its target", exc_info=True)
+
+
+def forget_later_save(conn: sqlite3.Connection, seq: int) -> None:
+    """Clear the later-save mark of the row at `seq`, in the caller's write transaction, when it queues again."""
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                    (LATER_COUNTS,)).fetchone() is not None:
+        conn.execute("UPDATE intake SET later_save_at = NULL WHERE seq = ?", (seq,))
+
+
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                   result: Mapping[str, Any] | None = None) -> None:
     """A covered save committed: settle the open kept rows it answers (decision 15).
@@ -1139,7 +1249,9 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     since the save it would redeem has landed. A queued failure of the same call closes the same way, whichever login
     of the registration sent it, when the caller may read stored details. Other `kept` or `not_landed` rows of the
     same scope and target are superseded. They keep their arguments and stay redeemable, and leave the agent's open
-    saves. Each lookup is an indexed seek, and only a hit takes the write. A miss leaves the row open for the owner.
+    saves. A queued save of the same scope and target that failed with nothing committed is marked `later_save_at`:
+    it stays failed and listed, and its entry names the later save. Each lookup is an indexed seek, and only a hit
+    takes the write. A miss leaves the row open for the owner.
     """
     try:
         _settle_resend(Path(vault_root), command, leaf, result)
@@ -1184,7 +1296,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
 
     if not write_intake.store_path(vault_root).exists():
         return  # a short-lived process with no store: nothing was ever kept here
-    captured = capture(vault_root, command, leaf)
+    captured = capture(vault_root, command, leaf, settling=True)
     if captured is None:
         return
     # A kept file save is found by its files' bytes, which a retry sends again under new handles.
@@ -1198,6 +1310,9 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
                    f"AND superseded_at IS NULL AND kept_custody = 1 AND {_resendable_target_sql()} = 1")
     target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope)
+    answered = (f"target_collection = ? AND target_item = ? AND scope = ? AND later_save_at IS NULL "
+                f"AND {_answerable_failure_sql()}")
+    answered_values = (*(target or ("", "")), captured.scope)
     deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
@@ -1210,6 +1325,15 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             ).fetchone() is not None
             # A local owner has no registration: only its own scope.
             failed = _failed_by_call(conn, leaf, captured.scope, write_intake_access.registration_range(captured.scope))
+            try:
+                answering = keyed and conn.execute(
+                    f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {answered} LIMIT 1",
+                    answered_values,
+                ).fetchone() is not None
+            except sqlite3.OperationalError:
+                # A store that has not taken the index yet has no keyed failures; the kept lookups still run.
+                log.debug("the failed-save target index is not installed yet", exc_info=True)
+                answering = False
     except FileNotFoundError:
         return  # no store yet: nothing was ever kept here
     if any(scope != captured.scope for _row, scope in failed) and not write_intake._stored_details_admitted(  # noqa: SLF001
@@ -1217,7 +1341,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     ):
         # Another login's failure is the caller's to clear only where the caller may read what the notice names.
         failed = [(row, scope) for row, scope in failed if scope == captured.scope]
-    if found is None and not superseding and not failed:
+    if found is None and not superseding and not failed and not answering:
         return
     pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
@@ -1248,6 +1372,12 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 f"AND state = '{write_intake.FAILED}' AND NOT {write_intake_access.unresolved_effect_sql()}",
                 (now, KEPT, now, *(row for row, _scope in failed)),
             )
+        if answering:
+            # The row stays failed with its arguments: the later save may not hold what this one carried.
+            conn.execute(f"UPDATE intake INDEXED BY {FAILED_TARGET_INDEX} SET later_save_at = ?, updated_at = ? "
+                         f"WHERE {answered}", (now, now, *answered_values))
+    if answering:
+        write_intake._note_failed(vault_root)  # noqa: SLF001 - a reply re-reads the block it words differently now
     write_intake_pins.release(vault_root, pins)
 
 

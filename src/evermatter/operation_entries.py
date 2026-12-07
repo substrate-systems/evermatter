@@ -96,12 +96,21 @@ class Custody:
     values: str | None = None
     #: The guard's binder when its target is not a collection row.
     binding: TargetBinding | None = None
+    #: On an append, every argument that pins the version of the page, unit or collection it adds to. A pinned append
+    #: refuses as stale when another save changes that container first, so the intake orders it as an update.
+    pins: tuple[tuple[str, ...], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.target:
             raise ValueError("a covered write names its target fields")
         if self.guard and self.effect != "update":
             raise ValueError(f"only an update declares a guard: {self.target}")
+        if self.pins and self.effect != "append":
+            raise ValueError(f"only an append declares pins: {self.target}")
+
+    def pinned(self, arguments: Mapping[str, Any]) -> bool:
+        """Whether `arguments` pin a version of the container this append adds to."""
+        return any(_value_at(arguments, path) is not None for path in self.pins)
 
     def target_values(self, arguments: Mapping[str, Any]) -> tuple[Any, ...]:
         """The values of the target paths in `arguments`, None where a path is absent."""
@@ -159,8 +168,9 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
-             values: str | None = None, binding: TargetBinding | None = None) -> Custody:
-    return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding)
+             values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = ()) -> Custody:
+    return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
+                   tuple(_path(field) for field in pins))
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -190,6 +200,8 @@ _UNIT_GUARD = (
     _guard("expected_fingerprint", "as_sent"),
     _guard("expected_revision", "as_sent"),
 )
+# The same arguments on an append pin the page or unit it adds to.
+_UNIT_PINS = ("expected_hash", "expected_fingerprint", "expected_revision")
 
 
 @dataclass(frozen=True, slots=True)
@@ -680,7 +692,7 @@ RECORDS = CommandOperations(
                 "delivery", "held", "hold", "new_collection", "new_fields", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("append", "collection", "item_key", profile="records", values="item"),
+            custody=_custody("append", "collection", "item_key", profile="records", values="item", pins=("expected_container_hash",)),
         ),
         _entry(
             "update", CHANGE_RECORDS,
@@ -806,7 +818,7 @@ PLANS = CommandOperations(
             "add", CHANGE_PLANS,
             ("collection", "item", "plan_id", "expected_container_hash", "body", "why"),
             ("collection", "item", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("append", "collection", "plan_id", profile="planning", values="item"),
+            custody=_custody("append", "collection", "plan_id", profile="planning", values="item", pins=("expected_container_hash",)),
         ),
         _entry(
             "update", CHANGE_PLANS,
@@ -999,11 +1011,11 @@ _REMAINING = {
     ), True),
     "observe_memory": ("operation", (
         _row("validate", "prepare_note", None, ("path",), kind="observation"),
-        _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True, custody=_custody("append", "path")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", "path")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True, custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
-        _row("embed", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), verb="saved", custody=_custody("append", "path", "unit_ref")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("embed", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), verb="saved", custody=_custody("append", "path", "unit_ref", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("move", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), destructive=True, verb="moved", custody=_custody("update", "path", "unit_ref", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         # A claim correction previews with validate_only, which reads like `validate`: it lands nothing and never queues.
         _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),

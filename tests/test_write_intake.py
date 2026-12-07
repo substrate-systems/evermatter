@@ -3113,6 +3113,20 @@ def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_long
     assert long_steps == short_steps
     assert ("intake", "arguments") not in columns_read
 
+    # A failed save that a later save answered stays listed until the owner dismisses it, so marks pile up too.
+    def mark(count: int) -> None:
+        with write_intake_kept._transaction(vault, time.monotonic() + 5) as conn:
+            conn.execute("UPDATE intake SET later_save_at = 1 WHERE seq IN (SELECT seq FROM intake "
+                         "WHERE state = 'failed' AND later_save_at IS NULL ORDER BY seq LIMIT ?)", (count,))
+
+    # The oldest rows only, so the listed newest saves read the same in both blocks.
+    mark(limit)
+    _, marked_short_steps = block_read()
+    mark(30 - limit)
+    marked_long, marked_long_steps = block_read()
+    assert "30 earlier saves failed, and a later save wrote the same target" in marked_long["summary"]
+    assert marked_long_steps == marked_short_steps
+
 
 def test_unsettled_kept_saves_read_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
     """A recall scanned old superseded saves even when its visible kept saves stayed the same."""
