@@ -904,7 +904,7 @@ MANIFEST: tuple[EpisodeExpectations, ...] = (
 # the tests refuse the module until these are deliberately re-pinned.
 # --------------------------------------------------------------------------- #
 
-FIXTURE_SET_SHA256 = "da1b95a403c0e81c1e20f97f661694195815aaff0d0a6cc3db2f8c7ca683956e"
+FIXTURE_SET_SHA256 = "884e20e985e5ccf4423ca9fd466867d7140afad7c37f8e156d09507d93e8e3e7"
 ACTOR_SHA256: dict[str, str] = {
     "org-and-site": "135e9bf0556b3ef2d817d6f3477d96770c34352cb54b01b8477b554b5804235e",
     "multi-role": "2c03c998b675d80fd6e3ac1ddc92a75e7cd3b994f2461f0a5b87a2388331f42c",
@@ -914,12 +914,12 @@ ACTOR_SHA256: dict[str, str] = {
     "brand": "958f06142f148e58e923996de78a106ef3bbb00da56af85a6c4deffdba76c01c",
 }
 EVALUATOR_SHA256: dict[str, str] = {
-    "org-and-site": "57b643dab8ed3572576cd4bd4cf893d5bea0a21b074959a0dd34a4456863f88b",
-    "multi-role": "7609561d4df6a7cb18bb751abd7e6049c7124d78db816684e0c3b6ba1b8b3227",
-    "shared-name": "f8fb865e98590af0a8437458751add46d1a70a8d7540d16cc7ed6ba95621c279",
-    "mixed-purchase": "36826ebf7ddc9aa55b5fac1abdd3fbcd26de40f5316d0e1713835322a6fdbdd8",
-    "operator-succession": "bdba66acc323e62d4bd6b6c8972db908703867effa8985c3ff754b1e390332b2",
-    "brand": "2e353435bcacd6adf23304d110c947a9d2cdcfe6b2681f422dc3899413b0f4f4",
+    "org-and-site": "08668a0bcc93908172a773e0e17e6afcc26214f0a61c04d48489cffee8daeb1d",
+    "multi-role": "1939b33a3df760b3dc2189f562e7ba6ca0d9c1b385a7be777b2a95e7da36bca7",
+    "shared-name": "326f6ea00b7f7330c2bec98697627b8b731e5e78f3f6282fd45b6e587efabf14",
+    "mixed-purchase": "0f238bdd363ee24e0639e01cbf58e81d9a0805efdcfc7917093890cd2416c9a3",
+    "operator-succession": "21a51b1d53d78e518685f8ba5ec17df4c276068524663d8e0efbef42adfbd8c0",
+    "brand": "7947094a73a817cbd465b7bb2cadf8355353bda72f017ea5ec0c9f99c0b112bf",
 }
 PRE_CAPTURE_SHA256: dict[str, str] = {
     "org-and-site": "47a43d1f62175c6696516cfe4c3e822ec2e424d1180dc42dcd81dc4137449f55",

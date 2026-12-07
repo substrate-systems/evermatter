@@ -39,11 +39,11 @@ import pytest
 import uvicorn
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_grant
-from exomem.cloud_binding_store import StorageBindingJournal
-from exomem.cloud_export_attempts import ExportAttempts
-from exomem.cloud_export_executor import ProtectedExports
-from exomem.cloud_export_protocol import (
+from evermatter import cloud_grant
+from evermatter.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_export_attempts import ExportAttempts
+from evermatter.cloud_export_executor import ProtectedExports
+from evermatter.cloud_export_protocol import (
     CA_FILE,
     CREDENTIAL_DIR,
     EXPORT_PATH,
@@ -53,9 +53,9 @@ from exomem.cloud_export_protocol import (
     UPLOAD_PHASE,
     VERIFY_BLOCK_BYTES,
 )
-from exomem.cloud_export_storage import ExportStorage, staging_client
-from exomem.cloud_storage_binding import StorageBindings
-from exomem.vault_portability import verify_export_stream
+from evermatter.cloud_export_storage import ExportStorage, staging_client
+from evermatter.cloud_storage_binding import StorageBindings
+from evermatter.vault_portability import verify_export_stream
 from starlette.applications import Starlette
 
 from cellctl.exports import ExportRow, ExportSize

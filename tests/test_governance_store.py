@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import reserved_paths, writer_lease
-from exomem.governance import compile as governance_compile
-from exomem.governance import policy, schema_v4, store, tokens
+from evermatter import reserved_paths, writer_lease
+from evermatter.governance import compile as governance_compile
+from evermatter.governance import policy, schema_v4, store, tokens
 
 MIGRATION_NOW = 1_800_000_000
 

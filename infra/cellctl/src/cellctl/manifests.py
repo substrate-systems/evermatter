@@ -73,7 +73,7 @@ IMPORT_EXECUTOR_PORT = 8770
 IMPORT_EXECUTOR_CA_CONFIGMAP = "exomem-protected-executor-ca"
 IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
 # A protected export's three Jobs reach the same executor through the platform's own account and one projected
-# volume. cellctl imports no Evermatter runtime, so these literals repeat src/exomem/cloud_export_protocol.py;
+# volume. cellctl imports no Evermatter runtime, so these literals repeat src/evermatter/cloud_export_protocol.py;
 # a test in tests/test_manifests.py fails when either side moves.
 PROTECTED_EXPORTS_LABEL = "exomem.io/protected-exports"
 EXPORT_WORKER_ACCOUNT = "exomem-export-worker"
@@ -119,14 +119,14 @@ MEDIA_STORE_OWNED_KEYS = frozenset(
      "max_object_bytes", "root", "growth_threshold"}
 )
 # D12: the hydration capacity the cell reads from the policy, a pair the store protocol fixes. The cell's
-# copy is `_HYDRATION_KEYS` in src/exomem/media_capacity.py; cellctl cannot import the cell, so change both.
+# copy is `_HYDRATION_KEYS` in src/evermatter/media_capacity.py; cellctl cannot import the cell, so change both.
 # tests/test_media_capacity.py fails when they differ.
 MEDIA_HYDRATION_KEYS = ("max_temporary_bytes", "max_hydrations")
 MEDIA_STORE_CONFIG_ENV = "EXOMEM_MEDIA_STORE_CONFIG"
 MEDIA_EDGE_URL_ENV = "EXOMEM_MEDIA_EDGE_URL"
 MEDIA_EDGE_CREDENTIAL_ENV = "EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE"
 # collect-released-media D3: the backup Job's collector credential, a Secret key that only that Job mounts.
-# The environment name is COLLECTOR_CREDENTIAL_FILE_ENV in src/exomem/media_collect.py; cellctl cannot import
+# The environment name is COLLECTOR_CREDENTIAL_FILE_ENV in src/evermatter/media_collect.py; cellctl cannot import
 # the cell, so tests/test_media_collection.py fails when they differ.
 MEDIA_COLLECTOR_CREDENTIAL_KEY = "media-edge-collector-credential"
 MEDIA_COLLECTOR_DIR = "/run/exomem/media-collector"
@@ -151,7 +151,7 @@ CATALOGUE_BUILD_CANCELLED_ANNOTATION = "exomem.io/catalogue-build-cancelled"
 CATALOGUE_BUILD_OUTCOME_ANNOTATION = "exomem.io/catalogue-build-outcome"
 CATALOGUE_BUILD_JOB_ANNOTATION = "exomem.io/catalogue-build-job"
 # restore-original-from-operator-offer D7: the operator's offer Job, whose Secret-backed request and name are one
-# closed protocol with `exomem cell-original-offer` (src/exomem/cell_original_offer.py); a test pins the two equal.
+# closed protocol with `exomem cell-original-offer` (src/evermatter/cell_original_offer.py); a test pins the two equal.
 JOB_KIND_ORIGINAL_OFFER = "original-offer"
 ORIGINAL_OFFER_NAME = "original-offer"
 ORIGINAL_OFFER_REQUEST_DIR = "/run/exomem/original-offer"
@@ -967,7 +967,7 @@ def check_model_env(model_env: object) -> None:
         validated.add(internal)
 
 
-# The longest signed object the cell reads (src/exomem/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
+# The longest signed object the cell reads (src/evermatter/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
 # package and cannot import it; a longer value is no grant the cell would accept.
 MAX_GRANT_CHARS = 8 * 1024
 
@@ -1101,7 +1101,7 @@ def _init_env(spec: CellManifestSpec) -> list[dict]:
 
 def _containment_env(spec: CellManifestSpec) -> list[dict]:
     """The anchors a Job that moves a cell's data checks its grant and presigned URLs against
-    (src/exomem/cloud_grant.py names them). An anchor that is not configured is not rendered."""
+    (src/evermatter/cloud_grant.py names them). An anchor that is not configured is not rendered."""
     anchors = {
         "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT": spec.object_store_endpoint,
         "EXOMEM_CLOUD_OBJECT_STORE_BUCKET": spec.object_store_bucket,

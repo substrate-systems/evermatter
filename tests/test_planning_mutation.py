@@ -8,10 +8,10 @@ from test_collection_store_wire import paired_create
 from test_collection_store_writer import CID
 from test_collection_store_writer import store as store
 
-from exomem import capabilities, collection_profiles
-from exomem import structured_collections as collections
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.structured_collections import CollectionError
+from evermatter import capabilities, collection_profiles
+from evermatter import structured_collections as collections
+from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.structured_collections import CollectionError
 
 
 def _manifest(*, human_owned: bool = False) -> str:
@@ -70,7 +70,7 @@ item_schema:
 def test_planning_create_uses_the_shared_guarded_writer_and_planning_receipt(
     tmp_path: Path,
 ) -> None:
-    from exomem.planning import create_collection
+    from evermatter.planning import create_collection
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -97,7 +97,7 @@ def test_planning_create_uses_the_shared_guarded_writer_and_planning_receipt(
 def test_planning_create_gates_candidate_path_before_parsing_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import planning
+    from evermatter import planning
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -130,7 +130,7 @@ def test_planning_create_gates_candidate_path_before_parsing_manifest(
 def test_planning_create_hides_malformed_candidate_bytes_like_a_missing_collection(
     tmp_path: Path,
 ) -> None:
-    from exomem import planning
+    from evermatter import planning
 
     root = tmp_path / "Knowledge Base" / "_Governance"
     (root / "scopes").mkdir(parents=True)
@@ -167,7 +167,7 @@ def test_planning_create_hides_malformed_candidate_bytes_like_a_missing_collecti
 
 
 def test_planning_add_applies_capture_defaults_and_writes_a_plan_item(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection
+    from evermatter.planning import add, create_collection
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -194,8 +194,8 @@ def test_planning_add_applies_capture_defaults_and_writes_a_plan_item(tmp_path: 
 def test_planning_human_representation_is_written_atomically_and_path_stays_stable(
     tmp_path: Path,
 ) -> None:
-    from exomem import record_formats
-    from exomem.planning import add, create_collection, update
+    from evermatter import record_formats
+    from evermatter.planning import add, create_collection, update
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -247,7 +247,7 @@ def test_planning_human_representation_is_written_atomically_and_path_stays_stab
 
 
 def test_planning_inspection_projects_human_representation_drift(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, inspect
+    from evermatter.planning import add, create_collection, inspect
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -280,8 +280,8 @@ def test_planning_inspection_projects_human_representation_drift(tmp_path: Path)
 def test_planning_manifest_lifecycle_validates_revises_and_publishes_profile_audit(
     tmp_path: Path,
 ) -> None:
-    from exomem import record_formats, records, vault
-    from exomem.planning import create_collection, inspect, revise, validate
+    from evermatter import record_formats, records, vault
+    from evermatter.planning import create_collection, inspect, revise, validate
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -339,8 +339,8 @@ def test_planning_manifest_lifecycle_validates_revises_and_publishes_profile_aud
 def test_planning_revision_and_rebaseline_require_exact_current_guards_and_gaps(
     tmp_path: Path,
 ) -> None:
-    from exomem import record_formats
-    from exomem.planning import add, create_collection, inspect, rebaseline, revise, validate
+    from evermatter import record_formats
+    from evermatter.planning import add, create_collection, inspect, rebaseline, revise, validate
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -422,7 +422,7 @@ def test_planning_revision_and_rebaseline_require_exact_current_guards_and_gaps(
 def test_planning_manifest_validation_refuses_noncanonical_horizon_views(
     tmp_path: Path, horizon: str
 ) -> None:
-    from exomem.planning import validate
+    from evermatter.planning import validate
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -445,7 +445,7 @@ def test_planning_manifest_validation_refuses_noncanonical_horizon_views(
 
 
 def test_planning_manifest_validation_accepts_canonical_horizon_views(tmp_path: Path) -> None:
-    from exomem.planning import validate
+    from evermatter.planning import validate
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -471,7 +471,7 @@ def test_planning_manifest_validation_accepts_canonical_horizon_views(tmp_path: 
 def test_planning_update_requires_current_hashes_and_replaces_authored_properties(
     tmp_path: Path,
 ) -> None:
-    from exomem.planning import add, create_collection, update
+    from evermatter.planning import add, create_collection, update
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -505,7 +505,7 @@ def test_planning_update_requires_current_hashes_and_replaces_authored_propertie
 
 
 def test_planning_update_deletes_optional_values_and_replaces_complete_body(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, update
+    from evermatter.planning import add, create_collection, update
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -539,8 +539,8 @@ def test_planning_update_deletes_optional_values_and_replaces_complete_body(tmp_
 
 
 def test_planning_extension_strings_reject_surrogates_before_rendering(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection
-    from exomem.structured_collections import CollectionError
+    from evermatter.planning import add, create_collection
+    from evermatter.structured_collections import CollectionError
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -561,7 +561,7 @@ def test_planning_extension_strings_reject_surrogates_before_rendering(tmp_path:
 
 
 def test_planning_triage_allows_only_explicit_transition_fields(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, triage
+    from evermatter.planning import add, create_collection, triage
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -591,7 +591,7 @@ def test_planning_triage_allows_only_explicit_transition_fields(tmp_path: Path) 
 def test_planning_compatibility_updated_frontmatter_round_trips_all_operations(
     tmp_path: Path,
 ) -> None:
-    from exomem.planning import add, create_collection, inspect, query, triage, update
+    from evermatter.planning import add, create_collection, inspect, query, triage, update
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -654,7 +654,7 @@ def test_planning_compatibility_updated_frontmatter_round_trips_all_operations(
 
 
 def test_planning_rejects_unknown_frontmatter_beside_compatibility_updated(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query
+    from evermatter.planning import add, create_collection, query
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -674,7 +674,7 @@ def test_planning_rejects_unknown_frontmatter_beside_compatibility_updated(tmp_p
 
 
 def test_planning_manifest_declared_updated_remains_authored_schema_data(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, query, update
+    from evermatter.planning import add, create_collection, query, update
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -705,7 +705,7 @@ def test_planning_manifest_declared_updated_remains_authored_schema_data(tmp_pat
 
 
 def test_planning_inspection_reports_a_direct_edit_without_repairing_it(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, inspect
+    from evermatter.planning import add, create_collection, inspect
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -723,7 +723,7 @@ def test_planning_inspection_reports_a_direct_edit_without_repairing_it(tmp_path
 
 
 def test_planning_update_refuses_crossing_the_area_boundary(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection, update
+    from evermatter.planning import add, create_collection, update
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -759,8 +759,8 @@ def test_planning_add_without_a_plan_id_derives_the_title_natural_key(tmp_path: 
     capture with no caller-chosen id must land on the derived identity rather than a
     fresh `uuid4` that makes the same intent captureable twice.
     """
-    from exomem import structured_collections as collections
-    from exomem.planning import add, create_collection
+    from evermatter import structured_collections as collections
+    from evermatter.planning import add, create_collection
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -785,7 +785,7 @@ def test_planning_add_without_a_plan_id_derives_the_title_natural_key(tmp_path: 
 
 
 def test_planning_add_of_the_same_title_with_different_fields_refuses(tmp_path: Path) -> None:
-    from exomem.planning import add, create_collection
+    from evermatter.planning import add, create_collection
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -810,7 +810,7 @@ def test_planning_add_of_the_same_title_with_different_fields_refuses(tmp_path: 
 
 def test_native_preparation_reaches_history_and_preserves_planning_hierarchy(tmp_path, monkeypatch):
     """Preparing a Planning correction must run history admission without replacing its hierarchy callback."""
-    from exomem import planning, record_history
+    from evermatter import planning, record_history
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base/log.md").write_text("# Log\n")
@@ -836,9 +836,9 @@ def test_a_plan_item_named_as_json_text_of_its_key_and_version_is_edited(tmp_pat
     key and version failed with ITEM_NOT_FOUND, though it names one version of one item."""
     import json
 
-    from exomem.governance.principal import owner_principal
-    from exomem.plan_memory import plan_memory
-    from exomem.planning import add, create_collection
+    from evermatter.governance.principal import owner_principal
+    from evermatter.plan_memory import plan_memory
+    from evermatter.planning import add, create_collection
 
     (tmp_path / "Knowledge Base").mkdir()
     (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -895,7 +895,7 @@ def _log_vault(root: Path) -> None:
 
 def test_planning_refusal_names_each_failing_core_field(tmp_path: Path) -> None:
     """INVALID_PLAN must list every core-field problem and the change that fixes it."""
-    from exomem import planning
+    from evermatter import planning
 
     _log_vault(tmp_path)
     broken = _manifest().replace(
@@ -932,7 +932,7 @@ def test_planning_refusal_names_each_failing_core_field(tmp_path: Path) -> None:
 
 def test_planning_refusal_of_ungoverned_fields_cites_no_values_registry(tmp_path: Path) -> None:
     """`title` and `lifecycle` are not registry families, so their refusal must not send the author there."""
-    from exomem import planning
+    from evermatter import planning
 
     _log_vault(tmp_path)
     broken = _manifest().replace(
@@ -958,8 +958,8 @@ def test_planning_refusal_of_ungoverned_fields_cites_no_values_registry(tmp_path
 
 def test_planning_scaffold_supplies_the_core_fields_a_manifest_omits(tmp_path: Path) -> None:
     """`scaffold: true` adds the Planning core fields before the profile check, on validate and create."""
-    from exomem import planning
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
 
     _log_vault(tmp_path)
     manifest_path = "Knowledge Base/Planning/Work/_collection.md"
@@ -998,7 +998,7 @@ def test_planning_scaffold_supplies_the_core_fields_a_manifest_omits(tmp_path: P
 
 def test_planning_scaffold_never_retypes_a_declared_field(tmp_path: Path) -> None:
     """A field the caller declared with a wrong type is still refused, never silently retyped."""
-    from exomem import planning
+    from evermatter import planning
 
     _log_vault(tmp_path)
     manifest = _minimal_manifest().replace(
@@ -1043,8 +1043,8 @@ def test_planning_scaffold_supplies_core_fields_on_a_store_create(paired) -> Non
 
 def test_planning_scaffold_supplies_the_fields_a_view_and_a_presentation_name(tmp_path: Path) -> None:
     """A view or presentation naming an omitted core field is scaffolded, not refused, and gets no second `views`."""
-    from exomem import planning
-    from exomem.plan_memory import plan_memory
+    from evermatter import planning
+    from evermatter.plan_memory import plan_memory
 
     _log_vault(tmp_path)
     manifest_path = "Knowledge Base/Planning/Work/_collection.md"
@@ -1081,7 +1081,7 @@ One file""",
 
 def test_planning_scaffold_does_not_declare_views_a_draft_already_declared_empty(tmp_path: Path) -> None:
     """A draft's own `views: {}` stays the one `views` key; the scaffold adds no horizon views beside it."""
-    from exomem import planning
+    from evermatter import planning
 
     _log_vault(tmp_path)
     manifest_path = "Knowledge Base/Planning/Work/_collection.md"
@@ -1098,7 +1098,7 @@ def test_the_described_planning_example_validates_creates_and_takes_an_item(
     tmp_path: Path,
 ) -> None:
     """`describe` must ship a Planning manifest that validates, creates and takes an item."""
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     _log_vault(tmp_path)
     example = collections.manifest_authoring_contract()["examples"]["planning_work"]
@@ -1173,8 +1173,8 @@ def test_records_validate_of_a_planning_manifest_names_the_planning_route(
     tmp_path: Path,
 ) -> None:
     """A Planning manifest refused by the Records route must be told the matching Planning operation."""
-    from exomem.cli_ops import OpError
-    from exomem.record_memory import record_memory
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as raised:
         record_memory(
@@ -1192,7 +1192,7 @@ def test_records_validate_of_a_planning_manifest_names_the_planning_route(
 
 def test_a_records_append_to_a_planning_collection_names_the_planning_add(paired) -> None:
     """An item action on the wrong profile names the item action to use, in the serving surface's spelling."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     invoke, _, _ = paired
     paired_create(paired, "planning")
@@ -1211,7 +1211,7 @@ def test_a_records_append_to_a_planning_collection_names_the_planning_add(paired
 
 def test_a_planning_add_to_a_records_collection_names_the_records_append(paired) -> None:
     """The store writer's refusal of a Planning item action names the Records item action."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     invoke, _, _ = paired
     paired_create(paired, "records")

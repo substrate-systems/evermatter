@@ -11,7 +11,7 @@ import os
 import uuid
 
 import pytest
-from exomem.cloud_export_storage import (
+from evermatter.cloud_export_storage import (
     ExportStorage,
     StorageRefused,
     UploadedPart,

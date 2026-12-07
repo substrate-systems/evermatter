@@ -27,11 +27,11 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_grant
-from exomem.cloud_binding_store import StorageBindingJournal
-from exomem.cloud_export_attempts import AttemptRefused, ExportAttempts
-from exomem.cloud_export_executor import ProtectedExports
-from exomem.cloud_export_protocol import (
+from evermatter import cloud_grant
+from evermatter.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_export_attempts import AttemptRefused, ExportAttempts
+from evermatter.cloud_export_executor import ProtectedExports
+from evermatter.cloud_export_protocol import (
     ADMIT,
     CAPTURE,
     EXPORT_PATH,
@@ -46,9 +46,9 @@ from exomem.cloud_export_protocol import (
     WORKER_SERVICE_ACCOUNT,
     pod_name_prefix,
 )
-from exomem.cloud_export_storage import UploadedPart
-from exomem.cloud_export_sweeper import ExportSweeper
-from exomem.cloud_storage_binding import StorageBindings
+from evermatter.cloud_export_storage import UploadedPart
+from evermatter.cloud_export_sweeper import ExportSweeper
+from evermatter.cloud_storage_binding import StorageBindings
 from starlette.applications import Starlette
 
 from .conftest import CellDatabase, insert_tenant

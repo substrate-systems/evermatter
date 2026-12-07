@@ -12,8 +12,8 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from exomem import cloud_export_protocol as export_protocol
-from exomem import cloud_import_registration as registration
+from evermatter import cloud_export_protocol as export_protocol
+from evermatter import cloud_import_registration as registration
 
 from cellctl import export_layout, manifests
 from cellctl.exports import ExportRow, ExportSize
@@ -310,7 +310,7 @@ def test_a_protected_export_job_is_the_pod_that_the_executor_admits(step: str) -
     assert pod["serviceAccountName"] == export_protocol.WORKER_SERVICE_ACCOUNT
     assert job["metadata"]["name"] + "-" == export_protocol.pod_name_prefix(EXPORT_ID, step)
     assert container["name"] == export_protocol.CONTAINERS[step]
-    assert env[export_protocol.EXECUTOR_URL_ENV] == EXECUTOR_URL
+    assert env[manifests.EXPORT_EXECUTOR_URL_ENV] == EXECUTOR_URL
     assert token["serviceAccountToken"] == {"audience": EXECUTOR_URL, "expirationSeconds": 600,
                                              "path": export_protocol.TOKEN_FILE}
     assert authority["configMap"]["items"] == [{"key": export_protocol.CA_FILE, "path": export_protocol.CA_FILE}]
@@ -579,7 +579,7 @@ def test_model_env_may_not_set_home_or_an_xdg_variable() -> None:
             render_statefulset(_spec(model_env={key: "/elsewhere"}))
 
 
-# NEW-2: every variable src/exomem reads to relocate state, config or a
+# NEW-2: every variable src/evermatter reads to relocate state, config or a
 # writable directory, and every variable cellctl renders itself, which a
 # duplicate model_env entry would silently shadow.
 RELOCATING_KEYS = (

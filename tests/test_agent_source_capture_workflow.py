@@ -12,17 +12,17 @@ import pytest
 from test_agent_upload_handoff import _ASGISyncTransport
 from test_agent_upload_handoff import upload_env as upload_env
 
-from exomem import artifact_recovery, reserved_paths, server, upload_handoff
-from exomem.__main__ import _attach_main
-from exomem.governance import principal
+from evermatter import artifact_recovery, reserved_paths, server, upload_handoff
+from evermatter.__main__ import _attach_main
+from evermatter.governance import principal
 
 
 def test_mcp_handoff_cli_capture_and_original_recovery(upload_env, tmp_path, monkeypatch, capsys):
     vault, who, *_ = upload_env
     original = b"\xef\xbb\xbf00:18:23 Speaker A: A precise original.\r\n\x00\xff"
     digest = hashlib.sha256(original).hexdigest()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     # This synthetic entropy produces one uninterrupted mixed-case run in the former encoding.
     monkeypatch.setattr(upload_handoff, "secrets", SimpleNamespace(
@@ -66,8 +66,8 @@ def test_mcp_handoff_cli_capture_and_original_recovery(upload_env, tmp_path, mon
 
 
 def test_published_read_follows_correction_and_can_read_history(vault, source_schema):
-    from exomem import commands
-    from exomem import vault as vault_module
+    from evermatter import commands
+    from evermatter import vault as vault_module
 
     first = commands.op_capture_source(vault, source_schema, title="Earlier original", source_kind="session", content="09:00 Original copy.")["source"]
     historical = (vault / first["path"]).read_bytes()

@@ -16,8 +16,16 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
-from exomem import cloud_executor_service as service
-from exomem.cloud_export_protocol import ADMIT, CAPTURE, EXPORT_PATH, PART, RANGE, SEAL, VERIFIED
+from evermatter import cloud_executor_service as service
+from evermatter.cloud_export_protocol import (
+    ADMIT,
+    CAPTURE,
+    EXPORT_PATH,
+    PART,
+    RANGE,
+    SEAL,
+    VERIFIED,
+)
 
 SECRET = "s" * 40
 STEPS = (ADMIT, CAPTURE, PART, SEAL, RANGE, VERIFIED)

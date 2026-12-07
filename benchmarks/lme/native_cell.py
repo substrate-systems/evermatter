@@ -78,20 +78,20 @@ def _profile_settings(profile: str) -> dict[str, str]:
 
         return dict(lme_profile().settings)
     return {
-        "EXOMEM_DISABLE_EMBEDDINGS": "1",
-        "EXOMEM_DISABLE_RANKING": "1",
-        "EXOMEM_DISABLE_CLIP": "1",
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION": "1",
-        "EXOMEM_DISABLE_WARMUP": "1",
-        "EXOMEM_DISABLE_FILE_WATCHER": "1",
-        "EXOMEM_DISABLE_MODE_WATCH": "1",
-        "EXOMEM_DISABLE_CORPUS_CACHE": "1",
-        "EXOMEM_VEC_BACKEND": "numpy",
-        "EXOMEM_LEXICAL_BACKEND": "python",
-        "EXOMEM_MODE": "normal",
-        "EXOMEM_DEVICE": "cpu",
-        "EXOMEM_EMBED_DEVICE": "cpu",
-        "EXOMEM_CLIP_DEVICE": "cpu",
+        "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+        "EVERMATTER_DISABLE_RANKING": "1",
+        "EVERMATTER_DISABLE_CLIP": "1",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION": "1",
+        "EVERMATTER_DISABLE_WARMUP": "1",
+        "EVERMATTER_DISABLE_FILE_WATCHER": "1",
+        "EVERMATTER_DISABLE_MODE_WATCH": "1",
+        "EVERMATTER_DISABLE_CORPUS_CACHE": "1",
+        "EVERMATTER_VEC_BACKEND": "numpy",
+        "EVERMATTER_LEXICAL_BACKEND": "python",
+        "EVERMATTER_MODE": "normal",
+        "EVERMATTER_DEVICE": "cpu",
+        "EVERMATTER_EMBED_DEVICE": "cpu",
+        "EVERMATTER_CLIP_DEVICE": "cpu",
         "CUDA_VISIBLE_DEVICES": "",
     }
 
@@ -323,7 +323,7 @@ class NativeCell:
     def _prepare(self) -> None:
         if not self.python.is_file():
             raise FileNotFoundError(f"native cell Python does not exist: {self.python}")
-        scaffold = self.product_root / "src" / "exomem" / "_scaffold"
+        scaffold = self.product_root / "src" / "evermatter" / "_scaffold"
         if not scaffold.is_dir():
             raise FileNotFoundError(f"Exomem scaffold does not exist: {scaffold}")
         try:
@@ -381,18 +381,18 @@ class NativeCell:
             "JOBLIB_TEMP_FOLDER": str(cache / "joblib"),
             "KMP_DUPLICATE_LIB_OK": "True",
             "KMP_INIT_AT_FORK": "FALSE",
-            "EXOMEM_VAULT_PATH": str(self.vault),
-            "EXOMEM_STATE_ROOT": str(self.root / "state"),
-            "EXOMEM_CONFIG_PATH": str(self.root / "config" / "config.json"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(self.root / "leases"),
-            "EXOMEM_LOG_DIR": str(self.root / "logs"),
-            "EXOMEM_CALL_LEDGER_DIR": str(self.root / "logs" / "call-ledger"),
-            "EXOMEM_SURFACE": "openai",
+            "EVERMATTER_VAULT_PATH": str(self.vault),
+            "EVERMATTER_STATE_ROOT": str(self.root / "state"),
+            "EVERMATTER_CONFIG_PATH": str(self.root / "config" / "config.json"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(self.root / "leases"),
+            "EVERMATTER_LOG_DIR": str(self.root / "logs"),
+            "EVERMATTER_CALL_LEDGER_DIR": str(self.root / "logs" / "call-ledger"),
+            "EVERMATTER_SURFACE": "openai",
         }
         environment.update(_profile_settings(self.profile))
         if self.lexical_backend is not None:
             # Indexed compiler diagnostics select the product backend explicitly.
-            environment["EXOMEM_LEXICAL_BACKEND"] = self.lexical_backend
+            environment["EVERMATTER_LEXICAL_BACKEND"] = self.lexical_backend
         return environment
 
     def _verify_runtime_receipt(self) -> None:
@@ -408,7 +408,7 @@ class NativeCell:
             "torch_home": self.root / "cache" / "torch",
             "torchinductor_cache_root": self.root / "cache" / "torchinductor",
             "joblib_temp_root": self.root / "cache" / "joblib",
-            "lexical_backend_setting": self._environment()["EXOMEM_LEXICAL_BACKEND"],
+            "lexical_backend_setting": self._environment()["EVERMATTER_LEXICAL_BACKEND"],
         }
         mismatches = [
             key for key, path in expected.items() if self._runtime_receipt.get(key) != str(path)
@@ -631,17 +631,17 @@ def _read_no_follow(path: Path) -> bytes:
 
 
 def _actual_runtime_receipt(profile: str) -> dict[str, Any]:
-    from exomem import call_ledger, lexstore, mode, state_paths
-    from exomem.logging_config import resolve_log_dir
-    from exomem.vault import resolve_vault
-    from exomem.writer_lease import LeaseConfig
+    from evermatter import call_ledger, lexstore, mode, state_paths
+    from evermatter.logging_config import resolve_log_dir
+    from evermatter.vault import resolve_vault
+    from evermatter.writer_lease import LeaseConfig
 
     vault = resolve_vault()
     semantic_probe: dict[str, Any]
     semantic_verified = False
     if profile == "semantic":
         try:
-            from exomem import embeddings
+            from evermatter import embeddings
 
             vector = embeddings.get_model().encode(["native cell semantic readiness"])
             semantic_probe = {
@@ -683,7 +683,7 @@ def _actual_runtime_receipt(profile: str) -> dict[str, Any]:
         "joblib_temp_root": os.environ["JOBLIB_TEMP_FOLDER"],
         "kmp_duplicate_lib_ok": os.environ["KMP_DUPLICATE_LIB_OK"],
         "kmp_init_at_fork": os.environ["KMP_INIT_AT_FORK"],
-        "lexical_backend_setting": os.environ["EXOMEM_LEXICAL_BACKEND"],
+        "lexical_backend_setting": os.environ["EVERMATTER_LEXICAL_BACKEND"],
         "lexical_backend": lexstore.backend(),
         "semantic_requested": profile == "semantic",
         "semantic_model_verified": semantic_verified,
@@ -716,18 +716,18 @@ def _runtime_binding_fields(receipt: Mapping[str, Any]) -> dict[str, Any]:
 
 def _bindings_match_environment(receipt: Mapping[str, Any]) -> bool:
     expected = {
-        "vault_root": os.environ["EXOMEM_VAULT_PATH"],
-        "state_root": os.environ["EXOMEM_STATE_ROOT"],
-        "config_path": os.environ["EXOMEM_CONFIG_PATH"],
-        "log_root": os.environ["EXOMEM_LOG_DIR"],
-        "lease_root": os.environ["EXOMEM_WRITER_LEASE_STATE_DIR"],
-        "call_ledger_root": os.environ["EXOMEM_CALL_LEDGER_DIR"],
+        "vault_root": os.environ["EVERMATTER_VAULT_PATH"],
+        "state_root": os.environ["EVERMATTER_STATE_ROOT"],
+        "config_path": os.environ["EVERMATTER_CONFIG_PATH"],
+        "log_root": os.environ["EVERMATTER_LOG_DIR"],
+        "lease_root": os.environ["EVERMATTER_WRITER_LEASE_STATE_DIR"],
+        "call_ledger_root": os.environ["EVERMATTER_CALL_LEDGER_DIR"],
         "working_directory": str(Path.cwd()),
         "hf_home": os.environ["HF_HOME"],
         "torch_home": os.environ["TORCH_HOME"],
         "torchinductor_cache_root": os.environ["TORCHINDUCTOR_CACHE_DIR"],
         "joblib_temp_root": os.environ["JOBLIB_TEMP_FOLDER"],
-        "lexical_backend_setting": os.environ["EXOMEM_LEXICAL_BACKEND"],
+        "lexical_backend_setting": os.environ["EVERMATTER_LEXICAL_BACKEND"],
         "kmp_duplicate_lib_ok": "True",
         "kmp_init_at_fork": "FALSE",
     }
@@ -781,7 +781,7 @@ def _committed_paths(result: Any, vault: Path, *, writes: bool = False) -> set[s
 def _serving_corpus_readiness(
     vault: Path, *, profile: str, paths: set[str], model_verified: bool
 ) -> dict[str, Any]:
-    from exomem import deferred_index, lexstore
+    from evermatter import deferred_index, lexstore
 
     semantic_requested = profile == "semantic"
     try:
@@ -865,8 +865,8 @@ class _ReadinessRecorder:
                 recorder.mark_observation_pending()
                 result = await call_next(context)
                 try:
-                    from exomem.command_surface import resolve_command
-                    from exomem.commands import PRODUCT_COMMANDS
+                    from evermatter.command_surface import resolve_command
+                    from evermatter.commands import PRODUCT_COMMANDS
 
                     # The server's middleware sees the grouped command that a public tool translates to.
                     command = resolve_command(str(context.message.name), PRODUCT_COMMANDS)
@@ -897,8 +897,8 @@ def _serve(receipt_path: Path, profile: str) -> int:
         return 2
     if profile == "semantic" and not before["semantic_model_verified"]:
         return 2
-    from exomem.logging_config import configure_logging
-    from exomem.server import build_server
+    from evermatter.logging_config import configure_logging
+    from evermatter.server import build_server
 
     configure_logging(Path(before["log_root"]), process="server")
     server = build_server(require_auth=False)

@@ -174,7 +174,7 @@ def _write_page(root: Path, relative: str, markdown: str) -> None:
 
 
 def _build_vault(root: Path, *, motivation: str | None = "array", worked: int = 2) -> None:
-    from exomem import planning, records
+    from evermatter import planning, records
 
     (root / "Knowledge Base").mkdir(parents=True, exist_ok=True)
     (root / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
@@ -227,7 +227,7 @@ def _committed(title: str, **extra: Any) -> dict[str, Any]:
 
 
 def _add_plan(root: Path, item: Mapping[str, Any], plan_id: str | None = None) -> str:
-    from exomem import planning
+    from evermatter import planning
 
     return planning.add(
         root, PLANNING_COLLECTION, item=dict(item), plan_id=plan_id, why="capture intent"
@@ -239,7 +239,7 @@ def _worked() -> list[dict[str, str]]:
 
 
 def _sidecar_bytes(root: Path) -> bytes | None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     path = memory_refs.sidecar_path(root)
     return path.read_bytes() if path.exists() else None
@@ -266,7 +266,7 @@ def test_batch_resolver_returns_every_path_holding_one_identity(tmp_path: Path) 
     release decision over, so a caller forbidden to disclose that count cannot
     afford to catch the exception.
     """
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -281,7 +281,7 @@ def test_batch_resolver_returns_every_path_holding_one_identity(tmp_path: Path) 
 
 
 def test_batch_resolver_reports_an_absent_identity_as_an_empty_tuple(tmp_path: Path) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -292,7 +292,7 @@ def test_batch_resolver_reports_an_absent_identity_as_an_empty_tuple(tmp_path: P
 
 
 def test_batch_resolver_drops_a_malformed_identity_without_raising(tmp_path: Path) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -312,7 +312,7 @@ def test_batch_resolver_scans_the_corpus_once_for_the_whole_batch(
     Both per-ref helpers cost a corpus pass each, which is what makes them the
     wrong primitive for a review that may hold hundreds of refs.
     """
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -343,7 +343,7 @@ def test_batch_resolver_resolves_a_page_the_sidecar_does_not_know(tmp_path: Path
     read as absent. Here the sidecar is deliberately current *as of* the seed
     and a later page is written straight to disk behind it.
     """
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -366,7 +366,7 @@ def test_batch_resolver_never_creates_or_rewrites_the_sidecar(tmp_path: Path) ->
     skips it — an accidental rebuild here is invisible to the shipped
     write-guard tests and has to be asserted directly.
     """
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -384,7 +384,7 @@ def test_batch_resolver_never_creates_or_rewrites_the_sidecar(tmp_path: Path) ->
 def test_batch_resolver_chunks_a_batch_wider_than_the_sqlite_variable_limit(
     tmp_path: Path,
 ) -> None:
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -401,7 +401,7 @@ def test_batch_resolver_reads_a_read_only_vault_without_a_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A vault whose sidecar cannot be opened still resolves from Markdown."""
-    from exomem import memory_refs
+    from evermatter import memory_refs
 
     (tmp_path / "Knowledge Base").mkdir()
     _seed_beliefs(tmp_path)
@@ -423,7 +423,7 @@ def test_batch_resolver_reads_a_read_only_vault_without_a_sidecar(
 
 
 def test_selection_admits_a_committed_item_carrying_only_motivation() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     row = {
         "collection_id": PLANNING_ID,
@@ -443,7 +443,7 @@ def test_selection_admits_a_committed_item_carrying_only_motivation() -> None:
 def test_selection_still_excludes_an_item_with_neither_evidence_nor_motivation(
     motivation: Any,
 ) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     row = {
         "collection_id": PLANNING_ID,
@@ -460,7 +460,7 @@ def test_selection_still_excludes_an_item_with_neither_evidence_nor_motivation(
 
 
 def test_selection_widening_does_not_relax_lifecycle_status_or_commitment() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     base = {
         "collection_id": PLANNING_ID,
@@ -477,7 +477,7 @@ def test_selection_widening_does_not_relax_lifecycle_status_or_commitment() -> N
 
 
 def test_motivation_refs_keep_authored_order_and_are_bounded() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     refs = [f"exomem://memory/00000000-0000-4000-8000-{index:012d}" for index in range(20)]
     row = {"motivation": [*refs, 7, None, {"ref": DEAD_REF}]}
@@ -495,7 +495,7 @@ def test_motivation_refs_keep_a_malformed_but_bounded_string() -> None:
     together. Dropping it during normalization would make it the one case a
     caller could distinguish, by counting.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     row = {"motivation": ["exomem://memory/not-a-uuid", DEAD_REF]}
 
@@ -514,7 +514,7 @@ def test_divergence_called_with_one_argument_keeps_the_shipped_seven_keys() -> N
     motivation counts must arrive through an explicitly supplied second
     argument rather than by widening the single-argument result.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     counts = plan_progress.divergence([])
 
@@ -523,7 +523,7 @@ def test_divergence_called_with_one_argument_keeps_the_shipped_seven_keys() -> N
 
 
 def test_divergence_reports_four_motivation_counts_as_plain_integers() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     counts = plan_progress.divergence(
         [],
@@ -549,7 +549,7 @@ def test_divergence_reports_four_motivation_counts_as_plain_integers() -> None:
 
 
 def test_divergence_motivation_counts_hold_their_invariants() -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     entries = [
         {"memory": DEAD_REF, "resolved": True, "unresolved_reason": None, "superseded": True},
@@ -576,7 +576,7 @@ def test_divergence_motivation_counts_hold_their_invariants() -> None:
 
 def test_divergence_with_an_empty_motivation_list_still_carries_the_four_keys() -> None:
     """Every reviewed item carries the four counts, so zero reads as zero."""
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     counts = plan_progress.divergence([], [])
 
@@ -589,7 +589,7 @@ def test_divergence_with_an_empty_motivation_list_still_carries_the_four_keys() 
 
 
 def test_review_flags_a_plan_premised_on_superseded_knowledge(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -610,7 +610,7 @@ def test_review_flags_a_plan_premised_on_superseded_knowledge(tmp_path: Path) ->
 
 
 def test_review_reports_a_live_motivation_reference_as_not_superseded(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -632,7 +632,7 @@ def test_a_hand_edited_supersession_pointer_is_not_supersession(tmp_path: Path) 
     flipped. Treating that as supersession would report an inconsistency as a
     fact; reporting the inconsistency belongs to the audit surface.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _write_page(tmp_path, SUCCESSOR_PAGE, _page(SUCCESSOR_ID, "Successor Belief"))
@@ -659,7 +659,7 @@ def test_review_admits_a_motivation_only_item_alongside_evidence_items(tmp_path:
     required evidence bindings, so a plan citing a dead belief without them was
     never examined at all.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -680,7 +680,7 @@ def test_review_admits_a_motivation_only_item_alongside_evidence_items(tmp_path:
 
 
 def test_every_reviewed_item_carries_the_four_motivation_counts(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _add_plan(tmp_path, _committed("Evidence only", progress_evidence=_worked()))
@@ -702,7 +702,7 @@ def test_motivation_is_projected_only_where_the_manifest_declares_the_array_form
     the predicate exists to exclude. Reading a string field as refs would
     invent counts from prose.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, motivation="string")
     _seed_beliefs(tmp_path)
@@ -734,8 +734,8 @@ def test_the_projection_predicate_requires_the_array_form_not_the_name(
     difference is real, rather than through a review assertion that would pass
     under either gate.
     """
-    from exomem import planning
-    from exomem import structured_collections as collections
+    from evermatter import planning
+    from evermatter import structured_collections as collections
 
     for declared, governed in (("array", True), ("string", False), (None, False)):
         root = tmp_path / f"vault-{declared}"
@@ -748,7 +748,7 @@ def test_the_projection_predicate_requires_the_array_form_not_the_name(
 
 
 def test_undeclared_motivation_field_does_not_refuse_the_collection(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path, motivation=None)
     _add_plan(tmp_path, _committed("Evidence only", progress_evidence=_worked()))
@@ -763,7 +763,7 @@ def test_undeclared_motivation_field_does_not_refuse_the_collection(tmp_path: Pa
 
 def test_motivation_budget_is_spent_on_retained_items_only(tmp_path: Path) -> None:
     """Budget after ordering and truncation, or it is spent on absent items."""
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -796,7 +796,7 @@ def test_motivation_budget_truncates_explicitly_and_before_any_target_is_consult
     `motivation_budget_exhausted` existence-independent, so it cannot become a
     second probe channel beside the collapsed unavailable reason.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -820,7 +820,7 @@ def test_motivation_budget_truncates_explicitly_and_before_any_target_is_consult
 
 def test_motivation_budget_is_separate_from_the_execution_budget(tmp_path: Path) -> None:
     """`budget_exhausted` keeps meaning exactly one thing: a Records view was skipped."""
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -840,7 +840,7 @@ def test_motivation_budget_is_separate_from_the_execution_budget(tmp_path: Path)
 
 
 def test_one_identity_cited_by_several_plans_is_resolved_once(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -862,7 +862,7 @@ def test_review_never_names_the_successor(tmp_path: Path) -> None:
     Emitting nothing about it keeps the entry shape uniform and stops
     "successor known" becoming a second probe channel.
     """
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -878,7 +878,7 @@ def test_review_never_names_the_successor(tmp_path: Path) -> None:
 
 
 def test_review_discloses_no_path_or_title_for_a_resolved_motivation(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -899,7 +899,7 @@ def test_review_leaves_the_reference_sidecar_byte_identical(tmp_path: Path) -> N
     both shipped write-guard tests, and has to be asserted on the sidecar's own
     bytes.
     """
-    from exomem import memory_refs, plan_progress
+    from evermatter import memory_refs, plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -921,7 +921,7 @@ def test_review_leaves_the_reference_sidecar_byte_identical(tmp_path: Path) -> N
 
 
 def test_review_creates_no_reference_sidecar_where_none_existed(tmp_path: Path) -> None:
-    from exomem import memory_refs, plan_progress
+    from evermatter import memory_refs, plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)
@@ -938,7 +938,7 @@ def test_review_creates_no_reference_sidecar_where_none_existed(tmp_path: Path) 
 
 def test_review_module_reaches_no_reference_writing_entry_point() -> None:
     """The shipped source grep does not name these, and they all write."""
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     source = Path(plan_progress.__file__).read_text(encoding="utf-8")
 
@@ -955,7 +955,7 @@ def test_review_module_reaches_no_reference_writing_entry_point() -> None:
 
 
 def test_review_response_carries_no_score_shaped_motivation_value(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _build_vault(tmp_path)
     _seed_beliefs(tmp_path)

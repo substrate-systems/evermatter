@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import structured_collections as collections
+from evermatter import structured_collections as collections
 
 COLLECTION_PATH = "Knowledge Base/Records/Observed/_collection.md"
 ITEM_KEY = "11111111-1111-4111-8111-111111111111"

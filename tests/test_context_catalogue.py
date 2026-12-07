@@ -18,8 +18,8 @@ import pytest
 from conftest import _drain_background_threads
 from test_working_set_index import _seed_planning
 
-from exomem import context_catalogue as cc
-from exomem import (
+from evermatter import context_catalogue as cc
+from evermatter import (
     episode_capture,
     episode_memory,
     epistemic_graph,
@@ -27,7 +27,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance import principal
+from evermatter.governance import principal
 
 KB = "Knowledge Base"
 INSIGHTS = f"{KB}/Notes/Insights"
@@ -244,7 +244,7 @@ def test_an_incremental_update_equals_a_fresh_build_after_every_kind_of_edit(vau
 
 
 def _source_schema(vault: Path):
-    from exomem import schema
+    from evermatter import schema
 
     return schema.load_source_schema(vault)
 
@@ -264,7 +264,7 @@ def test_a_description_serves_no_part_of_a_page_it_links_to(vault: Path) -> None
 
 def test_the_kill_switch_builds_and_reads_nothing(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed(vault)
-    monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_WORKING_SET", "1")
 
     state, catalogue, stale = cc.ensure(vault)
 

@@ -100,7 +100,7 @@ which cellctl.manifests holds; a chart test keeps the two equal.
 Protected exports: the pause, upload and pack Jobs of an owner's encrypted export call the protected executor with
 the platform's export worker account. The executor holds the staging key, so a flaw in cellctl reaches no
 ciphertext. The audience of the Jobs' token is the executor origin plus this path
-(src/exomem/cloud_export_protocol.py EXPORT_PATH; a chart test keeps the two equal).
+(src/evermatter/cloud_export_protocol.py EXPORT_PATH; a chart test keeps the two equal).
 */ -}}
 {{- $allowProtectedExports := .Values.cellOperations.allowProtectedExports }}
 {{- $exportExecutorUrl := printf "%s/internal/v1/export" (include "exomem.protectedExecutorUrl" .) }}

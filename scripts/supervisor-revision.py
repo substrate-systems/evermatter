@@ -41,14 +41,15 @@ def fail(message: str) -> SystemExit:
 
 
 def package_directory() -> Path:
-    """The directory this interpreter imports `exomem` from, found without importing it."""
+    """The directory this interpreter imports the package from, found without importing it."""
     # Run as a script, sys.path[0] is this script's directory; the interpreter's own path decides.
     if sys.path and Path(sys.path[0]).resolve() == Path(__file__).resolve().parent:
         sys.path.pop(0)
-    spec = importlib.util.find_spec("exomem")
+    # An older launcher venv holds the package under its old name; the newer name wins in a venv with both. The D5 removal review drops `exomem`.
+    spec = next((found for found in map(importlib.util.find_spec, ("evermatter", "exomem")) if found), None)
     locations = list(spec.submodule_search_locations or []) if spec else []
     if len(locations) != 1:
-        raise fail("exomem is not importable from this interpreter, or resolves to several directories")
+        raise fail("the package is not importable from this interpreter, or resolves to several directories")
     return Path(locations[0])
 
 

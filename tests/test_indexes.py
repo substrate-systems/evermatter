@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import entity_types, indexes
+from evermatter import entity_types, indexes
 
 
 def test_omitting_sources_index_still_rejects_invalid_utf8(vault: Path) -> None:

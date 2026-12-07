@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, list_directory
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import commands, list_directory
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 _BULK = "Knowledge Base/Notes/Bulk"
 
@@ -108,7 +108,7 @@ def test_the_owners_page_and_cursor_skip_a_page_whose_deletion_is_pending(vault:
 
     A cursor built from that page would name it to a client that never received it.
     """
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     _write_notes(vault, ["a-open", "b-secret", "c-open", "d-open"])
     governance = vault / "Knowledge Base" / "_Governance"
@@ -138,7 +138,7 @@ def test_the_owners_page_and_cursor_skip_a_page_whose_deletion_is_pending(vault:
 
 @pytest.mark.skipif(os.name != "posix", reason="counts reads on the POSIX held filesystem")
 def test_a_page_reads_only_its_entries_and_one_authorized_lookahead(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     _write_notes(vault, [f"note-{index:03d}" for index in range(60)])
     reads: list[str] = []

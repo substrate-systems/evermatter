@@ -8,7 +8,7 @@ import pytest
 # Module scope because the parametrized remediation expectations below are built
 # at collection time. They reference the shared strings rather than re-pinning
 # copies: the wording is allowed to change, the semantics are not.
-from exomem import graph_sync
+from evermatter import graph_sync
 
 #: How long a thread is given to reach a point it should reach immediately.
 #: A deadlock valve, not a latency budget.
@@ -19,7 +19,7 @@ _GRAPH_HOLD_SECONDS = 45.0
 
 
 def _receipt(root: Path, *, digest: str, attempt: object) -> None:
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     receipt = graph_sync.GraphCommitReceipt.create(
         idempotency_key_digest="a" * 64,
@@ -36,7 +36,7 @@ def _receipt(root: Path, *, digest: str, attempt: object) -> None:
 def _exact_receipt(
     root: Path, digest: str, attempt_id: str, token: str, secret: bytes | None = None
 ) -> bool:
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     receipt = graph_sync.read_graph_commit_receipt(root, token)
     return bool(
@@ -60,7 +60,7 @@ def _exact_receipt(
 def _legacy_graph_pending_checkpoint(
     vault: Path, *, generation: int = 1, mutation_id: str = "1" * 24
 ):
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     checkpoint = graph_sync.GraphSyncCheckpoint.create(
         generation=generation,
@@ -75,7 +75,7 @@ def _legacy_graph_pending_checkpoint(
 
 
 def _legacy_graph_pending_proof(vault: Path):
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     def proof(candidate):  # noqa: ANN001
         return (
@@ -102,7 +102,7 @@ def _flat(reply: dict) -> dict:
 
 def test_canonical_result_is_handed_off_before_derived_wait(tmp_path: Path) -> None:
     """The graph wait cannot retain execution ownership of the leaf."""
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     canonical_guard_released = threading.Event()
@@ -153,7 +153,7 @@ def test_exact_receipt_recovers_same_process_canonical_persistence_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The leaf ran once even when its canonical SQLite CAS failed."""
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     root = tmp_path / "vault"
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
@@ -212,8 +212,8 @@ def test_lease_manager_recovers_terminal_from_exact_receipt_after_canonical_cas_
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/recovered.md"
@@ -258,13 +258,13 @@ def test_canonical_resume_rebuild_keeps_the_invoking_manager_boundary(
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem import epistemic_graph
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter import epistemic_graph
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     ambient_state = tmp_path / "ambient-state"
     custom_state = tmp_path / "custom-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(ambient_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(ambient_state))
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/resume-boundary.md"
     manager = LeaseManager(LeaseConfig(state_dir=custom_state))
@@ -308,8 +308,8 @@ def test_receipt_recovery_preserves_public_terminal_schemas_without_leaf_leakage
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/schema-recovery.md"
@@ -410,8 +410,8 @@ def test_receipt_result_digest_commits_non_retained_leaf_summary_without_leaking
     import json
     from types import SimpleNamespace
 
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     def receipt_for(result: dict[str, object], name: str) -> tuple[dict[str, object], bytes]:
         vault = tmp_path / name
@@ -478,7 +478,7 @@ def test_receipt_result_digest_commits_non_retained_leaf_summary_without_leaking
 
 def test_receipt_result_digest_uses_closed_summary_for_unserializable_values() -> None:
     """Opaque values must not leak through a fallback string representation."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     class UnserializableLeafValue:
         def __str__(self) -> str:
@@ -501,9 +501,9 @@ def test_lease_manager_receipt_recovery_returns_graph_failure_after_rebuild_erro
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem.epistemic_graph import EpistemicGraphIndex
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter.epistemic_graph import EpistemicGraphIndex
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/rebuild-error.md"
@@ -555,9 +555,9 @@ def test_pre_receipt_cut_is_retained_as_a_completed_outcome_unknown_terminal(
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter import graph_sync
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/unknown.md"
@@ -598,8 +598,8 @@ def test_committed_cleanup_failure_replays_from_completed_state_without_leaf_rer
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem.vault import BatchTargetSummary, BatchWriteError, PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.vault import BatchTargetSummary, BatchWriteError, PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/cleanup.md"
@@ -634,10 +634,10 @@ def test_post_fanout_cleanup_failure_finishes_graph_before_exact_failure_replay(
     """A real post-fanout cleanup error cannot strand its registered graph work."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem import vault as vault_module
-    from exomem.vault import BatchWriteError, PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync
+    from evermatter import vault as vault_module
+    from evermatter.vault import BatchWriteError, PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/cleanup-after-fanout.md"
@@ -685,9 +685,9 @@ def test_cleanup_receipt_before_canonical_cas_never_recovers_as_success(
     import sqlite3
     from types import SimpleNamespace
 
-    from exomem import vault as vault_module
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter import vault as vault_module
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/cleanup-cas.md"
@@ -733,7 +733,7 @@ def test_cleanup_receipt_before_canonical_cas_never_recovers_as_success(
         raise RuntimeError("fixture graph unavailable during recovery")
 
     if rebuild_fails:
-        from exomem.epistemic_graph import EpistemicGraphIndex
+        from evermatter.epistemic_graph import EpistemicGraphIndex
 
         monkeypatch.setattr(EpistemicGraphIndex, "rebuild_all", fail_rebuild)
     with pytest.raises(OpError) as replay:
@@ -758,11 +758,11 @@ def test_compact_terminal_retains_deferred_graph_failure_from_real_lease_manager
     """A deferred graph handoff remains visible through compact terminal projection."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/deferred.md"
 
@@ -793,9 +793,9 @@ def test_lease_manager_outer_upsert_failure_registers_graph_failure_before_guard
     """A caught batch fanout error keeps its exact graph epoch through replay."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync, index_sync
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync, index_sync
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/outer-upsert.md"
@@ -845,11 +845,11 @@ def test_compact_terminal_retains_typed_platform_graph_failure(
     """An immediate platform failure handle survives production terminal projection."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/platform.md"
 
@@ -917,10 +917,10 @@ def test_lease_manager_preserves_real_wait_path_graph_failure_code(
     """A builder failure keeps its exact handle through terminal persistence and replay."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.epistemic_graph import EpistemicGraphIndex
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync
+    from evermatter.epistemic_graph import EpistemicGraphIndex
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/wait-failure.md"
@@ -981,9 +981,9 @@ def test_lease_manager_preserves_graph_thread_start_failure(
     """A scheduler-thread start failure is a stable terminal graph handle."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     class BrokenThread:
         def __init__(self, **_kwargs: object) -> None:
@@ -1019,7 +1019,7 @@ def test_lease_manager_preserves_graph_thread_start_failure(
 
 def test_live_attempt_wins_over_exact_receipt_until_it_exits(tmp_path: Path) -> None:
     """A receipt is evidence after liveness, never a way to steal a live leaf."""
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     root = tmp_path / "vault"
     digest = "e" * 64
@@ -1047,7 +1047,7 @@ def test_legacy_graph_pending_migrates_only_with_an_exact_coherent_checkpoint(
 ) -> None:
     import pickle
 
-    from exomem.writer_lease import IdempotencyStore
+    from evermatter.writer_lease import IdempotencyStore
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     vault = tmp_path / "vault"
@@ -1102,7 +1102,7 @@ def test_legacy_graph_pending_without_a_strict_checkpoint_binding_fails_closed(
 ) -> None:
     import pickle
 
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     vault = tmp_path / "vault"
@@ -1133,7 +1133,7 @@ def test_legacy_graph_pending_checkpoint_mismatch_never_replays_the_leaf(
 ) -> None:
     import pickle
 
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     vault = tmp_path / "vault"
@@ -1176,7 +1176,7 @@ def test_legacy_graph_pending_checkpoint_mismatch_never_replays_the_leaf(
 
 
 def test_corrupt_legacy_graph_pending_pickle_fails_closed_before_resume(tmp_path: Path) -> None:
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     vault = tmp_path / "vault"
@@ -1207,8 +1207,8 @@ def test_lease_manager_never_completes_an_unbound_legacy_graph_pending_result(
     import pickle
     from types import SimpleNamespace
 
-    from exomem import writer_lease
-    from exomem.writer_lease import LeaseConfig, LeaseManager, OpError
+    from evermatter import writer_lease
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, OpError
 
     vault = tmp_path / "vault"
     _legacy_graph_pending_checkpoint(vault)
@@ -1246,8 +1246,8 @@ def test_v1_receipt_is_advisory_and_a_copied_v2_receipt_cannot_authorize_without
     tmp_path: Path,
 ) -> None:
     """Only the local attempt row can turn a v2 receipt into exact evidence."""
-    from exomem import graph_sync
-    from exomem.writer_lease import IdempotencyStore, OpError
+    from evermatter import graph_sync
+    from evermatter.writer_lease import IdempotencyStore, OpError
 
     root = tmp_path / "vault"
     digest = "a" * 64
@@ -1317,7 +1317,7 @@ def test_opaque_mutation_subject_never_becomes_a_relative_receipt_root(
     """A cell/role identity is not filesystem authority for a receipt."""
     from types import SimpleNamespace
 
-    from exomem.writer_lease import (
+    from evermatter.writer_lease import (
         LeaseConfig,
         LeaseManager,
         OpError,
@@ -1325,7 +1325,7 @@ def test_opaque_mutation_subject_never_becomes_a_relative_receipt_root(
     )
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
     opaque_cell = "opaque-cell-not-a-vault"
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state", vault_id=opaque_cell))
     command = SimpleNamespace(
@@ -1345,9 +1345,9 @@ def test_standalone_path_subject_persists_exact_receipt_under_its_vault(tmp_path
     """A real standalone vault, unlike a coordination identity, owns its receipt."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.vault import PlannedWrite, batch_atomic_write
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import graph_sync
+    from evermatter.vault import PlannedWrite, batch_atomic_write
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/receipt.md"
@@ -1376,12 +1376,12 @@ def test_hosted_cell_uses_its_configured_vault_for_exact_receipts(
     """A hosted cell identity resolves receipts through its configured mount."""
     from types import SimpleNamespace
 
-    from exomem import graph_sync
-    from exomem.writer_lease import LeaseConfig, LeaseManager, mark_active_mutation_committed
+    from evermatter import graph_sync
+    from evermatter.writer_lease import LeaseConfig, LeaseManager, mark_active_mutation_committed
 
     vault = tmp_path / "hosted-vault"
     (vault / "Knowledge Base").mkdir(parents=True)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     manager = LeaseManager(LeaseConfig(state_dir=tmp_path / "state", vault_id="cell:rita"))
     command = SimpleNamespace(
         name="hosted-receipt",

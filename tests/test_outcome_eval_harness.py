@@ -49,17 +49,17 @@ from protocol.contracts import CONTRACTS_DIR, AmendmentAcknowledgmentPendingErro
 def _subscription_run(monkeypatch):
     """A shell that carries an API key or a billing declaration must not decide what these tests run on."""
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("EXOMEM_OUTCOME_BILLING", raising=False)
+    monkeypatch.delenv("EVERMATTER_OUTCOME_BILLING", raising=False)
 
 
 # What the operator's real service and vault would put in the environment of a shell that runs the harness.
 LIVE_ENV = {
-    "EXOMEM_VAULT_PATH": "/live/vault",
-    "EXOMEM_STATE_ROOT": "/live/state",
-    "EXOMEM_CONFIG_PATH": "/live/config.json",
-    "EXOMEM_SERVICE_ENV": "/live/service.env",
-    "EXOMEM_HOOK_HOME": "/live/hook-home",
-    "EXOMEM_HOST": "live.example",
+    "EVERMATTER_VAULT_PATH": "/live/vault",
+    "EVERMATTER_STATE_ROOT": "/live/state",
+    "EVERMATTER_CONFIG_PATH": "/live/config.json",
+    "EVERMATTER_SERVICE_ENV": "/live/service.env",
+    "EVERMATTER_HOOK_HOME": "/live/hook-home",
+    "EVERMATTER_HOST": "live.example",
     "KB_VAULT_PATH": "/live/kb-vault",
 }
 LIVE_XDG = "/live/xdg-state"
@@ -71,7 +71,7 @@ def paths_outside(env: dict[str, str], root: Path) -> list[str]:
     return [
         f"{key}={value}"
         for key, value in env.items()
-        if key.startswith("EXOMEM_")
+        if key.startswith("EVERMATTER_")
         and Path(value).is_absolute()
         and not Path(value).is_relative_to(root)
     ]
@@ -151,7 +151,7 @@ def test_actor_environment_cannot_reach_live_state(tmp_path, monkeypatch):
     for name in ("clbench PP", "clbench P", "clbench EH", "lab WP"):
         root, envs, _servers, argv, _config = surfaces[name]
         assert "--plugin-dir" in argv, f"{name} would not load the plugin"
-        homes = [Path(env["EXOMEM_HOOK_HOME"]) for env in envs]
+        homes = [Path(env["EVERMATTER_HOOK_HOME"]) for env in envs]
         assert all(home.is_relative_to(root) for home in homes), name
         # Each question or session is a separate user session: no shared cooldown stamps.
         assert len(set(homes)) == len(homes), f"{name} shares one hook home"

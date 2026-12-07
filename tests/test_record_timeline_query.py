@@ -30,22 +30,22 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_record_timeline_schema import LAMPS, equipment_manifest
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
-from exomem import context_refs, memory_refs, semantic_contract
-from exomem import server as server_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import context_refs, memory_refs, semantic_contract
+from evermatter import server as server_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     connection,
     snapshot,
     timeline_index,
     timeline_query,
     typed_storage,
 )
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import library_scope, owner_principal, request_scope
-from exomem.query_engine import runtime as query_runtime
-from exomem.query_engine import validation
-from exomem.record_memory import record_memory
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.query_engine import runtime as query_runtime
+from evermatter.query_engine import validation
+from evermatter.record_memory import record_memory
 
 LAMPS_PATH = "Knowledge Base/Records/Lamps/_collection.md"
 SOURCE = "Knowledge Base/Sources/inventory.md"

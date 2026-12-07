@@ -16,11 +16,11 @@ import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from exomem import commands
-from exomem import find as find_module
-from exomem.find_types import LENT_FRAME, Hit
-from exomem.governance import egress, membership, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
+from evermatter import commands
+from evermatter import find as find_module
+from evermatter.find_types import LENT_FRAME, Hit
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 NOTES = "Knowledge Base/Notes/Browse"
 CLIP = f"{NOTES}/Clip-Two.mp4"

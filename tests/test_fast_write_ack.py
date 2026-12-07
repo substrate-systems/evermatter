@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from derived_receipt_fakes import DerivedReceiptProtocolFake
 
-from exomem import (
+from evermatter import (
     derived_receipts,
     semantic_index,
     semantic_writes,
@@ -157,7 +157,7 @@ def _invoke_batch(
 
 @pytest.fixture(autouse=True)
 def _fast_ack_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
 
 
 @pytest.mark.parametrize(
@@ -459,9 +459,9 @@ def test_default_write_route_never_runs_model_or_full_corpus_work_inline(
     _install_protocol(monkeypatch, fake)
     _inject_statuses(fake, {})
     calls: list[str] = []
-    from exomem import embeddings, index_sync, readiness
+    from evermatter import embeddings, index_sync, readiness
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda _component: False)
     monkeypatch.setattr(embeddings, "get_model", lambda: calls.append("model"))
     monkeypatch.setattr(
@@ -701,7 +701,7 @@ def test_receipt_graph_component_never_writes_graph_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """graph_sync belongs to the graph pipeline; the receipt store may not author it."""
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     fake = DerivedReceiptProtocolFake()
     _install_protocol(monkeypatch, fake)
@@ -729,7 +729,7 @@ def test_graph_pipeline_outcome_survives_fast_acknowledgement_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A real pipeline outcome keeps its code and remediation byte-for-byte."""
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     fake = DerivedReceiptProtocolFake()
     _install_protocol(monkeypatch, fake)
@@ -877,7 +877,7 @@ def _as_dict(value) -> dict:
 
 def _creation_kwargs(root: Path, title: str, content: str = _PUBLIC_BODY) -> dict:
     """Harvest the review handoff a compiled creation needs to commit."""
-    from exomem import note
+    from evermatter import note
 
     draft = _as_dict(
         note.note(
@@ -902,7 +902,7 @@ def _creation_kwargs(root: Path, title: str, content: str = _PUBLIC_BODY) -> dic
 
 
 def _create_public_note(root: Path, title: str) -> str:
-    from exomem import note
+    from evermatter import note
 
     return _as_dict(note.note(root, **_creation_kwargs(root, title)))["path"]
 
@@ -945,7 +945,7 @@ def _assert_one_handoff_per_batch(fake: DerivedReceiptProtocolFake) -> list[dict
 def test_public_remember_leaf_prepares_and_hands_off_once(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import note
+    from evermatter import note
 
     kwargs = _creation_kwargs(vault, "Fast ack creation")
     fake = DerivedReceiptProtocolFake()
@@ -973,7 +973,7 @@ def test_public_remember_leaf_prepares_and_hands_off_once(
 def test_public_edit_leaf_prepares_and_hands_off_once(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import edit
+    from evermatter import edit
 
     path = _create_public_note(vault, "Fast ack editable")
     preview = _as_dict(
@@ -1023,7 +1023,7 @@ def test_public_edit_leaf_prepares_and_hands_off_once(
 def test_public_replace_leaf_is_a_governed_multi_write(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import replace
+    from evermatter import replace
 
     old_path = _create_public_note(vault, "Fast ack replaceable")
     successor = _PUBLIC_BODY.replace("bounded", "capped").replace(

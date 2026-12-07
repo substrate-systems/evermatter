@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from exomem import embedding_index, embeddings, readiness, semantic_index
-from exomem import find as find_module
+from evermatter import embedding_index, embeddings, readiness, semantic_index
+from evermatter import find as find_module
 
 _PAGE_ID = "22222222-2222-4222-8222-222222222222"
 
@@ -280,11 +280,11 @@ def test_disabled_or_warming_embedding_path_never_loads_unit_work(
 
     monkeypatch.setattr(embeddings, "get_model", _forbidden)
     monkeypatch.setattr(embeddings, "get_embedding_index", _forbidden)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     disabled = embeddings.upsert_after_write_status(tmp_path, [page])
     assert (disabled.status, disabled.code) == ("disabled", "embeddings_disabled")
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", True)
     unavailable = embeddings.upsert_after_write_status(tmp_path, [page])
     assert (unavailable.status, unavailable.code) == (
@@ -312,7 +312,7 @@ def test_post_start_unit_encode_failure_degrades_without_raising(
     page_path = _write_page(tmp_path, "- [config] soft fallback ^fallback\n")
     page = find_module._CACHE.get(page_path, tmp_path)
     assert page is not None
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
     monkeypatch.setattr(readiness, "defer", lambda *_args: False)

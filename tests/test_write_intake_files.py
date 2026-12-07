@@ -25,7 +25,7 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_intake_redeem import _redeem, _redeem_and_die
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import (
+from evermatter import (
     agent_refusal,
     cli_ops,
     client_artifacts,
@@ -39,8 +39,8 @@ from exomem import (
     write_intake_pins,
     write_intake_sweep,
 )
-from exomem.cli_ops import OpError
-from exomem.governance.principal import local_owner_principal
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal
 
 #: A file's bytes; the store keeps any content type.
 _PHOTO = b"\x89PNG\r\n\x1a\n" + b"appointment card" * 64
@@ -84,7 +84,7 @@ def _evidence(vault: Path, handle: dict) -> dict:
 
 def _kept_evidence_save(vault: Path, holder, monkeypatch, handle: dict) -> str:
     """An Evidence save of `handle` that stages the file and then meets a busy boundary."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     with _Hold(holder, vault), pytest.raises(OpError) as busy:
         _evidence(vault, handle)
     assert busy.value.code == "MUTATION_BUSY"
@@ -179,7 +179,7 @@ def test_a_failed_pin_reports_a_retention_miss_and_the_same_hold_can_still_send(
 ) -> None:
     """A pin store failure must leave the upload in its original hold and promise no kept bytes."""
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
 
     def unavailable(*_args, **_kwargs):
         raise OSError("the pin store is unavailable")
@@ -207,7 +207,7 @@ def test_the_pin_sweep_checks_the_row_before_reclaiming_interrupted_publication(
     _writer, holder = managers
     with write_intake._write(vault, create=True):  # noqa: SLF001 - put the interruption after schema setup
         pass
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     write = write_intake._write  # noqa: SLF001
 
     @contextmanager
@@ -278,7 +278,7 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
 @pytest.mark.parametrize("crash", [False, True], ids=["live", "signed-receipt-only"])
 def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch, crash: bool) -> None:
     _writer, holder = managers
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     with _local_session("session-a"):
         files = [
             held_uploads.hold(vault, io.BytesIO(_PHOTO + bytes([index])), lane="evidence",
@@ -327,7 +327,7 @@ def test_a_kept_zip_sent_as_members_is_redeemed_as_members(
     export = io.BytesIO()
     with zipfile.ZipFile(export, "w") as archive:
         archive.writestr("samples/one.json", '{"day": 1}')
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
     with _local_session("session-a"):
         handle = held_uploads.hold(
             vault, io.BytesIO(export.getvalue()), lane="evidence", filename="export.zip",

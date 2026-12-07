@@ -8,7 +8,7 @@ import logging
 import httpx
 import pytest
 
-from exomem.cloud_export_readback import (
+from evermatter.cloud_export_readback import (
     CommittedExport,
     ReadbackRefused,
     ReadbackUnavailable,

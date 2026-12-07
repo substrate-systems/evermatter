@@ -1,6 +1,6 @@
 """Authenticated local ingress through a real managed worker process.
 
-The shipped worker (`python -m exomem.service_manager worker`) runs as a
+The shipped worker (`python -m evermatter.service_manager worker`) runs as a
 subprocess on a private Unix socket with the environment a manager with a
 local listener gives it. The manager's `ServiceIngress` and `LocalListener`
 sit in front of that socket exactly as `service_manager.serve` wires them.
@@ -22,10 +22,10 @@ import sys
 import httpx
 import pytest
 
-from exomem import local_ingress
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.governance import raw_protection
-from exomem.service_ingress import (
+from evermatter import local_ingress
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.governance import raw_protection
+from evermatter.service_ingress import (
     INGRESS_KEY_ENV,
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
@@ -58,7 +58,7 @@ INITIALIZE = {
 def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
     vault, tmp_path
 ) -> None:
-    from exomem.service_manager import private_directory
+    from evermatter.service_manager import private_directory
 
     directory = private_directory(tmp_path / "private")
     socket_path = directory / "worker.sock"
@@ -67,24 +67,24 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
     env.update(
         {
             "FASTMCP_HOME": str(home),
-            "EXOMEM_BASE_URL": ISSUER,
+            "EVERMATTER_BASE_URL": ISSUER,
             "GITHUB_CLIENT_ID": "fixture-client",
             "GITHUB_CLIENT_SECRET": "fixture-secret",
-            "EXOMEM_GITHUB_USERNAME": "fixture-owner",
-            "EXOMEM_GITHUB_USER_ID": str(OWNER_ID),
-            "EXOMEM_JWT_SIGNING_KEY": ROOT,
-            "EXOMEM_REST_API_KEY": "e2e-owner-rest-key",
-            "EXOMEM_UPLOAD_TOKEN": "e2e-static-upload-token",
+            "EVERMATTER_GITHUB_USERNAME": "fixture-owner",
+            "EVERMATTER_GITHUB_USER_ID": str(OWNER_ID),
+            "EVERMATTER_JWT_SIGNING_KEY": ROOT,
+            "EVERMATTER_REST_API_KEY": "e2e-owner-rest-key",
+            "EVERMATTER_UPLOAD_TOKEN": "e2e-static-upload-token",
             # The public cap stands for the proxy edge's; loopback never crosses it.
-            "EXOMEM_UPLOAD_MAX_BYTES": "64",
-            "EXOMEM_LOCAL_UPLOAD_MAX_BYTES": "4096",
-            "EXOMEM_UPLOAD_SESSION_MAX_BYTES": "65536",
-            "EXOMEM_LOG_DIR": str(tmp_path / "logs"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases"),
+            "EVERMATTER_UPLOAD_MAX_BYTES": "64",
+            "EVERMATTER_LOCAL_UPLOAD_MAX_BYTES": "4096",
+            "EVERMATTER_UPLOAD_SESSION_MAX_BYTES": "65536",
+            "EVERMATTER_LOG_DIR": str(tmp_path / "logs"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "leases"),
             INGRESS_KEY_ENV: KEY,
         }
     )
-    for name in ("EXOMEM_OAUTH_STORAGE_URL", "EXOMEM_WRITER_LEASE_URL"):
+    for name in ("EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_WRITER_LEASE_URL"):
         env.pop(name, None)
     log = (tmp_path / "worker.log").open("w")
 
@@ -94,7 +94,7 @@ def test_threat_scenarios_hold_through_a_real_worker_behind_the_real_ingress(
                 sys.executable,
                 "-I",
                 "-m",
-                "exomem.service_manager",
+                "evermatter.service_manager",
                 "worker",
                 "--socket",
                 str(socket_path),

@@ -13,8 +13,8 @@ from dataclasses import replace
 import pytest
 from pydantic import ValidationError
 
-from exomem import capture_attempts, commands, source_capture, writer_lease
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import capture_attempts, commands, source_capture, writer_lease
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def dispatch(manager, root, name, arguments, source_schema=None):
@@ -148,8 +148,8 @@ def test_another_process_cannot_close_while_the_canonical_boundary_is_held(vault
     script = """
 import json, sys
 from pathlib import Path
-from exomem import commands, writer_lease
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands, writer_lease
+from evermatter.governance.principal import owner_principal, request_scope
 root, state = Path(sys.argv[1]), Path(sys.argv[2])
 manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=state), mutation_timeout_seconds=0.03)
 writer_lease._ACTIVE_LEASE_MANAGER.set(manager)
@@ -194,8 +194,8 @@ def test_another_process_preserves_unused_and_never_reexecutes_accepted(vault, a
     script = """
 import json, sys
 from pathlib import Path
-from exomem import commands, schema, writer_lease
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands, schema, writer_lease
+from evermatter.governance.principal import owner_principal, request_scope
 root, state = Path(sys.argv[1]), Path(sys.argv[2])
 args, unused, interrupted = json.loads(sys.argv[3])
 manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=state))
@@ -365,7 +365,7 @@ def test_gc_is_bounded_and_never_expires_accepted_execution(vault, attempts, mon
 
 
 def test_direct_cloud_owner_without_origin_or_oauth_client_survives_bearer_rotation(vault, source_schema, attempts):
-    from exomem.cloud_cell import issuer_family
+    from evermatter.cloud_cell import issuer_family
 
     manager, _ = attempts
     args = authored()
@@ -382,7 +382,7 @@ def test_direct_cloud_owner_without_origin_or_oauth_client_survives_bearer_rotat
 
 
 def test_verified_client_binding_refuses_another_client(vault, attempts):
-    from exomem.governance.principal import ClientBinding
+    from evermatter.governance.principal import ClientBinding
 
     manager, _ = attempts
     args = authored()
@@ -431,7 +431,7 @@ def test_all_attempt_operations_skip_generic_keys_and_saved_terminal_lookup(atte
 
 
 def test_settlement_does_no_source_scan_or_recovery_capture(attempts, monkeypatch):
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     _, call = attempts
     ticket = reserve(call, authored())
@@ -509,23 +509,23 @@ def test_internal_ticketed_leaf_requires_its_dispatch_lifecycle(vault, source_sc
 
 def test_operator_policy_applies_to_new_deadlines_and_keeps_issued_values(attempts, monkeypatch):
     manager, call = attempts
-    monkeypatch.delenv("EXOMEM_CAPTURE_ATTEMPT_ADMISSION_SECONDS", raising=False)
-    monkeypatch.delenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CAPTURE_ATTEMPT_ADMISSION_SECONDS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", raising=False)
     config = capture_attempts.CaptureAttemptConfig.from_env()
     assert config.admission_seconds == 600.0 and config.retention_seconds == 604800.0
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "30")
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "80")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "30")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "80")
     monkeypatch.setattr(manager.idempotency, "clock", lambda: 1000.0)
     args = authored()
     ticket = reserve(call, args)
     assert ticket["admission_expires_at"] == 1030.0
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "1")
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "20")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "20")
     monkeypatch.setattr(manager.idempotency, "clock", lambda: 1010.0)
     call("capture_source", **args, capture_reservation=ticket)
     with manager.idempotency._connect() as conn:
         assert conn.execute("SELECT expires_at,retention_seconds,gc_after FROM capture_attempts WHERE ticket=?", (ticket["ticket"],)).fetchone() == (1030.0, 80.0, 1090.0)
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "1000")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "1000")
     monkeypatch.setattr(manager.idempotency, "clock", lambda: 1011.0)
     assert call("settle_source_capture", reservation=ticket)["past_outcome"] == "created"
     with manager.idempotency._connect() as conn:
@@ -534,11 +534,11 @@ def test_operator_policy_applies_to_new_deadlines_and_keeps_issued_values(attemp
 
 def test_repeated_closure_does_not_extend_issued_retention(attempts, monkeypatch):
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "10")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "10")
     monkeypatch.setattr(manager.idempotency, "clock", lambda: 1000.0)
     ticket = reserve(call, authored())
     assert call("settle_source_capture", reservation=ticket)["past_outcome"] == "not_started"
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "1000")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "1000")
     monkeypatch.setattr(manager.idempotency, "clock", lambda: 1001.0)
     call("settle_source_capture", reservation=ticket)
     with manager.idempotency._connect() as conn:
@@ -548,16 +548,16 @@ def test_repeated_closure_does_not_extend_issued_retention(attempts, monkeypatch
 @pytest.mark.parametrize("field", ["ADMISSION", "RETENTION"])
 @pytest.mark.parametrize("value", ["not-seconds", "0", "nan", "inf"])
 def test_malformed_operator_policy_is_typed_unavailable(monkeypatch, field, value):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
-    monkeypatch.setenv(f"EXOMEM_CAPTURE_ATTEMPT_{field}_SECONDS", value)
+    monkeypatch.setenv(f"EVERMATTER_CAPTURE_ATTEMPT_{field}_SECONDS", value)
     with pytest.raises(OpError) as caught:
         capture_attempts.CaptureAttemptConfig.from_env()
     assert caught.value.code == "CAPTURE_ATTEMPT_CONFIG_UNAVAILABLE"
 
 
 def test_invalid_current_policy_blocks_only_new_reservations(vault, source_schema, attempts, monkeypatch):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     manager, call = attempts
     args = authored()
@@ -566,8 +566,8 @@ def test_invalid_current_policy_blocks_only_new_reservations(vault, source_schem
     closed = reserve(call, args)
     call("capture_source", **args, capture_reservation=ticket)
     call("settle_source_capture", reservation=closed)
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "nan")
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "nan")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "nan")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "nan")
     with pytest.raises(OpError) as caught:
         reserve(call, args)
     assert caught.value.code == "CAPTURE_ATTEMPT_CONFIG_UNAVAILABLE"
@@ -595,14 +595,14 @@ def test_reservation_rejects_nonfinite_expiry_during_typed_parsing(attempts, exp
 
 def test_accepted_execution_keeps_its_retention_policy_snapshot(attempts, monkeypatch):
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "20")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "20")
     monkeypatch.setattr(manager.idempotency, "clock", lambda: 1000.0)
     args = authored()
     ticket = reserve(call, args)
     add_source = commands._add_source
 
     def policy_changes(*args, **kwargs):
-        monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "nan")
+        monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "nan")
         return add_source(*args, **kwargs)
 
     monkeypatch.setattr(commands, "_add_source", policy_changes)
@@ -613,11 +613,11 @@ def test_accepted_execution_keeps_its_retention_policy_snapshot(attempts, monkey
 
 def test_restarted_manager_uses_the_issued_retention_policy(vault, source_schema, attempts, monkeypatch):
     manager, call = attempts
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "80")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "80")
     args = authored()
     ticket = reserve(call, args)
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "invalid")
-    monkeypatch.setenv("EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS", "invalid")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_ADMISSION_SECONDS", "invalid")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS", "invalid")
     restarted = writer_lease.LeaseManager(manager.config)
     with request_scope(owner_principal(surface="mcp")):
         assert dispatch(restarted, vault, "capture_source", {**args, "capture_reservation": ticket}, source_schema)["capture_outcome"] == "created"
@@ -627,7 +627,7 @@ def test_restarted_manager_uses_the_issued_retention_policy(vault, source_schema
 
 
 def test_older_candidate_table_cannot_invent_an_issued_retention_policy(attempts):
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     manager, _ = attempts
     with manager.idempotency._connect() as conn:
