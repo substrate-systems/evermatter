@@ -2057,6 +2057,55 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     _wait_for_state(vault, first, "applied")
 
 
+def test_a_save_queued_through_a_wrapper_over_the_dispatcher_still_applies(vault, managers, drainer, monkeypatch):
+    """Defect (2026-12-06): a benchmark hook replaced `invoke_command` before its first call. The dispatcher's
+    control names were then read from the wrapper, came out empty, and every queued save stored names that its
+    replay passed twice, so it failed instead of applying."""
+    _, holder = managers
+    real = writer_lease.invoke_command
+    monkeypatch.setattr(writer_lease, "invoke_command",
+                        lambda command, *injected, **kwargs: real(command, *injected, **kwargs))
+    # A lazily cached set would be read on the next call, from the wrapper.
+    getattr(writer_lease.invoke_control_arguments, "cache_clear", lambda: None)()
+    with _Hold(holder, vault):
+        # The served route gives each call its request id, as the dispatcher's own argument.
+        call = {**_remember_kwargs(vault, 47), "mutation_request_id": "request-1"}
+        ref = _send(_command("remember"), vault, call)["queued_write"]["ref"]
+
+    _wait_for_state(vault, ref, "applied")
+
+
+@pytest.mark.parametrize("tool", ["remember", "replace_memory"])
+def test_a_note_without_the_project_its_type_files_by_is_refused_before_it_queues(
+    vault, managers, drainer, monkeypatch, tool,
+):
+    """Defect (2026-12-06): a busy research-note save without `project` got a queued receipt, then failed at its
+    commit with INVALID_NOTE, so a save reported as accepted ended as a refusal nobody was waiting for."""
+    _, holder = managers
+    command = _command(tool)
+    call = {"title": "Tide study", "content": "# Tide study\n\nThe harbour tide runs late.\n",
+            "note_type": "research-note", "projects": ["harbour"], "suggestions": False}
+    if tool == "replace_memory":
+        old = vault / "Knowledge Base" / "Notes" / "Tide guess.md"
+        old.write_text("---\ntitle: Tide guess\ntype: insight\nstatus: active\n---\n# Tide guess\n")
+        call = {**{key: value for key, value in call.items() if key != "suggestions"},
+                "old_path": "Knowledge Base/Notes/Tide guess.md"}
+    with pytest.raises((ValueError, OpError)) as direct:
+        _send(command, vault, call)
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as busy:
+            _send(command, vault, call, scope="principal:session-b")
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+    assert _code_and_message(direct.value)[0] == _code_and_message(busy.value)[0] == "INVALID_NOTE"
+    assert "project is required for research-note" in _code_and_message(busy.value)[1]
+
+
 def test_ambiguous_titles_get_the_same_argument_check_before_lookup_and_before_queueing(
     vault, managers, drainer, monkeypatch,
 ):
@@ -5226,6 +5275,31 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert result["pending_write_refs"] == []
     # A settled save is gone from the waiting list, so the read must name the receipt route, not a dead end.
     assert write_intake.MODE in result["user_summary"]
+
+
+def test_another_login_counts_a_kept_save_past_its_grace_with_the_failed_ones(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-06): a kept save whose sender never came back reached no other login, because the count of
+    other logins' saves held failed rows only."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    fresh_login = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    remember = _command("remember")
+    uncited = {"content": "## Claim\n\nA derived conclusion.\n", "title": "Uncited claim", "note_type": "insight",
+               "status": "draft", "sources": ["Knowledge Base/Sources/Articles/uncaptured-original"]}
+    with pytest.raises((ValueError, OpError)) as refused:
+        _send(remember, vault, uncited, principal=sender)
+    assert refused.value.kept["ref"].startswith(write_intake.REF_PREFIX)
+    monkeypatch.setattr(write_intake_kept, "GRACE_SECONDS", -1)  # The sender's grace has passed.
+
+    other = _send(remember, vault, _remember_kwargs(vault, 48), principal=fresh_login)
+
+    assert other["unsettled_writes"]["other_logins_failed"] == 1
+    assert other["unsettled_writes"]["saves"] == []
 
 
 def test_another_login_sees_only_a_count_of_failed_saves(

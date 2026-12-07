@@ -4401,7 +4401,9 @@ def _commit_plan(
 ) -> tuple[semantic_contract.SemanticContractResult, RelationReviewRecord | None]:
     validation = attempt.validation
     if requested_review and supplied_hash != validation.draft_hash:
-        raise RelationReviewError("DRAFT_HASH_MISMATCH", "draft hash requires fresh validation")
+        raise RelationReviewError(
+            "DRAFT_HASH_MISMATCH", "the page or its draft changed since the preview; preview it again and send what that preview returns",
+        )
     if validation.has_non_review_blockers:
         raise RelationReviewError(
             "SEMANTIC_CONTRACT_BLOCKED",

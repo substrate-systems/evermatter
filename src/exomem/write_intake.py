@@ -3893,6 +3893,16 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
+            # Another login's kept save past its grace waits on a sender who may never return, so it counts
+            # with the failed ones. The partial index holds only open kept rows: the cell cap bounds them,
+            # apart from the crash and unknown-outcome rows that are written past a cap.
+            all_kept = 0
+            if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
+                all_kept = conn.execute(
+                    "SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace "
+                    f"WHERE state = '{KEPT}' AND superseded_at IS NULL AND COALESCE(told_at, 0) <= ?",
+                    (told_before,),
+                ).fetchone()[0]
             # Failures under this login's older access identifiers are its own once the issuer verified them;
             # unresolved ones are neither its own nor another login's, and the coverage says so.
             complete = write_intake_access.complete_coverage(conn, scopes)
@@ -3903,7 +3913,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed - older_unresolved)
+    others = max(0, all_failed - own_failed - older_unresolved) + max(0, all_kept - own_kept)
     own = own_failed + own_queued
     if not own and not own_kept and not others and not older_unresolved:
         return None

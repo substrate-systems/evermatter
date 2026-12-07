@@ -267,7 +267,7 @@ When the caller has failed saves, the `unsettled_writes` block SHALL name how to
 
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
+The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. A kept save of another login whose grace has ended SHALL count with them, because its sender may never return to redeem it. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
 
 #### Scenario: Another login of the owner sees only a count
 
@@ -275,6 +275,13 @@ The `unsettled_writes` block of every verified login of the owner account SHALL 
 - **AND** a second owner client recalls or saves
 - **THEN** the second client's reply says that one save from another login failed and names `evermatter intake list`
 - **AND** the reply carries no title, argument, reference or time of that save
+
+#### Scenario: Another login's kept save counts once its grace ends
+
+- **WHEN** a save that one owner client sent is refused and its input is kept
+- **AND** the kept save's grace has ended without a resend
+- **AND** a second owner client recalls or saves
+- **THEN** the second client's reply counts that save among the saves from another login that failed
 
 ### Requirement: The other-login count relies on owner-only admission
 
