@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from .. import (
+    foreground_priority,
     held_fs,
     lexstore,
     media_capacity,
@@ -338,42 +339,47 @@ class Importer:
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
         with self._exclusive, self._filesystem() as filesystem:
-            self._retry_renames(filesystem, report)
-            known = self._known_hashes()
-            held_deletes = self._held_deletes()
-            seen: set[str] = set()
-            clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
-            differing: list[str] = []
-            for owned in ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True):
-                rel = owned.rel
-                seen.add(rel)
-                binary = ownership.classify(rel) is ownership.Ownership.BINARY
-                disk = self._observe(
-                    filesystem, rel, report, trusted=self._clean.get(rel) if binary else None
-                )
-                if disk is None:
-                    continue
-                # A held delete is settled even when the file is back with the recorded bytes: only
-                # the settle can tell a person's restore from a file that was never missing.
-                if disk.sha256 in known.get(rel, ()) and rel not in held_deletes:
-                    report.unchanged += 1
-                    if binary and disk.version is not None:
-                        clean[rel] = (disk.version, disk.sha256)
-                else:
-                    differing.append(rel)
-            self._clean = clean
-            missing = [rel for rel in known if rel not in seen and not _below_any(rel, skipped)]
-            self._settle(filesystem, sorted({*differing, *missing}), {}, report)
-            unowned_from = datetime.now(UTC).isoformat(timespec="seconds")
-            left_before = set(report.unjudged)
-            self._sweep_unowned(filesystem, report)
-            self._refresh_noted(report)
-            if report.unjudged.keys() <= left_before:
-                # A sweep that left an unowned file unjudged leaves the record of the last complete
-                # one, which is still the oldest that any unowned row can be.
-                self._record_unowned_sweep(unowned_from, report.corpus_files)
-            self._derive_media(report)
-            report.media_attempted = media.recover(self._root)
+            # The pass shares one bulk budget and yields per file, as the file-mode reconcile does;
+            # the lock it holds is the watcher's own, which no request ever takes.
+            with foreground_priority.bulk(budget=foreground_priority.PassBudget()):
+                self._retry_renames(filesystem, report)
+                known = self._known_hashes()
+                held_deletes = self._held_deletes()
+                seen: set[str] = set()
+                clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
+                differing: list[str] = []
+                for owned in foreground_priority.yielding_in_bulk(
+                    ownership.iter_owned(self._root, on_skip=skipped.append, include_relations=True)
+                ):
+                    rel = owned.rel
+                    seen.add(rel)
+                    binary = ownership.classify(rel) is ownership.Ownership.BINARY
+                    disk = self._observe(
+                        filesystem, rel, report, trusted=self._clean.get(rel) if binary else None
+                    )
+                    if disk is None:
+                        continue
+                    # A held delete is settled even when the file is back with the recorded bytes: only
+                    # the settle can tell a person's restore from a file that was never missing.
+                    if disk.sha256 in known.get(rel, ()) and rel not in held_deletes:
+                        report.unchanged += 1
+                        if binary and disk.version is not None:
+                            clean[rel] = (disk.version, disk.sha256)
+                    else:
+                        differing.append(rel)
+                self._clean = clean
+                missing = [rel for rel in known if rel not in seen and not _below_any(rel, skipped)]
+                self._settle(filesystem, sorted({*differing, *missing}), {}, report)
+                unowned_from = datetime.now(UTC).isoformat(timespec="seconds")
+                left_before = set(report.unjudged)
+                self._sweep_unowned(filesystem, report)
+                self._refresh_noted(report)
+                if report.unjudged.keys() <= left_before:
+                    # A sweep that left an unowned file unjudged leaves the record of the last complete
+                    # one, which is still the oldest that any unowned row can be.
+                    self._record_unowned_sweep(unowned_from, report.corpus_files)
+                self._derive_media(report)
+                report.media_attempted = media.recover(self._root)
         return report
 
     def _take_refresh(self) -> dict[str, str | None]:
@@ -1266,7 +1272,7 @@ class Importer:
                 row[0] for row in view.connection.execute("SELECT path FROM store_pages")
             )
         judged: set[str] = set()
-        for rel, content_hash in rows:
+        for rel, content_hash in foreground_priority.yielding_in_bulk(rows):
             if self._owned_or_not_markdown(rel, held):
                 continue
             judged.add(rel)
@@ -1282,7 +1288,7 @@ class Importer:
         report.corpus_seconds = time.monotonic() - started
         report.corpus_files = len(corpus)
         walked = [vault.relative_posix(path, self._root) for path in corpus]
-        for rel in (*walked, *self._layer_pages()):
+        for rel in foreground_priority.yielding_in_bulk((*walked, *self._layer_pages())):
             if rel in judged or self._owned_or_not_markdown(rel, held):
                 continue
             judged.add(rel)  # both walks reach a layer page that the corpus holds

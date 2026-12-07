@@ -688,7 +688,7 @@ def released_summary(vault_root, path, principal, *, include_raw=False):
         return True, released_page(operation, plan.manifest, path, include_raw=include_raw)
 
 
-def _mutate(vault_root, method, *args, **kwargs):
+def _mutate(vault_root, method, *args, _holder_kind="command", **kwargs):
     """Own the leaf boundary when the dispatcher holds only its writer fence."""
     from ..writer_lease import active_manager
     from . import source_dependencies
@@ -705,7 +705,8 @@ def _mutate(vault_root, method, *args, **kwargs):
 
     # The store write revalidates its token with the coordinator before it commits, so this guard may keep
     # the operation's grant instead of asking for a second one.
-    with active_manager().mutation_guard(vault_root, operation=method.__name__, reuse_operation_grant=True):
+    with active_manager().mutation_guard(vault_root, operation=method.__name__, reuse_operation_grant=True,
+                                         holder_kind=_holder_kind):
         return method(*args, **kwargs)
 
 
