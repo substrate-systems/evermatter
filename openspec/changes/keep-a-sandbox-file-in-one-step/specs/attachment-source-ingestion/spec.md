@@ -2,7 +2,7 @@
 
 ### Requirement: save_source takes an upload for a file on the client's disk
 
-`save_source` SHALL accept `upload`, an object of `filename`, `size_bytes` and an optional `sha256`, declaring one file on the client's disk. The same field definition SHALL serve `save_evidence`. `upload` SHALL exclude `files` and `content`. `size_bytes` SHALL be the file's size, read before the call; a `sha256` SHALL be 64 lowercase hexadecimal.
+`save_source` SHALL accept `upload`, an object of `filename` and `size_bytes`, declaring one file on the client's disk. The same field definition SHALL serve `save_evidence`. `upload` SHALL exclude `files` and `content`. `size_bytes` SHALL be the file's size, read before the call.
 
 #### Scenario: An agent declares a file it cannot attach
 
@@ -26,7 +26,7 @@ An `upload` call SHALL run the save's own argument validation before it issues a
 
 ### Requirement: A save-bound upload ticket carries the save
 
-The reply to an `upload` call SHALL issue a single-use ticket whose record carries the call's validated save arguments, bound to the issuing session. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable, `<file>` for the path, and a `sha256` form field when the call declared one. The reply SHALL name a `status` read.
+The reply to an `upload` call SHALL issue a single-use ticket whose record carries the call's validated save arguments, bound to the issuing session. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable, `<file>` for the path, and a `sha256` field the line computes with `sha256sum`, falling back to `shasum -a 256`, and omits when neither tool prints a digest. The reply SHALL name a `status` read.
 
 #### Scenario: One call and one send
 

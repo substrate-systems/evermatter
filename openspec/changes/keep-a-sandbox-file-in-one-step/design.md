@@ -13,7 +13,7 @@ An agent on a sandboxed client holds many of its files only as paths on disk. Th
 ## Goals
 
 - One `save_source` or `save_evidence` call plus one send keeps a file the client cannot attach.
-- The model never hashes: the digest is optional, and the server's own hash check enforces it.
+- The model never hashes: the served line computes the digest, and the server checks it against the received bytes.
 - No second save call, no handoff file, no inline token.
 
 ## Non-goals
@@ -27,7 +27,7 @@ An agent on a sandboxed client holds many of its files only as paths on disk. Th
 
 ### One `upload` field on both saves
 
-`save_source` and `save_evidence` take `upload` — `{filename, size_bytes, sha256?}` — from a single field definition so the two tools cannot drift apart, the way `scope` and `category` are shared today. `size_bytes` is required and read from the file before the call, because the ticket binds it and the send checks it (`declared_file` in `prepare_upload`, `src/exomem/upload_handoff.py`). `sha256` stays optional: `held_uploads.hold` already hashes every byte (`src/exomem/held_uploads.py`), so the digest is a check, not a prerequisite. `upload` excludes the fields that supply bytes — `files`, `content`, `adoption`, `archive`, `transcriptions` — because two byte sources in one call is ambiguous.
+`save_source` and `save_evidence` take `upload` — `{filename, size_bytes}` — from a single field definition so the two tools cannot drift apart, the way `scope` and `category` are shared today. `size_bytes` is required and read from the file before the call, because admission and the choice between one request and parts happen at issue (`declared_file` in `prepare_upload`, `src/exomem/upload_handoff.py`). `upload` declares no digest: the served line computes the file's SHA-256 itself, and `held_uploads.hold` already hashes every byte (`src/exomem/held_uploads.py`), so the digest is a check the bytes produce, never a field the agent sends. `upload` excludes the fields that supply bytes — `files`, `content`, `adoption`, `archive`, `transcriptions` — because two byte sources in one call is ambiguous.
 
 ### The save validates at issue
 
@@ -39,11 +39,11 @@ The ticket record carries the call's full validated save arguments for its lane 
 
 ### One served send line
 
-The reply's `next` is a single multipart `curl` generated server-side, in the shape `_send_step` already produces (`src/exomem/upload_handoff.py`): the token never appears inline, because an egress scrubber rewrites a bearer value in reply text, so it stays in a shell variable; `<file>` is the path the agent fills in. When the call declared `sha256`, the line carries it as a form field. A form field is why the form's allowance grows: `_hold_ticket_upload` admits `file`, `lane`, `hold` and `filename` under `max_fields=3` (`src/exomem/server_transfer.py`), and `sha256` joins the admitted set rather than riding a header, so the line stays one command.
+The reply's `next` is a single multipart `curl` generated server-side, in the shape `_send_step` already produces (`src/exomem/upload_handoff.py`): the token never appears inline, because Evermatter's own egress scrubber rewrites a bearer value in reply text, so it stays in a shell variable; `<file>` is the path the agent fills in. The line computes the file's SHA-256 itself with `sha256sum`, falling back to `shasum -a 256`, and sends the result as a `sha256` form field; when neither tool prints a digest the field is omitted. A form field is why the form's allowance grows: `_hold_ticket_upload` admits `file`, `lane`, `hold` and `filename` under `max_fields=3` (`src/exomem/server_transfer.py`), so the allowance rises to 4 and `sha256` joins the admitted set rather than riding a header, keeping the line one command.
 
-### The server checks the digest, and the send declares its length
+### The server checks the digest, and the length gate moves ahead of the claim
 
-A `sha256` form field is checked against the bytes as they arrive through the same comparison `expected_sha256` already gets in `held_uploads.hold` (`src/exomem/held_uploads.py`), and a mismatch refuses the send. The send must carry `Content-Length`: a request without it is refused before the ticket is spent. Today the length check runs after the claim has spent the ticket and a no-length body is only bounded mid-body (`bounded_receive` in `_hold_ticket_upload`, `src/exomem/server_transfer.py`), which costs a ticket for a malformed request; the gate moves ahead of the claim.
+A `sha256` form field is checked against the bytes as they arrive through the same comparison `expected_sha256` already gets in `held_uploads.hold` (`src/exomem/held_uploads.py`); a mismatch refuses the send and keeps nothing. When the line could not compute a digest the field is absent and the server keeps its own hash — the accepted risk in plan item 9, which the Evidence lane already accepts today. The length refusal narrows to the case that costs a ticket: a send with no `Content-Length` is refused before the claim only on a ticket that declares no size, while a declared length over the ticket's bound keeps its existing early refusal. Today the length check runs after the claim has spent the ticket and a no-length body is only bounded mid-body (`bounded_receive` in `_hold_ticket_upload`, `src/exomem/server_transfer.py`), which costs a ticket for a malformed request; on a sizeless ticket the gate moves ahead of the claim.
 
 ### A Source send saves on arrival
 
@@ -55,15 +55,15 @@ The send's reply leads with the outcome the agent repeats to the person — save
 
 ### Over the one-request cap, the send is resumable
 
-An `upload` over the one-request cap on a personal server is served steps that open the resumable session machinery (`src/exomem/upload_sessions.py`) bound to the save, send parts no larger than the listener's request limit, and keep a resumable state file in a private temporary folder, so an interrupted send resumes at the offset the server reports. The session's last part commits the save on arrival — the save-on-arrival session the in-flight parts work adds — so a large file still takes one call and one recipe.
+An `upload` over the one-request cap on a personal server is served steps that open the resumable session machinery (`src/exomem/upload_sessions.py`) bound to the save, send parts no larger than the listener's request limit, and put the line's own digest in `Upload-Metadata`, so the ticket need not carry one — `claim_upload` accepts the send's digest when the ticket has none (`src/exomem/upload_handoff.py`). The steps keep a resumable state file — named after the upload's status name and deleted on commit — in a private temporary folder (`${TMPDIR:-/tmp}`, readable only by the user), never beside the file, which may be read-only or synced; run again, the line resumes from that file and reuses its stored digest at the offset the server reports. The session's last part commits the save on arrival — the save-on-arrival session the in-flight parts work adds — so a large file still takes one call and one recipe.
 
 ### On Cloud, over the cap means refused at issue
 
-A Cloud cell serves no resumable session — `prepare_upload` already refuses `size_bytes` over the limit at issue when no session is offered (`src/exomem/upload_handoff.py`), and the gateway signs the cell's cap into its fetch grants (`src/exomem/cloud_artifact_transport.py`). An `upload` call that declares more than the cell's cap is refused before a ticket is written, and the refusal names the cap. The plan accepts this bound rather than ship a Cloud parts send it cannot exercise; the gateway work is a separate change.
+A Cloud cell serves no resumable session — `prepare_upload` already refuses `size_bytes` over the limit at issue when no session is offered (`src/exomem/upload_handoff.py`), and the gateway signs the cell's cap into its fetch grants (`src/exomem/cloud_artifact_transport.py`). An `upload` call that declares more than the cell's cap is refused at issue, before a ticket is written and before any byte moves; the refusal says plainly that nothing was kept, names the cap and the file's size, and says the file cannot be kept on Cloud yet. The plan accepts this bound rather than ship a Cloud parts send it cannot exercise; the gateway work is a separate change.
 
 ## Risks
 
-- Item 9's accepted risk: an over-cap file on a Cloud cell has no one-step path — it keeps the existing held-upload sequence until the gateway serves a parts send. The plan defers that work by name rather than fake it.
+- The plan's accepted risk: an `upload` ticket binds no digest, so a stolen token inside its validity could plant a file as the bound save — the same risk the Evidence lane accepts today. And an over-cap file on a Cloud cell cannot be kept there at all — the existing sequence has the same cap — until the gateway serves a parts send; the plan defers that work by name rather than fake it.
 - The Cloud cap itself is the gateway's grant bound, not the cell's choice, so the refusal can only name it; files that need more wait on the deferred gateway work.
 - The parts send's state file lives in a private temporary folder the OS may reap, and a sandbox rebuilt between turns loses it; a lost state file means a fresh `upload`, never a resumed one.
 - `upload` adds fields to two published tool schemas; `tests/test_tool_schema_budget.py` bounds the growth and its budget is re-measured.
