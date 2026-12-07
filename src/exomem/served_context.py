@@ -272,14 +272,26 @@ def _unknown_usage() -> dict[str, Any]:
     }
 
 
-def _current(root: Path, reference: str) -> dict[str, Any]:
+def _current(root: Path, references: list[str]) -> list[dict[str, Any]]:
+    """Where each reference points now; its memory refs share one identity census instead of one lookup each."""
     try:
-        path = memory_refs.resolve_identifier_read_only(root, reference.split("#", 1)[0])
+        resolve = memory_refs.identifier_resolver_read_only(root, (ref.split("#", 1)[0] for ref in references))
+    except (OSError, ValueError, memory_refs.ReferenceError):
+        return [{"ref": reference, "state": "unavailable"} for reference in references]
+
+    def one(reference: str) -> dict[str, Any]:
+        try:
+            path = resolve(reference.split("#", 1)[0])
+        except memory_refs.ReferenceError as error:
+            # A ref that names no page now is absent, like a moved path; an ambiguous or malformed one is unavailable.
+            return {"ref": reference, "state": "absent" if error.code == "REFERENCE_NOT_FOUND" else "unavailable"}
+        except (OSError, ValueError):
+            return {"ref": reference, "state": "unavailable"}
         if (root / path).is_file():
             return {"ref": reference, "state": "resolved", "path": path}
         return {"ref": reference, "state": "absent"}
-    except (OSError, ValueError):
-        return {"ref": reference, "state": "unavailable"}
+
+    return [one(reference) for reference in references]
 
 
 def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
@@ -319,7 +331,7 @@ def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
             refs = [*record["stance_refs"], *(item["ref"] for item in record["slice_refs"]),
                     *(item["read_ref"] for item in task_items if item.get("read_ref")),
                     *record["positions"].get("refs", ()), *record["skills_turn_refs"]]
-            return {"state": "ready", "record": record, "current_resolution": [_current(root, ref) for ref in refs],
+            return {"state": "ready", "record": record, "current_resolution": _current(root, refs),
                     "served_context_evidence": _composition_evidence(),
                     "meaning": "Composed authorized response metadata; not proof of client receipt or use. Refs retain no historical text.",
                     "usage": _unknown_usage()}
