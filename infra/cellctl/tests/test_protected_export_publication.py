@@ -189,10 +189,19 @@ def _vault(cell_dir: Path, cell: str) -> dict[str, bytes]:
           "--mount", f"type=bind,src={cell_dir},dst=/data", "-e", "EXOMEM_CLOUD_CELL=1", "-e", f"EXOMEM_CLOUD_CELL_ID={cell}",
           IMAGE, "cell-init", "--vault", "/data/vault"])
     members = {path: os.urandom(size) for path, size in MEMBER_SIZES.items()}
+    # cell-init leaves the vault's folders private to the cell's user, so the members go in as that user.
+    source = cell_dir.parent / "members"
     for path, content in members.items():
-        target = cell_dir / "vault" / path
+        target = source / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
+        target.chmod(0o644)
+    for folder in [source, *(path for path in source.rglob("*") if path.is_dir())]:
+        folder.chmod(0o755)
+    _run(["docker", "run", "--rm", "--network=none", "--user", CONTAINER_USER, "--read-only",
+          "--mount", f"type=bind,src={source},dst=/members,readonly", "--mount", f"type=bind,src={cell_dir},dst=/data",
+          "--entrypoint=python", IMAGE, "-c",
+          "import shutil; shutil.copytree('/members', '/data/vault', dirs_exist_ok=True)"])
     return members
 
 
