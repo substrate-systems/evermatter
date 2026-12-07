@@ -1342,7 +1342,8 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     place, so the reply carries the held handle and the refusal, and the agent can still redeem it with
     `save_evidence`.
     """
-    from . import commands
+    from . import client_artifacts, commands
+    from . import preserve as preserve_module
     from .cli_ops import OpError
     from .writer_lease import invoke_command
 
@@ -1352,6 +1353,34 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
         # replay needs it, and a key would refuse the same-name rename retry below as a reused key.
         return invoke_command(command, vault_root, response_detail="full", **arguments)
 
+    def committed_outcome(handle: dict) -> dict | None:
+        """The stored receipt of a save that committed but whose reply was withheld, read at its destination.
+
+        The store-mode worker answers `{request_id, withheld, committed: true}` when the read that
+        releases a committed reply gets no turn, so the save's own write is recovered from the
+        artifact and page it left rather than from the reply.
+        """
+        try:
+            stored = _stored_already(vault_root, {
+                "target": {
+                    "scope": destination["scope"], "category": destination["category"],
+                    "filename": str(handle["file_name"]),
+                    "raw_protection": bool(destination.get("raw_protection")),
+                },
+                "sha256": held["hash"], "length": held["size"],
+            })
+        except preserve_module.PreserveError:
+            return None
+        if stored is None:
+            return None
+        # This save did the storing, so its receipt reads `stored`, not `already_stored`.
+        stored.pop("duplicate_of", None)
+        stored["state"] = "stored"
+        # This door did not watch the stored page's fan-out, so it cannot say that it completed.
+        stored["derived_sync"] = "pending"
+        client_artifacts._add_citation(stored, stored.get("sidecar_path"))
+        return stored
+
     def save(handle: dict) -> dict:
         try:
             result = preserve(
@@ -1360,7 +1389,21 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
                 **{key: destination[key] for key in ("sensitivity", "raw_protection")
                    if destination.get(key) is not None},
             )
-            return dict(result["files"][0])
+            rows = result.get("files") if isinstance(result, Mapping) else None
+            if isinstance(rows, list) and rows and isinstance(rows[0], Mapping):
+                return dict(rows[0])
+            if isinstance(result, Mapping) and result.get("committed") is True:
+                stored = committed_outcome(handle)
+                if stored is not None:
+                    return stored
+                withheld = result.get("withheld")
+                code = withheld.get("reason") if isinstance(withheld, Mapping) else None
+                return {"state": "unknown", "code": code or "REPLY_WITHHELD",
+                        "reason": "the save committed but its reply could not be read; "
+                                  "whether the file is filed is not known yet"}
+            return {"state": "unknown", "code": "REPLY_WITHOUT_OUTCOME",
+                    "reason": "the save's reply carried no outcome; "
+                              "whether the file is filed is not known yet"}
         except OpError as exc:
             return _save_failure(exc)
         except (ValueError, OSError) as exc:
@@ -1369,9 +1412,6 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     def stored(filename: str) -> dict | None:
         # A repeat of a save that landed, as after a crash, finds its file by its bytes, pooled or not, even
         # where the duplicate index cannot answer.
-        from . import client_artifacts
-        from . import preserve as preserve_module
-
         found = preserve_module.stored_artifact(
             vault_root, scope=destination["scope"], category=destination["category"], filename=filename,
             sha256=held["hash"],
@@ -1412,7 +1452,7 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> di
     place, so the reply carries the held handle and the refusal, and the agent can still redeem it with
     `save_source`.
     """
-    from . import commands, schema
+    from . import commands, duplicates, schema
     from .cli_ops import OpError
     from .writer_lease import invoke_command
 
@@ -1422,15 +1462,61 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> di
         return invoke_command(command, vault_root, response_detail="full",
                               source_schema=schema.load_source_schema(vault_root), **kwargs)
 
+    def committed_outcome() -> dict | None:
+        """The stored receipt of a save that committed but whose reply was withheld, read at its destination.
+
+        The store-mode worker answers `{request_id, withheld, committed: true}` when the read that
+        releases a committed reply gets no turn, so the save's own write is recovered through the
+        duplicate lookup the save itself runs rather than from the reply.
+        """
+        try:
+            found = duplicates.find_duplicate(
+                vault_root, sha256=held["hash"], lane=duplicates.SOURCES,
+                protected=bool(arguments.get("raw_protection")), keeps_original=True)
+        except (OSError, ValueError, OpError):
+            return None
+        hit = found.hit if found.available else None
+        if hit is None or hit.payload.artifact_path is None:
+            return None
+        return {
+            "outcome": "stored",
+            "stored_path": hit.payload.artifact_path,
+            "path": hit.payload.artifact_path,
+            "page": hit.path,
+            "ref": hit.ref,
+            "hash": held["hash"],
+            "hash_algorithm": "sha256",
+            "size": held["size"],
+            "content_type": held["content_type"],
+            # This door did not watch the stored page's fan-out, so it cannot say that it completed.
+            "derived_sync": "pending",
+        }
+
     try:
         result = capture(files=[held["file"]], **arguments)
-        rows = [row for row in (result.get("files") or []) if isinstance(row, dict)]
+        rows = ([row for row in result.get("files") or [] if isinstance(row, Mapping)]
+                if isinstance(result, Mapping) else [])
         row = rows[0] if rows else {}
         if (row.get("outcome") or row.get("state")) in ("stored", "replayed", "already_stored"):
             return row
-        return {**held, "save": {"state": "failed",
-                                 "code": row.get("code") or row.get("outcome") or "SAVE_FAILED",
-                                 "reason": row.get("reason") or "the save refused the file"}}
+        if isinstance(result, Mapping) and result.get("committed") is True:
+            stored = committed_outcome()
+            if stored is not None:
+                return stored
+            withheld = result.get("withheld")
+            code = withheld.get("reason") if isinstance(withheld, Mapping) else None
+            failure = {"state": "unknown", "code": code or "REPLY_WITHHELD",
+                       "reason": "the save committed but its reply could not be read; "
+                                 "whether the file is filed is not known yet"}
+        elif not row:
+            failure = {"state": "unknown", "code": "REPLY_WITHOUT_OUTCOME",
+                       "reason": "the save's reply carried no outcome; "
+                                 "whether the file is filed is not known yet"}
+        else:
+            failure = {"state": "failed",
+                       "code": row.get("code") or row.get("outcome") or "SAVE_FAILED",
+                       "reason": row.get("reason") or "the save refused the file"}
+        return {**held, "save": failure}
     except OpError as exc:
         # A kept row has no held handle to report: the save's kept file replaced the hold.
         failure = _save_failure(exc)
