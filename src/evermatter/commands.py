@@ -10855,12 +10855,23 @@ _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 def _download_outcome(handoffs: list[dict]) -> str:
     """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
+    from . import command_surface
+
     ready = [h for h in handoffs if "error" not in h]
     refused = [str(h["page"]) for h in handoffs if "error" in h]
+    context = command_surface.gateway_client_context()
     lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     for h in ready:
         found = h.get("artifact") or {}
+        if h.get("link") and context != prominence_module.CODING_CONTEXT:
+            # A person taps the link; a coding agent gets the command it can run itself.
+            lines.append(
+                f"Open this link while signed in to Evermatter to download "
+                f"{found.get('file_name') or h['page']} ({found.get('size')} bytes, "
+                f"SHA-256 {found.get('sha256')}): {h['link']} If it asks you to sign in, "
+                "sign in, then open the link again.")
+            continue
         if h.get("next_step"):
             how = "downloads with the Evermatter command-line client on a computer with network"
         elif "https" in (h.get("deliveries") or {}):
@@ -11041,16 +11052,26 @@ def op_transfer_artifact(
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
         if operation != "download" or not artifact:
             raise ValueError("INVALID_MODE: an Evermatter Cloud cell supports hold=true uploads and original downloads")
-        from . import artifact_recovery
+        from urllib.parse import quote
 
-        # The agent fetches the bytes itself over its own sign-in; no link or native resource leaves the cell.
+        from . import artifact_recovery, cloud_origin, command_surface, package_skills
+
+        # A person gets the signed-in route's link, which grants nothing without their own
+        # session; the agent fetches the bytes itself over its own sign-in, and no bearer
+        # link or native resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
-        return {
+        reply = {
             "handoff_status": "handoff_prepared",
             "committed": False,
             "artifact": found,
-            "next_step": "evermatter cloud download -- " + shlex.quote(found["path"]),
+            "next_step": f"uvx evermatter@{package_skills.release_version()} cloud download -- "
+                         + shlex.quote(found["path"]),
         }
+        app_origin = command_surface.gateway_app_origin()
+        if app_origin is not None and cloud_origin.upload_enabled():
+            reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
+                             f"?path={quote(found['path'], safe='')}")
+        return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:
             raise ValueError("INVALID_MODE: held upload requires upload, expected_sha256 and no artifact")

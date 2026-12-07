@@ -44,6 +44,11 @@ GATEWAY_CONTEXT_HEADER = "x-exomem-client-context"
 #: Trusted on the same terms as `GATEWAY_CLIENT_HEADER`, never from clientInfo.
 #: This content-free, owner-private actor metadata grants no authority.
 GATEWAY_APP_ID_HEADER = "x-exomem-app-id"
+#: The gateway names the person-facing origin of the request's client application here, such
+#: as `https://app.example.com`, so a reply can carry a link the person opens on the host where
+#: sign-in serves. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the gateway sets it
+#: itself and refuses a caller's copy.
+GATEWAY_APP_ORIGIN_HEADER = "x-exomem-app-origin"
 #: The gateway passes the operator's current maintenance or incident notice here, as
 #: base64url-encoded UTF-8 JSON. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the
 #: gateway refuses every caller header that starts with `x-exomem-`. The cell relays the notice

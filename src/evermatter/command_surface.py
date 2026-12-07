@@ -1543,6 +1543,43 @@ def gateway_client_context() -> str | None:
     return value if value in prominence.CONTEXTS else None
 
 
+def gateway_app_origin() -> str | None:
+    """The person-facing app origin the Cloud gateway declared for this request, or None.
+
+    Cloud mode only, for the reason `cloud_cell.GATEWAY_APP_ORIGIN_HEADER` gives. Only a strict
+    `https` origin is returned — scheme, host and an optional port, with no userinfo, path, query
+    or fragment — so a reply never builds a link on a caller-shaped value. The origin tunes the
+    reply's handoff only; it is never a tool argument or part of a tool schema.
+    """
+    from urllib.parse import urlsplit
+
+    from . import cloud_cell
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    try:
+        value = dependencies.get_http_headers().get(cloud_cell.GATEWAY_APP_ORIGIN_HEADER)
+    except (LookupError, RuntimeError):
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    parts = urlsplit(value.strip())
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+            or parts.password is not None or parts.path or parts.query or parts.fragment):
+        return None
+    host = parts.hostname
+    if ":" in host:  # an IPv6 literal needs its brackets back
+        host = f"[{host}]"
+    return f"https://{host}:{port}" if port is not None else f"https://{host}"
+
+
 _service_notice_ignored_logged = False
 
 

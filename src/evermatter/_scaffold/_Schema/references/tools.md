@@ -105,9 +105,11 @@ and never by you. A link that no provider row covers saves the link and the pers
 ## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
-2. Give the person the reply's HTTPS link. It opens in any browser.
-3. On Evermatter Cloud the reply has no link. Run its `next_step` command (CLI only), which keeps the
-   file only when its size and SHA-256 match.
+2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
+   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in and
+   open it again.
+3. When the reply carries no link, run its `next_step` command (CLI only), which keeps the file
+   only when its size and SHA-256 match.
 4. Before you say the file is back, compare its size and SHA-256 with the reply.
 
 To look at an image, use `media.image` instead; it needs no download.

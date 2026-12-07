@@ -11,7 +11,7 @@ import asyncio
 import hashlib
 import json
 import shlex
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx2
 import pytest
@@ -20,7 +20,7 @@ from test_cloud_upload_bridge import cell as cell
 from test_media_store import _configure, _offload, _preserved
 from test_media_store import selected_store as selected_store
 
-from evermatter import cloud_download_client, media_store
+from evermatter import cloud_download_client, cloud_origin, media_store, package_skills
 from evermatter.cloud_download_client import CloudDownloadError
 from evermatter.cloud_import_client import CloudImportClientConfig
 
@@ -176,28 +176,102 @@ def test_a_path_that_is_not_a_readable_original_answers_not_found(cell):
     assert missing.json()["code"] == "ORIGINAL_NOT_FOUND"
 
 
-def test_the_cloud_tool_returns_a_descriptor_and_a_command_but_no_link(cell):
+def _cloud_tool_result(app, origin_headers, path):
+    async def scenario(client):
+        return await _tool(client, "download_files", {"pages": [path]}, origin_headers)
+
+    return _run(app, scenario)
+
+
+def _preserved_named(vault, filename):
+    """The same preserved original as `_preserved`, under a caller-chosen file name."""
+    from evermatter import media_jobs, preserve
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        captured = preserve.preserve(vault, scope="Test", category="samples", filename=filename,
+                                     content="The durable transcript contains a searchable observation.")
+        path = vault / captured.path
+        preserve.update_sidecar_extraction(vault, vault / captured.sidecar_path,
+                                          text="A searchable observation.", engine="text")
+    media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
+    return path, path.relative_to(vault).as_posix()
+
+
+def _headers_with_app_origin(key, value="https://app.example.com"):
+    return {**_mcp_origin(key, LOGIN_A), "x-exomem-app-origin": value}
+
+
+def test_the_cloud_tool_returns_a_signed_in_download_link_for_a_person(cell):
     key, app, vault = cell
     original, path = _preserved_original(vault)
     data = original.read_bytes()
 
-    async def scenario(client):
-        listed = await client.post(
-            "/mcp", headers={"accept": "application/json, text/event-stream", "content-type": "application/json",
-                             "authorization": f"Bearer {TOKEN}", "mcp-protocol-version": "2025-11-25"},
-            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-        names = {tool["name"] for tool in listed.json()["result"]["tools"]}
-        result = await _tool(client, "download_files", {"pages": [path]}, _mcp_origin(key, LOGIN_A))
-        return names, result
+    result = _cloud_tool_result(app, _headers_with_app_origin(key), path)
 
-    names, result = _run(app, scenario)
-    assert "download_files" in names
     (handed,) = result["artifacts"]
     assert handed["artifact"] == {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
                                   "file_name": "sample.txt", "mime_type": "text/plain",
                                   "mime_type_source": "filename"}
-    assert handed["next_step"] == "evermatter cloud download -- " + shlex.quote(path)
-    assert "deliveries" not in result and "http" not in json.dumps(result)
+    assert handed["next_step"] == (f"uvx evermatter@{package_skills.release_version()} "
+                                   "cloud download -- " + shlex.quote(path))
+    link = handed["link"]
+    assert link.startswith("https://app.example.com/api/evermatter/cloud/download?")
+    assert parse_qs(urlsplit(link).query)["path"] == [path]
+
+
+def test_the_links_path_query_round_trips_url_active_characters(cell):
+    key, app, vault = cell
+    _, path = _preserved_named(vault, "a+b%&# c.txt")
+    assert all(mark in path for mark in ("+", "%", "&", "#", " "))
+
+    result = _cloud_tool_result(app, _headers_with_app_origin(key), path)
+
+    (handed,) = result["artifacts"]
+    assert parse_qs(urlsplit(handed["link"]).query)["path"] == [path]
+
+
+def test_no_link_without_the_app_origin_header(cell):
+    """Without the gateway's header the reply is exactly the descriptor and the command."""
+    key, app, vault = cell
+    original, path = _preserved_original(vault)
+    data = original.read_bytes()
+
+    result = _cloud_tool_result(app, _mcp_origin(key, LOGIN_A), path)
+
+    (handed,) = result["artifacts"]
+    assert handed["artifact"] == {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+                                  "file_name": "sample.txt", "mime_type": "text/plain",
+                                  "mime_type_source": "filename"}
+    assert handed["next_step"] == (f"uvx evermatter@{package_skills.release_version()} "
+                                   "cloud download -- " + shlex.quote(path))
+    assert "link" not in handed and "deliveries" not in result
+    assert "http" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("origin", ["http://app.example.com", "https://app.example.com/downloads",
+                                    "https://app.example.com/?from=chat"],
+                         ids=["not-https", "with-path", "with-query"])
+def test_no_link_when_the_declared_origin_is_not_an_https_origin(cell, origin):
+    key, app, vault = cell
+    _, path = _preserved_original(vault)
+
+    result = _cloud_tool_result(app, _headers_with_app_origin(key, origin), path)
+
+    (handed,) = result["artifacts"]
+    assert "link" not in handed and "http" not in json.dumps(handed)
+
+
+def test_no_link_on_a_cell_where_the_upload_bridge_is_off(cell, monkeypatch):
+    """The link exists only where the bridge serves: `download_files` itself is gated the same way."""
+    key, app, vault = cell
+    _, path = _preserved_original(vault)
+    monkeypatch.setattr(cloud_origin, "upload_enabled", lambda: False)
+
+    result = _cloud_tool_result(app, _headers_with_app_origin(key), path)
+
+    (handed,) = result["artifacts"]
+    assert "link" not in handed and "http" not in json.dumps(handed)
 
 
 DATA = b"an exact original " * 500
