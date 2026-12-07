@@ -28,9 +28,9 @@ A second defect shows in every reply's `unsettled_writes` block. A queued save t
 
 ## Impact
 
-- `src/exomem/write_intake.py`: the claim, the head wait, the refusal-lookup count, the effect column and index, and the `unsettled_writes` wording.
-- `src/exomem/write_intake_kept.py`: the target key of a failed queued save, its lookup when a later save commits inline or from the queue, its per-scope count, and clearing the mark when the save queues again.
-- `src/exomem/operation_entries.py`: `Custody.pins`, the arguments that pin an append's container version.
-- `src/exomem/writer_lease.py`: a committed save settles the intake rows it answers before its reply reads `unsettled_writes`, so the resend's own reply already names the answered save.
+- `src/evermatter/write_intake.py`: the claim, the head wait, the refusal-lookup count, the effect column and index, and the `unsettled_writes` wording.
+- `src/evermatter/write_intake_kept.py`: the target key of a failed queued save, its lookup when a later save commits inline or from the queue, its per-scope count, and clearing the mark when the save queues again.
+- `src/evermatter/operation_entries.py`: `Custody.pins`, the arguments that pin an append's container version.
+- `src/evermatter/writer_lease.py`: a committed save settles the intake rows it answers before its reply reads `unsettled_writes`, so the resend's own reply already names the answered save.
 - Agent-facing output: `unsettled_writes` entries can carry `later_save: true`, and the block's summary gains one sentence. No tool, argument or configuration changes.
 - This change archives after `unify-durable-write-receipts` and `keep-every-write-attempt`, which add or modify the requirements it modifies.
