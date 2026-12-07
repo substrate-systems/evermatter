@@ -155,6 +155,25 @@ def _validate_openai(root: Path, package: Path) -> None:
             (root / "plugins/cloud/schemas" / f"{stem}.schema.json").read_text(encoding="utf-8")
         )
         value = json.loads((package / filename).read_text(encoding="utf-8"))
+        if stem == "mcp":
+            for server in value["mcpServers"].values():
+                auth = server.get("extensions", {}).get("com.openai", {}).get("auth", {})
+                # OpenAI's documented auth types; its portal refuses OAuth without both endpoints.
+                if auth.get("type") not in {"none", "oauth", "mixed", "api_key"}:
+                    raise ValueError("OpenAI MCP auth.type must be none, oauth, mixed or api_key")
+                if auth["type"] in {"oauth", "mixed"} and not (
+                    auth.get("authorizationUrl") and auth.get("tokenUrl")
+                ):
+                    raise ValueError("OpenAI MCP OAuth needs authorizationUrl and tokenUrl")
+            # OpenAI requires each server's extensions["com.openai"].auth, which the
+            # Agent Plugins 1.0.0 schema does not list yet; validate everything else.
+            value = {
+                **value,
+                "mcpServers": {
+                    key: {k: v for k, v in server.items() if k != "extensions"}
+                    for key, server in value["mcpServers"].items()
+                },
+            }
         jsonschema.validate(value, schema)
 
 
@@ -476,6 +495,7 @@ def build_packages(
                             definition["server_key"]: {
                                 "type": "streamable-http",
                                 "url": definition["resource"],
+                                "extensions": {"com.openai": {"auth": definition["openai_auth"]}},
                             }
                         },
                     }

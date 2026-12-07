@@ -637,7 +637,7 @@
     "openai/README.md": "3f2ef4b4ddcd7cf4774f106a791c0ea5d8116abb943db3b81098235f4e375a49",
     "openai/assets/icon-small.png": "a71359a1bd315fc7575b3c8f655f01a905ba3ade181957650b922361b95df1a9",
     "openai/assets/icon.png": "33201ed915dbf2fd74fc4356e15741a123a91f8fa7ab4fd40d35b8420dda35e6",
-    "openai/mcp.json": "a479a4697bf9299c3b0780300e7523ca99d35e35f68ea4369bc29d2071fb3185",
+    "openai/mcp.json": "fdbf5d3e7aea2efb5ae12132d30bdc2c3906a0790a4c67b70b9c02d42df671bd",
     "openai/plugin.json": "3ad6e882b3633f57fd594572c912fc89b9b235dedc5158017f2d0cd97652c466",
     "openai/skills/evermatter/SKILL.md": "6551c9fe0ca5771f0851a7d0de8a39e51a7ea75df0f97ff4eb884f4307f5fc53",
     "openai/skills/evermatter/project-keys.yaml": "ed6764a07d255d58452c6f6a0c5449d72d9255e5d39d7b42a2513e8124531541",
@@ -840,6 +840,6 @@
     "openai/skills/evermatter-review/references/vocabulary.md": "d51f5ebf7a1d103fc593ecd9e6d2b0442d9e8f4dd570790f5697c29d56360855",
     "openai/skills/evermatter-review/references/write-scope.md": "ef4c6efedba01ddf986539aa39252b90da974e14e4e5c924b4bf55b17302d897",
     "openai/skills/evermatter-review/references/writing.md": "be59f433118f4e74291b8dc0ee159012550a982d4e2d060c8c29cad5b340cfe0",
-    "openai.zip": "b20c992c1e4b9334cf16eb7a24481bf6835bd93418a84d372603749529cabd96"
+    "openai.zip": "cfe10608d52e6386148087dcd750a83d8ecbbd679f68ff571cce26abe6bd319f"
   }
 }

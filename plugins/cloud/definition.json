@@ -24,6 +24,7 @@
     "openai.zip": "evermatter-openai.zip",
     "release.json": "evermatter-release.json"
   },
+  "openai_auth": {"type": "oauth", "client": {"mode": "cimd"}, "authorizationUrl": "https://evermatter.ai/api/evermatter/oauth/authorize", "tokenUrl": "https://evermatter.ai/api/evermatter/oauth/token"},
   "claude_code_marketplace": {
     "repository": "substrate-systems/evermatter-plugins",
     "name": "evermatter"
