@@ -51,7 +51,7 @@ def _home(tmp_path: Path) -> dict[str, str]:
         if not k.startswith(("EXOMEM_", "EVERMATTER_", "KB_MCP_"))
     }
     env["XDG_CONFIG_HOME"] = str(config)
-    env["EXOMEM_MANAGED_INSTALL_MANIFEST"] = str(config / "exomem" / "managed-install.json")
+    env["EVERMATTER_MANAGED_INSTALL_MANIFEST"] = str(config / "exomem" / "managed-install.json")
     return env
 
 
@@ -62,7 +62,7 @@ def _unit(tmp_path: Path, name: str, *, env_file: str | None, environment: str =
         lines.append(environment)
     if env_file is not None:
         lines.append(f"EnvironmentFile={env_file}")
-    lines.append('ExecStart="/nonexistent/python" -m exomem --port 8766')
+    lines.append('ExecStart="/nonexistent/python" -m evermatter --port 8766')
     unit.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return unit
 
@@ -70,15 +70,15 @@ def _unit(tmp_path: Path, name: str, *, env_file: str | None, environment: str =
 def test_unit_env_value_reads_the_units_own_environment_file(tmp_path: Path) -> None:
     env = _home(tmp_path)
     env_file = tmp_path / "second.env"
-    env_file.write_text('EXOMEM_VAULT_PATH="/vaults/second"\nOTHER=1\n', encoding="utf-8")
+    env_file.write_text('EVERMATTER_VAULT_PATH="/vaults/second"\nOTHER=1\n', encoding="utf-8")
     unit = _unit(
         tmp_path,
         "exomem-second",
         env_file=str(env_file),
-        environment='Environment="EXOMEM_VAULT_PATH=/vaults/overridden"',
+        environment='Environment="EVERMATTER_VAULT_PATH=/vaults/overridden"',
     )
 
-    result = _bash(f'exomem_unit_env_value "{unit}" EXOMEM_VAULT_PATH', env)
+    result = _bash(f'exomem_unit_env_value "{unit}" EVERMATTER_VAULT_PATH', env)
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == "/vaults/second"
@@ -90,10 +90,10 @@ def test_unit_env_value_falls_back_to_environment_lines_and_optional_files(tmp_p
         tmp_path,
         "exomem-second",
         env_file=f"-{tmp_path / 'missing.env'}",
-        environment="Environment=EXOMEM_VAULT_PATH=/vaults/inline",
+        environment="Environment=EVERMATTER_VAULT_PATH=/vaults/inline",
     )
 
-    result = _bash(f'exomem_unit_env_value "{unit}" EXOMEM_VAULT_PATH', env)
+    result = _bash(f'exomem_unit_env_value "{unit}" EVERMATTER_VAULT_PATH', env)
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == "/vaults/inline"
@@ -105,17 +105,17 @@ def test_unit_env_value_splits_multiple_assignments_like_systemd(tmp_path: Path)
         tmp_path,
         "exomem-bare",
         env_file=None,
-        environment="Environment=EXOMEM_VAULT_PATH=/vaults/bare OTHER=1",
+        environment="Environment=EVERMATTER_VAULT_PATH=/vaults/bare OTHER=1",
     )
     quoted = _unit(
         tmp_path,
         "exomem-quoted",
         env_file=None,
-        environment='Environment="EXOMEM_PORT=8766" "EXOMEM_VAULT_PATH=/vaults/with space"',
+        environment='Environment="EVERMATTER_PORT=8766" "EVERMATTER_VAULT_PATH=/vaults/with space"',
     )
 
-    assert _bash(f'exomem_unit_env_value "{bare}" EXOMEM_VAULT_PATH', env).stdout == "/vaults/bare"
-    assert _bash(f'exomem_unit_env_value "{quoted}" EXOMEM_VAULT_PATH', env).stdout == (
+    assert _bash(f'exomem_unit_env_value "{bare}" EVERMATTER_VAULT_PATH', env).stdout == "/vaults/bare"
+    assert _bash(f'exomem_unit_env_value "{quoted}" EVERMATTER_VAULT_PATH', env).stdout == (
         "/vaults/with space"
     )
 
@@ -130,7 +130,7 @@ def test_only_the_default_unit_counts_as_default(tmp_path: Path) -> None:
 
 
 def _manifest(env: dict[str, str]) -> Path:
-    return Path(env["EXOMEM_MANAGED_INSTALL_MANIFEST"])
+    return Path(env["EVERMATTER_MANAGED_INSTALL_MANIFEST"])
 
 
 def _write_owned(env: dict[str, str], unit: Path, target: str) -> subprocess.CompletedProcess[str]:
@@ -223,7 +223,7 @@ def test_default_unit_always_owns_the_manifest(tmp_path: Path) -> None:
 def test_the_manifest_records_the_vault_the_service_serves(tmp_path: Path) -> None:
     env = _home(tmp_path)
     default = _unit(
-        tmp_path, "exomem", env_file=None, environment="Environment=EXOMEM_VAULT_PATH=/vaults/one"
+        tmp_path, "exomem", env_file=None, environment="Environment=EVERMATTER_VAULT_PATH=/vaults/one"
     )
 
     result = _write_owned(env, default, "http://127.0.0.1:8765")
@@ -290,7 +290,7 @@ def _run_upgrade(
         unit.read_text(encoding="utf-8").replace("/nonexistent/python", str(python)),
         encoding="utf-8",
     )
-    env = dict(env, EXOMEM_VAULT_PATH="/vaults/from-shell")
+    env = dict(env, EVERMATTER_VAULT_PATH="/vaults/from-shell")
     assert BASH is not None
     return subprocess.run(
         [BASH, str(UPGRADE), "--unit-file", str(unit), "--cli-sync", "auto"],
@@ -332,18 +332,18 @@ def test_upgrade_reads_a_second_services_vault_named_with_the_product_prefix(tmp
 def test_upgrade_refuses_a_second_services_vault_named_two_ways(tmp_path: Path) -> None:
     env = _home(tmp_path)
     env_file = tmp_path / "second.env"
-    env_file.write_text("EVERMATTER_VAULT_PATH=/vaults/alias\n", encoding="utf-8")
+    env_file.write_text("EXOMEM_VAULT_PATH=/vaults/alias\n", encoding="utf-8")
     second = _unit(
         tmp_path,
         "exomem-second",
         env_file=str(env_file),
-        environment="Environment=EXOMEM_VAULT_PATH=/vaults/explicit",
+        environment="Environment=EVERMATTER_VAULT_PATH=/vaults/explicit",
     )
 
     result = _run_upgrade(tmp_path, env, second)
 
     assert result.returncode != 0
-    assert "EVERMATTER_VAULT_PATH and EXOMEM_VAULT_PATH" in result.stderr
+    assert "EXOMEM_VAULT_PATH and EVERMATTER_VAULT_PATH" in result.stderr
     assert "/vaults/alias" not in result.stderr and "/vaults/explicit" not in result.stderr
     assert "capturable worker" not in result.stderr
 
@@ -351,7 +351,7 @@ def test_upgrade_refuses_a_second_services_vault_named_two_ways(tmp_path: Path) 
 def test_upgrade_source_resolves_the_vault_from_the_unit_first() -> None:
     upgrade = UPGRADE.read_text(encoding="utf-8")
 
-    unit_lookup = upgrade.index('exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_PATH')
-    assert unit_lookup < upgrade.index('exomem_dotenv_value "$REPO_ROOT" EXOMEM_VAULT_PATH')
+    unit_lookup = upgrade.index('exomem_unit_env_value "$UNIT_FILE" EVERMATTER_VAULT_PATH')
+    assert unit_lookup < upgrade.index('exomem_dotenv_value "$REPO_ROOT" EVERMATTER_VAULT_PATH')
     assert "exomem_write_managed_manifest" not in upgrade
     assert upgrade.count("exomem_write_owned_managed_manifest") == 2

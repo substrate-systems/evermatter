@@ -60,10 +60,10 @@ def _seed_journey_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     """Seed one CLI journey under its own completed external state root."""
 
     from epistemic.journeys import f26_carrier
-    from exomem import state_migration
+    from evermatter import state_migration
 
     state_root = tmp_path / "journey-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_root))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_root))
     vault = f26_carrier.seed_journey_vault(tmp_path / "vault", repo_root=ROOT)
     assert state_migration.migration_completed(vault)
     return vault
@@ -467,7 +467,7 @@ def test_a_refused_curation_read_blocks_the_quiet_assertion_rather_than_silencin
     pass on silence the product never demonstrated.
     """
 
-    from exomem import curation as curation_module
+    from evermatter import curation as curation_module
 
     def refuse(*_args: object, **_kwargs: object) -> object:
         raise curation_module.CurationError(
@@ -555,7 +555,7 @@ def test_the_real_runtime_f21_positives_go_red_when_the_ordinary_text_lane_is_di
     running one, is untouched.
     """
 
-    from exomem import entity_recurrence
+    from evermatter import entity_recurrence
 
     monkeypatch.setattr(
         entity_recurrence, "extract_identity_frames", lambda *a, **k: ()
@@ -1591,7 +1591,7 @@ def test_the_batch_scope_is_what_keeps_the_counter_assertion_green(
 
     from epistemic.journeys import f23_dismissal
 
-    from exomem import commands, due_state
+    from evermatter import commands, due_state
 
     vault = _seed_journey_vault(tmp_path, monkeypatch)
     commands.op_remember(
@@ -1660,7 +1660,7 @@ def test_an_earlier_delivery_cannot_carry_a_later_batch_that_delivered_nothing(
 
     from epistemic.journeys import f23_dismissal
 
-    from exomem import commands, due_state
+    from evermatter import commands, due_state
 
     vault = _seed_journey_vault(tmp_path, monkeypatch)
     commands.op_remember(

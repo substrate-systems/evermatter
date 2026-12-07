@@ -568,7 +568,7 @@ def test_role_settlement_accepts_two_method_units_on_one_page(tmp_path: Path) ->
     from epistemic.journeys.role_state_replay_driver import project_replay_snapshot
     from epistemic.snapshot import StateItem
 
-    from exomem import audit
+    from evermatter import audit
 
     positive = corpus_for("f30-role-positive-v1")
     promoted = corpus_for("f30-already-promoted-v1")

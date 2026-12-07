@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import (
+from evermatter import (
     attention,
     capabilities,
     commands,
@@ -33,10 +33,10 @@ from exomem import (
     semantic_authoring,
     writer_lease,
 )
-from exomem import audit as audit_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import request_scope
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import audit as audit_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import request_scope
+from evermatter.vault import content_hash, parse_frontmatter
 from tests.page_opens import pages_opened
 from tests.test_consolidated_tools import _build, _call, _tool
 from tests.test_derived_identifier_egress import _govern, _reset
@@ -645,7 +645,7 @@ def test_a_quiet_family_withholds_the_question_and_leaves_the_item_open(vault: P
 def test_the_structural_suggestions_class_withholds_the_question(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import envelope
+    from evermatter import envelope
 
     _put(vault, PAGE, _text())
     _ask(vault, PAGE)

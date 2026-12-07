@@ -9,9 +9,9 @@ import typing
 import pytest
 from jsonschema import Draft202012Validator
 
-from exomem import operation_entries as entries
-from exomem.command_surface import ArgumentRules, Command, resolve_invocation
-from exomem.operation_schema import operation_schema
+from evermatter import operation_entries as entries
+from evermatter.command_surface import ArgumentRules, Command, resolve_invocation
+from evermatter.operation_schema import operation_schema
 
 
 @pytest.fixture

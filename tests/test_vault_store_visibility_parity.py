@@ -35,17 +35,17 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
-from exomem import memory_refs, runtime_resources
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import (
+from evermatter import memory_refs, runtime_resources
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     egress,
     raw_protection,
 )
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, rederive, write
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, rederive, write
 
 pytestmark = pytest.mark.timeout(400)
 

@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from exomem.governance import authorization_sessions, policy, schema_v4, store
+from evermatter.governance import authorization_sessions, policy, schema_v4, store
 
 POLICY_DOCUMENTS = (
     (

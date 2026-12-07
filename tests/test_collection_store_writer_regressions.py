@@ -10,10 +10,10 @@ from test_collection_store_wire import paired_create, same_pending_wire, same_wi
 from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem import mutation_terminal, planning, record_formats
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
-from exomem.collection_store import tokens
+from evermatter import mutation_terminal, planning, record_formats
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import tokens
 
 
 def test_planning_defaulted_natural_key_matches_file_identity(paired):

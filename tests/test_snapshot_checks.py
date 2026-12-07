@@ -28,9 +28,9 @@ from test_collection_store_service import (
 )
 from test_write_no_loss import _kept_rows
 
-from exomem import commands, page_ids, save_answer, write_intake, writer_lease
-from exomem.cli_ops import OpError
-from exomem.governance.principal import request_scope
+from evermatter import commands, page_ids, save_answer, write_intake, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import request_scope
 
 service = test_collection_store_service.service
 
@@ -195,7 +195,7 @@ def test_with_the_synchronous_answer_on_a_save_beside_one_in_flight_gets_its_ref
     """Under the answer budget a save never queues: without the check it waited out the budget and
     answered busy, so the agent resent a call that could never commit."""
     root = service.root
-    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
                 "record_memory", action="append", collection=CID, item={"title": "Another row"},
@@ -213,7 +213,7 @@ def test_with_the_synchronous_answer_on_a_save_beside_one_in_flight_gets_its_ref
 def test_a_busy_cloud_save_defers_snapshot_checks_to_the_writer(service, monkeypatch):
     """With Cloud snapshot checks off, an undeclared field does not cause a preflight refusal."""
     root = service.root
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
                 "record_memory", action="append", collection=CID, item={"title": "Another row"},

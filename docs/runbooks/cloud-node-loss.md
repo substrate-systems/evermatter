@@ -182,6 +182,10 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
       kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
       ```
 
+      If the release verifier is on, apply its list, policy and binding again, in the order that
+      [Start the release verifier](cloud-platform-deploy.md#start-the-release-verifier) gives. A snapshot from before
+      the policy leaves the verifier able to append from any `ghcr.io` repository.
+
    2. If you had set the backup retention floor before the loss, read it.
 
       ```bash

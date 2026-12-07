@@ -7,9 +7,9 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from exomem.collection_store.query_indexes import ProjectionPlan, build_projection_plan
-from exomem.query_engine.indexes import IndexDeclarationError, IndexKey, IndexSpec
-from exomem.query_engine.scalars import scalar_key
+from evermatter.collection_store.query_indexes import ProjectionPlan, build_projection_plan
+from evermatter.query_engine.indexes import IndexDeclarationError, IndexKey, IndexSpec
+from evermatter.query_engine.scalars import scalar_key
 
 CID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 
@@ -129,8 +129,8 @@ def test_composite_range_and_keyset_use_declared_index_at_100k_rows(projection_d
     assert [row[0] for row in projection_db.execute(continuation, after)] == [104 + 1000 * n for n in range(7, 14)]
     # The public typed compiler must produce the same indexed interval, not
     # merely rely on these hand-written constraints knowing the physical keys.
-    from exomem.query_engine.typed_sql import compile_rows
-    from exomem.query_engine.validation import normalize_query
+    from evermatter.query_engine.typed_sql import compile_rows
+    from evermatter.query_engine.validation import normalize_query
 
     fields = {"item_key": {"type": "string"}, "bucket": {"type": "string"}, "amount": {"type": "integer"}}
     logical = normalize_query({"version": 1, "where": {"all": [

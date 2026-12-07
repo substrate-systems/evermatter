@@ -18,9 +18,9 @@ import pytest
 import yaml
 from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
 
-from exomem import collection_profiles, mutation_terminal, planning, plan_memory
-from exomem import structured_collections as collections
-from exomem.collection_store import types
+from evermatter import collection_profiles, mutation_terminal, planning, plan_memory
+from evermatter import structured_collections as collections
+from evermatter.collection_store import types
 
 PLANNING_COLLECTION_PATH = "Knowledge Base/Planning/Work/_collection.md"
 PLANNING_COLLECTION_ID = "2db90f18-70df-4e41-986e-2d7d7db1caca"

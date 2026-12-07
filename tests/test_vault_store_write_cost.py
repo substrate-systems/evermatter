@@ -26,14 +26,14 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import commands, entity_recurrence, semantic_contract
-from exomem import vault as vault_module
-from exomem.collection_store import connection, runtime
-from exomem.collection_store import governance as store_governance
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import egress, policy, receipts
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import read, rederive, write
+from evermatter import commands, entity_recurrence, semantic_contract
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection, runtime
+from evermatter.collection_store import governance as store_governance
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress, policy, receipts
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import read, rederive, write
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -562,7 +562,7 @@ def _commit_reviewed_draft(root, number, between, *, while_validating=lambda: No
     again."""
     from test_relation_review import _source
 
-    from exomem import metrics, relation_review
+    from evermatter import metrics, relation_review
 
     identity, path = f"00000000-0000-4000-8000-00000000010{number}", f"Knowledge Base/Notes/Insights/draft-{number}.md"
     source = _source(identity, title=f"Draft {number}")
@@ -621,7 +621,7 @@ def test_a_store_creation_judges_its_page_again_only_when_the_store_or_its_polic
     store mode the store's revision and its registry and policy identities decide it: a generation that
     other writers moved (a projector pass, a view reconcile) leaves the verdict reusable, and a commit, or
     a policy change, between the preflight and the commit judges the page again."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     grow(writer, 1, 8, on_disk=served)
     commits = []

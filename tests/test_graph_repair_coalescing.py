@@ -27,10 +27,10 @@ from typing import Any
 
 import pytest
 
-from exomem import deferred_index, epistemic_graph, freshness, graph_sync
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import deferred_index, epistemic_graph, freshness, graph_sync
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 PAGE_A = "Knowledge Base/Notes/Insights/coalesce-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/coalesce-b.md"
@@ -302,7 +302,7 @@ def test_the_dispatcher_never_waits_on_a_committing_batch_under_the_boundary(
     import threading
     import time
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     vault_module.batch_atomic_write(
         [vault_module.PlannedWrite(vault / PAGE_B, _page("B", "B is revised."))],

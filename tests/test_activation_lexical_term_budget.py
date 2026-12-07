@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import call_spans, lexstore, working_set_runtime
+from evermatter import call_spans, lexstore, working_set_runtime
 
 #: Everyday words for the filler corpus and the long turns. None is a
 #: stopword, so every one reaches the query as a content word.
@@ -250,7 +250,7 @@ def test_a_long_unspaced_turn_sends_only_content_bigrams_within_the_cap(
     """A long turn of long unspaced runs: the MATCH carries only the runs'
     content bigrams (no particle bigram), no more stems in all than the
     dense side reads, and the page the turn names is still reached."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
     kb = vault / "Knowledge Base" / "Notes"
     for index in range(120):
@@ -504,7 +504,7 @@ def test_activation_timings_report_the_selection_as_counts_only(vault: Path) -> 
     nothing of the turn's own text does."""
     from test_working_set_index import _seed_planning, _seed_structure
 
-    from exomem import commands, working_set_index
+    from evermatter import commands, working_set_index
 
     _seed_structure(vault)
     _seed_planning(vault)

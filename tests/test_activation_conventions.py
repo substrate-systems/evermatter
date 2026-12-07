@@ -14,14 +14,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import activation_conventions as ac
-from exomem.working_set_index import (
+from evermatter import activation_conventions as ac
+from evermatter.working_set_index import (
     _RAW_MATERIAL_FOLDERS,
     _SKIP_DIR_NAMES,
     RARE_TERM_MAX_ANCHORS,
     STOPWORDS,
 )
-from exomem.working_set_state import _DATE_FIELDS, _STATE_FIELDS
+from evermatter.working_set_state import _DATE_FIELDS, _STATE_FIELDS
 
 
 def _override(vault: Path, payload: object) -> None:
@@ -76,7 +76,7 @@ def test_raw_material_folders_constant_still_names_sources_and_evidence() -> Non
 
 def test_scaffold_and_plugin_copies_are_byte_identical() -> None:
     repo = Path(__file__).resolve().parents[1]
-    scaffold = repo / "src" / "exomem" / "_scaffold" / "_Schema" / ac.REGISTRY_FILENAME
+    scaffold = repo / "src" / "evermatter" / "_scaffold" / "_Schema" / ac.REGISTRY_FILENAME
     plugin = repo / "plugins" / "claude-code" / "skills" / "evermatter" / ac.REGISTRY_FILENAME
 
     assert scaffold.is_file()

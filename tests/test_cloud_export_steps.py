@@ -20,10 +20,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import cloud_export, cloud_export_steps, media_store, originals, vault_portability
-from exomem.governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
-from exomem.kbdir import kb_dirname
-from exomem.trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
+from evermatter import cloud_export, cloud_export_steps, media_store, originals, vault_portability
+from evermatter.governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+from evermatter.kbdir import kb_dirname
+from evermatter.trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
 from tests.test_cloud_export import CELL, PartStore, storage  # noqa: F401
 from tests.test_media_collection import Cell, cell  # noqa: F401
 from tests.test_media_store import _offload, _stored, selected_store  # noqa: F401
@@ -59,7 +59,7 @@ def _trash_companion(vault: Path, path: Path) -> Path:
 def _start_phase(log: Path, *args: str) -> subprocess.Popen:
     # Each step is its own process, as each is its own Job step on a cell; one shared process would let a step
     # inherit another's state.
-    return subprocess.Popen([sys.executable, "-m", "exomem", "cell-export", *args, "--termination-log", str(log)],
+    return subprocess.Popen([sys.executable, "-m", "evermatter", "cell-export", *args, "--termination-log", str(log)],
                             env=dict(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
@@ -89,8 +89,8 @@ def test_an_export_carries_every_member_and_each_evicted_original_byte_identical
     """Defect: the archive omits an evicted original, live or in Trash, or a note whose companion header cannot be
     read, or carries what the runtime wrote after the pause."""
     vault = cell.vault
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     cached = cell.original("cached.txt", b"cached bytes")
     _offload(vault, cached)
     evicted = cell.original("evicted.txt", b"evicted bytes")

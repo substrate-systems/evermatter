@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import doctor as doctor_module
+from evermatter import doctor as doctor_module
 
 _COORDINATOR_URL = "https://coordinator.example.com"
 _VAULT_ID = "main"
@@ -22,15 +22,15 @@ _READY_URL = f"{_BASE_URL}/health/ready"
 
 
 def _set_edge_ingress_env(monkeypatch: pytest.MonkeyPatch, *, ttl: str | None = None) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", _COORDINATOR_URL)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_VAULT_ID", _VAULT_ID)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", _REPLICA_ID)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_TOKEN", _TOKEN)
-    monkeypatch.setenv("EXOMEM_BASE_URL", _BASE_URL)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", _COORDINATOR_URL)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_VAULT_ID", _VAULT_ID)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", _REPLICA_ID)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TOKEN", _TOKEN)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _BASE_URL)
     if ttl is not None:
-        monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", ttl)
+        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", ttl)
     else:
-        monkeypatch.delenv("EXOMEM_WRITER_LEASE_TTL", raising=False)
+        monkeypatch.delenv("EVERMATTER_WRITER_LEASE_TTL", raising=False)
 
 
 def _valid_version_payload(**overrides: object) -> dict:
@@ -109,7 +109,7 @@ def _checks_by_id(report: doctor_module.DoctorReport) -> dict[str, doctor_module
 def test_edge_ingress_section_skipped_when_lease_disabled(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
 
     report = doctor_module.doctor(vault=str(vault), profile="lean", probe=True)
 
@@ -165,9 +165,9 @@ def test_edge_ingress_lease_ttl_passes_at_floor(
 def test_edge_ingress_config_error_reports_a_single_failure(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_URL", _COORDINATOR_URL)
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_VAULT_ID", raising=False)
-    monkeypatch.delenv("EXOMEM_WRITER_LEASE_REPLICA_ID", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", _COORDINATOR_URL)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_VAULT_ID", raising=False)
+    monkeypatch.delenv("EVERMATTER_WRITER_LEASE_REPLICA_ID", raising=False)
 
     report = doctor_module.doctor(vault=str(vault), profile="lean", probe=True)
     edge_checks = [c for c in report.checks if c.id.startswith("edge_ingress.")]
@@ -180,7 +180,7 @@ def test_edge_ingress_base_url_missing_fails_before_probing(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_edge_ingress_env(monkeypatch)
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
 
     report = doctor_module.doctor(vault=str(vault), profile="lean", probe=True)
     checks = _checks_by_id(report)

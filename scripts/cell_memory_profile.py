@@ -13,7 +13,7 @@ because resident memory is a property of a process's whole history:
   the watcher's boot seed deliberately embeds nothing already on the volume.
   Points: import, model load, index build.
 - ``cell``: the cloud server itself, in-process. ``server.build_server`` under
-  ``EXOMEM_CLOUD_CELL=1`` with a locally generated bearer, its ASGI app and
+  ``EVERMATTER_CLOUD_CELL=1`` with a locally generated bearer, its ASGI app and
   lifespan (``LocalRuntimeActivation``: drain, watcher, warm-up, reaper), and
   real MCP ``tools/call`` requests over ``/mcp``. Points: import, model load,
   cell ready, first hybrid find (``search_memory``), first governed write
@@ -259,13 +259,13 @@ def _without_vault_keys(value: Any) -> Any:
 
 def product_counters() -> dict[str, Any]:
     """The product's own residency counters: no loads, no sidecar reads."""
-    from exomem import resource_status
+    from evermatter import resource_status
 
     counters: dict[str, Any] = {
         "models": resource_status._model_residency(),
         "caches": _without_vault_keys(resource_status._cache_residency()),
     }
-    contract = sys.modules.get("exomem.semantic_contract")
+    contract = sys.modules.get("evermatter.semantic_contract")
     if contract is not None:
         try:
             with contract._CORPUS_CONTEXT_CACHE_LOCK:
@@ -294,7 +294,7 @@ def sample(name: str, *, top: int, started: float, **facts: Any) -> dict[str, An
     point["phase_peak_rss_bytes"] = read_peak_rss()
     point["glibc"] = glibc_mallinfo()
     point["threads"] = threading.active_count()
-    point["counters"] = product_counters() if "exomem" in sys.modules else None
+    point["counters"] = product_counters() if "evermatter" in sys.modules else None
     point["tracemalloc"] = tracemalloc_sample(top)
     point["facts"] = facts
     tracemalloc.reset_peak()
@@ -419,10 +419,10 @@ def cell_environment(
     """The cloud image's and cellctl's cell environment, with all state in `scratch`.
 
     Keep the selected Cloud resource policy. Drop inherited state, credentials
-    and other ``EXOMEM_*`` overrides, including their ``EVERMATTER_*`` and ``KB_MCP_*`` aliases.
+    and other ``EVERMATTER_*`` overrides, including their ``EXOMEM_*`` and ``KB_MCP_*`` aliases.
     """
-    from exomem.cloud_cell import RESOURCE_POLICY_ENV
-    from exomem.env_compat import SETTING_PREFIXES
+    from evermatter.cloud_cell import RESOURCE_POLICY_ENV
+    from evermatter.env_compat import SETTING_PREFIXES
 
     env = {
         k: v
@@ -440,17 +440,17 @@ def cell_environment(
     env.update(
         {
             # cellctl manifests._runtime_env
-            "EXOMEM_CLOUD_CELL": "1",
-            "EXOMEM_CLOUD_CELL_ID": "cell-memory-profile",
-            "EXOMEM_CLOUD_CELL_TOKEN": secrets.token_urlsafe(32),
-            "EXOMEM_VAULT_PATH": str(scratch / "vault"),
+            "EVERMATTER_CLOUD_CELL": "1",
+            "EVERMATTER_CLOUD_CELL_ID": "cell-memory-profile",
+            "EVERMATTER_CLOUD_CELL_TOKEN": secrets.token_urlsafe(32),
+            "EVERMATTER_VAULT_PATH": str(scratch / "vault"),
             "TMPDIR": str(scratch / "tmp"),
-            "EXOMEM_LOG_DIR": str(scratch / "tmp" / "exomem-logs"),
+            "EVERMATTER_LOG_DIR": str(scratch / "tmp" / "exomem-logs"),
             # Dockerfile `hosted` and `cloud` stages
-            "EXOMEM_CONTAINER_VARIANT": "cloud",
-            "EXOMEM_DISABLE_RANKING": "1",
-            "EXOMEM_EMBED_BACKEND": "onnx",
-            "EXOMEM_RECALL_MODEL": "BAAI/bge-m3",
+            "EVERMATTER_CONTAINER_VARIANT": "cloud",
+            "EVERMATTER_DISABLE_RANKING": "1",
+            "EVERMATTER_EMBED_BACKEND": "onnx",
+            "EVERMATTER_RECALL_MODEL": "BAAI/bge-m3",
             "FASTMCP_CHECK_FOR_UPDATES": "off",
             "FASTMCP_SHOW_SERVER_BANNER": "false",
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -460,8 +460,8 @@ def cell_environment(
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_STATE_HOME": str(home / ".local" / "state"),
             "XDG_CACHE_HOME": str(home / ".cache"),
-            "EXOMEM_STATE_ROOT": str(scratch / "state"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(scratch / "state" / "writer-lease"),
+            "EVERMATTER_STATE_ROOT": str(scratch / "state"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(scratch / "state" / "writer-lease"),
         }
     )
     if encoder == "onnx":
@@ -483,7 +483,7 @@ def _prepare_process(scratch: Path) -> None:
         if path not in sys.path:
             sys.path.insert(0, path)
     (scratch / "tmp").mkdir(parents=True, exist_ok=True)
-    from exomem.governance import authorization_custody
+    from evermatter.governance import authorization_custody
 
     host_root = scratch / "home" / ".local" / "state" / "exomem" / "standalone-host-control-v1"
     authorization_custody._standalone_host_control_root = lambda: host_root
@@ -497,7 +497,7 @@ class _StubEncoder:
     concurrent_encodes = True
 
     def __init__(self, model: str) -> None:
-        from exomem import embedding_backend, recall_space
+        from evermatter import embedding_backend, recall_space
 
         self.dim = recall_space.declared_dim(model)
         self.profile = embedding_backend.EncoderProfile(
@@ -543,7 +543,7 @@ def _import_runtime_libraries() -> None:
 
 
 def _load_model(encoder: str) -> None:
-    from exomem import embedding_backend, embeddings
+    from evermatter import embedding_backend, embeddings
 
     if encoder == "stub":
         embedding_backend.ensure_served_artifact = lambda _name: None
@@ -554,7 +554,7 @@ def _load_model(encoder: str) -> None:
 def _warm_model() -> None:
     """One query encode, through the product's own path: the arena a first
     inference grows is part of what the model holds while resident."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
     embeddings.embed_texts([QUERY], is_query=True)
 
@@ -569,7 +569,7 @@ def _last_trim() -> Any:
     tick says one ran (not how much it returned: Rss says that).
     """
     try:
-        from exomem import process_memory
+        from evermatter import process_memory
     except ImportError:
         return _NO_TRIM
     return getattr(process_memory, "_LAST_TRIM", _NO_TRIM)
@@ -583,7 +583,7 @@ def _settle(timeout: float, vault_root: Path | None = None) -> dict[str, Any]:
         busy = [t for t in threading.enumerate() if t.name in TRANSIENT_THREADS]
         pending = 0
         if vault_root is not None:
-            from exomem import index_sync
+            from evermatter import index_sync
 
             status = index_sync.deferred_work_status(vault_root)
             pending = int(status["semantic_upserts"]["count"]) + int(
@@ -603,7 +603,7 @@ def stage_setup(args: argparse.Namespace) -> dict[str, Any]:
     _prepare_process(scratch)
     from synth_vault import gen_dense_vault
 
-    from exomem import cell_init
+    from evermatter import cell_init
 
     vault = scratch / "vault"
     cell_init.run_cell_init(vault, host_root=scratch / "home")
@@ -618,7 +618,7 @@ def stage_build(args: argparse.Namespace) -> dict[str, Any]:
     tracemalloc.start(1)
     scratch = Path(args.scratch)
     _prepare_process(scratch)
-    from exomem import embeddings
+    from evermatter import embeddings
 
     _import_runtime_libraries()
     points = [sample("import", top=args.top, started=started)]
@@ -645,11 +645,11 @@ async def _cell_scenario(args: argparse.Namespace, points: list[dict], started: 
 
     import httpx
 
-    from exomem import model_reaper, operation_entries, server
+    from evermatter import model_reaper, operation_entries, server
 
     scratch = Path(args.scratch)
     vault = scratch / "vault"
-    token = os.environ["EXOMEM_CLOUD_CELL_TOKEN"]
+    token = os.environ["EVERMATTER_CLOUD_CELL_TOKEN"]
     headers = {
         "accept": "application/json, text/event-stream",
         "content-type": "application/json",
@@ -776,7 +776,7 @@ def stage_cell(args: argparse.Namespace) -> dict[str, Any]:
     _prepare_process(Path(args.scratch))
     import httpx  # noqa: F401 - measured as part of the cell's import
 
-    from exomem import embeddings, model_reaper, resource_status, server  # noqa: F401
+    from evermatter import embeddings, model_reaper, resource_status, server  # noqa: F401
 
     _import_runtime_libraries()
     points = [sample("import", top=args.top, started=started)]
@@ -842,7 +842,7 @@ def _git_commit() -> str | None:
 
 def run(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     """Run all stages in a fresh scratch root; return the report and any leaks."""
-    from exomem.cloud_cell import resource_policy
+    from evermatter.cloud_cell import resource_policy
 
     scratch = Path(tempfile.mkdtemp(prefix="exomem-cell-memory-"))
     args.scratch = str(scratch)
@@ -866,7 +866,7 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
             "cpus": os.cpu_count(),
             "encoder": args.encoder,
             "resource_policy": resource_policy(env),
-            "model": env["EXOMEM_RECALL_MODEL"],
+            "model": env["EVERMATTER_RECALL_MODEL"],
             "malloc_arena_max": int(env["MALLOC_ARENA_MAX"]) if "MALLOC_ARENA_MAX" in env else None,
             "note": NOTE,
             "vault": {**setup, "links_per_note": args.links_per_note},

@@ -32,10 +32,10 @@ from test_derived_identifier_egress import (
     _write_door_fixture,
 )
 
-from exomem import call_ledger, command_surface, find, page_names, writer_lease
-from exomem import server as server_module
-from exomem import vault as vault_module
-from exomem.governance.principal import request_scope
+from evermatter import call_ledger, command_surface, find, page_names, writer_lease
+from evermatter import server as server_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import request_scope
 
 _ID = re.compile(r"[a-z2-7]{7}\.[a-z2-7]{4}")
 
@@ -43,10 +43,10 @@ _ID = re.compile(r"[a-z2-7]{7}\.[a-z2-7]{4}")
 @pytest.fixture
 def build(vault: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_MCP_TOOL_SHAPE", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()
@@ -213,8 +213,8 @@ def test_episode_receipt_names_the_saved_source(build) -> None:
 
 
 def test_file_receipt_names_the_committed_crlf_title(vault) -> None:
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     path = "Knowledge Base/Records/item.md"
     page = vault / path
@@ -238,8 +238,8 @@ def test_file_receipt_names_the_committed_crlf_title(vault) -> None:
 def test_replayed_file_receipt_uses_the_committed_recipe_until_access_is_configured(build, vault, monkeypatch) -> None:
     from lifecycle_fixtures import RECORDS_PATH, records_manifest
 
-    from exomem import access
-    from exomem.governance import egress
+    from evermatter import access
+    from evermatter.governance import egress
 
     original_format = egress._name_receipt_title
 
@@ -297,8 +297,8 @@ def test_replayed_file_receipt_uses_the_committed_recipe_until_access_is_configu
 
 @pytest.mark.parametrize("refused_at", [1, 2], ids=["initial-read", "guard-recheck"])
 def test_receipt_sharing_refusal_uses_one_attempt(vault, monkeypatch, refused_at) -> None:
-    from exomem.governance import egress
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance import egress
+    from evermatter.governance.principal import owner_principal
 
     path = "Knowledge Base/Records/item.md"
     page = vault / path
@@ -336,8 +336,8 @@ def test_receipt_sharing_refusal_uses_one_attempt(vault, monkeypatch, refused_at
 def test_receipt_does_not_wait_on_a_held_governance_lock(build, vault, monkeypatch) -> None:
     from lifecycle_fixtures import RECORDS_PATH, records_manifest
 
-    from exomem import reserved_paths
-    from exomem.governance import egress, store
+    from evermatter import reserved_paths
+    from evermatter.governance import egress, store
 
     name_item = egress._name_committed_file_item
     observed = threading.Event()
@@ -399,7 +399,7 @@ def test_sqlite_write_names_its_row_and_collection(store_env, capsys, monkeypatc
     printed(capsys)
     _drain_background_threads()
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
 
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as client:
@@ -491,7 +491,7 @@ def test_a_restricted_mcp_caller_gets_named_replies_as_if_the_withheld_pages_wer
 
     answers = {}
     for name, vault in vaults.items():
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
         writer_lease.reset_managers_for_tests()
         _reset()
         # `run_middleware=False` skips the token check an in-process caller has no token for, and the

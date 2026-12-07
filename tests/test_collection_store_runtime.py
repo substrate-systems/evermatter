@@ -13,10 +13,10 @@ from contextlib import ExitStack, closing, contextmanager
 import pytest
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 
-from exomem import held_fs, reserved_paths, state_paths
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.collection_store import (
+from evermatter import held_fs, reserved_paths, state_paths
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import (
     capability,
     connection,
     replica,
@@ -25,11 +25,11 @@ from exomem.collection_store import (
     takeover,
     views,
 )
-from exomem.collection_store import runtime as store_runtime
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.runtime import CollectionStoreRuntime
-from exomem.vault_store import resident_catalogue
-from exomem.writer_lease import LeaseConfig, LeaseManager, LeaseRecord
+from evermatter.collection_store import runtime as store_runtime
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.runtime import CollectionStoreRuntime
+from evermatter.vault_store import resident_catalogue
+from evermatter.writer_lease import LeaseConfig, LeaseManager, LeaseRecord
 
 
 class Client:
@@ -69,7 +69,7 @@ def test_idle_release_waits_for_preview_read_borrower(tmp_path, monkeypatch):
         state_dir=tmp_path / "lease", idle_release_seconds=1,
     ), client=client)
     manager.ensure_writer()
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     manager._last_activity_monotonic -= 10
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with preview_store(root, handle) as writer, writer.read_snapshot():
@@ -102,7 +102,7 @@ def runtime(tmp_path):
 
 
 def _create(runtime):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     with preview_store(runtime.root, runtime):
         return record_memory(runtime.root, "create", manifest_path=manifest_path(),
@@ -205,7 +205,7 @@ def test_replica_link_fences_writes_during_catalogue_warm_without_staging(runtim
     before = takeover.replica_signature(runtime.root)
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
     runtime.record_admission(token)
     runtime._publisher.tick()
@@ -262,7 +262,7 @@ def test_replica_verification_fences_foreign_bytes_while_the_inventory_holds_the
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
     monkeypatch.setattr(store_runtime, "_BUSY_RETRY_SECONDS", 0)
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
     runtime.record_admission(token)
     runtime._publisher.tick()
@@ -312,7 +312,7 @@ def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtim
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: pause[0])
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
     monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0)
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
     runtime.record_admission(token)
 
@@ -342,7 +342,7 @@ def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtim
 
 def test_a_replica_open_refused_during_a_swap_is_tried_again(runtime, monkeypatch):
     """Catches a watch that fails its tick and backs off while Windows refuses the open of a replica being replaced."""
-    from exomem import vault_portability
+    from evermatter import vault_portability
 
     opened = vault_portability._open_regular_source_native
     calls = []
@@ -372,7 +372,7 @@ def test_replica_verification_hashes_restored_published_bytes_once_while_the_inv
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
     monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0)
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
     runtime.record_admission(token)
     runtime._publisher.tick()
@@ -407,7 +407,7 @@ def test_replica_verification_rejects_a_displaced_managed_root(runtime, monkeypa
     original = path.read_bytes()
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     runtime.record_admission(token)
     runtime._publisher.tick()
     path.write_bytes(original + b"\0")
@@ -465,7 +465,7 @@ def test_replica_verification_checks_a_ready_aside_in_the_held_replica_directory
     predecessor = target.read_bytes()
     monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
     monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     runtime.record_admission(token)
     runtime._publisher.tick()
     with (
@@ -564,8 +564,8 @@ def _pending_item_views(runtime, monkeypatch):
 
 
 def _resume_pending_views(runtime, paths, released):
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
 
     with connection.open_writer(runtime.path, lease_check=lambda: True) as handle, library_scope():
         writer = CollectionWriter(runtime.root, handle)
@@ -663,8 +663,8 @@ def test_shutdown_leaves_the_released_head_in_the_store_file_while_another_reade
 
 
 def test_warm_operations_reuse_cache_and_retained_bindings_expire(runtime, monkeypatch):
-    from exomem.collection_store.governance import ReleaseCache
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store.governance import ReleaseCache
+    from evermatter.record_memory import record_memory
 
     created = []
     original = ReleaseCache.__init__
@@ -696,8 +696,8 @@ def test_warm_operations_reuse_cache_and_retained_bindings_expire(runtime, monke
 
 
 def test_source_metadata_departure_ends_borrowing_and_expires_resources_without_closing_cached_handle(runtime):
-    from exomem import memory_refs, source_custody
-    from exomem.collection_store.preview import bound_writer, source_metadata_phase
+    from evermatter import memory_refs, source_custody
+    from evermatter.collection_store.preview import bound_writer, source_metadata_phase
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -732,7 +732,7 @@ def test_source_metadata_departure_ends_borrowing_and_expires_resources_without_
 
 
 def test_source_metadata_departure_preserves_and_refuses_an_active_read_snapshot(runtime):
-    from exomem.collection_store.preview import source_metadata_phase
+    from evermatter.collection_store.preview import source_metadata_phase
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -750,9 +750,9 @@ def test_source_metadata_departure_preserves_and_refuses_an_active_read_snapshot
 def test_source_record_write_releases_checkout_and_preserves_preview_access(runtime):
     from test_origin_bindings import _write
 
-    from exomem import provenance, source_custody
-    from exomem.collection_store.preview import source_metadata_phase
-    from exomem.governance.principal import library_scope
+    from evermatter import provenance, source_custody
+    from evermatter.collection_store.preview import source_metadata_phase
+    from evermatter.governance.principal import library_scope
 
     _create(runtime)
     binding = _write(runtime.root, "Retained observation.\n")
@@ -777,7 +777,7 @@ def test_source_record_write_releases_checkout_and_preserves_preview_access(runt
 
 @pytest.mark.parametrize("leave_checkout", [False, True])
 def test_retained_dump_cannot_pin_the_next_source_metadata_snapshot(runtime, leave_checkout):
-    from exomem.collection_store.preview import source_metadata_phase
+    from evermatter.collection_store.preview import source_metadata_phase
 
     _create(runtime)
     marker = os.urandom(16).hex()
@@ -811,8 +811,8 @@ def test_coalesced_publication_keeps_warm_release_work_bounded(runtime, monkeypa
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem.collection_store import governance, snapshot
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store import governance, snapshot
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime):
@@ -865,8 +865,8 @@ def test_external_sql_during_publication_invalidates_warm_data_without_a_head_ch
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem.collection_store import snapshot
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store import snapshot
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime):
@@ -909,7 +909,7 @@ def test_failed_publication_transaction_returns_foreground_ownership_and_keeps_r
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
 
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime):
@@ -988,7 +988,7 @@ def test_cancelled_close_stops_renewal_and_can_retry_handoff(runtime):
 
 
 def test_reports_serialize_sampling_so_an_older_head_cannot_arrive_last(runtime, monkeypatch):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     sampled, resume = threading.Event(), threading.Event()
@@ -1094,8 +1094,8 @@ def test_file_only_release_keeps_legacy_wire_shape(tmp_path):
 def test_head_identity_and_tail_are_sampled_from_one_snapshot(runtime, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import legacy_originals
-    from exomem.record_memory import record_memory
+    from evermatter.collection_store import legacy_originals
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     before = runtime.sample_head()
@@ -1333,7 +1333,7 @@ def test_authority_grant_acquisition_timeout_does_not_block_close(runtime, monke
 
 
 def test_saved_adapter_cannot_read_after_checkout(runtime):
-    from exomem import record_formats
+    from evermatter import record_formats
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer, writer.read_collection(CID) as manifest:
@@ -1405,7 +1405,7 @@ def test_unavailable_head_does_not_kill_renewer_or_report_null(runtime, monkeypa
 def test_retained_inspection_provenance_cannot_expose_a_live_connection(runtime):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -1525,9 +1525,9 @@ def test_warm_read_propagates_coordinator_failure_without_acquisition(runtime, m
 def test_expired_cached_writer_reopens_on_new_owner_thread(runtime):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import structured_collections as collections
-    from exomem.governance import egress
-    from exomem.record_memory import record_memory
+    from evermatter import structured_collections as collections
+    from evermatter.governance import egress
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     with preview_store(runtime.root, runtime) as writer:
@@ -1598,7 +1598,7 @@ def test_standalone_preview_close_drains_without_claiming_or_closing_store(tmp_p
         state_dir=tmp_path / "lease",
     ), client=client)
     manager.ensure_writer()
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with ThreadPoolExecutor(max_workers=2) as pool:
             with preview_store(root, handle) as writer, writer.read_snapshot():
@@ -1628,7 +1628,7 @@ def test_standalone_close_from_borrower_stays_pending(tmp_path, monkeypatch):
         state_dir=tmp_path / "lease",
     ), client=client)
     manager.ensure_writer()
-    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr("evermatter.writer_lease.active_manager", lambda: manager)
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
         with preview_store(root, handle) as writer, writer.read_snapshot():
             with pytest.raises(OpError, match="COLLECTION_STORE_FLUSH_PENDING"):
@@ -1664,7 +1664,7 @@ class CoordinatorClient:
 
 @pytest.fixture
 def coordinated(tmp_path):
-    from exomem.lease_coordinator import SQLiteLeaseStore
+    from evermatter.lease_coordinator import SQLiteLeaseStore
 
     root = tmp_path / "vault"
     (root / "Knowledge Base").mkdir(parents=True)
@@ -1685,7 +1685,7 @@ def coordinated(tmp_path):
 
 
 def test_a_store_write_inside_the_operations_guard_asks_the_coordinator_for_one_grant(coordinated):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     runtime, _, client = coordinated
     _create(runtime)
@@ -1699,7 +1699,7 @@ def test_a_store_write_inside_the_operations_guard_asks_the_coordinator_for_one_
 
 
 def test_a_file_effect_nested_in_an_operation_is_refused_once_the_operations_grant_is_revoked(coordinated):
-    from exomem.create_directory import create_directory
+    from evermatter.create_directory import create_directory
 
     runtime, store, _ = coordinated
     with runtime.manager.mutation_guard(runtime.root, operation="outer_operation"):
@@ -1712,7 +1712,7 @@ def test_a_file_effect_nested_in_an_operation_is_refused_once_the_operations_gra
 
 
 def test_a_schema_cut_after_the_operations_grant_fences_the_store_write(coordinated):
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     runtime, store, _ = coordinated
     _create(runtime)
@@ -1749,7 +1749,7 @@ def _read_probe(conn):
 
 def test_a_head_sample_sees_the_commit_made_after_an_earlier_sample_returned_its_reader(runtime):
     """A sample opens a transaction on its reader; returning the reader must not carry that snapshot."""
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     _create(runtime)
     pool = runtime.reader_pool()

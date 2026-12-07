@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     command_surface,
     commands,
@@ -18,9 +18,9 @@ from exomem import (
     relation_census,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault import content_hash
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault import content_hash
 
 
 def test_draft_retry_after_log_publication_keeps_one_activity(vault, monkeypatch) -> None:
@@ -58,7 +58,7 @@ def test_draft_retry_after_log_publication_keeps_one_activity(vault, monkeypatch
 
 def test_edit_recovery_keeps_the_first_committing_attempts_server_time(vault, monkeypatch) -> None:
     """A crash before the primary write cannot change the log bytes bound to recovery."""
-    from exomem import edit, relation_review
+    from evermatter import edit, relation_review
 
     arguments = {
         "content": "## Claim\n\nA retained conclusion.\n",
@@ -114,7 +114,7 @@ def test_new_edges_follow_real_writes_not_page_age_or_reindex(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     target = link.link(
         vault,
@@ -192,7 +192,7 @@ def test_new_edges_follow_real_writes_not_page_age_or_reindex(
     assert cohort["review"]["gate"] is False
     assert cohort["review"]["needed"] is False
 
-    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_LOG_ROTATE_BYTES", "1")
     monkeypatch.setattr(vault_module, "LOG_ROTATE_KEEP_ENTRIES", 1)
     vault_module.rotate_log_if_needed(vault)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -311,7 +311,7 @@ def test_the_generic_share_review_follows_the_configured_target(
     assert reviewed["findings"][0]["meta"]["measurement"]["numerator"] == 1
     config = vault.parent / "review-target.json"
     config.write_text(json.dumps({"relation_census": {"entity_generic_review_share": 1}}))
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(config))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
     assert commands.op_review_memory(
         vault, mode="audit", categories=[audit.RELATION_GENERIC_SHARE_CATEGORY], detail="full"
     )["findings"] == []
@@ -333,14 +333,14 @@ def test_missing_and_legacy_logs_never_measure_zero_new_edges(
     config.write_text(
         json.dumps({"relation_census": {"window_days": 7, "entity_generic_review_share": 0.8}})
     )
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(config))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
     configured = relation_census.census(vault)["new_edges"]
     assert configured["window"]["days"] == 7
     assert configured["review"]["target"] == 0.8
 
 
 def test_successor_keeps_inherited_edges_out_of_the_new_authored_cohort(vault: Path) -> None:
-    from exomem import replace
+    from evermatter import replace
 
     carried = "Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization"
     extra = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation"

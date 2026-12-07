@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     agent_refusal,
     commands,
     corpus_aware,
@@ -20,8 +20,8 @@ from exomem import (
     review_state,
     writer_lease,
 )
-from exomem.cli_ops import OpError
-from exomem.command_surface import Command
+from evermatter.cli_ops import OpError
+from evermatter.command_surface import Command
 
 
 @pytest.mark.parametrize("binding", ["queue", "write-advisory", "accept-relation"])

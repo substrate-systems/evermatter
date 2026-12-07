@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 from _nag_governance_helpers import overdue_prediction, scratch_page
 
-from exomem import commands, review_state
+from evermatter import commands, review_state
 
 FAMILY = "prediction_window"
 FAMILY_REF = f"exomem://review/family/{FAMILY}"
@@ -57,7 +57,7 @@ def _open_items(vault: Path, fragment: str) -> list[dict]:
     spending an offer on a helper: an offer is made once, so a helper that
     quietly surfaced would decide the outcome of every assertion after it.
     """
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     report = attention_module.attention(vault, limit=0, record_surfacing=False)
     return [
@@ -146,7 +146,7 @@ def test_the_count_is_taken_from_the_records_not_the_live_index(
     vault = three_dismissals
     for slug in ("nag-one", "nag-two", "nag-three"):
         (vault / "Knowledge Base" / "Notes" / "Insights" / f"{slug}.md").unlink()
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     find_module.clear_cache()
 
@@ -287,7 +287,7 @@ def test_repeated_surfacing_without_triage_adapts_nothing(vault: Path) -> None:
 
 def test_the_offer_changes_nothing_by_itself(three_dismissals: Path) -> None:
     vault = three_dismissals
-    from exomem import envelope
+    from evermatter import envelope
 
     before_envelope = envelope.resolved()
     before_open = {item["path"] for item in _open_items(vault, "nag-")}

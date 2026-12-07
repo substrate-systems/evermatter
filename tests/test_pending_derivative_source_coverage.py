@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import audit as audit_module
-from exomem import note as note_module
+from evermatter import audit as audit_module
+from evermatter import note as note_module
 
 
 def _source(vault: Path, rel: str) -> None:
@@ -71,7 +71,7 @@ def test_a_live_citing_derivative_clears_only_the_citation_backlog(vault: Path) 
     _name_derivatives(vault, SOURCE, "compiled-claim")
 
     assert _finding(vault) is None
-    from exomem import find, source_coverage
+    from evermatter import find, source_coverage
 
     source = find._CACHE.get(vault / SOURCE, vault)
     assert source is not None
@@ -98,7 +98,7 @@ def test_each_failing_derivative_reports_its_own_reason(vault: Path) -> None:
 
 
 def test_a_dismissed_source_returns_when_a_derivative_changes_state(vault: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     def queue() -> list[dict]:
         items = commands.op_attention(vault, categories=["unprocessed_source"])["items"]
