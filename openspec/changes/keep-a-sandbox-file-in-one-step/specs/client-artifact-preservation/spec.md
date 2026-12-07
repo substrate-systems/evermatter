@@ -216,6 +216,15 @@ Each exit the served line takes without a server reply SHALL print one plain sen
 - **WHEN** a part of a resumable send fails
 - **THEN** the line prints a plain sentence that the file is not kept yet, with the part detail in diagnostics
 
+### Requirement: A spent credential's refusal says the file may have been saved
+
+A claim refused on a spent or save-bound credential SHALL answer the outcome "This upload was already used or has expired; it may have been saved." and mark `handoff_spent`; a bound send's refusal SHALL never name `upload_files` as the remedy. The served line SHALL print the answer's own `outcome` or the same sentence, and SHALL name the upload's `status` read in its diagnostics line.
+
+#### Scenario: A rerun after the first send committed
+
+- **WHEN** the served line reruns a send whose ticket was already spent
+- **THEN** the refusal says the upload was already used or has expired and may have been saved, names the `status` read, and names no `upload_files` remedy
+
 ### Requirement: A Cloud cell refuses an over-cap upload before a byte moves
 
 A Cloud cell serves no parts send, so a sizeless `upload` call SHALL issue the one-request ticket at once, capped at the cell's cap. A declared `size_bytes` over that cap SHALL fail at issue. The served line SHALL carry the cap and SHALL refuse an over-cap file before any byte moves, printing the plain refusal. The refusal SHALL say nothing was kept, name the cap and the file's size, and say the file cannot be kept on Cloud yet.
