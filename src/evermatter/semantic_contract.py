@@ -2071,6 +2071,9 @@ _EnrichedMemo = tuple[
     tuple[tuple[str, str], tuple[str, str], tuple, tuple],
     SemanticCorpusContext,
     dict[str, SemanticPageState],
+    # The store census point the build stood at, or None where the census
+    # carries none: the order the memo write gate compares on overlap.
+    int | None,
 ]
 _ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
 # Only an exact matching publication can use these candidates. Two alternatives per resident
@@ -5571,7 +5574,7 @@ def build_corpus_context_with_census(
         request_budget.checkpoint()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             cached = _CORPUS_CONTEXT_CACHE.get(memo_key[0])
-            result = (context, dependency, enriched, states)
+            result = (context, dependency, enriched, states, None if census is None else _store_census_point(census))
             if prospective is not None:
                 if selection.applied_prospective and writer_visibility is None and cached is not None:
                     alternatives = _PREPARED_ENRICHMENT.setdefault(memo_key, {})
