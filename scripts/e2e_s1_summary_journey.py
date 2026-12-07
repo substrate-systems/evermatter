@@ -57,9 +57,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Release boundary: observe mode runs under the rollback's earlier release, which has no evermatter package, so it skips the helpers that import it; the D5 removal review flips it.
+import cell_memory_profile as memory_profile  # noqa: E402
+
+# Release boundary: observe mode runs under the rollback's earlier release, which has no evermatter package, so it skips the helper that imports it; the D5 removal review flips it.
 if not (__name__ == "__main__" and sys.argv[1:2] == ["--observe-query-timeouts"]):
-    import cell_memory_profile as memory_profile  # noqa: E402
     import e2e_product_loop as loop  # noqa: E402
 
 # --- the invented export and its independent reference -------------------------
