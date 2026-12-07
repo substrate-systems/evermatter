@@ -41,8 +41,9 @@ RESUMABLE_PREFIX = "exomem-upload-resumable:"
 CLAIM_PREFIX = "exomem-upload-claim:"
 #: The route a claim's served line posts its claim and the file's measured size to.
 CLAIM_PATH = "/upload/exchange"
-#: The exchange answer's response headers; the served line reads them with `curl -D` and parses no body.
-#: The names are a wire contract shared with the Cloud gateway's own exchange.
+#: The exchange answers in response headers, which the served line reads with `curl -D`; a refusal's
+#: `outcome` field leads its JSON body. The header names match the planned Cloud exchange contract
+#: (infra contract cloud-upload-sessions-v1, not yet on main).
 EXCHANGE_TOKEN_HEADER = "Exomem-Upload-Token"
 EXCHANGE_KIND_HEADER = "Exomem-Upload-Kind"
 EXCHANGE_TARGET_HEADER = "Location"

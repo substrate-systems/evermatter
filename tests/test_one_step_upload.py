@@ -716,6 +716,12 @@ def test_a_path_the_line_cannot_read_says_the_file_sentence(
     assert output.splitlines()[0] == "Not sent: the file was not found or could not be read. Nothing was kept.", output
 
 
+def test_every_outcome_sentence_is_one_quote_free_line():
+    """The line reads `outcome` with a sed cut, so the helper keeps `"` and `\\` out of it."""
+    out = upload_handoff.outcome_sentence('a "quoted" \\ path\nwith\twhitespace')
+    assert out == "a 'quoted' / path with whitespace"
+
+
 def _stub_sessions_app(*, refuse_from: int):
     """The tus endpoints the served parts line calls: open, the offset read, one refused part, the settle read."""
     from starlette.applications import Starlette
