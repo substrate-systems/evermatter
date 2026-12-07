@@ -762,16 +762,26 @@ def test_configuration_snapshot_restore_preserves_restrictive_mode(tmp_path: Pat
         path.chmod(0o666)
 
 
-def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "plugin_id",
+    # Every plugin-and-marketplace id in the wild: an install added before the
+    # marketplace rename keeps `@exomem`, a new one reads `@evermatter`, and each is
+    # recognised the same way.
+    ["exomem@exomem", "evermatter@exomem", "evermatter@evermatter"],
+)
+def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(
+    tmp_path: Path, plugin_id: str
+) -> None:
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
+    plugin_name = plugin_id.partition("@")[0]
     legacy = [
         {
-            "id": "exomem@exomem",
+            "id": plugin_id,
             "enabled": True,
             "mcpServers": {
-                "exomem": {
+                plugin_name: {
                     "command": "uvx",
-                    "args": ["exomem", "--transport", "stdio"],
+                    "args": [plugin_name, "--transport", "stdio"],
                 }
             },
         }
@@ -786,7 +796,7 @@ def test_enabled_legacy_stdio_plugin_blocks_false_shared_route_claim(tmp_path: P
     )
 
     assert code == 1
-    assert "claude plugin update exomem@exomem" in out
+    assert f"claude plugin update {plugin_id}" in out
     assert "/reload-plugins" in out
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
@@ -830,15 +840,16 @@ def test_incomplete_enabled_exomem_plugin_inventory_fails_closed(
     assert not [c for c in recorder.calls if c[1:3] == ["mcp", "add"] and "claude" in c[0]]
 
 
+@pytest.mark.parametrize("marketplace", ["exomem", "evermatter"])
 def test_an_enabled_plugin_without_an_mcp_server_does_not_block_setup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marketplace: str
 ) -> None:
     # The live host's canary would otherwise decide whether setup reaches registration.
     monkeypatch.setattr(
         setup_wizard.doctor_module, "doctor", lambda **kw: SimpleNamespace(success=True, checks=[])
     )
     vault, home = _messy_vault(tmp_path), tmp_path / "home"
-    self_hosted_only = [{"id": "evermatter-self-hosted@exomem", "enabled": True}]
+    self_hosted_only = [{"id": f"evermatter-self-hosted@{marketplace}", "enabled": True}]
     recorder = Recorder(results={"plugin list --json": (0, json.dumps(self_hosted_only), "")})
 
     _code, out = _setup(vault, home, recorder, mcp_url="https://kb.example.com/mcp")
