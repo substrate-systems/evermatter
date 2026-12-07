@@ -122,7 +122,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
 # measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# The write door's `maintenance.collections` operation, the owner's import of a file collection into the store
+# (make-vault-store-canonical D16), added 26 B to manage_memory; the wire measures 36,332 B and the total rounds
+# it up to 10.
+TOTAL_BUDGET = 36_340
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
