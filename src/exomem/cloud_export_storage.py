@@ -25,7 +25,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from botocore.session import get_session
 
 from . import cloud_cell
-from .cloud_export_protocol import PRESIGN_MAX_SECONDS
+from .cloud_export_protocol import PRESIGN_MAX_SECONDS, SIGNATURE_HEADERS
 
 # The signing region. The staging endpoint is one S3-compatible account; cellctl signs with the same fixed region.
 REGION = "us-east-1"
@@ -39,8 +39,6 @@ _CONFIG = Config(
 # One listing page is 1000 entries, the S3 maximum; a purge pass reads this many pages and then yields.
 PURGE_PAGES = 5
 _PAGE = 1000
-# The headers that a signature adds. The relay sends `Range` and `Host` itself.
-_SIGNATURE_HEADERS = frozenset({"authorization", "x-amz-date", "x-amz-content-sha256"})
 # S3 fixes these multipart integrity errors; anything else, such as a throttle or a network failure, may heal.
 _DEFINITE_COMPLETION_ERRORS = frozenset({"InvalidPart", "InvalidPartOrder", "EntityTooSmall"})
 _T = TypeVar("_T")
@@ -260,4 +258,4 @@ class ExportStorage:
         request = AWSRequest(method="GET", url=url, headers={"Range": requested_range})
         S3SigV4Auth(self._credentials, "s3", REGION).add_auth(request)
         return httpx.Headers([(name, value) for name, value in request.headers.items()
-                              if name.lower() in _SIGNATURE_HEADERS])
+                              if name.lower() in SIGNATURE_HEADERS])

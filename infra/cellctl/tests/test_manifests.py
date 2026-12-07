@@ -15,7 +15,7 @@ import pytest
 from exomem import cloud_export_protocol as export_protocol
 from exomem import cloud_import_registration as registration
 
-from cellctl import manifests
+from cellctl import export_layout, manifests
 from cellctl.exports import ExportRow, ExportSize
 from cellctl.imports import PHASES, ImportRow
 from cellctl.manifests import (
@@ -330,6 +330,11 @@ def test_a_protected_export_job_is_the_pod_that_the_executor_admits(step: str) -
     secret_refs = {(e["valueFrom"]["secretKeyRef"]["name"], e["valueFrom"]["secretKeyRef"]["key"])
                    for e in container["env"] if "secretKeyRef" in e.get("valueFrom", {})}
     assert "--part-url" not in container["command"] and secret_refs <= {("cell-credentials", "backed-up")}
+
+
+def test_the_layouts_part_bound_is_the_protocols() -> None:
+    """Defect: cellctl's bound drifts above the protocol's, so it plans packs the upload and the executor refuse."""
+    assert export_layout.MAX_PARTS == export_protocol.MAX_PARTS
 
 
 @pytest.mark.parametrize(

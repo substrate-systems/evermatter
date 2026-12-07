@@ -11,10 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .cloud_export_protocol import VERIFY_BLOCK_BYTES
-
-# S3 SigV4 defines these authentication headers, including the optional STS token.
-_SIGNATURE_HEADERS = frozenset({"authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"})
+from .cloud_export_protocol import SIGNATURE_HEADERS, VERIFY_BLOCK_BYTES
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +82,7 @@ class _AuthenticatedReadback:
         content_range = f"bytes {offset}-{last}/{self.archive.ciphertext_bytes}"
         try:
             signed = self.sign_read(str(self.target), request_range)
-            if not signed.get("Authorization") or not set(signed) <= _SIGNATURE_HEADERS:
+            if not signed.get("Authorization") or not set(signed) <= SIGNATURE_HEADERS:
                 raise ReadbackRefused
             # Only the relay controls the URL, headers that route the request, and transport settings.
             request = httpx.Request("GET", self.target, headers=[

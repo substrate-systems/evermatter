@@ -29,6 +29,10 @@ PHASE_STEPS = {
 # days, and the chart's export TTL guard reads this value.
 PRESIGN_MAX_SECONDS = 7 * 24 * 3600
 
+# The headers that a SigV4 signature adds, including the optional STS token. The signer in `cloud_export_storage`
+# and the range check in `cloud_export_readback` keep one set; the relay sends `Range` and `Host` itself.
+SIGNATURE_HEADERS = frozenset({"authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"})
+
 # How long the executor works on one call before it answers. The cell client waits a little longer, so the
 # executor's answer, and not a client timeout, ends the call. A seal covers the provider's completion; a range, one
 # provider read.
