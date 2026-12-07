@@ -51,6 +51,17 @@ class Machine:
         }
 
 
+@pytest.fixture(autouse=True)
+def _no_real_service_manager(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A test that forgets its own stand-in must fail, not stop or restart the developer's live service.
+    guard = tmp_path_factory.mktemp("service-manager-guard")
+    for name in ("systemctl", "launchctl", "sc.exe"):
+        stub = guard / name
+        stub.write_text("#!/bin/sh\necho 'test reached the real service manager' >&2\nexit 97\n")
+        stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{guard}{os.pathsep}{os.environ['PATH']}")
+
+
 @pytest.fixture
 def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     home = tmp_path / "home"
