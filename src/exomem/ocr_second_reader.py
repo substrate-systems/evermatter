@@ -624,6 +624,22 @@ def _always_read_ignored(tesseract_cmd: str) -> str | None:
         return "no-inventory"  # Tesseract could not list its models, so the list cannot be applied
 
 
+def fetch_models() -> tuple[str, ...] | None:
+    """Fetch the served artifact that the enabled recognisers need, for `evermatter warm`; None when nothing is enabled.
+
+    It returns the recognisers that can run and raises `RuntimeError` naming every problem, so warm
+    reports a failure instead of a skip. A Cloud cell ignores the setting, so it fetches nothing there.
+    """
+    entry = load_entry()
+    setting = configured_setting(entry)
+    if not setting.names or cloud_mode_enabled(os.environ):
+        return None
+    readiness = check_runtime(entry, setting.names)
+    if readiness.problems:
+        raise RuntimeError("; ".join(problem.detail for problem in readiness.problems))
+    return readiness.runnable
+
+
 def diagnose(env: Mapping[str, str] | None = None, tesseract_cmd: str | None = None) -> Diagnosis | None:
     """Whether the second reader can run here, and why not; None when the setting is unset or off.
 
