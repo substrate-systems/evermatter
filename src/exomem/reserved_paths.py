@@ -651,12 +651,18 @@ class _FileEffect:
 
 
 @contextmanager
-def _effect_registered_or_dropped(vault_root: Path, *, applies: bool) -> Iterator[_FileEffect]:
+def _effect_registered_or_dropped(
+    vault_root: Path, *, applies: bool, drop_on_return: bool = False
+) -> Iterator[_FileEffect]:
     """Drop the warm inventory when a scope raises after its file effect and before registration.
 
     A check after the effect, or the registration itself, can still raise. The new name then holds
     a private file that the inventory lacks, so the inventory and the scope's logged names cannot
     be trusted. External-state names never enter the inventory.
+
+    A scope that reports a refusal by returning, or that can end with names it has not registered,
+    sets ``drop_on_return``: its normal exit drops the inventory too while ``effect.done`` is set, so
+    it clears ``done`` once it has registered the names.
     """
     effect = _FileEffect()
     try:
@@ -665,6 +671,8 @@ def _effect_registered_or_dropped(vault_root: Path, *, applies: bool) -> Iterato
         if applies and effect.done:
             invalidate_identity_catalogue(vault_root)
         raise
+    if applies and drop_on_return and effect.done:
+        invalidate_identity_catalogue(vault_root)
 
 
 def _name_holds(
@@ -700,6 +708,10 @@ CATALOGUE_BACKUP_EXCLUDE_NAMES = (
     *_sqlite_family(f"{_LEXICAL_REBUILD_PREFIX}*{_LEXICAL_REBUILD_SUFFIX}"),
 )
 FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
+# A pending kept copy of fixity (an operator's offer or a failed repair) holds an original's full bytes, which the backup
+# already holds in their place. The folder and suffix are `original_fixity.STORE_DIRNAME` and its kept-copy suffix;
+# tests/test_cell_original_offer.py pins both. cellctl keeps a mirror, as it does for the face index.
+ORIGINAL_KEPT_COPY_NAMES = ("original-fixity/*.kept",)
 
 
 _REGISTRY = (

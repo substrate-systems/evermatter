@@ -57,6 +57,14 @@ _LIST_AGAIN = (
 #: of a resolve both say it. A held binary waits for a later release; a file above the projector's
 #: body limit cannot be read whole to save or adopt.
 BINARY_BLOCK = "Binaries cannot be resolved here yet and stay held until a later release adds that."
+#: A held page whose file is also the file of its stored case twin: the volume folds case, so the two
+#: stored spellings share one file, and keep-mine or keep-store would put one page's bytes over the other.
+#: A governed move of the held page is the exit that the projector settles (``_release_twin_holds``).
+TWIN_BLOCK = (
+    "This page shares one file with `{twin}`, which differs from it only by case, on a volume that folds "
+    "case. Keeping either side would write one page over the other, so it stays held. Move this page to "
+    "a name of its own with a governed move: the hold then ends, and both pages keep their bytes."
+)
 LARGE_BLOCK = (
     f"A file above {projector.HELD_BODY_LIMIT // 2**20} MiB cannot be saved or adopted here, "
     "so it stays held."
@@ -160,6 +168,7 @@ def list_held(
         rows = [row for row in rows if (unrestricted or ownership.relation_source(row[0]) is None)
                 and (may_see is None or may_see(row[0]))]
         stored = {row[0]: _store_facts(view, row[0]) for row in rows}
+        twins = view.file_twins(row[0] for row in rows)
         check_witness = not unrestricted and relationship_files.projection_witness_available(view.connection)
     by_path = {row[0]: row for row in rows}
     items: list[HeldItem] = []
@@ -168,7 +177,9 @@ def list_held(
         paths = [rel for rel, disk in batch if disk.body is not None and ownership.is_markdown(rel)]
         projected = _list_witnesses(root, paths) if check_witness else {}
         for rel, disk in batch:
-            item = _listed_item(by_path[rel], disk, stored[rel], unrestricted, projected.get(rel))
+            item = _listed_item(
+                by_path[rel], disk, stored[rel], unrestricted, projected.get(rel), _shared_twin(root, rel, twins.get(rel)),
+            )
             if item is not None:
                 items.append(item)
     return items
@@ -194,11 +205,11 @@ def _list_witnesses(root: Path, paths: list[str]) -> dict[str, tuple[bytes | Non
 
 def _listed_item(
     row: tuple, disk: _Disk, store: StoreFacts | None, unrestricted: bool,
-    projected: tuple[bytes | None, str] | None,
+    projected: tuple[bytes | None, str] | None, shared_twin: str | None = None,
 ) -> HeldItem | None:
     from . import relationship_files
 
-    item = _item(row, disk.file, store)
+    item = _item(row, disk.file, store, shared_twin)
     if not ownership.is_markdown(item.path) or disk.file.exists is not True:
         return item
     if disk.body is None:
@@ -290,7 +301,7 @@ def resolve_held(
             f"Leave it held. {BINARY_BLOCK}",
         )
     writer = writer or _bound_writer(root)
-    row, store, page = _read_store(root, rel, with_body=choice == KEEP_STORE)
+    row, store, page, twin = _read_store(root, rel, with_body=choice == KEEP_STORE)
     disk = _observe(root, [rel], keep_body=True)[rel]
     if disk.file.unreadable is not None:
         raise OpError(
@@ -299,7 +310,16 @@ def resolve_held(
             "Make the file a readable regular file, not a symlink or a folder, "
             "then list the held items again.",
         )
-    item = _item(row, disk.file, store)
+    shared = _shared_twin(root, rel, twin)
+    item = _item(row, disk.file, store, shared)
+    if shared is not None:
+        from . import case_check
+
+        raise OpError(
+            case_check.COLLISION,
+            f"{rel}: its file is also the file of `{shared}`, so neither choice can resolve it",
+            f"Leave it held. {item.blocked}",
+        )
     if item.blocked is not None:
         raise OpError(
             TOO_LARGE,
@@ -444,8 +464,9 @@ def _store_facts(view: read.StoreSnapshot, rel: str) -> StoreFacts | None:
 
 def _read_store(
     root: Path, rel: str, *, with_body: bool
-) -> tuple[tuple, StoreFacts | None, read.StoredPage | None]:
-    """The held row at ``rel``, the store's facts for the path and, on request, its stored page."""
+) -> tuple[tuple, StoreFacts | None, read.StoredPage | None, str | None]:
+    """The held row at ``rel``, the store's facts for the path, on request its stored page, and its stored
+    case twin or None."""
     with read.snapshot(root) as view:
         row = view.connection.execute(
             f"SELECT {_ITEM_COLUMNS} FROM store_held WHERE path = ?", (rel,)
@@ -454,10 +475,24 @@ def _read_store(
             raise nothing_held(rel)
         page = view.page(rel) if with_body else None
         store = _store_facts(view, rel)
-    return row, store, page
+        twin = view.file_twins((rel,)).get(rel)
+    return row, store, page, twin
 
 
-def _item(row: tuple, file: PersonFile, store: StoreFacts | None) -> HeldItem:
+def _shared_twin(root: Path, rel: str, twin: str | None) -> str | None:
+    """``twin`` when its file on disk is the file at ``rel`` (a volume that folds case), else None.
+
+    On a volume that keeps case the two spellings are two files, and the held item resolves as any other.
+    """
+    if twin is None:
+        return None
+    try:
+        return twin if os.path.samefile(root / rel, root / twin) else None
+    except OSError:
+        return None
+
+
+def _item(row: tuple, file: PersonFile, store: StoreFacts | None, shared_twin: str | None = None) -> HeldItem:
     rel, kind, held_revision, held_sha256, detected_at = row
     witness = [
         rel,
@@ -476,6 +511,8 @@ def _item(row: tuple, file: PersonFile, store: StoreFacts | None) -> HeldItem:
     relations_file = ownership.relation_source(rel) is not None
     if ownership.classify(rel) is not ownership.Ownership.PAGE and not relations_file:
         blocked = BINARY_BLOCK
+    elif shared_twin is not None:
+        blocked = TWIN_BLOCK.format(twin=shared_twin)
     elif file.size is not None and file.size > projector.HELD_BODY_LIMIT:
         blocked = LARGE_BLOCK
     else:

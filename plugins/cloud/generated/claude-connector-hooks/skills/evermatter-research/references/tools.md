@@ -15,6 +15,7 @@ has the same name as the write, call it first: it previews the write.
 | Write a file that no typed tool writes, such as an owner skill | `manage_memory(operation="files.create", arguments={"path": "<path>", "content": "<text>"})` | Use a typed tool when one fits; Sources and Evidence refuse it |
 | Add text to the end of a file | `manage_memory(operation="files.append", arguments={"path": "<path>", "content": "<text>"})` | Sources and Evidence refuse it |
 | Rename or move a page | `manage_memory(operation="files.move", arguments={"old_path": "<from>", "new_path": "<to>"})` | Preview with `files.move` on `inspect_memory`; inbound links follow by default. Moves of many pages go through curation ([vault care](vault-care.md)) |
+| Change a page's kind, such as a profile note that should be a person entity | `manage_memory(operation="files.move", arguments={"old_path": "<from>", "new_path": "<folder of the new kind>/<name>.md", "fields": {"type": "entity", "entity_type": "person"}})` | The new kind decides the folder and runs its checks; the page keeps its identity, body and links. `null` removes a key. The reply names kept fields the new kind does not declare and links that now need a specific relation. Its `moved_from` entry records the prior values, so a move back with them restores the page |
 | Delete a file or folder | `manage_memory(operation="files.delete", arguments={"path": "<path>", "confirm": true})` | Moves it to the trash. Prefer `supersede_note` for a changed conclusion ([supersession](supersession.md)) |
 | See or restore deleted files | `inspect_memory(operation="files.trash")`, then `manage_memory(operation="files.recover", arguments={"trash_path": "<entry>"})` | |
 | Give a Source another kind or domain | `files.reclassify` on `inspect_memory`, then on `manage_memory` with a `reason`; `files.revert_reclassification` undoes it | |
@@ -59,7 +60,7 @@ on Evermatter Cloud.
 4. Save the reply as JSON, for example `handoff.json`. Its token is a secret: never print it or put it
    in a message. Send within fifteen minutes; the token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
-   (CLI only). A sandbox can install it with `pip install evermatter==0.227.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   (CLI only). A sandbox can install it with `pip install evermatter==0.228.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    Add no other field: the service refuses it, and a refused send uses up the token.
@@ -91,7 +92,7 @@ and never by you. A link that no provider row covers saves the link and the pers
 1. Ask the person to run `evermatter save <link> --browser <browser>` where they are signed in to the
    site. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.227.0'`.
+   `pip install 'evermatter[link]==0.228.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds

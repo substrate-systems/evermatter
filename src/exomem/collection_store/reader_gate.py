@@ -12,7 +12,8 @@ outer read can free.
 
 The gate closes only while the store thread attempts the truncating WAL copy, or while a writer
 takeover's settlement installs the vault replica over the store file (``closed_for_copy``): an open
-snapshot keeps the WAL from resetting and the file from being replaced. A store read that meets the
+snapshot keeps the WAL from resetting and the file from being replaced. The two can overlap, so the
+gate counts its closures and reopens when the last one ends. A store read that meets the
 closed gate waits for it to reopen, up to the read's own deadline. A short internal reader waits for
 it too (``take_reserve(until=...)``), up to the drain bound plus ``COPY_WAIT_SECONDS``, because the
 closure is short and refusing it would turn every closing into a burst of refusals; it still never
@@ -85,9 +86,22 @@ class ReaderGate:
         self._condition = threading.Condition()
         self._held: list[ReadSlot] = []
         self._waiting: deque[_Waiter] = deque()
-        self._closed = False
-        self._reopen_by = 0.0  # while closed: the instant past which a waiting reader gives up
-        self._refusal = None  # while closed: what a store read raises when its wait ends there
+        # The closures in force, oldest first: each one's refusal, what a store read raises when its wait ends at
+        # the gate, and its bound, the instant past which a waiting internal reader gives up. The gate reopens
+        # when the last one ends, and the oldest one still open answers for it.
+        self._closures: list[tuple[object, float]] = []
+
+    @property
+    def _closed(self) -> bool:
+        return bool(self._closures)
+
+    @property
+    def _refusal(self):
+        return self._closures[0][0] if self._closures else None
+
+    @property
+    def _reopen_by(self) -> float:
+        return self._closures[0][1] if self._closures else 0.0
 
     @property
     def per_client(self) -> int:
@@ -162,13 +176,17 @@ class ReaderGate:
         the WAL or one installation of the vault replica.
 
         Yields whether every snapshot ended within ``max_wait`` seconds. The copy runs either way, as it
-        would have, and leaves the frames that a snapshot still holds. The gate reopens when the block ends.
-        ``refusal`` makes the error that a store read raises when its deadline ends at the gate.
+        would have, and leaves the frames that a snapshot still holds. ``refusal`` makes the error that a
+        store read raises when its deadline ends at the gate.
+
+        Closures can overlap: an adoption can settle on a request thread while the store thread copies the
+        WAL. The gate keeps each one's refusal and bound, and reopens when the last one ends. The oldest
+        closure still open answers for the gate, so a reader at it never hears of a closure that has ended.
         """
         until = time.monotonic() + max_wait
+        closure = (refusal, until + COPY_WAIT_SECONDS)
         with self._condition:
-            self._closed, self._refusal = True, refusal
-            self._reopen_by = until + COPY_WAIT_SECONDS
+            self._closures.append(closure)
             while self._held and (left := until - time.monotonic()) > 0:
                 self._condition.wait(left)
             drained = not self._held
@@ -176,7 +194,7 @@ class ReaderGate:
             yield drained
         finally:
             with self._condition:
-                self._closed, self._refusal = False, None
+                self._closures.remove(closure)
                 self._condition.notify_all()
 
     def open_slots(self) -> int:

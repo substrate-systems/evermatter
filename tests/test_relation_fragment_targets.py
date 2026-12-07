@@ -197,7 +197,11 @@ def test_a_rich_unit_relation_keeps_its_fact_identity_when_the_emitted_scheme_ch
     """A rich unit's relation keeps one identity across the writer switch (design D0)."""
     monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
 
-    def identities(root: Path) -> list[str]:
+    def identities(directory: Path, scheme: str) -> list[str]:
+        """The relation identities of a vault built and read while the writer emits ``scheme``."""
+        monkeypatch.setattr(context_refs, "SCHEME", scheme)
+        monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{scheme}://{memory_refs.NAMESPACE}")
+        root = _vault(directory)
         corpus = semantic_contract.build_corpus_context(root)
         return [
             fact.identity
@@ -205,11 +209,9 @@ def test_a_rich_unit_relation_keeps_its_fact_identity_when_the_emitted_scheme_ch
             if fact.origin == "semantic_relation"
         ]
 
-    before = identities(_vault(tmp_path / "before"))
-    new_scheme = context_refs.SCHEMES[1]
-    monkeypatch.setattr(context_refs, "SCHEME", new_scheme)
-    monkeypatch.setattr(memory_refs, "REF_PREFIX", f"{new_scheme}://{memory_refs.NAMESPACE}")
-    after = identities(_vault(tmp_path / "after"))
+    old_scheme, new_scheme = context_refs.SCHEMES
+    before = identities(tmp_path / "before", old_scheme)
+    after = identities(tmp_path / "after", new_scheme)
     assert before and after == before
 
 

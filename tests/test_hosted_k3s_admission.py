@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import copy
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -339,9 +342,10 @@ def test_exact_k3s_accepts_only_the_rendered_service_account_token_audience(
 
 
 @pytest.mark.timeout(180)
-def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k3s: str) -> None:
+def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(
+    k3s: str, request: pytest.FixtureRequest
+) -> None:
     """A deploy cannot inject a command; offline Job admission trusts only its cell StatefulSet."""
-    import copy
 
     rendered = _run(
         [
@@ -368,6 +372,11 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
         and doc["metadata"]["name"] in names
     ]
     _kubectl(k3s, ["apply", "-f", "-"], documents=policies)
+    # The Job policy denies every Job in a cloud-cell namespace that has no StatefulSet named `cell`. The tests that
+    # follow share this cluster and create such namespaces, so this test removes the policies it installs.
+    request.addfinalizer(
+        lambda: _kubectl(k3s, ["delete", "-f", "-", "--ignore-not-found"], documents=policies, check=False)
+    )
     namespace = "deploy-proof"
     _kubectl(k3s, ["create", "namespace", namespace])
     deployment = {
@@ -598,17 +607,23 @@ def test_deploy_cannot_change_commands_or_metadata_and_jobs_use_admitted_image(k
     assert defaulted.returncode == 0, defaulted.stderr
 
 
+def _apply_admission_manifest(k3s: str) -> Callable[[str], None]:
+    """`apply(name)` applies one file of infra/image-admission, the way the operator does."""
+    def apply(name: str) -> None:
+        documents = list(yaml.safe_load_all((ROOT / "infra/image-admission" / name).read_text()))
+        _kubectl(k3s, ["apply", "-f", "-"], documents=documents)
+
+    return apply
+
+
 @pytest.mark.timeout(180)
 def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str) -> None:
-    manifests = ROOT / "infra/image-admission"
     managed, scratch = ("qualification-managed", "qualification-scratch")
     for namespace, label in ((managed, "exomem.io/cloud-cell"), (scratch, "exomem.io/scratch-of")):
         _kubectl(k3s, ["create", "namespace", namespace])
         _kubectl(k3s, ["label", "namespace", namespace, f"{label}=fixture"])
 
-    def apply(name: str) -> None:
-        _kubectl(k3s, ["apply", "-f", "-"], documents=list(yaml.safe_load_all((manifests / name).read_text())))
-
+    apply = _apply_admission_manifest(k3s)
     apply("qualification-record.yaml")
     _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
     current, old, updated = (f"ghcr.io/fixture/cell@sha256:{mark * 64}" for mark in "abc")
@@ -633,6 +648,12 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
     ):
         result = _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"images": images}})], check=False)
         assert result.returncode and reason in result.stderr, result.stderr
+    # A raised floor passes the other two rules only when every recorded image meets it, so an operator first
+    # records the current image at 0.224.0. Then only the verifier rule can refuse the verifier's floor patch.
+    _kubectl(k3s, ["-n", "exomem-release-policy", "patch", "cellimagequalification/current", "--type=merge",
+                   "-p", json.dumps({"spec": {"images": {current: "0.224.0"}}})])
+    result = _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"floor": "0.224.0"}})], check=False)
+    assert result.returncode and "can append images" in result.stderr, result.stderr
     _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"images": {updated: "0.224.0"}}})])
     remaining = {f"ghcr.io/fixture/cell@sha256:{index:064x}": "0.224.0" for index in range(1022)}
     _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"images": remaining}})])
@@ -701,6 +722,406 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
     finally:
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", "exomem-qualified-cell-image",
                        "exomem-qualify-scratch-cell-images", "--ignore-not-found"], check=False)
+
+
+RELEASE_POLICY = "exomem-release-policy"
+RECORD_POLICY = "exomem-cell-image-qualification-record"
+IMAGE_POLICY = "exomem-qualified-cell-image"
+FLOOR_REFUSAL = "Under the backup retention floor, a container that holds the repository credential may run only"
+SHARED_PROCESS_REFUSAL = "Under the backup retention floor, a pod that holds the repository credential cannot share"
+EPHEMERAL_REFUSAL = "Under the backup retention floor, an ephemeral container cannot target a container that holds"
+EXEC_REFUSAL = "Under the backup retention floor, a lifecycle hook or probe on a container that holds the repository credential"
+FLOOR_HOLD_STARTED_AT = "2026-01-01T02:00:00+00:00"
+
+
+def _restore_tool() -> Any:
+    """The operator restore tools' renderers, loaded from the script as the operator runs it."""
+    path = ROOT / "infra/scripts/cloud_restore_manifests.py"
+    spec = importlib.util.spec_from_file_location("cloud_restore_manifests", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclass resolves annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict[str, dict[str, Any]]:
+    """Every Job that holds the repository credential, as the real renderers write it with closed pod templates:
+    cellctl's backup, clone restore and verification Jobs, and the restore tools' restore and original-offer Jobs."""
+
+    def spec(hold: str | None = None) -> Any:
+        return cellctl.CellManifestSpec(
+            cell_id=CELLCTL_CELL_ID, image=image, replicas=0, read_only=False, enforce_pod_templates=True,
+            hold_kind=hold, hold_started_at=FLOOR_HOLD_STARTED_AT if hold else None, b2_key_id=stored_key_id)
+
+    store = {"bucket_name": BACKUP_BUCKET, "endpoint": BACKUP_ENDPOINT}
+    settings = tool.PlatformSettings(
+        object_storage_bucket=BACKUP_BUCKET, object_storage_endpoint=BACKUP_ENDPOINT,
+        cell_data_backup_bucket=BACKUP_BUCKET, cell_data_endpoint=BACKUP_ENDPOINT, job_egress_except=(),
+        enforce_pod_templates=True)
+    statefulset = {"spec": {"template": {"spec": {"containers": [{"name": "exomem", "image": image}]}}}}
+    snapshot = "a" * 64
+    jobs = {
+        f"backup-{retention}": cellctl.render_backup_job(spec("backup"), **store, retention=retention)
+        for retention in ("daily", "hourly", "none")
+    }
+    jobs["clone-restore"] = cellctl.render_clone_restore_job(spec("restore"), snapshot_claim="cell-clone")
+    jobs["restore"] = cellctl.render_restore_job(spec("restore"), **store, snapshot_id=snapshot)
+    jobs["verify"] = cellctl.render_restic_verify_job(
+        spec(), **store, attempt_id="attempt", part=1, total=10, download_kib_per_second=1024,
+        deadline_seconds=300, start_before=4102444800, statefulset_uid="uid")
+    jobs["tool-restore"] = tool.in_place_job(
+        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, snapshot=snapshot, settings=settings,
+        started_at=FLOOR_HOLD_STARTED_AT, stored_key_id=stored_key_id)
+    jobs["tool-offer"] = tool.original_offer_documents(
+        cell_id=CELLCTL_CELL_ID, statefulset=statefulset, settings=settings, stored_key_id=stored_key_id,
+        request={"snapshot": snapshot, "path": "Vault/photo.bin", "kind": "file", "sha256": "f" * 64})[-1]
+    if stored_key_id:
+        scratch = tool.scratch_documents(
+            cell_id=CELLCTL_CELL_ID, scratch=f"exo-scratch-{CELLCTL_CELL_ID}-0123abcd", snapshot=snapshot,
+            image=image, storage_gib=10, settings=settings, started_at=FLOOR_HOLD_STARTED_AT,
+            storage_class="exomem-cloud-encrypted",
+            credential={"backup-password": "p", "b2-key-id": stored_key_id, "b2-key-secret": "s"})
+        jobs["tool-scratch-restore"] = scratch[-1]
+    # The restore Job as a restore tool without the setting renders it: the legacy shell fallback.
+    legacy = replace(spec("restore"), enforce_pod_templates=False)
+    jobs["restore-with-fallback"] = cellctl.render_restore_job(legacy, **store, snapshot_id=snapshot)
+    return jobs
+
+
+def _in_namespace(job: dict[str, Any], namespace: str, image: str) -> dict[str, Any]:
+    """A rendered Job moved into the fixture namespace and onto the qualified image; its pod stays as rendered."""
+    moved = copy.deepcopy(job)
+    moved["metadata"] = {"name": "floor-fixture", "namespace": namespace}
+    pod = moved["spec"]["template"]["spec"]
+    for container in (*pod["containers"], *pod.get("initContainers", [])):
+        container["image"] = image
+    return moved
+
+
+def _secret_env(secret: str, key: str) -> list[dict[str, Any]]:
+    return [{"name": "REPOSITORY_CREDENTIAL", "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}}]
+
+
+@pytest.mark.timeout(300)
+def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowered(
+    k3s: str, cellctl_manifests: Any
+) -> None:
+    """One ordered story, because the floor cannot be unset: no floor, the floor set, then the floor held."""
+    namespace = "floor-cell"
+    apply = _apply_admission_manifest(k3s)
+    _kubectl(k3s, ["create", "namespace", namespace])
+    _kubectl(k3s, ["label", "namespace", namespace, "exomem.io/cloud-cell=fixture"])
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    fixture_image = f"ghcr.io/fixture/cell@sha256:{'d' * 64}"
+    record = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": "0.223.0", "images": {fixture_image: "0.223.0"}},
+    }
+    below_floor = {**record, "spec": {"floor": "0.223.0", "images": {fixture_image: "0.222.0"}}}
+    _wait_for_admission_policy(k3s, RECORD_POLICY, ["create", "-f", "-"], documents=[below_floor])
+    # The qualification test above may have made the record already; a second record is refused as a duplicate.
+    existing = _kubectl(k3s, ["get", "cellimagequalification/current", "-n", RELEASE_POLICY, "--output=json"],
+                        check=False)
+    if existing.returncode == 0:
+        image = next(iter(json.loads(existing.stdout)["spec"]["images"]))
+    else:
+        image = fixture_image
+        _kubectl(k3s, ["create", "-f", "-"], documents=[record])
+
+    def workload(kind: str, containers: list[dict[str, Any]], init: list[dict[str, Any]] | None = None,
+                 volumes: list[dict[str, Any]] | None = None, **pod: Any) -> dict[str, Any]:
+        spec: dict[str, Any] = {"containers": containers, **pod}
+        if init:
+            spec["initContainers"] = init
+        if volumes:
+            spec["volumes"] = volumes
+        metadata = {"name": "floor-fixture", "namespace": namespace}
+        if kind == "Pod":
+            return {"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}
+        return {"apiVersion": "batch/v1", "kind": "Job", "metadata": metadata,
+                "spec": {"template": {"spec": {**spec, "restartPolicy": "Never"}}}}
+
+    def holder(command: list[str], *, args: list[str] | None = None, env: list[dict[str, Any]] | None = None,
+               **extra: Any) -> dict[str, Any]:
+        container = {"name": "main", "image": image, "command": command,
+                     "env": env if env is not None else _secret_env("cell-object-store-key", "applicationKey")}
+        return {**container, **({"args": args} if args else {}), **extra}
+
+    def create(resource: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        return _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[resource], check=False)
+
+    def refused(resource: dict[str, Any], message: str = FLOOR_REFUSAL) -> None:
+        result = create(resource)
+        assert _denied_by(IMAGE_POLICY, message, binding=IMAGE_POLICY)(result), _errors(result)
+
+    def admitted(resource: dict[str, Any]) -> None:
+        result = create(resource)
+        assert result.returncode == 0, _errors(result)
+
+    def patch(spec: dict[str, Any], *, verifier: bool = False) -> subprocess.CompletedProcess[str]:
+        who = ["--as=system:serviceaccount:exomem-release-policy:release-verifier"] if verifier else []
+        return _kubectl(k3s, [*who, "-n", RELEASE_POLICY, "patch", "cellimagequalification/current",
+                              "--type=merge", "-p", json.dumps({"spec": spec})], check=False)
+
+    def record_refusal(result: subprocess.CompletedProcess[str], message: str) -> None:
+        assert _denied_by(RECORD_POLICY, message, binding=RECORD_POLICY)(result), _errors(result)
+
+    # The Jobs the platform really renders, for a cell with a custodian key and for a cell with a stored key.
+    real = {stored: {name: _in_namespace(job, namespace, image)
+                     for name, job in _floor_jobs(cellctl_manifests, _restore_tool(), image, stored).items()}
+            for stored in ("", "stored-id")}
+    hourly = real[""]["backup-hourly"]["spec"]["template"]["spec"]["containers"][0]["command"]
+    assert hourly[4:7] == ["exomem", "cell-backup", "--retention"], hourly  # the indexes below follow this layout
+
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+    try:
+        _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"], documents=[
+            workload("Job", [{"name": "main", "image": f"ghcr.io/fixture/cell@sha256:{'e' * 64}"}])])
+
+        # Without the floor, the commands the floor refuses are admitted.
+        admitted(real[""]["backup-daily"])
+        admitted(workload("Job", [holder(["sh", "-c", "restic snapshots"])]))
+        # The release verifier cannot set the floor: it is a spec field outside images.
+        record_refusal(patch({"backupRetentionFloor": "hourly"}, verifier=True),
+                       "The release verifier can append images to the existing record.")
+
+        assert patch({"backupRetentionFloor": "hourly"}).returncode == 0
+        floor_in_force = _settled(lambda: create(workload("Job", [holder([*hourly[:7], "daily", *hourly[8:]])])),
+                                  lambda result: result.returncode != 0)
+        assert _denied_by(IMAGE_POLICY, FLOOR_REFUSAL, binding=IMAGE_POLICY)(floor_in_force), _errors(floor_in_force)
+
+        # Refused under the floor: a holder's command other than the four fixed ones, and a second command that runs
+        # in or beside a holder. Environment and mount overrides stay with the chart's closed templates.
+        for jobs in real.values():
+            refused(jobs["backup-daily"])
+            # A restore Job that keeps cellctl's shell fallback is the one an operator tool without closed templates
+            # would render.
+            refused(jobs["restore-with-fallback"])
+        daily = [*hourly[:7], "daily", *hourly[8:]]
+        refused(workload("Job", [holder(daily)]))
+        refused(workload("Job", [holder([*hourly[:6], "--retention=daily", *hourly[8:]])]))
+        refused(workload("Job", [holder(hourly[:7], args=["daily", *hourly[8:]])]))
+        refused(workload("Job", [holder([*hourly, "--extra"])]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --keep-last 1 --prune"])]))
+        refused(workload("Job", [{"name": "main", "image": image}],
+                         init=[holder(["sh", "-c", "restic forget --keep-last 1 --prune"], name="init")]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"], env=[],
+                                        envFrom=[{"secretRef": {"name": "cell-object-store-key"}}])]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"], env=[],
+                                        volumeMounts=[{"name": "key", "mountPath": "/key"}])],
+                         volumes=[{"name": "key", "secret": {"secretName": "cell-object-store-key"}}]))
+        refused(workload("Job", [holder(["sh", "-c", "restic forget --prune"],
+                                        env=_secret_env("cell-credentials", "b2-key-secret"))]))
+        refused(workload("Pod", [holder(daily)]))
+        # Cell processes do not set PR_SET_DUMPABLE, so a second container in a shared process namespace could read
+        # the key from /proc.
+        refused(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sleep", "1"]}],
+                         shareProcessNamespace=True), SHARED_PROCESS_REFUSAL)
+
+        # An exec hook or exec probe on a holder runs another command in it. An HTTP handler runs none.
+        exec_handler = {"exec": {"command": ["restic", "forget", "--prune"]}}
+        for field, handler in (("livenessProbe", exec_handler), ("readinessProbe", exec_handler), ("startupProbe", exec_handler),
+                               ("lifecycle", {"postStart": exec_handler}), ("lifecycle", {"preStop": exec_handler})):
+            refused(workload("Job", [holder(hourly, **{field: handler})]), EXEC_REFUSAL)
+
+        # Admitted under the floor: the Jobs the platform renders, and containers that hold no repository credential.
+        for jobs in real.values():
+            for name, job in jobs.items():
+                if name not in ("backup-daily", "restore-with-fallback"):
+                    admitted(job)
+        admitted(workload("Pod", [holder(hourly)]))
+        admitted(workload("Pod", [holder(hourly, livenessProbe={"httpGet": {"path": "/health", "port": 8080}},
+                                         lifecycle={"preStop": {"httpGet": {"path": "/stop", "port": 8080}}})]))
+        admitted(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sleep", "1"],
+                                                   "livenessProbe": exec_handler}]))
+        admitted(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sh", "-c", "sleep 1"]}]))
+        admitted(workload("Job", [{"name": "main", "image": image, "command": ["sleep", "1"]}], shareProcessNamespace=True))
+        admitted(workload("Job", [holder(["sh", "-c", "run"], env=_secret_env("cell-credentials", "backup-password"))]))
+
+        # An ephemeral container shares the process namespace of the container that it targets. The update needs a
+        # stored Pod; the image never starts here because the node cannot pull it.
+        sidecar = {"name": "sidecar", "image": image, "command": ["sleep", "1"]}
+        _kubectl(k3s, ["create", "-f", "-"], documents=[workload("Pod", [holder(hourly), sidecar])])
+
+        def ephemeral(target: str) -> subprocess.CompletedProcess[str]:
+            added = {"spec": {"ephemeralContainers": [{"name": "debugger", "image": image, "command": ["sleep", "1"],
+                                                       "targetContainerName": target}]}}
+            return _kubectl(k3s, ["-n", namespace, "patch", "pod", "floor-fixture", "--subresource=ephemeralcontainers",
+                                  "--type=strategic", "--patch", json.dumps(added), "--dry-run=server"], check=False)
+
+        targets_holder = ephemeral("main")
+        assert _denied_by(IMAGE_POLICY, EPHEMERAL_REFUSAL, binding=IMAGE_POLICY)(targets_holder), _errors(targets_holder)
+        targets_other = ephemeral("sidecar")
+        assert targets_other.returncode == 0, _errors(targets_other)
+
+        # The floor holds: neither the operator's record nor the verifier can clear or change it.
+        record_refusal(patch({"backupRetentionFloor": None}), "The backup retention floor cannot be removed once set.")
+        record_refusal(patch({"backupRetentionFloor": None}, verifier=True),
+                       "The backup retention floor cannot be removed once set.")
+        unsupported = patch({"backupRetentionFloor": "daily"})
+        assert unsupported.returncode and 'Unsupported value: "daily"' in unsupported.stderr, _errors(unsupported)
+    finally:
+        _kubectl(k3s, ["-n", namespace, "delete", "pod", "floor-fixture", "--ignore-not-found", "--wait=false"], check=False)
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
+                       "--ignore-not-found"], check=False)
+
+
+def _floor_raise_tool() -> Any:
+    """The floor-raise command, loaded from the script as the operator runs it."""
+    path = ROOT / "infra/scripts/raise_cell_image_floor.py"
+    spec = importlib.util.spec_from_file_location("raise_cell_image_floor_k3s", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.timeout(300)
+def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_the_raise(
+    k3s: str, cellctl_manifests: Any
+) -> None:
+    """The command runs against the live API server: the review, the census, the merge patch and the admission poll."""
+    tool = _floor_raise_tool()
+    completed = sys.modules["platform_upgrade"].Completed
+    # They sort before any namespace that another case leaves, and the command probes the first namespace of each binding.
+    managed, scratch = "a-raise-cell", "a-raise-scratch"
+    old, kept = (f"ghcr.io/fixture/cell@sha256:{mark * 64}" for mark in "78")
+    for namespace, label in ((managed, "exomem.io/cloud-cell"), (scratch, "exomem.io/scratch-of")):
+        _kubectl(k3s, ["apply", "-f", "-"], documents=[{
+            "apiVersion": "v1", "kind": "Namespace",
+            "metadata": {"name": namespace, "labels": {
+                label: "fixture", "pod-security.kubernetes.io/enforce": "restricted",
+                "pod-security.kubernetes.io/enforce-version": cellctl_manifests.POD_SECURITY_VERSION}}}])
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    record = {
+        "apiVersion": "release.exomem.io/v1alpha1", "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": "0.223.0", "images": {old: "0.223.0", kept: "0.224.0"}},
+    }
+    _wait_for_admission_policy(k3s, RECORD_POLICY, ["create", "-f", "-"], documents=[
+        {**record, "spec": {"floor": "0.223.0", "images": {old: "0.222.0"}}}])
+    # Another case may have left the record. A cluster-admin's delete is the break-glass that the runbook names.
+    _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"])
+    _kubectl(k3s, ["create", "-f", "-"], documents=[record])
+
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str], cwd: Path | None, stdin: str | None) -> Any:
+        if argv[0] == "helm":
+            # The platform chart is not installed here: this is the minimum its cellctl Deployment carries.
+            return completed(0, yaml.safe_dump({
+                "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "cellctl", "namespace": "exomem-cloud"},
+                "spec": {"template": {"spec": {"containers": [{"name": "cellctl", "env": [
+                    {"name": "CELLCTL_MINIMUM_QUALIFIED_RELEASE", "value": "0.223.0"}]}]}}}}))
+        calls.append(argv)
+        result = subprocess.run(["docker", "exec", "--interactive", k3s, *argv], input=stdin, text=True,
+                                capture_output=True, check=False)
+        return completed(result.returncode, result.stdout, result.stderr)
+
+    def current_record() -> dict[str, Any]:
+        stored = _kubectl(k3s, ["get", "cellimagequalification/current", "-n", RELEASE_POLICY, "--output=json"])
+        return json.loads(stored.stdout)["spec"]
+
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+    try:
+        # The Pod that reads the control database copies the live cellctl Deployment's pod template. The API server
+        # must accept the Pod built from a Deployment as the server stores it, under Pod Security restricted. It runs
+        # at replicas 0 here, as in the runbook's escalation. The Deployment goes before the raise, which would
+        # otherwise wait on a Pod whose image this node cannot pull.
+        platform = "exomem-cloud"
+        _kubectl(k3s, ["apply", "-f", "-"], documents=[
+            {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": platform, "labels": {
+                "pod-security.kubernetes.io/enforce": "restricted",
+                "pod-security.kubernetes.io/enforce-version": cellctl_manifests.POD_SECURITY_VERSION}}},
+            {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "cellctl", "namespace": platform}},
+            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "cellctl", "namespace": platform},
+             "spec": {"replicas": 0, "selector": {"matchLabels": {"app.kubernetes.io/name": "cellctl"}}, "template": {
+                 "metadata": {"labels": {"app.kubernetes.io/name": "cellctl"}},
+                 "spec": {**cellctl_manifests._pod_security_fields(), "serviceAccountName": "cellctl", "containers": [{
+                     "name": "cellctl", "image": kept, "args": ["serve"],
+                     "env": [{"name": "CELLCTL_DATABASE_DSN", "valueFrom": {"secretKeyRef": {"name": "cellctl-db", "key": "dsn"}}}],
+                     "ports": [{"name": "http", "containerPort": 8080}],
+                     "readinessProbe": {"httpGet": {"path": "/ready", "port": "http"}},
+                     "securityContext": cellctl_manifests._container_security_context()}]}}}}])
+        stored = json.loads(_kubectl(k3s, ["-n", platform, "get", "deployment", "cellctl", "-o", "json"]).stdout)
+        reader = _kubectl(k3s, ["create", "--dry-run=server", "-f", "-"], documents=[tool.targets_pod(stored, [kept])], check=False)
+        assert reader.returncode == 0, _errors(reader)
+        _kubectl(k3s, ["-n", platform, "delete", "deployment/cellctl"])
+
+        _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"], documents=[
+            _statefulset("probe", managed, f"ghcr.io/fixture/cell@sha256:{'9' * 64}")])
+        # The census reads every admitted namespace, and a rerun at the held floor counts any image that no record
+        # holds as removed. Earlier cases in this module leave workloads in such namespaces, so start from none.
+        for label in ("exomem.io/cloud-cell", "exomem.io/scratch-of"):
+            for namespace in _kubectl(k3s, ["get", "namespaces", "-l", label, "-o", "name"]).stdout.split():
+                _kubectl(k3s, ["delete", "statefulsets,jobs", "--all", "-n", namespace.split("/")[1], "--wait=false"], check=False)
+        # Everything below is created while the old image is still qualified. A stopped cell, a suspended scratch Job
+        # and a cell on a kept image whose upgrade hold names the old one as its rollback image each still need it.
+        annotated = _statefulset("annotated", managed, kept)
+        annotated["metadata"]["annotations"] = {"exomem.io/previous-image": old}
+        suspended = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "scratch-restore", "namespace": scratch},
+                     "spec": {"suspend": True, "template": {"spec": {
+                         "restartPolicy": "Never", "containers": [{"name": "restore", "image": old}]}}}}
+        _kubectl(k3s, ["create", "-f", "-"], documents=[
+            _statefulset("stopped", managed, old), annotated, suspended, _statefulset("serving", managed, kept)])
+
+        with pytest.raises(tool.Refused) as refused:
+            tool.raise_floor(["0.224.0"], runner)
+        listed = "\n".join(refused.value.details)
+        for owner in ("a-raise-cell StatefulSet stopped", "a-raise-cell StatefulSet annotated",
+                      "a-raise-scratch Job scratch-restore"):
+            assert owner in listed, listed
+        assert current_record() == record["spec"], "a refusal must leave the record unchanged"
+
+        _kubectl(k3s, ["delete", "statefulset/stopped", "-n", managed])
+        _kubectl(k3s, ["delete", "job/scratch-restore", "-n", scratch])
+        _kubectl(k3s, ["annotate", "statefulset/annotated", "-n", managed, "exomem.io/previous-image-"])
+        calls.clear()
+        code, lines = tool.raise_floor(["0.224.0"], runner)
+        assert code == 0, lines
+        assert lines[0] == ("Raised the cell image floor from 0.223.0 to 0.224.0 and removed 1 images. Admission refuses the "
+                            "removed images and admits the kept ones. No workload or recovery names a removed image."), lines
+        assert f"probed with dry-run Pods in: {managed}, {scratch}" in lines
+        # The report runs only after the probe was refused by the image policy.
+        last_probe = max(index for index, call in enumerate(calls) if "create" in call)
+        assert last_probe < max(index for index, call in enumerate(calls) if "statefulsets" in call)
+        assert current_record() == {"floor": "0.224.0", "images": {kept: "0.224.0"}}
+
+        # The record now refuses the old image and admits the kept one, and the probes stored nothing.
+        scale = ["patch", "statefulset/serving", "-n", managed, "--dry-run=server", "--type=merge", "-p",
+                 '{"spec":{"replicas":1}}']
+        assert _kubectl(k3s, scale, check=False).returncode == 0
+        restricted = {**cellctl_manifests._pod_security_fields(),
+                      "containers": [{"name": "cell", "image": old,
+                                      "securityContext": cellctl_manifests._container_security_context()}]}
+        old_pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "cell", "namespace": managed}, "spec": restricted}
+        denied = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[old_pod], check=False)
+        assert _denied_by(IMAGE_POLICY, "The workload needs an image qualified by the current cell release floor.",
+                          binding=IMAGE_POLICY)(denied), _errors(denied)
+        pods = _kubectl(k3s, ["get", "pods", "--all-namespaces", "--output=name"])
+        assert "cell-image-floor-probe" not in pods.stdout
+        # Pod Security enforces here: the probe passed it only because it carries cellctl's restricted fields.
+        bare = {**old_pod, "spec": {"containers": [{"name": "cell", "image": kept}]}}
+        bare_result = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[bare], check=False)
+        assert bare_result.returncode and "violates PodSecurity" in bare_result.stderr, _errors(bare_result)
+        # A rerun at the held floor proves admission only with a removed image. Nothing names one now, so it claims
+        # nothing and asks for --probe; with the old image, the real policy refuses it and the rerun exits 0.
+        rerun_code, rerun = tool.raise_floor(["0.224.0"], runner)
+        assert rerun_code == 2 and rerun[0].startswith("Record raised, enforcement of the removed set unconfirmed"), rerun
+        probe_code, probed = tool.raise_floor(["0.224.0", "--probe", old], runner)
+        assert probe_code == 0 and probed[0] == ("The floor is 0.224.0. Admission refuses the removed images and admits the "
+                                                 "kept ones. No workload or recovery names a removed image."), probed
+    finally:
+        _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
+                       "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "namespace", managed, scratch, "exomem-cloud", "--wait=false", "--ignore-not-found"], check=False)
 
 
 # Task 4.10: the deploy tier on a cluster of its own, with a verifier that reaches real registries.

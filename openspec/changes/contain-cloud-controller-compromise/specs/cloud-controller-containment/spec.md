@@ -259,7 +259,7 @@ Each cell SHALL generate its own backup repository password and keep it on its e
 
 No platform service SHALL hold the password or a key that decrypts it. In standard mode the escrow recipient SHALL be the operator's presence-gated identity. In tenant-locked mode it SHALL be the tenant's own key, and the platform SHALL write no copy that it can open. A restore after the loss of the cell's volume SHALL need the holder of the escrow recipient's identity.
 
-A mode statement SHALL carry an audience that no operation grant carries. In tenant-locked mode the backup password SHALL sit only inside the tenant's inner layer, and a restore after volume loss SHALL receive it only on the tenant-lock key channel. A cell that leaves tenant-locked mode SHALL start an empty repository at its next generation, SHALL erase the locked-period password before the platform re-wraps its root key, and SHALL hide the locked-period repository. It SHALL escrow to the operator no password that opens a snapshot from the locked period.
+A mode statement SHALL carry an audience that no operation grant carries. In tenant-locked mode the backup password SHALL sit only inside the tenant's inner layer, and a restore after volume loss SHALL receive it only on the tenant-lock key channel. A cell whose volume carries the tenant's inner layer SHALL refuse every standard-mode statement. Leaving the lock SHALL move the vault to a new standard-mode cell and delete the old cell, so the platform never receives a locked cell's root. It SHALL escrow to the operator no password that opens a snapshot from the locked period.
 
 A cell SHALL destroy its platform-wrapped password only after the new repository passes `restic check --read-data` and holds every snapshot of the old one, matched by original snapshot ID.
 
@@ -285,9 +285,14 @@ A cell SHALL destroy its platform-wrapped password only after the new repository
 
 #### Scenario: A tenant leaves the lock
 
-- **WHEN** a tenant-authenticated statement moves a locked cell back to standard mode
-- **THEN** the cell backs up into a new, empty repository, erases the locked-period password, and hides the locked-period repository
-- **AND** the operator's escrow copy opens no snapshot taken while the cell was locked
+- **WHEN** a tenant leaves the lock after the unwrap ceremony
+- **THEN** the vault moves to a new standard-mode cell with a new repository, and the old locked cell is deleted
+- **AND** nothing that the operator holds opens a snapshot or escrow copy taken while the old cell was locked
+
+#### Scenario: A standard-mode statement reaches a locked cell
+
+- **WHEN** a validly signed standard-mode statement reaches a cell whose volume carries the tenant's inner layer
+- **THEN** the cell refuses it and writes no operator escrow copy
 
 #### Scenario: A grant is replayed as a mode statement
 

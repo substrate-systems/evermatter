@@ -9,7 +9,9 @@ registry: page-fields
 # records the page's sensitivity classes after checking them against the `sensitivity-classes`
 # registry. A field
 # that `carries: project-key` holds project keys, so a value it gains registers that key and
-# a relocation rewrites it. A field with `shape: list` holds a list of values; any other
+# a relocation rewrites it. A field that `carries: page-link` holds links to other pages, so
+# disclosure removes each link that names a page its reader may not see. A field with
+# `shape: list` holds a list of values; any other
 # field holds one. A `provenance` field records where an imported file came from: filing
 # writes it onto each Source of a stage that states an origin, and `item-time` onto a Source
 # derived from an app export's item. Its `source` is `envelope` (the value is the named
@@ -71,6 +73,19 @@ entries:
   uploader:
     label: Uploader
     attributes: {field: uploader, role: provenance, source: link, link: uploader}
+  # A recording's links to the transcripts of its speech, which arrived as their own files
+  # (`transcript_links`). `transcripts` holds every link and projects `transcript_of`; the
+  # automatic comparison names the links it added in `transcripts-matched`, and `text-from`
+  # names the transcript whose text the recording holds.
+  transcripts:
+    label: Transcripts
+    attributes: {field: transcripts, role: pointer, carries: page-link, shape: list}
+  transcripts-matched:
+    label: Transcripts matched
+    attributes: {field: transcripts_matched, role: pointer, carries: page-link, shape: list}
+  text-from:
+    label: Text from
+    attributes: {field: text_from, role: pointer, carries: page-link}
   sensitivity:
     label: Sensitivity
     attributes: {field: sensitivity, role: pointer, writer: classify, shape: list}

@@ -6,11 +6,13 @@ import hashlib
 import json
 import logging
 import sqlite3
+import time
 import uuid
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 import pytest
+import test_governance_active_tuple as active
 
 from exomem import __main__ as cli
 from exomem import commands, doctor, server_runtime, state_migration, state_paths
@@ -115,6 +117,30 @@ def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mo
     with pytest.raises(CollectionStoreError) as refused:
         server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
     assert refused.value.code == availability.NOT_SERVED
+    assert "evermatter store-mode rollback" in refused.value.reason
+
+
+def test_a_store_mode_vault_with_an_enrolled_governance_catalog_is_not_served(
+        store_mode_vault, monkeypatch, tmp_path):
+    """Defect: a store-mode service starts on a vault whose governance store holds an enrolled catalog,
+    and a catalog publication that fails after a commit leaves that catalog behind the store for good."""
+    now = int(time.time())
+    active._write_workspace(store_mode_vault, active._documents(ceiling=2))
+    enrolled = active._migrate_with_projection_items(store_mode_vault, items=(), now=now)
+    active._configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=enrolled.activation_state_digest,
+        now=now,
+    )
+    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+
+    with pytest.raises(CollectionStoreError) as refused:
+        server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+
+    assert refused.value.code == availability.GOVERNANCE_CATALOG
+    assert "governance-schema downmigrate" in refused.value.reason
     assert "evermatter store-mode rollback" in refused.value.reason
 
 
@@ -358,6 +384,35 @@ def test_every_dispatched_subcommand_declares_what_it_touches_in_the_vault():
     assert all(isinstance(entry.access, cli_fence.VaultAccess) for entry in cli_fence.ACCESS.values())
     refusing = (cli_fence.VaultAccess.PAGES, cli_fence.VaultAccess.RETIRED)
     assert all(entry.remedy for entry in cli_fence.ACCESS.values() if entry.access in refusing)
+    # A handler that calls `require` refuses an unreadable layout in its own format, which a refusal at dispatch would replace.
+    unfenced = (cli_fence.VaultAccess.NONE, cli_fence.VaultAccess.SELF_FENCED)
+    assert all(entry.access in unfenced for entry in cli_fence.ACCESS.values() if entry.reads_pages)
+    # A family that declares each subcommand declares every one that its parser registers.
+    for family in {name.split(" ")[0] for name in cli_fence.ACCESS if " " in name}:
+        declared_there = {name.split(" ")[1] for name in cli_fence.ACCESS if name.split(" ")[0] == family}
+        assert _registered_subcommands(family) == declared_there, family
+
+
+def _registered_subcommands(command):
+    """The subcommand names that the parser of `command` registers, read from the parser that its handler builds."""
+    import argparse
+
+    built = []
+
+    def captured(parser, *_args, **_kwargs):
+        built.append(parser)
+        raise SystemExit(0)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(argparse.ArgumentParser, "parse_args", captured)
+        with pytest.raises(SystemExit):
+            cli._COMMANDS[command]([])
+    return {
+        name
+        for action in built[0]._actions
+        if isinstance(action, argparse._SubParsersAction)
+        for name in action.choices
+    }
 
 
 def _entry_arguments(name, vault, scratch):

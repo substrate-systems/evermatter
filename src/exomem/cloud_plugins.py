@@ -1,4 +1,4 @@
-"""Build and check the public Evermatter Cloud provider packages."""
+"""Build and check the public Evermatter provider packages."""
 
 from __future__ import annotations
 
@@ -259,13 +259,20 @@ def build_packages(
     package_output = Path(package_output)
     package_output.mkdir(parents=True, exist_ok=True)
     staging = tempfile.TemporaryDirectory(prefix="exomem-packaged-edition-")
-    # The repository's own marketplace lists the hooked Claude edition under this name.
     repository = definition["repository"].removeprefix("https://github.com/")
-    full_install = f"/plugin install {definition['name']} --marketplace {repository}"
+    marketplace = definition["claude_code_marketplace"]
+    # The hooked edition is listed in its own marketplace, where it can take the product name.
+    claude_code_install = (
+        f"run `/plugin marketplace add {marketplace['repository']}`, then "
+        f"`/plugin install {definition['name']}@{marketplace['name']}`"
+    )
     for edition, (provider, hooked, bundles_server) in _EDITIONS.items():
-        # An edition listed as its own marketplace plugin names itself in the definition.
+        # An edition with its own name or listing sets it in the definition.
         identity_override = definition.get("edition_identities", {}).get(edition, {})
         packaged = bool(identity_override.get("packaged"))
+        # An unlisted edition stays out of the repository marketplace, where its name would
+        # collide with the local plugin's; the Claude Code marketplace lists it instead.
+        listed = not packaged and identity_override.get("listed", True)
         release = package_skills.RELEASE_PLACEHOLDER if packaged else None
         target = (Path(staging.name) if packaged else destination) / edition
         if target.exists():
@@ -299,6 +306,13 @@ def build_packages(
             + (f"{identity_override['lead']}\n\n" if identity_override.get("lead") else "")
             + f"{definition['description']}\n\n"
             "## Getting started\n\n"
+            # An unlisted edition installs in Claude Code from its own marketplace, so that
+            # route leads, before the upload steps for Claude and Cowork.
+            + (
+                f"In Claude Code, {claude_code_install}, then sign in through `/mcp`. "
+                if hooked and not listed and not packaged
+                else ""
+            )
             + (
                 f"{identity_override['getting_started']} "
                 if identity_override.get("getting_started")
@@ -346,7 +360,7 @@ def build_packages(
             + (
                 "Lifecycle hooks are available in the full Evermatter plugin. They add "
                 "automatic recall, capture checks and continuation on Claude Code and "
-                f"Cowork. To use it in Claude Code, run `{full_install}` instead of "
+                f"Cowork. To use it in Claude Code, {claude_code_install} instead of "
                 "installing this edition.\n\n"
                 if provider == "claude" and not hooked
                 else ""
@@ -362,10 +376,12 @@ def build_packages(
         if hooked:
             _claude_hooks(root, target)
             with (target / "README.md").open("a", encoding="utf-8", newline="\n") as stream:
-                # A packaged edition is outside the marketplace, so it has no install line.
+                # A packaged edition is outside every marketplace, so it has no install line.
                 install = (
                     ""
                     if packaged
+                    else f"To install this plugin in Claude Code, {claude_code_install}. "
+                    if not listed
                     else "To install this plugin in Claude Code, run "
                     f"`/plugin install {identity_override.get('name', definition['name'])} "
                     f"--marketplace {repository}`. "
@@ -411,11 +427,10 @@ def build_packages(
             path.parent.mkdir()
             _validate_claude_manifest(manifest)
             path.write_bytes(_json_bytes(manifest))
-            # The Cloud plugin keeps the server key `exomem` for now: renaming it signs every
-            # Claude Code install out once, and that move is the operator's decision (tasks 3.1, 3.4).
-            # A new edition names its own key, which signs nobody out.
+            # The server key, the plugin name and the address changed together in one release
+            # (rename-agent-surfaces-to-evermatter D6, D7), so a Cloud user signs in once.
             if bundles_server:
-                server_key = identity_override.get("server_key", "exomem")
+                server_key = identity_override.get("server_key", definition["server_key"])
                 resource = identity_override.get("resource", definition["resource"])
                 (target / ".mcp.json").write_bytes(
                     _json_bytes({"mcpServers": {server_key: {"type": "http", "url": resource}}})
@@ -470,14 +485,15 @@ def build_packages(
                 },
             }
             (target / "plugin.json").write_bytes(_json_bytes(manifest))
-            # Same as the Claude edition above: the server key stays `exomem` until the operator
-            # decides how the Cloud plugin's sign-in moves.
             (target / "mcp.json").write_bytes(
                 _json_bytes(
                     {
                         "$schema": _SCHEMA_BASE + "mcp.schema.json",
                         "mcpServers": {
-                            "exomem": {"type": "streamable-http", "url": definition["resource"]}
+                            definition["server_key"]: {
+                                "type": "streamable-http",
+                                "url": definition["resource"],
+                            }
                         },
                     }
                 )
@@ -548,4 +564,13 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
                 issues.append(f"missing: {built.relative_to(root).as_posix()}")
             elif built.read_bytes() != (expected_package / f"{edition}.zip").read_bytes():
                 issues.append(f"drift: {built.relative_to(root).as_posix()}")
+        # Release recovery uploads each named archive; a name for a file the build does
+        # not make would fail only when a release is cut.
+        definition = _definition(root)
+        for name in (
+            *definition.get("release_assets", {}),
+            *definition.get("release_asset_aliases", {}),
+        ):
+            if not (expected / name).is_file():
+                issues.append(f"release asset without a built file: {name}")
     return {"ok": not issues, "issues": issues}

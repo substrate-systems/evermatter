@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -364,10 +365,10 @@ def test_a_localhost_cellctl_profile_goes_ahead_when_a_ready_node_carries_the_la
     assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
-def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
-    directory = ROOT / "infra/image-admission"
+def installed_qualification(record_spec: dict) -> tuple[dict, Callable]:
+    """The release's own policies as the API server stores them, and a kubectl that serves them with this record."""
     installed = {}
-    for path in directory.glob("*.yaml"):
+    for path in (ROOT / "infra/image-admission").glob("*.yaml"):
         for document in yaml.safe_load_all(path.read_text()):
             if document["kind"] not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
                 continue
@@ -378,11 +379,17 @@ def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
     def kubectl(argv, cwd, stdin):
         assert argv[:2] == ["kubectl", "get"]
         if argv[2] == "cellimagequalification/current":
-            image = "ghcr.io/fixture/cell@sha256:" + "a" * 64
-            result = {"spec": {"floor": "0.223.0", "images": {image: "0.223.0"}}}
-        else:
-            result = installed[tuple(argv[2:4])]
-        return pu.Completed(0, json.dumps(result))
+            return pu.Completed(0, json.dumps({"spec": record_spec}))
+        return pu.Completed(0, json.dumps(installed[tuple(argv[2:4])]))
+
+    return installed, kubectl
+
+
+FIXTURE_IMAGE = "ghcr.io/fixture/cell@sha256:" + "a" * 64
+
+
+def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
+    installed, kubectl = installed_qualification({"floor": "0.223.0", "images": {FIXTURE_IMAGE: "0.223.0"}})
 
     pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
 
@@ -392,13 +399,29 @@ def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
         pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
 
 
+def test_a_release_with_closed_pod_templates_off_is_refused_while_the_retention_floor_is_set() -> None:
+    def render(value: str | None) -> str:
+        env = f"          env:\n            - name: CELLCTL_ENFORCE_POD_TEMPLATES\n              value: '{value}'\n" if value else ""
+        return NEW_MANIFEST.replace("          image: cellctl@sha256:2222\n", "          image: cellctl@sha256:2222\n" + env)
+
+    held = {"floor": "0.223.0", "images": {FIXTURE_IMAGE: "0.223.0"}, "backupRetentionFloor": "hourly"}
+    _, with_floor = installed_qualification(held)
+    for rendered in (render(None), render("false")):
+        with pytest.raises(pu.Stop, match="enforcePodTemplates"):
+            pu.review_cell_image_qualification(with_floor, ROOT, "0.223.0", rendered)
+    pu.review_cell_image_qualification(with_floor, ROOT, "0.223.0", render("true"))
+    # Before the floor is set the closed templates stay the operator's choice.
+    _, without_floor = installed_qualification({k: v for k, v in held.items() if k != "backupRetentionFloor"})
+    pu.review_cell_image_qualification(without_floor, ROOT, "0.223.0", render(None))
+
+
 def test_qualification_mode_fixes_forward_after_a_failed_upgrade(tmp_path: Path, monkeypatch, capsys) -> None:
     rendered = NEW_MANIFEST.replace("          image: cellctl@sha256:2222", """          image: cellctl@sha256:2222
           env:
             - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
               value: '0.223.0'""")
     checked = []
-    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda _runner, _checkout, floor: checked.append(floor))
+    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda _runner, _checkout, floor, _rendered=None: checked.append(floor))
     result, runner, _ = run_upgrade(tmp_path, new_manifest=rendered, failures=["--timeout"])
 
     assert result == 1

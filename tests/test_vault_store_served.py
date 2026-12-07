@@ -1989,6 +1989,65 @@ def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monk
         assert marked["incomplete"] == "projection_rebuilding"
 
 
+def test_a_delta_that_always_fails_costs_one_rebuild_for_several_saves(stored, monkeypatch):
+    """Defect: on the S1 arm a delta that fails on every apply rebuilt the whole projection after
+    each save, so a vault of any size spent its work on rebuilds while saves kept landing."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    # Long enough that no second rebuild starts while the saves land, however slow the machine.
+    monkeypatch.setattr(due_state_queue, "FAILED_APPLY_REBUILD_SECONDS", 3600.0)
+    recompute, observe = due_state.recompute, due_state.apply_observation_write_delta
+    rebuilds = []
+
+    def counted(*args, **kwargs):
+        rebuilds.append(threading.current_thread().name)
+        return recompute(*args, **kwargs)
+
+    def fails_on_the_drainer(*args, **kwargs):
+        if due_state_queue.draining(stored) is not None:
+            raise OSError("the delta could not be applied")
+        return observe(*args, **kwargs)
+
+    def save(number):
+        saved = call(stored, "remember", **{
+            **QUOKKA, "status": "active", "title": f"Quokka census {number}",
+            "slug": f"quokka-census-{number}",
+            "content": "## Observations\n\n- [finding] The quokka population grew.\n",
+            "relation_disposition": "reviewed_none", "relation_review_reason": "a census tally",
+        })
+        return page_ref(stored, saved["path"])
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        monkeypatch.setattr(due_state, "recompute", counted)
+        monkeypatch.setattr(due_state, "apply_observation_write_delta", fails_on_the_drainer)
+        owed = [save(0)]
+        # The first failure rebuilds at once.
+        _until(lambda: len(rebuilds) == 1 and not due_state_queue.lost(stored), seconds=30)
+        owed += [save(number) for number in range(1, 4)]
+        # A rebuild that the later failures started would have finished by now.
+        time.sleep(1)
+        held = (len(rebuilds), due_state_queue.lost(stored))
+        # The wait ends: the one rebuild then reads every save.
+        monkeypatch.setattr(due_state_queue, "FAILED_APPLY_REBUILD_SECONDS", 0.0)
+
+        def holds_every_save():
+            coverage = owner_coverage(stored, work)
+            return coverage["complete"] is True and sorted(coverage["pending"]) == sorted(owed)
+
+        _until(holds_every_save, seconds=60)
+        recovered = (len(rebuilds), due_state_queue.lost(stored))
+
+    # The lost updates stay marked while the rebuild waits, so reads say that they may be stale.
+    assert held == (1, True)
+    assert recovered == (2, False)
+
+
 def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy(
     stored, monkeypatch
 ):
@@ -2108,6 +2167,41 @@ def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(
     assert store_rows(
         stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%/cut-before-advice.md",
     ) == [(replay["path"],)]
+
+
+@pytest.mark.parametrize("closes", ["before", "after"])
+def test_a_save_whose_advice_found_its_collector_closed_replays_the_not_attached_mark(
+    stored, monkeypatch, closes,
+):
+    """Defect: a worker that stopped waiting for its leaf closes the collector. A commit that then
+    registers its advice, or one that registered it just before, has no worker to attach it. Its
+    stored outcome carried no mark, so a keyed replay presented the omission as the whole advice."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import write_advice
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_defer = write_advice.Collector.defer
+
+    def defer_beside_a_close(collector, advice):
+        if closes == "before":
+            collector.close()
+        slot = real_defer(collector, advice)
+        collector.close()
+        return slot
+
+    keyed = {**QUOKKA, "slug": "closed-collector", "idempotency_key": "closed-collector"}
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        with monkeypatch.context() as raced:
+            raced.setattr(write_advice.Collector, "defer", defer_beside_a_close)
+            saved = call(stored, "remember", **keyed)
+        replay = call(stored, "remember", **keyed)
+
+    not_attached = {"state": "unavailable", "reason": write_advice.NOT_ATTACHED}
+    assert saved["path"] and saved["sync"] == not_attached
+    assert replay["replayed"] is True and replay["sync"] == not_attached
 
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
@@ -3730,12 +3824,26 @@ def sigterm_delivered():
         pytest.skip("Windows has no SIGTERM delivery")
 
 
-def remember(replica, title):
+def remember(replica, title, slug=None):
     return replica.post(
         "remember",
         {"content": f"# {title}\n\n## Claim\n\nWriter-lease serialization.\n", "title": title,
-         "note_type": "insight", "status": "draft"},
+         "note_type": "insight", "status": "draft", **({"slug": slug} if slug else {})},
     )
+
+
+def committed_page(root, written, slug):
+    """The stored path of the page that a successful save named by ``slug``.
+
+    A loaded host can answer a save "Not confirmed yet", with a receipt and no path, and commit it
+    a moment later. So the page is found in the store, after its commit.
+    """
+    deadline = time.monotonic() + 60
+    while not (rows := store_rows(root, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")):
+        assert time.monotonic() < deadline, written
+        time.sleep(0.25)
+    [(path,)] = rows
+    return path
 
 
 @pytest.mark.timeout(600)
@@ -3746,13 +3854,13 @@ def test_a_service_stopped_before_it_activated_still_projects_the_write_it_accep
     stops: a stop that drains only a started projector leaves the write's projections queued, so
     the person's page has no file until a service starts again."""
     with http_replica(stored, tmp_path, "unactivated", activation_after=600) as service:
-        written = remember(service, "Accepted before activation")
+        written = remember(service, "Accepted before activation", slug="accepted-before-activation")
         assert written["success"] is True, written
+        page = committed_page(stored, written, "accepted-before-activation")
         service.process.terminate()
         service.process.wait(60)
     left = store_rows(stored, "SELECT path, revision, queued_at FROM store_projection_queue")
     assert left == [], (left, service.log.read_text(encoding="utf-8")[-6000:])
-    page = written["data"]["path"]
     assert (stored / page).read_bytes() == read.owned_bytes(stored, page)
     assert service.process.returncode == -signal.SIGTERM
 
@@ -3804,10 +3912,10 @@ def test_a_follower_writes_no_projection_until_it_takes_the_lease(stored, tmp_pa
                 time.sleep(0.1)
             leader.close()
             deadline = time.monotonic() + 60
-            while not (own := remember(follower, "Follower note")).get("success"):
+            while not (own := remember(follower, "Follower note", slug="follower-note")).get("success"):
                 assert time.monotonic() < deadline, own
                 time.sleep(0.25)
-            projected = (page, own["data"]["path"])
+            projected = (page, committed_page(stored, own, "follower-note"))
             deadline = time.monotonic() + 60
             # Each file comes to hold what the store holds, once the follower leads.
             while any(

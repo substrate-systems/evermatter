@@ -171,7 +171,7 @@ def test_connector_edition_adds_hooks_to_an_existing_connection_without_a_server
     hooked_manifest = json.loads(
         (ROOT / "plugins/cloud/generated/claude-hooks/.claude-plugin/plugin.json").read_text()
     )
-    # Both editions sit in one marketplace; a person picks between them by these labels.
+    # A person picks between the account and self-hosted editions by these labels.
     assert manifest["name"] != hooked_manifest["name"]
     assert manifest["displayName"] != hooked_manifest["displayName"]
     assert manifest["description"] != hooked_manifest["description"]
@@ -550,7 +550,7 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
     assert extension["publication"]["countries"] == []
     assert extension["publication"]["release_notes"].strip()
     assert json.loads((tmp_path / "openai/mcp.json").read_text())["mcpServers"] == {
-        "exomem": {"type": "streamable-http", "url": "https://exomem.substratesystems.io/mcp"}
+        "evermatter": {"type": "streamable-http", "url": "https://mcp.evermatter.ai/mcp"}
     }
     archives = [
         tmp_path / "claude.zip",

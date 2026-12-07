@@ -3,8 +3,9 @@
 `resolve_page` is the one resolver for every parameter that names a page. A path, a memory ref and
 a KB shorthand keep the meaning they had. Two more spellings now name a page:
 
-* a title, found through the writer resolver (`find.shared_resolver`), which every governed write
-  patches in its own fan-out, so a page created a second ago resolves;
+* a title, found through the writer resolver (`_default_resolver`): in store mode the resident
+  corpus that every commit advances, else `find.shared_resolver`, so a page created a second ago
+  resolves;
 * a short id, `<7 base32 of exomem_id>.<4 base32 of the content hash>`: the head names the page and
   survives edits and moves, the tail names the version the caller read.
 
@@ -25,6 +26,7 @@ from . import (
     capabilities,
     find,
     find_corpus,
+    lifecycle_statuses,
     memory_refs,
     page_ids,
     reserved_paths,
@@ -139,6 +141,22 @@ def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
     return tuple(owner for _path, owner in owners)
 
 
+def _default_resolver(root: Path):
+    """The resolver a title or id is looked up in, when the caller supplies none.
+
+    In store mode the resident corpus is the resolver every commit already advanced, so it answers
+    without reading the vault again; `find.shared_resolver` is keyed on the store revision, which
+    each commit, derivation slice and registry batch moves, so it rebuilt from every page on
+    nearly every save. A corpus that is absent, behind or unproven answers None (no disk build is
+    allowed here), and the shared resolver then answers exactly as it did.
+    """
+    if find_corpus.store_serves(root):
+        resident = find.writer_resolver_snapshot(root, allow_disk=False)
+        if resident is not None:
+            return resident
+    return find.shared_resolver(root)
+
+
 def _paths_for_head(
     root: Path, head: str, *, serve_stale: bool, resolver_for: Callable[[], Any | None] | None = None
 ) -> list[str]:
@@ -170,7 +188,7 @@ def _paths_for_head(
         if paths:
             return sorted(paths)
         # A page with no id of its own is named by a hash of its path.
-        resolver = resolver_for() if resolver_for is not None else find.shared_resolver(root)
+        resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
         if resolver is None:
             return []
         visible = egress.visible_page_filter(root)
@@ -182,6 +200,27 @@ def _paths_for_head(
             and (visible is None or visible(candidate.path))
             and _carries_head(root, candidate.path, head)
         )
+
+
+def _current(root: Path, paths: list[str]) -> list[str]:
+    """The pages among `paths` whose status is not historical (superseded or retired).
+
+    A historical page keeps its title as history, so a title it shares with a current page names that page.
+    A page whose status cannot be classified counts as current, so it still takes part in the choice.
+    """
+    basis = lifecycle_statuses.Basis(root)
+    current: list[str] = []
+    for path in paths:
+        try:
+            text = (Path(root) / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            current.append(path)
+            continue
+        frontmatter, _, _ = vault.parse_frontmatter(text)
+        lifecycle = basis.classify(frontmatter.get("status"), path=path, frontmatter=frontmatter)
+        if lifecycle.lifecycle_class is None or not lifecycle.historical:
+            current.append(path)
+    return current
 
 
 def _carries_head(root: Path, rel_path: str, head: str) -> bool:
@@ -242,9 +281,9 @@ def resolve_page(
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
-    `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is the shared one,
-    which a cold process builds in full, as a write may. A read on a request path passes a lookup that
-    never builds; when it returns None the title stays unresolved, as one that names nothing.
+    `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is
+    `_default_resolver`, which a cold process builds in full, as a write may. A read on a request path passes
+    a lookup that never builds; when it returns None the title stays unresolved, as one that names nothing.
     """
     root = Path(root)
     raw = str(value or "").strip()
@@ -267,7 +306,7 @@ def resolve_page(
         if paths:
             return resolve_reference(root, paths[0])
         # No page holds that id: the value may still be a title of the same shape.
-    resolver = resolver_for() if resolver_for is not None else find.shared_resolver(root)
+    resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
     if resolver is None:
         return resolve_reference(root, raw)
     moved: list[str] = []
@@ -301,6 +340,8 @@ def resolve_page(
     ]
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
+    if 1 < len(paths) <= _MAX_CANDIDATES_READ:
+        paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=f"are titled \u201c{raw}\u201d")
     return resolve_reference(root, paths[0] if paths else raw)

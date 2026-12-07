@@ -473,6 +473,8 @@ def reconcile_media(
             text = _read_sidecar_text(vault, stored.sidecar_path)
             if text is not None and has_completed_transcript(text, media_type=media_type):
                 _retire_completed_ocr(vault, binary, stored.sidecar_path, media_type)
+                if request is None:
+                    _undo_supplied_text(vault, stored.sidecar_path)
                 if enqueue_preview:
                     media_previews.enqueue(vault, binary, expected_sha256=stored.binary_sha256)
                 return ReconcileResult(media_type, "completed", stored.sidecar_path, None)
@@ -791,6 +793,8 @@ def reconcile_media(
             media_previews.enqueue(vault, binary, expected_sha256=provenance.sha256)
         elif preview_intent_written:
             result = replace(result, preview_intent_sha256=provenance.sha256)
+    if result is not None and result.state == "completed" and request is None:
+        _undo_supplied_text(vault, sidecar)
     if early:
         return result
 
@@ -800,6 +804,16 @@ def reconcile_media(
 
         media_store.enqueue_offload(vault, binary)
     return result
+
+
+def _undo_supplied_text(vault: Path, sidecar: Path) -> None:
+    """The reconciliation's check for an edit made in the file: a removed link that supplied the text queues
+    the recording's own transcription (`transcript_links.queue_undo`)."""
+    from . import transcript_links
+
+    content = _read_sidecar_text(vault, sidecar)
+    if content is not None:
+        transcript_links.queue_undo(vault, sidecar.relative_to(vault).as_posix(), content)
 
 
 def reconcile_all_media(
@@ -827,7 +841,7 @@ def reconcile_all_media(
     if originals.binding_for(vault) is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault)
+        media_store.enqueue_offloads(vault, limit=limit)
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
@@ -1033,7 +1047,18 @@ def _needs_reconciliation(
         if digest is not None:
             preview_intents[binary] = sidecar, digest
     if _is_completed_sidecar_shape(vault, binary, frontmatter, body, media_type):
-        return store is not None and store.has_pending_ocr(binary)
+        if store is not None and store.has_pending_ocr(binary):
+            return True
+        # A link removed in the file itself, from the transcript that supplied the text, asks for the recording's
+        # own transcription (D4). Only a page whose undo can queue now reaches that check, so a sweep does not
+        # return to one that speech, the runtime or a held job keeps from queueing.
+        from . import transcript_links
+
+        return (
+            transcript_links.TEXT_FROM in frontmatter
+            and transcript_links.undo_ready(vault, sidecar.relative_to(vault).as_posix(), frontmatter, store=store)
+            is not None
+        )
     if _is_pending_sidecar_shape(vault, binary, frontmatter, media_type):
         if not media_engines.stage_enabled(media_type):
             return False  # waits for its engine; nothing to queue until it is enabled
@@ -1939,6 +1964,9 @@ def _render_pending_sidecar(
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
         rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        from . import transcript_links
+
+        rendered = transcript_links.with_kept_links(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (

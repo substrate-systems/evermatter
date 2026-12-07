@@ -24,8 +24,8 @@ absent one, and the menu is built from the writer's own page and the pages the w
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from . import (
@@ -106,6 +106,25 @@ REMEDIATIONS = {
     ENTITY_CODE: ENTITY_REMEDIATION,
     FALLBACK_CODE: FALLBACK_REMEDIATION,
 }
+#: The refusals of a generic relation or a plain link that a write adds. A weak relation's refusal is not
+#: among them: a reviewed write passes it, and a preview only lists it.
+UNTYPED_CODES = frozenset({CODE, ENTITY_CODE, PLAIN_LINK_CODE})
+
+
+def is_untyped_refusal(error: BaseException | None) -> bool:
+    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link.
+
+    A writer wraps the barrier's `SemanticWriteError` in its own error type (`NoteError`, `EditError`),
+    and the surface wraps that again, so the code is read down the `__cause__` chain.
+    """
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        if getattr(error, "code", None) in UNTYPED_CODES:
+            return True
+        seen.add(id(error))
+        error = error.__cause__
+    return False
+
 
 #: A `## Relations` bullet and a `related:` entry both author a plain link; a body wikilink (a prose
 #: link) has the origin `wikilink` and is never judged. `frontmatter` is the origin that the
@@ -334,6 +353,213 @@ class ReviewRefusal:
 
 
 @dataclass(frozen=True)
+class LeftOutEdge:
+    """One edge that a writer without review leaves out of its write, and the relations that could replace it.
+
+    Only the first `MAX_LISTED_EDGES` left-out edges carry `options` and `weak`; every one names its
+    relation and target, so the writer leaves out each of them.
+    """
+
+    relation: str
+    #: The link text the page held, which the agent writes again in the edit that adds the relation.
+    target: str
+    #: The target page's title, for the person; the link text when the writer cannot read a title.
+    title: str
+    #: The refusal code the edge would have met in a write that refuses it.
+    code: str
+    #: Whether both pages are entities, so no prose link answers the edge.
+    entities: bool = False
+    options: list[dict[str, Any]] = field(default_factory=list)
+    #: The weak relations that fit this pair, which an edit adds only from a reviewed preview.
+    weak: tuple[str, ...] = ()
+    #: Whether the page keeps another edge to this target, so it is not left without a link to it.
+    target_kept: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "relation": self.relation,
+            "target": self.target,
+            "title": self.title,
+            "options": [option.get("write") or option["key"] for option in self.options],
+            **({"target_kept": True} if self.target_kept else {}),
+        }
+
+
+#: How many left-out targets the outcome sentence names before it counts the rest.
+_NAMED_LEFT_OUT = 5
+
+
+def left_out_outcome(edges: Sequence[Mapping[str, Any]], *, preview: bool) -> str:
+    """The sentence the person hears: the page was, or a save would be, without its links.
+
+    `edges` are the rows of `LeftOutEdge.as_dict`. A target that the page keeps another edge to is
+    not left without a link, so the sentence names the relations left out to it instead.
+    """
+    kept: dict[str, list[str]] = {}
+    unlinked: list[str] = []
+    for edge in edges:
+        if edge.get("target_kept"):
+            kept.setdefault(edge["title"], []).append(edge["relation"])
+        else:
+            unlinked.append(edge["title"])
+    parts: list[str] = []
+    titles = list(dict.fromkeys(unlinked))
+    if titles:
+        named = ", ".join(titles[:_NAMED_LEFT_OUT])
+        if len(titles) > _NAMED_LEFT_OUT:
+            named += f" and {len(titles) - _NAMED_LEFT_OUT} more"
+        elif len(titles) > 1:
+            named = ", ".join(titles[:-1]) + f" and {titles[-1]}"
+        parts.append(f"{'link' if len(titles) == 1 else 'links'} to {named}")
+    for title, relations in kept.items():
+        keys = list(dict.fromkeys(relations))
+        listed = ", ".join(keys[:-1]) + f" and {keys[-1]}" if len(keys) > 1 else keys[0]
+        parts.append(f"{listed} {'relation' if len(keys) == 1 else 'relations'} to {title}")
+    verb = "A save would leave out its" if preview else "It was saved without its"
+    joined = parts[0] if len(parts) == 1 else ", its ".join(parts[:-1]) + f" and its {parts[-1]}"
+    return f"{verb} {joined}"
+
+
+def left_out_next_action(page: str, edges: Sequence[LeftOutEdge]) -> str:
+    """The agent's next step after a write that left these edges out of `page`: the edit that adds each relation.
+
+    It names the ranked options of each listed edge, the owner-page rule for an edge between two
+    entities, the prose link for any other edge, and the reviewed preview that a weak relation needs.
+    """
+    edit = capabilities.active_tools_text("edit_memory")
+    targets = _one_per_target(edges)
+    lead = (
+        f"To add a left-out relation, call {edit} on {page} and add `- <key> [[<target>]]` under "
+        "`## Relations`, where <key> is the listed relation that the evidence states, spelled as "
+        "listed."
+    )
+    labelled = [(f"For [[{edge.target}]]", edge) for edge in targets[:MAX_LISTED_EDGES]]
+    return " ".join([lead, *_edge_steps(labelled, targets, "left-out edges")])
+
+
+def affiliation_text_outcome(*, preview: bool, relations: bool = False) -> str:
+    """The clause the person hears when an entity's `affiliation` is saved as text: no page, no link.
+
+    With `relations`, the page also keeps typed relations, and only those link to pages.
+    """
+    verb = "would be saved" if preview else "is saved"
+    if relations:
+        return f"Its affiliation {verb} as text; only its relations link to pages"
+    return f"Its affiliation {verb} as text and not as a link to a page"
+
+
+def affiliation_text_next_action(page: str, *, relations: bool = False) -> str:
+    """The agent's next step for an `affiliation` saved as text: the edit that adds its relation.
+
+    The text names no page, so the step leaves the relation key and the target page to the agent,
+    and sends it to the registry's own list of relations for the key. With `relations`, a relation
+    the call saved may already link that page, so the step applies only when none does.
+    """
+    edit = capabilities.active_tools_text("edit_memory")
+    relations = capabilities.active_call_text(
+        "schema_memory", {"operation": "inspect", "subject": "relations"}
+    )
+    condition = (
+        f"If no relation under `## Relations` already links the page the text names, call {edit} on {page} "
+        if relations
+        else f"To link it, call {edit} on {page} "
+    )
+    return (
+        f"The `affiliation` on {page} is text and links to no page. {condition}"
+        "and add `- <key> [[<target>]]` under `## Relations`, where <target> is the page of what the "
+        "text names (create it first when the vault holds none) and <key> is the registered "
+        f"relation that the evidence states; {relations} lists them."
+    )
+
+
+def _one_per_target(edges: Sequence[LeftOutEdge]) -> list[LeftOutEdge]:
+    """The edges with one entry per target, each target's replacement relations listed once."""
+    merged: dict[str, LeftOutEdge] = {}
+    for edge in edges:
+        first = merged.setdefault(edge.target, edge)
+        if first is edge:
+            continue
+        seen = {option.get("write") or option["key"] for option in first.options}
+        merged[edge.target] = replace(
+            first,
+            options=[
+                *first.options,
+                *(
+                    option
+                    for option in edge.options
+                    if (option.get("write") or option["key"]) not in seen
+                ),
+            ],
+            weak=tuple(dict.fromkeys((*first.weak, *edge.weak))),
+            entities=first.entities or edge.entities,
+        )
+    return list(merged.values())
+
+
+def debt_edges(
+    corpus: semantic_contract.SemanticCorpusContext,
+    prior_corpus: semantic_contract.SemanticCorpusContext,
+    held: Sequence[tuple[semantic_contract.SemanticPageState, semantic_contract.RelationFact, str]],
+) -> list[LeftOutEdge]:
+    """Each edge a page already holds that a change to its target made debt, with its refusal code.
+
+    The edge stays: it belongs to the page that holds it. Each listed one carries the ranked menu
+    that a write adding it would have met, so the agent's edit of that page can replace it.
+    """
+    ties = vocabulary_topics.PageTieSelection(corpus.vault_root, relation_registry.SPEC.name)
+    return [
+        _left_out(
+            page, corpus, prior_corpus, corpus.registry_for(page.path), fact, code, ties,
+            listed=index < MAX_LISTED_EDGES,
+        )
+        for index, (page, fact, code) in enumerate(held)
+    ]
+
+
+def debt_next_action(pages: Sequence[str], edges: Sequence[LeftOutEdge]) -> str:
+    """The agent's next step for edges in debt: on each page that holds one, the edit that replaces it.
+
+    `pages` names the page that holds each edge, in the order of `edges`.
+    """
+    edit = capabilities.active_tools_text("edit_memory")
+    lead = (
+        f"To settle a link in `inbound_debt`, call {edit} on the page that holds it and replace "
+        "its entry under `## Relations` with `- <key> [[<target>]]`, where <key> is the listed "
+        "relation that the evidence states, spelled as listed."
+    )
+    labelled = [(f"On {page}", edge) for page, edge in list(zip(pages, edges, strict=True))[:MAX_LISTED_EDGES]]
+    return " ".join([lead, *_edge_steps(labelled, edges, "links in debt")])
+
+
+def _edge_steps(
+    labelled: Sequence[tuple[str, LeftOutEdge]], edges: Sequence[LeftOutEdge], unlisted: str
+) -> list[str]:
+    """The steps every edge list shares: each listed edge's options, then the rules that apply."""
+    steps: list[str] = []
+    for label, edge in labelled:
+        keys = ", ".join(option.get("write") or option["key"] for option in edge.options)
+        steps.append(f"{label}: {keys or 'no listed relation fits'}.")
+    if len(edges) > len(labelled):
+        steps.append(f"{len(edges) - len(labelled)} more {unlisted} are not listed here.")
+    steps.append(
+        "When no listed relation fits, propose a new relation type; when the evidence does not say "
+        "how the pages relate, leave the edge out."
+    )
+    if any(edge.entities for edge in edges):
+        steps.append(_OWNER_PAGE_RULE)
+    if any(not edge.entities for edge in edges):
+        steps.append(FALLBACK_PROSE_CLAUSE.strip())
+    weak = sorted({key for _label, edge in labelled for key in edge.weak})
+    if weak:
+        steps.append(
+            f"A weak relation ({', '.join(weak)}) takes a reviewed edit: preview the edit, read the "
+            "listed relations in the preview, and send the same edit with `review` set to the "
+            "preview's `review_token`."
+        )
+    return steps
+
+
+@dataclass(frozen=True)
 class Verdict:
     """What the barrier found: the refusal that stops the write, and the weak relations it adds."""
 
@@ -342,6 +568,8 @@ class Verdict:
     weak: tuple[WeakEdge, ...] = ()
     #: How many weak relations the write adds, which `weak` may list only in part.
     weak_count: int = 0
+    #: Every edge a `leave_out` judgement found that the write must leave out, in refusal order.
+    left_out: tuple[LeftOutEdge, ...] = ()
 
 
 def evaluate(
@@ -355,6 +583,7 @@ def evaluate(
     weak: Weak = "refuse",
     reviewable: bool = True,
     accepted: tuple[str, str] | None = None,
+    leave_out: bool = False,
 ) -> Verdict:
     """The refusal for the untyped relations this write adds, and the weak relations it adds.
 
@@ -365,7 +594,9 @@ def evaluate(
     carries no review, `list` leaves the weak relations for a preview to show, and `skip` is a write
     that carries the proof of its own preview. `reviewable` says whether the called writer takes a
     review at all. `accepted` is the one edge, a relation key and the path of its target, that the
-    relation queue's accept step reviewed.
+    relation queue's accept step reviewed. `leave_out` is the entity writer's judgement: it refuses
+    nothing and returns every edge that the write would be refused for as `left_out`, so the writer
+    writes the page without them.
     """
     if operation in semantic_contract.BARRIER_EXEMPT_OPERATIONS or page.status_class != "live":
         return Verdict()
@@ -399,14 +630,42 @@ def evaluate(
         key = (fact.raw_relation, fact.raw_target)
         if _generic(registry, fact):
             generic.setdefault(key, fact)
-        elif _plain_relation(registry, fact) and not relation_options.plain_link_allowed(
-            *semantic_contract.fact_endpoints(page, corpus, fact)
-        ):
-            group = entity_links if _between_entities(page, corpus, fact) else plain_links
+        elif (plain := _plain_link_code(page, corpus, registry, fact)) is not None:
+            group = entity_links if plain == ENTITY_CODE else plain_links
             group.setdefault(key, fact)
         elif weak != "skip" and _weak(registry, fact) and not _accepted(fact, accepted):
             weak_edges.setdefault(key, fact)
     ties = vocabulary_topics.PageTieSelection(corpus.vault_root, relation_registry.SPEC.name)
+    if leave_out:
+        found = [
+            (fact, code)
+            for group, code in (
+                (generic, CODE),
+                (entity_links, ENTITY_CODE),
+                (plain_links, PLAIN_LINK_CODE),
+                (weak_edges, FALLBACK_CODE),
+            )
+            for fact in group.values()
+        ]
+        # A target that another authored edge still reaches keeps its link: the page is not left
+        # without one, so the outcome names the relation left out instead.
+        dropped = {(fact.raw_relation, fact.raw_target) for fact, _code in found}
+        kept = frozenset(
+            fact.resolved_target_path
+            for fact in current
+            if fact.origin in relation_registry.AUTHORED_ORIGINS
+            and fact.resolved_target_path is not None
+            and (fact.raw_relation, fact.raw_target) not in dropped
+        )
+        return Verdict(
+            left_out=tuple(
+                _left_out(
+                    page, corpus, prior_corpus, registry, fact, code, ties,
+                    listed=index < MAX_LISTED_EDGES, kept=kept,
+                )
+                for index, (fact, code) in enumerate(found)
+            )
+        )
     for refused, code in (
         (generic, CODE),
         (entity_links, ENTITY_CODE),
@@ -440,6 +699,45 @@ def evaluate(
     if weak == "list":
         return Verdict(weak=edges, weak_count=len(weak_edges))
     return Verdict(ReviewRefusal(edges, len(weak_edges), registry.link_key, writer, reviewable))
+
+
+def _left_out(
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    prior_corpus: semantic_contract.SemanticCorpusContext,
+    registry: relation_registry.RelationRegistry,
+    fact: semantic_contract.RelationFact,
+    code: str,
+    ties: vocabulary_topics.PageTieSelection,
+    *,
+    listed: bool,
+    kept: frozenset[str] = frozenset(),
+) -> LeftOutEdge:
+    """One left-out edge; a listed one carries its ranked menu and the weak relations that fit.
+
+    `kept` holds the targets that the page still reaches by another authored edge.
+    """
+    _subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
+    # Only a resolved target is the writer's to see, so only its title is named.
+    title = target_state.title if fact.target_status == "resolved" and target_state is not None else ""
+    options: list[dict[str, Any]] = []
+    weak: tuple[str, ...] = ()
+    if listed:
+        full = _menu(page, corpus, prior_corpus, registry, fact, ties, limit=None)
+        options = full[: relation_options.MAX_OPTIONS]
+        weak = tuple(option["key"] for option in full if registry.has(option["key"], "fallback"))
+        if code == FALLBACK_CODE and fact.raw_relation not in weak:
+            weak = (fact.raw_relation, *weak)
+    return LeftOutEdge(
+        fact.raw_relation,
+        fact.raw_target,
+        title or fact.raw_target,
+        code,
+        _between_entities(page, corpus, fact),
+        options,
+        weak,
+        fact.resolved_target_path in kept,
+    )
 
 
 def _judged(
@@ -477,6 +775,38 @@ def _plain_relation(
     return fact.target_status == "resolved" and _plain_link_origin(registry, fact)
 
 
+def _plain_link_code(
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    registry: relation_registry.RelationRegistry,
+    fact: semantic_contract.RelationFact,
+) -> str | None:
+    """The refusal a new plain link gets between these two pages; None for any other edge."""
+    if not _plain_relation(registry, fact) or relation_options.plain_link_allowed(
+        *semantic_contract.fact_endpoints(page, corpus, fact)
+    ):
+        return None
+    return ENTITY_CODE if _between_entities(page, corpus, fact) else PLAIN_LINK_CODE
+
+
+def edge_debt(
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    fact: semantic_contract.RelationFact,
+) -> str | None:
+    """Why an edge `page` already holds would not pass as a new one between the same pages.
+
+    A plain link answers with the barrier's refusal code, and a relation outside its declared
+    endpoints with the contract's finding code. None when the edge would pass. A kind-changing
+    move asks it of each link to the moved page, before and after (`kind_move.inbound_debt`).
+    """
+    plain = _plain_link_code(page, corpus, corpus.registry_for(page.path), fact)
+    if plain is not None:
+        return plain
+    outside = semantic_contract.sides_outside_endpoints(page, corpus, fact)
+    return semantic_contract.ENDPOINT_MISMATCH_CODE if outside else None
+
+
 def _accepted(fact: semantic_contract.RelationFact, accepted: tuple[str, str] | None) -> bool:
     """Whether the queue's accept step reviewed this very edge: its relation and its target page."""
     if accepted is None:
@@ -508,8 +838,10 @@ def _menu(
     registry: relation_registry.RelationRegistry,
     fact: semantic_contract.RelationFact,
     ties: vocabulary_topics.PageTieSelection,
+    *,
+    limit: int | None = relation_options.MAX_OPTIONS,
 ) -> list[dict[str, Any]]:
-    """Rank specific relations by endpoints, subject domain ties and authored use."""
+    """Rank specific relations by endpoints, subject domain ties and authored use; every fitting one when `limit` is None."""
     subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
     basis = subject_state or page
     with ties.menu_read(basis.path, basis.frontmatter, entity_types_needed=True):
@@ -534,4 +866,5 @@ def _menu(
         accepts=lambda key: semantic_contract.fits_scope(registry, key, page, fact),
         usage=usage,
         tied=tied,
+        limit=limit,
     )
