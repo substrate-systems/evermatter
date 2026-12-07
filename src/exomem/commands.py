@@ -17056,7 +17056,8 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     passes this check and keeps the busy refusal after it: `writer_lease.replay_origin` gives it
     no replay identity.
     """
-    if not command.busy_intake:
+    if not command.busy_intake or arguments.get("upload") is not None:
+        # An upload-carrying call issues a bearer credential; it writes nothing to queue.
         return False
     from . import operation_entries
 

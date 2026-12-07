@@ -579,6 +579,77 @@ def test_two_same_named_scope_ticket_uploads_keep_both_files(upload_env, tmp_pat
     assert "image-" in Path(second["stored_path"]).name and second["stored_path"].endswith(".jpg"), second
 
 
+def _invoke_upload_save(upload_env, which, source_schema=None, **arguments):  # noqa: F811
+    """One save with `upload` through `invoke_command` under a shared implicit retry scope."""
+    from exomem import writer_lease
+
+    vault, who, *_ = upload_env
+    if which == "source":
+        command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "capture_source")
+        arguments = {"title": "Held recording", "source_kind": "session",
+                     "source_schema": source_schema, **arguments}
+    else:
+        command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "preserve_artifacts")
+        arguments = {"scope": "Test", "category": "Audio", **arguments}
+    with principal.request_scope(who):
+        return writer_lease.invoke_command(
+            command, vault, implicit_idempotency_scope="principal:abc", **arguments)
+
+
+@pytest.mark.parametrize("which", ["source", "evidence"])
+@pytest.mark.parametrize("size_bytes", [None, 4], ids=["claim", "ticket"])
+def test_identical_upload_calls_under_one_scope_issue_two_credentials(
+        upload_env, source_schema, which, size_bytes):  # noqa: F811
+    """A repeat call under one implicit retry scope issues a fresh credential, not a replay."""
+    upload = {"filename": "x.bin"}
+    if size_bytes is not None:
+        upload["size_bytes"] = size_bytes
+    first = _invoke_upload_save(upload_env, which, source_schema, upload=dict(upload))
+    second = _invoke_upload_save(upload_env, which, source_schema, upload=dict(upload))
+    key = "token" if size_bytes is not None else "claim"
+    assert first["diagnostics"][key] != second["diagnostics"][key]
+
+
+def test_two_same_named_files_through_invoke_command_keep_both_files(upload_env, tmp_path):  # noqa: F811
+    """End to end under one implicit scope: each upload call mints its own ticket and saves its file."""
+    payloads = [b"first image bytes\n", b"second image bytes\n"]
+
+    def prepare(size, file):
+        reply = _invoke_upload_save(upload_env, "evidence",
+                                    upload={"filename": "image.jpg", "size_bytes": size})
+        sent = _send_once(upload_env, reply, file)
+        assert sent.status_code == 201, sent.text
+        return sent.json()["diagnostics"]["receipt"]
+
+    first, second = _same_named_evidence_sends(upload_env, tmp_path, payloads, prepare)
+    assert first["stored_path"].endswith("image.jpg"), first
+    assert "image-" in Path(second["stored_path"]).name and second["stored_path"].endswith(".jpg"), second
+
+
+def test_an_upload_call_keeps_no_credential_in_the_idempotency_store(
+        upload_env, source_schema):  # noqa: F811
+    """An issued claim or ticket never rests in `writer-lease/idempotency-*.sqlite`."""
+    import sqlite3
+
+    from exomem import writer_lease
+
+    ticket_reply = _invoke_upload_save(upload_env, "evidence",
+                                       upload={"filename": "x.bin", "size_bytes": 4})
+    claim_reply = _invoke_upload_save(upload_env, "source", source_schema,
+                                      upload={"filename": "y.bin"})
+    secrets = (ticket_reply["diagnostics"]["token"], claim_reply["diagnostics"]["claim"])
+    path = writer_lease.get_manager().idempotency.path
+    with sqlite3.connect(path) as store:
+        rows = store.execute("select key, digest, state, result, arguments from mutations").fetchall()
+    for row in rows:
+        for cell in row:
+            if cell is None:
+                continue
+            haystack = cell if isinstance(cell, str) else bytes(cell).decode("utf-8", "ignore")
+            for secret in secrets:
+                assert secret not in haystack, row
+
+
 def test_claims_share_the_live_handoff_cap_and_the_exchange_is_admitted_at_it(
         upload_env, source_schema, monkeypatch):  # noqa: F811
     from exomem import held_uploads
