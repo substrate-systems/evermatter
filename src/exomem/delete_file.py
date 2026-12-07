@@ -27,8 +27,9 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import (
     held_fs,
@@ -61,6 +62,7 @@ from .vault import (
 )
 from .vault_store import availability as store_availability
 from .vault_store import ownership as store_ownership
+from .vault_store import read as store_read
 from .vault_store import targets as store_targets
 
 log = logging.getLogger(__name__)
@@ -93,6 +95,8 @@ class DeleteFileResult:
 class DeleteFileError(Exception):
     code: str
     reason: str
+    # A busy identity domain's retry details, kept from the lifecycle refusal; empty for any other.
+    details: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -263,7 +267,7 @@ def _delete_file_local(
         for filing_path in filing_paths:
             lifecycle.assert_not_protected(vault_root, filing_path)
     except lifecycle.LifecycleError as error:
-        raise DeleteFileError(code=error.code, reason=error.reason) from error
+        raise DeleteFileError(code=error.code, reason=error.reason, details=error.details) from error
 
     # Trash items can't be re-trashed.
     below = managed_split(rel_path)
@@ -452,7 +456,8 @@ def _delete_file_local(
     def trash_destination_exists(candidate: Path) -> bool:
         relative = candidate.relative_to(vault_root).as_posix()
         if store_writer is not None:
-            return store_targets.holds(vault_root, relative)
+            # The commit refuses a name that differs only by case from a stored one, so that name is taken too.
+            return store_targets.holds(vault_root, relative) or store_read.holds_case_key(vault_root, relative)
         try:
             reserved_paths.inspect_generic_path(vault_root, relative)
         except reserved_paths.ReservedPathLeafError as error:
@@ -611,7 +616,7 @@ def _delete_file_local(
             removed_rel_paths=[source_rel] if source_rel.lower().endswith(".md") else [],
         )
     except lifecycle.LifecycleError as error:
-        raise DeleteFileError(code=error.code, reason=error.reason) from error
+        raise DeleteFileError(code=error.code, reason=error.reason, details=error.details) from error
     except graph_sync.GraphLifecycleEpochSetupError as error:
         raise DeleteFileError(
             code="GRAPH_SYNC_EPOCH_FAILED",
@@ -710,6 +715,7 @@ def _delete_file_local(
                 raise DeleteFileError(
                     code=e.code,
                     reason=e.reason,
+                    details=e.details,
                 ) from e
 
             try:
@@ -970,7 +976,6 @@ def _trash_in_store(
     from .vault_store import batch as store_batch
     from .vault_store import binaries, governed
     from .vault_store import media as store_media
-    from .vault_store import read as store_read
     from .vault_store.write import BinaryDelete, Expect, PageDelete, PageMove, StoreConflict
 
     root = Path(vault_root)

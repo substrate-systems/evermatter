@@ -558,6 +558,19 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
+def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
+    """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
+
+    The store refuses such a name when its commit runs, so every door that checks that a name is free asks
+    this too, and refuses before any bytes land. The text is the commit's own: a file twin says to choose
+    another name, and a folder twin names the folder spelling that the vault holds.
+    """
+    from .vault_store import read
+
+    refusal = read.case_refusal(vault_root, artifact_path.relative_to(vault_root).as_posix())
+    return None if refusal is None else refusal.message
+
+
 def too_large(limit: int) -> PreserveError:
     """The refusal for bytes past `limit`, raised while they are copied in and again when an upload door stages them."""
     return PreserveError(code="TOO_LARGE", missing=["file"], reason=f"upload exceeds the {limit:,}-byte limit")
@@ -723,6 +736,13 @@ def preserve(
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
     except originals.RetirementUnconfirmed:
         taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
+    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
+    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
+    collision = None if taken else case_collision(vault_root, artifact_path)
+    if collision is not None:
+        if _allocation is not None:
+            raise DefiniteNoEffect.destination_exists(_allocation["destination"])
+        return _raise("ARTIFACT_EXISTS", ["filename"], collision)
     if taken:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])
@@ -2084,13 +2104,17 @@ def sidecar_extraction_writes(
         inherited=metadata,
         date_iso=temporal.stamp(temporal.now()),
     )
-    content = render_sidecar_extraction(
+    from . import transcript_links
+
+    # `text_from` names the transcript that supplied the text a page holds, so new text clears it;
+    # a supplied transcript's own publication sets it again (`prior_extraction.extraction_writes`).
+    content = transcript_links.without_text_from(render_sidecar_extraction(
         before,
         text=pieces[0],
         parts=parts.layout(sidecar_path, pieces),
         identity_check=document_identity.after_extraction(metadata, pieces[0]),
         **fields,
-    )
+    ))
     write = PlannedWrite(
         path=sidecar_path,
         content=content,
@@ -2144,6 +2168,16 @@ _SPEECH_TRACKS_FIELD = "speech_tracks"
 def speech_tracks_pin(content: str) -> object | None:
     """The tracks declared on this sidecar, as written: a list of `{name, stream, channel, single_voice}`."""
     return parse_frontmatter(content)[0].get(_SPEECH_TRACKS_FIELD)
+
+
+def is_scene_frame(content: str) -> bool:
+    """True for the sidecar of a video's scene frame: `parent_media` names the video it was cut from.
+
+    The media worker's OCR call and both backfill OCR paths read this, so the second OCR reader never
+    reads a scene frame. The worker's CLIP-skip and parent lookups still test the marker themselves
+    (`_PARENT_MEDIA_MARKER`): old debt, not yet routed here.
+    """
+    return bool(parse_frontmatter(content)[0].get("parent_media"))
 
 
 def declared_speech_tracks(content: str) -> tuple[Track, ...] | None:

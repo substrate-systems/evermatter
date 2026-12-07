@@ -30,6 +30,8 @@ Subcommands:
   snapshot carries, or an unknown manifest when the census cannot say
 - `cell-media-collect` — Evermatter Cloud backup Job: condemn the released media
   names that no retained snapshot's manifest reaches
+- `cell-original-offer` — Evermatter Cloud operator Job: keep one original from a backup
+  snapshot as the serving cell's fixity kept copy, so the next pass restores it
 - `status` — resource posture/residency diagnostics without loading models
 - `warm` — pre-download/load the search models (bge, reranker, CLIP) so the first
   server start doesn't pay the download in the background; optional `--vault`
@@ -107,11 +109,13 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
     return raw[0] in _simple_cli_action_names()
 
 
-# The backup Job's commands, which `main` runs before it loads the CLI, the server framework or the native
-# runtime: each bounds itself in seconds on one CPU.
+# The cell Jobs' commands, which `main` runs before it loads the CLI, the server framework or the native
+# runtime: each bounds itself in seconds on one CPU. A Job pod is not a Cloud-mode process, so the runtime bootstrap
+# would refuse the cell image's service resource profile.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
-    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
+    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect",
+     "cell-original-offer"}
 )
 
 
@@ -223,32 +227,35 @@ def _vault_flag_value(raw: list[str]) -> str | None:
     return found
 
 
-def _bind_vault_flag(raw: list[str]) -> None:
+def _bind_vault_flag(raw: list[str]) -> Exception | None:
     """Bind the managed root of the vault this command reads, so it reads that vault's layout.
 
     The vault is the one `--vault` names, else `EXOMEM_VAULT_PATH`, the order every command applies.
     A process serves a single vault (design L2), and many commands read the vault path without
-    `resolve_vault`, so they would read a `root` vault as `nested`. The command reports a vault that
-    cannot say its layout, so a refusal here is left to it.
+    `resolve_vault`, so they would read a `root` vault as `nested`. Return the failure when the vault
+    cannot say its layout, else None. `_run_command` refuses a subcommand that declares that it reads
+    pages (`cli_fence.refuse_unread_layout`); every other command runs and reports the vault itself, as
+    status and doctor do.
     """
     value = _vault_flag_value(raw) or os.environ.get("EXOMEM_VAULT_PATH")
     if not value:
-        return
+        return None
     path = Path(value).expanduser()
     if not path.is_dir():
-        return
+        return None
     from . import layout
 
     try:
         layout.bind(path)
-    except Exception:  # noqa: BLE001 - the store's read errors are open-ended; the command re-resolves the vault and reports them, and a defect in bind surfaces there
-        return
+    except Exception as failure:  # noqa: BLE001 - the store's read errors are open-ended; the caller refuses or reports each one
+        return failure
+    return None
 
 
 def _dispatch_main(raw: list[str]) -> int:
-    _bind_vault_flag(raw)
+    unread_layout = _bind_vault_flag(raw)
     if raw and raw[0] in _COMMANDS:
-        return _run_command(raw[0], raw[1:])
+        return _run_command(raw[0], raw[1:], unread_layout=unread_layout)
     # Registry-driven product operations (reads + writes): `exomem ask_memory "..."`,
     # `exomem remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
@@ -2268,6 +2275,12 @@ def _warm_main(argv: list[str]) -> int:
             print("  CLIP image model: skipped (Pillow is not installed, so images cannot be decoded)")
     else:
         print("  CLIP: skipped (EXOMEM_DISABLE_CLIP)")
+
+    from . import ocr_second_reader
+
+    # Only the served Cyrillic artifact downloads; RapidOCR's own models ship in the extra's wheel.
+    if ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
+        _step("second OCR reader models", ocr_second_reader.fetch_models)
 
     if vault_root is not None:
         from . import warmup
@@ -5871,6 +5884,12 @@ def _cell_media_collect_main(argv: list[str]) -> int:
     return collect_main(argv)
 
 
+def _cell_original_offer_main(argv: list[str]) -> int:
+    from .cell_original_offer import main as offer_main
+
+    return offer_main(argv)
+
+
 #: One entry per subcommand that `_dispatch_main` routes before the registry path. `vault_store/cli_fence.py`
 #: declares what each one touches, and its handler refuses a store-mode vault where it resolves the vault.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
@@ -5921,6 +5940,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-media-storage": _cell_media_storage_main,
     "cell-media-manifest": _cell_media_manifest_main,
     "cell-media-collect": _cell_media_collect_main,
+    "cell-original-offer": _cell_original_offer_main,
     # A thin alias over the registry command, so there is exactly one leaf; the long form
     # `exomem activate_context` keeps working.
     "activate": _activate_main,
@@ -5942,6 +5962,7 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-media-storage",
         "cell-media-manifest",
         "cell-media-collect",
+        "cell-original-offer",
         "activate",
         # The process holds a browser login while it runs, so it writes no log file.
         "save",
@@ -5952,11 +5973,17 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
 
 
-def _run_command(name: str, argv: list[str]) -> int:
-    """Run one table entry, and report a store-mode refusal as one line instead of a traceback."""
+def _run_command(name: str, argv: list[str], *, unread_layout: Exception | None = None) -> int:
+    """Run one table entry, and report a store-mode refusal as one line instead of a traceback.
+
+    `unread_layout` is the failure of the vault binding that `_dispatch_main` attempted, which refuses an entry that
+    declares that it reads pages.
+    """
     from .vault_store import cli_fence
 
     try:
+        if unread_layout is not None:
+            cli_fence.refuse_unread_layout([name, *argv], unread_layout)
         return _COMMANDS[name](argv)
     except cli_fence.StoreFenceRefusal as refused:
         print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)

@@ -247,7 +247,7 @@ def test_backfill_upgrades_legacy_video_to_scene_frames(
     monkeypatch.setattr(scene_frames, "write_scene_frames", _record_scene_frames)
     monkeypatch.setattr(
         extract, "extract_text",
-        lambda f, media_type=None: extract.ExtractResult(
+        lambda f, media_type=None, **options: extract.ExtractResult(
             text="slide words", engine="stub", media_type="image"
         ),
     )

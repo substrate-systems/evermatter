@@ -325,7 +325,9 @@ def scan_semantic_blocks(markdown: str) -> tuple[SemanticBlockCandidate, ...]:
         candidates.append(SemanticBlockCandidate(
             title=title, level=level, line=line, end_line=end, ancestor_line=ancestor,
             body=body, metadata=metadata, relations=_relation_candidates(values),
-            substantive_body=_has_substantive_body(body),
+            # An unowned "Label: text" row is authored content; only reserved rows are not.
+            substantive_body=_has_substantive_body(body)
+            or any(key not in _RESERVED_METADATA_KEYS for key in metadata),
             block_names=block_names,
         ))
     return tuple(candidates)

@@ -32,7 +32,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -621,16 +621,10 @@ def mirror_authoring_workspace(
         root,
         descriptor_ids=("governance-tree",),
         identity_may_change=True,
-    ), ExitStack() as exits:
-        unregistered = reserved_paths._FileEffect()
-
-        @exits.callback
-        def _drop_unregistered() -> None:
-            # A failure here returns rather than raises, so `reserved_paths._effect_registered_or_dropped`
-            # cannot see it: a file changed and left unregistered drops the warm inventory on any exit.
-            if unregistered.done:
-                reserved_paths.invalidate_identity_catalogue(root)
-
+    ), reserved_paths._effect_registered_or_dropped(
+        # Most failures here return a status rather than raise, so the scope must drop on a return too.
+        root, applies=True, drop_on_return=True
+    ) as unregistered:
         current = observe_authoring_snapshot(root)
         if current is None:
             return "diverged"

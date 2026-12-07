@@ -18,10 +18,19 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import call_spans, memory_refs, query_data, record_item_cache, record_page, request_budget, vault
-from .governance import egress
+from . import (
+    call_spans,
+    context_refs,
+    memory_refs,
+    query_data,
+    record_item_cache,
+    record_page,
+    request_budget,
+    vault,
+)
 from . import structured_collections as collections
 from .collection_profiles import profile_for
+from .governance import egress
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
@@ -704,6 +713,32 @@ def load_adapter(
         # A routed store collection refuses before this point.
         raise collections.sqlite_store_required()
     raise collections.CollectionError("UNSUPPORTED_STORAGE", "collection storage is unsupported")
+
+
+def read_served_snapshot(
+    vault_root: Path,
+    manifest: collections.CollectionManifest,
+    *,
+    authorize_path: Callable[[str], bool] | None = None,
+) -> AdapterSnapshot:
+    """`load_adapter(...).read()` for a pass that no request binds to the store (the due-state full pass).
+
+    A collection the store owns is read in one short slice of its own (`runtime.read_slice`) and returned as
+    rows in memory, so the caller groups and resolves their links after the store is released. A collection in
+    files reads as `load_adapter` reads it. A store that cannot answer raises `CollectionError`.
+    """
+    from .collection_store import ownership
+    from .collection_store import runtime as store_runtime
+    from .collection_store.preview import bound_writer
+
+    def read() -> AdapterSnapshot:
+        return load_adapter(vault_root, manifest, authorize_path=authorize_path).read()
+
+    # A request that binds the store reads through it, and a file collection needs no store read at all:
+    # borrowing the store for one would only make other callers wait.
+    if bound_writer(vault_root) is not None or ownership.current(vault_root).selected(vault_root, manifest) is None:
+        return read()
+    return store_runtime.read_slice(vault_root, read)
 
 
 def validate_storage_contract(manifest: collections.CollectionManifest) -> None:
@@ -2603,12 +2638,17 @@ def _selection_reads(
 
 
 def projected_roots(manifest: collections.CollectionManifest, roots: set[str]) -> list[str]:
-    """The selection columns that only the rows as the caller reads them decide: a link, list or object field."""
+    """The selection columns that only the rows as the caller reads them decide: a link, list or object field, or a
+    field that holds a reference to another item, which a row shows in the current scheme whichever one it stored."""
+    from .collection_store.types import reference_fields
+
     system = _profile_system_fields(manifest)
     fields = manifest.schema.fields
+    references = reference_fields(manifest)
     # Reuse the field schema's closed scalar types; arrays, objects and links can change selection.
     scalars = collections._PRESENTATION_SCALAR_TYPES - {"link"}
-    return sorted(name for name in roots if not (name in system or (name in fields and fields[name].type in scalars)))
+    return sorted(name for name in roots if name in references
+                  or not (name in system or (name in fields and fields[name].type in scalars)))
 
 
 def _continuation_offset(
@@ -3173,6 +3213,8 @@ def query_collection(
         aggregate=aggregate,
         date_column=date_column,
     )
+    if project_values is not None:
+        filters = _emitted_link_filters(manifest, filters)
     use_late_projection = late_link_projection and _late_link_projection_safe(
         manifest,
         filters=filters,
@@ -4036,6 +4078,41 @@ def query_columns(manifest: collections.CollectionManifest) -> list[str]:
             "parent_record_id",
         }
     )
+
+
+def _emitted_link_filters(manifest: collections.CollectionManifest, filters: list[dict] | None) -> list[dict] | None:
+    """`filters` with each value on a link field, or on a field that holds a reference to another item, in the scheme
+    a projected row shows (`context_refs.emitted`).
+
+    A link projection emits every ref in the current scheme, so a filter that names a page or an item in the old
+    scheme, such as one a saved view kept, still matches the rows that name it.
+    """
+    from .collection_store.types import reference_fields
+
+    if not filters:
+        return filters
+    references = reference_fields(manifest)
+
+    def spec_of(column: object) -> collections.FieldSpec | None:
+        if type(column) is not str:
+            return None
+        spec: collections.FieldSpec | None = None
+        for part in column.split("."):
+            holder = manifest.schema.fields if spec is None else spec.properties
+            spec = holder.get(part)
+            while spec is not None and spec.type == "array" and spec.items is not None:
+                spec = spec.items
+            if spec is None:
+                return None
+        return spec
+
+    shaped = []
+    for item in filters:
+        spec = spec_of(item.get("column")) if isinstance(item, Mapping) else None
+        names_ref = spec is not None and (spec.type == "link" or item.get("column") in references)
+        shaped.append({**item, "value": context_refs.emitted_values(item["value"])}
+                      if names_ref and "value" in item else item)
+    return shaped
 
 
 def _validate_query_projection_fields(

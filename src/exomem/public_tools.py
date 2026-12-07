@@ -455,7 +455,7 @@ class CreateNote(Wire):
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
-    sources: list[str] | None = Field(default=None, description="Titles of the pages this draws from.")
+    sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
     unlinked_reason: str | None = _UNLINKED
@@ -596,6 +596,24 @@ class EditNote(Wire):
     detail: Detail | None = _DETAIL
 
 
+def _one_field_per_call(wire: Mapping[str, Any]) -> str:
+    """Why set_fields refused several fields; a call that names the page's kind also gets the move that changes it."""
+    from . import kind_move
+
+    refusal = "set_fields changes one field per call."
+    if not kind_move.names_kind(wire["fields"]):
+        return refusal
+    # A translation reads no page and has no bound surface: the call keeps the new kind's folder open,
+    # in the shape of the typed tools. A single-field call reads the page: a `type` that stays in its
+    # folder edits, and one that leaves it is refused with the move filled in.
+    # `note` may be a title or a ref, which the move does not take, so the call names the page's path.
+    call = kind_move.move_call("<path of the page>", kind_move.NEW_KIND_PATH, wire["fields"], shape="public")
+    return (
+        f"{refusal} To change the page's kind, whose folder changes with it, use one move: {call}. "
+        "To keep the page in its folder, send each field in its own call."
+    )
+
+
 def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     action = wire["action"]
     sent = {key for key, value in wire.items() if value is not None} - _EDIT_SHARED
@@ -684,7 +702,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
         operation = {"kind": "replace_tags", "tags": wire["tags"]}
     elif action == "set_fields":
         if len(wire["fields"]) != 1:
-            raise Refusal("INVALID_ARGUMENT", "set_fields changes one field per call.")
+            raise Refusal("INVALID_ARGUMENT", _one_field_per_call(wire))
         ((name, value),) = wire["fields"].items()
         operation = {"kind": "patch_frontmatter", "field": name, "value": value}
     else:
@@ -826,7 +844,7 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 class SaveSource(Wire):
     title: str
     source_kind: str | None = Field(default=None, description="What the material is, as an open slug such as contract.")
-    content: str | None = Field(default=None, description="The original text; attached files go in `files`.")
+    content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     domain: str | None = None
@@ -885,7 +903,7 @@ class SaveEpisode(Wire):
     decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
     open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
     said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
-    about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their exomem:// ref.")
+    about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their evermatter:// ref.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
@@ -1092,7 +1110,7 @@ class AddRecord(Wire):
     )
     body: str | None = None
     hold: bool | None = None
-    held: str | None = None
+    held: str | None = Field(default=None, description="Full held id from inspect_memory records.inspect, never a prefix.")
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,

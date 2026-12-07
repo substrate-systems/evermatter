@@ -21,6 +21,7 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
+import test_governance_active_tuple as active
 from hard_kill import KILLED, kill_self
 from test_collection_store_migration import (
     MIGRATE,
@@ -1622,6 +1623,32 @@ def test_a_migration_without_a_single_host_lease_refuses_before_it_takes_any_lea
     assert migrate_apply(vault) == 1
     assert "VAULT_STORE_MULTI_HOST" in capsys.readouterr().err
     assert not mode.store_mode_active(vault)
+
+
+def test_a_vault_with_an_enrolled_governance_catalog_refuses_the_migration_and_stays_in_file_mode(
+    vault, capsys, monkeypatch, tmp_path
+):
+    """A migration that moves an enrolled governance catalog into store mode, where nothing repairs a
+    catalog publication that fails after a commit, or that changes a vault byte before it refuses."""
+    now = int(time.time())
+    active._write_workspace(vault, active._documents(ceiling=2))
+    enrolled = active._migrate_with_projection_items(
+        vault, items=((BETA, (vault / BETA).read_text(encoding="utf-8")),), now=now
+    )
+    active._configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=enrolled.activation_state_digest,
+        now=now,
+    )
+    before = vault_bytes(vault)
+
+    assert migrate_apply(vault) == 1
+
+    assert "VAULT_STORE_GOVERNANCE_CATALOG" in capsys.readouterr().err
+    assert mode.state(vault) == mode.FILE_MODE
+    assert vault_bytes(vault) == before
 
 
 def _stored_page(root, rel, body, *, held=None):

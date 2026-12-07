@@ -65,8 +65,9 @@ class ComputePolicy:
     model_admission: int
     native_overrides_unsafe: bool
     #: Readers one store opens at once for its own reads, and the readers kept for the short internal
-    #: readers beside them (``collection_store.reader_gate``). Each holds a WAL snapshot and up to the
-    #: Records temporary allowance, so both grow with the sync workers, which the cell profile bounds.
+    #: readers beside them (``collection_store.reader_gate``). Each holds a WAL snapshot and its readers'
+    #: page caches; a Records query's temporary tables go to files, so both grow with the sync workers,
+    #: which the cell profile bounds.
     store_read_slots: int
     store_read_reserve: int
 
@@ -91,6 +92,7 @@ def resolve_policy() -> ComputePolicy:
     cloud_cell.resource_policy()
     cpu_threads, cpu_source = _positive_env(CPU_THREADS_ENV, 1, minimum=1)
     sync_workers, sync_source = _positive_env(SYNC_WORKERS_ENV, 8, minimum=2)
+    store_read_reserve = max(1, sync_workers // 8)
     return ComputePolicy(
         cpu_threads=cpu_threads,
         cpu_source=cpu_source,
@@ -98,8 +100,11 @@ def resolve_policy() -> ComputePolicy:
         sync_source=sync_source,
         model_admission=min(4, sync_workers // 2),
         native_overrides_unsafe=os.environ.get(ALLOW_NATIVE_OVERRIDES_ENV) == "1",
-        store_read_slots=max(2, sync_workers // 4),
-        store_read_reserve=max(1, sync_workers // 8),
+        # A read holds its sync worker while it waits for a slot and while it reads, so the slots bound the store
+        # reads that run beside the store thread at once; they keep no worker free. The reserve and one more stay
+        # below the workers, so the reads that run never take every worker.
+        store_read_slots=max(1, sync_workers - store_read_reserve - 1),
+        store_read_reserve=store_read_reserve,
     )
 
 

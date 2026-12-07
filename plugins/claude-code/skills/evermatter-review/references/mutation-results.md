@@ -117,8 +117,11 @@ A weak relation (`knows`, or `mentions`: this page mentions that one) is refused
 `FALLBACK_RELATION_NEEDS_REVIEW` until you preview the same write and send the preview's
 `review_token` as `review`. A token from another write is refused. A vault relation needs this
 review when it declares `fallback`. `manage_memory` operations `files.create` (also
-with `overwrite`) and `files.append`, `create_entity` and `supersede_note` take no review: add the weak
+with `overwrite`) and `files.append`, and `supersede_note` take no review: add the weak
 relation afterwards through `edit_note`.
+`create_entity` saves the entity without each generic, plain or weak edge that this section refuses.
+Its `user_summary` says which links it left out. Its `next_action` names the `edit_note` call that
+adds each one, with the listed relations. Tell the user, and add the relation the evidence states.
 An edge a page already carried is not judged again.
 
 Once the vault holds a compiled page, each new compiled page carries a typed relation or records

@@ -6,10 +6,31 @@ resource "b2_application_key" "key_custodian" {
   capabilities = ["listKeys", "writeKeys", "deleteKeys"]
 }
 
-# cellctl presigns and removes export and import objects; it cannot create keys or reach a backup.
+# The staging key cellctl held before the staging prefixes. It reaches the whole bucket, exports/ included. B2 keys are
+# immutable, so adding a prefix here would replace the key in use. A later change deletes this resource once cellctl
+# runs on cellctl_staging_cells ("Scope the staging keys" in docs/runbooks/cloud-key-custody.md).
 resource "b2_application_key" "cellctl_staging" {
   key_name     = "exomem-cell-data-cellctl-staging"
   bucket_ids   = [b2_bucket.cell_staging.bucket_id]
+  capabilities = ["listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"]
+}
+
+# cellctl presigns and removes legacy export and import objects, which all sit under cells/<cell_id>/. It cannot
+# create keys or reach a backup. The prefix keeps it off exports/, which only the executor's key can change
+# (contain-cloud-controller-compromise D4).
+resource "b2_application_key" "cellctl_staging_cells" {
+  key_name     = "exomem-cell-data-cellctl-staging-cells"
+  bucket_ids   = [b2_bucket.cell_staging.bucket_id]
+  name_prefix  = "cells/"
+  capabilities = ["listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"]
+}
+
+# The protected executor owns the encrypted exports under exports/<cell_id>/ (contain-cloud-controller-compromise D4):
+# multipart upload and completion, the exact-version read, and cleanup. It is the only key that can mutate that prefix.
+resource "b2_application_key" "executor_staging" {
+  key_name     = "exomem-cell-data-executor-staging"
+  bucket_ids   = [b2_bucket.cell_staging.bucket_id]
+  name_prefix  = "exports/"
   capabilities = ["listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"]
 }
 

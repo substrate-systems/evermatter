@@ -280,10 +280,166 @@ Keep the image qualification record and admission bindings outside the Helm rele
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
 6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
 
-The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
-To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+
+### Raise the cell image floor
+
+A raise narrows the images that a compromised `cellctl` can choose. It deletes every recorded image below the new
+floor, so no cell can start, restore or roll back onto one. The command refuses the raise while a workload or
+recovery in an admitted namespace still needs a removed image, and it names each one. Run it from a checkout of the
+release that the platform runs, in an admin session.
+
+Treat a raise as irreversible. Only a cluster-admin can undo it, by deleting the record and creating it again with a
+lower floor. While the record is missing, admission refuses every cell start. Never delete the record for another reason.
+
+An etcd snapshot restore from before a raise also brings back the old floor and the removed images. After such a
+restore, run the raise again, as step 6 of
+[After restoring etcd from an older snapshot](cloud-node-loss.md#after-restoring-etcd-from-an-older-snapshot) says.
+
+1. Move the fleet `cell_image` and every cell's desired image to an image at or above the new floor.
+2. Wait until the release verifier has recorded an image at or above the new floor.
+3. Run `uv run --frozen python infra/scripts/raise_cell_image_floor.py X.Y.Z`, with the floor written without a `v`.
+4. Read the first output line.
+
+Expected result: the first line reads `Raised the cell image floor from A to X.Y.Z`, followed by `Admission refuses the
+removed images and admits the kept ones`. A `warning:` line names an image below the new floor that the control
+database can start a cell on: the fleet `cell_image`, a desired image, the rollout's last good image, or the last
+image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line that says the targets are unknown
+means the read failed, so none of those images was checked. Check them by hand with the steps below. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
+never held, which admission already refuses.
+
+The command reads the database through a one-off Pod that copies the live `cellctl` Deployment's pod template, so the
+read works while `cellctl` is scaled to 0. It reads before the patch and again for the report, and it deletes the Pod each
+time. To check the four images by hand, when the targets are unknown:
+
+1. Run the query that lists every image that can start a cell, with its release from the image history.
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "WITH images AS (SELECT 'fleet cell_image' AS source, value #>> '{}' AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted') SELECT images.source, images.image, history.release_tag FROM images LEFT JOIN exomem_cloud_image_history history ON regexp_replace(history.image, '^.*@', '') = regexp_replace(images.image, '^.*@', '') ORDER BY 1, 2"
+   ```
+
+2. List the images that the record keeps.
+
+   ```bash
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'
+   ```
+
+3. Move each image of step 1 that step 2 does not list onto a kept image, as step 1 of the raise says, when its
+   `release_tag` is empty or below the floor. Before you change a StatefulSet's image by hand, confirm a current backup of
+   that cell: a change by hand gets no pre-upgrade backup or barrier check. Leave an image at or above the floor that
+   step 2 does not list. It waits for the release verifier to record it.
+
+Expected result: every image of step 1 appears in the record, has a `release_tag` at or above the floor, or sits in an
+empty row.
+
+When the first line starts with `Refused`, the command changed nothing in this run. Each listed item names its next action.
+
+1. Clear each listed item, or wait for it to finish.
+2. Run the command again.
+3. If the list keeps changing or an item has no explanation, note the replica count of `cellctl`.
+4. Run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0`. Cells keep serving, but no backup, upgrade or relocation starts.
+5. Clear or wait out each listed item, then run the command again.
+6. When the command raises the floor, scale `cellctl` back to the noted replica count.
+
+Expected result: the command raises the floor, and `cellctl` runs at its noted replica count.
+
+When the first line starts with `The patch call failed`, the command could not read the record afterwards, so it does
+not know whether the floor was raised. A line that says the record still holds the old floor means it was not raised.
+The output also names one image that the raise removes.
+
+1. Run the command again with the same floor. It reads the record first.
+2. Read the first line. `The floor is already X.Y.Z` means the earlier patch took effect.
+3. If the first line starts with `Record raised, enforcement of the removed set unconfirmed`, nothing names a removed image of known release, so nothing was probed. An image of unknown release is never a probe, because every record refuses it. Run the command again with `--probe IMAGE`, using the image that the first run named.
+4. If no earlier output names one, list the image history and pick an image whose release is below the floor and that `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` no longer lists.
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT image, release_tag FROM exomem_cloud_image_history WHERE release_tag IS NOT NULL ORDER BY release_tag"
+   ```
+
+Expected result: the run probes admission with a removed image, then prints
+`The floor is already X.Y.Z. Admission refuses the removed images and admits the kept ones.`, or `The floor is X.Y.Z.` after a
+`--probe`. At the held floor, an image that the record does not hold counts as removed when its release in the image
+history is below the floor or unknown. A workload that names one makes the command exit 2 with its next action.
+An image at or above the floor that the verifier has not recorded yet only appears as a `note:` line.
+
+When the first line starts with `Record raised, but workloads or recoveries still name a removed image`, the floor is
+raised and admission refuses each listed item. A compromised `cellctl` that moved a cell onto a removed image during
+the raise leaves that cell stuck here, even after `cellctl` is honest again.
+
+1. Read each listed item. Each names its next action.
+2. If an item has no explanation, run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0` and keep it there.
+3. Clear each item, or wait for it to finish.
+4. For each removed image that a listed item names, run the command with `X.Y.Z --probe IMAGE`.
+
+Expected result: each probe prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
+
+When the first line starts with `Record raised, enforcement unconfirmed`, no probe has shown that admission refuses a
+removed image. Treat the removed images as still admitted, and keep `cellctl` at 0 if you paused it.
+
+1. Read the lines under the first line. Each names a namespace and what its probe saw.
+2. Run the command on the `Probe again with:` line.
+3. If it still fails after five minutes, run `kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking}'`.
+4. Fix the cause that the probe lines or the type-checking output name, then run step 2 again.
+
+Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
+
+### Turn on the hourly retention floor
+
+The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
+backup repository's credential, except the fixed `cell-backup` (hourly or none), `cell-restore`, `cell-original-offer`
+and restic verification commands. It also refuses a shared process namespace in a pod that holds the credential, an
+ephemeral container that targets a container that holds it, and an exec lifecycle hook or exec probe on such a container. Cells keep their daily and weekly restore points. The step
+cannot be undone: the record policy refuses a change that removes the field. The operator restore tools must come from a release that
+includes this fix: an older tool renders a restore Job with a shell fallback, and the floor refuses that Job.
+
+1. Confirm that you measured the fleet cost of hourly retention and accepted it.
+2. Confirm that `operatorDeploy.enabled` is `true`, `operatorDeploy.minimumRelease` is set and `cellOperations.enforcePodTemplates` is `true`. cellctl reads the floor only when the first two are set.
+3. Confirm that every pruning Pod runs with the source and writer fence that the `contain-cloud-controller-compromise` design requires.
+4. Apply the record schema and its policy first, from the repository root.
+
+   ```bash
+   kubectl apply -f infra/image-admission/qualification-record.yaml
+   kubectl wait --for=condition=Established crd/cellimagequalifications.release.exomem.io --timeout=60s
+   ```
+
+5. After the schema is established, apply the workload policy and its bindings.
+
+   ```bash
+   kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
+   kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking.expressionWarnings}'
+   ```
+
+6. Set the floor.
+
+   ```bash
+   kubectl -n exomem-release-policy patch cellimagequalification/current --type=merge -p '{"spec":{"backupRetentionFloor":"hourly"}}'
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.backupRetentionFloor}'
+   ```
+
+7. Wait 16 minutes. A backup Job that began before step 6 ends within its 900 s deadline.
+8. Read the cellctl log for a failed read of the floor.
+
+   ```bash
+   kubectl -n exomem-cloud logs deployment/cellctl --since=30m | grep 'backup retention floor' || echo 'no floor read error'
+   ```
+
+Expected result: the second command of step 5 prints nothing, the second command of step 6 prints `hourly`, and step 8 prints
+`no floor read error`. Count the floor in force only after step 7. From then on cellctl renders `hourly` backups and admission refuses `daily`.
+
+Steps 4 and 5 apply on their own whenever a release changes `infra/image-admission`. Run them before the next platform upgrade: the
+upgrade command compares the live policies with this checkout and stops when they differ. They change no decision while the record has no floor.
+
+Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
+The floor binds every Job and Pod that holds a cell's repository credential, stored-key cells included. It cannot stop cellctl:
+cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job. Until
+D5 and D9 of the design move stored-key cells onto the custodian's keys, only Object Lock limits cellctl there.
+
+The floor alone fixes the retention token and the command. It does not pin environment names or mounts, so
+containment of injected code under the floor relies on the chart's closed templates (`cellOperations.enforcePodTemplates`,
+step 2). While the record holds the floor, the upgrade command refuses a render with that setting off. Step 2 and a
+manual `helm rollback` are not checked: confirm the setting yourself, and roll back by hand only to a revision with it on.
 
 ### Enable the protected executor
 

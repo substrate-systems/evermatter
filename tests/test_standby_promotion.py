@@ -206,7 +206,12 @@ def test_readiness_payload_is_absent_outside_standby_and_present_after_promotion
     monkeypatch.setattr(service_standby, "snapshot_token", lambda root: "checkpoint-1")
     _stub_adoption(monkeypatch)
     _stub_corpus(monkeypatch)
-    assert service_standby.readiness_payload()["standby"] is False
+    outside = service_standby.readiness_payload()
+    assert outside["standby"] is False
+    # A one-worker process (a Cloud cell) has no cutover, so it names no component as waiting on one.
+    assert outside["applicable"] is False
+    assert outside["components"] == {}
+    assert outside["cutover_ready"] is False
     service_standby.enter_standby()
     readiness.mark_ready("lexical")
     service_standby.register_activation(_Activation())
@@ -216,6 +221,7 @@ def test_readiness_payload_is_absent_outside_standby_and_present_after_promotion
     service_standby.promote(tmp_path, migrated=False)
     payload = service_standby.readiness_payload()
     assert payload["standby"] is False
+    assert payload["applicable"] is True
     assert payload["cutover_ready"] is True
     # The operator's first look when a cutover is fast but the writes after it
     # are not: what the promoted worker's warm is entitled to skip.

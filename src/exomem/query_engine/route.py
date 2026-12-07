@@ -17,8 +17,9 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import asdict, replace
 
-from .. import capabilities, item_keys
+from .. import capabilities, context_refs, item_keys
 from ..collection_store import connection as store_connection
+from ..collection_store.types import reference_fields
 from ..structured_collections import declared_references
 from . import (
     cursors,
@@ -88,6 +89,48 @@ def _names_reference(query) -> bool:
     return bool(query.related) or any(field.alias is not None for field in ir.fields(query))
 
 
+def _either_scheme(node, source, fields: frozenset):
+    """`node` with each comparison on one of `fields` of `source` matching a reference in either scheme.
+
+    A row shows such a field in the current scheme, through its projection, and the store holds it in the scheme it
+    was written in. A comparison compiles to SQL over the stored value or runs over the shown one, so its literal
+    names every spelling (`context_refs.spellings`) and matches on both.
+    """
+    if node is None:
+        return None
+    if node.children:
+        return replace(node, children=tuple(_either_scheme(child, source, fields) for child in node.children))
+    field = node.field
+    if field is None or field.alias is not None or field.source != source or field.path not in fields:
+        return node
+    literals = node.value if isinstance(node.value, tuple) else (node.value,)
+    if not any(context_refs.parse_ref(literal) is not None for literal in literals):
+        return node
+    spelled = tuple(dict.fromkeys(spelling for literal in literals
+                                  for spelling in (context_refs.spellings(literal) if type(literal) is str else (literal,))))
+    # nosemgrep: ep-word-membership -- The query IR fixes its equality and membership operators.
+    if node.op in {"eq", "in"}:
+        return replace(node, op="in", value=spelled)
+    # nosemgrep: ep-word-membership -- The query IR fixes its equality and membership operators.
+    if node.op in {"ne", "nin"}:
+        return replace(node, op="nin", value=spelled)
+    if node.op in ir.TEXT_OPS:
+        return ir.Filter("any", children=tuple(replace(node, value=spelling) for spelling in spelled))
+    return node  # an order between references means nothing in either scheme
+
+
+def _either_scheme_query(query, fields: frozenset):
+    """`query` with every filter on one of `fields` matching a reference in either scheme (`_either_scheme`)."""
+    if not fields:
+        return query
+    aggregate = query.aggregate
+    if aggregate is not None:
+        aggregate = replace(aggregate, values=tuple(
+            replace(value, where=_either_scheme(value.where, query.source, fields)) for value in aggregate.values))
+    return replace(query, where=_either_scheme(query.where, query.source, fields), aggregate=aggregate,
+                   having=_either_scheme(query.having, query.source, fields))
+
+
 def run(writer, selector: str, raw, *, facade_profile: str,
         view: str | None = None, view_identity: str | None = None) -> dict:
     """Validate ``raw`` against the admitted collection and run it in its mode and profile.
@@ -113,15 +156,18 @@ def run(writer, selector: str, raw, *, facade_profile: str,
         with session._manifest(collection_id) as (manifest, basis, _, uniform):
             links = frozenset(name for name, spec in manifest.schema.fields.items()
                               if _LinkProjector.carries_links(spec))
+            # A reference field stays filterable and sortable: `_either_scheme` makes its filters match either scheme.
+            ref_fields = reference_fields(manifest)
             withheld = session._field_plans[collection_id].item_key_withheld
             declaration = typed_rows.declaration(manifest, basis, projected=links, item_key_withheld=withheld)
-        if links:
+        if links or ref_fields:
             # A bare-title or memory link may build the candidate index inside the query deadline;
             # a cold build that runs past it fails the query with QUERY_TIMEOUT, never drops the link.
+            # The projector also shows a reference field in the current scheme, in rows and group keys alike.
             session.project_with(_LinkProjector.create(
                 writer.root, manifest, policy=operation.policy, authorize_path=operation.allows_file,
                 row_label=reference_resolution.row_labeller(session),
-                link_text=session.link_text), fields=links)
+                link_text=session.link_text), fields=links | ref_fields)
         bound_refs: dict = {}
         bound_inverses: dict = {}
 
@@ -172,7 +218,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
                     "This view depends on a reference or field that another collection "
                     "no longer offers you; revise the view.", finding.retryable)
             raise Refusal(finding)
-        query = result.query
+        query = _either_scheme_query(result.query, ref_fields)
         view_meta = {"view": {"name": view, "identity": view_identity}} if view is not None else {}
         named = _names_reference(query)
         filtered_reduction = query.aggregate is not None and (

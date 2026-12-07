@@ -532,7 +532,7 @@ function Get-ExomemPackageSpec {
     $extras = switch ($Profile) {
         "hybrid"   { "[embeddings]" }
         "standard" { "[embeddings,media]" }
-        "media"    { "[embeddings,media,vision,diarization]" }
+        "media"    { "[embeddings,media,vision,diarization,ocr-second-reader]" }
         default    { "" }                      # lean
     }
     $pin = if ($PackageVersion) { "==$PackageVersion" } else { "" }

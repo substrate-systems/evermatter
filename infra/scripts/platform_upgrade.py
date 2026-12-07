@@ -267,14 +267,18 @@ def _admission_spec(document: dict) -> dict:
     return spec
 
 
-def configured_cell_image_floor(manifest: str) -> str | None:
+def cellctl_env_value(manifest: str, name: str) -> str | None:
     deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
     pod = pod_template(deployment) or {}
     return next((item.get("value") for container in pod.get("containers", ()) if container["name"] == "cellctl"
-                 for item in container.get("env", ()) if item["name"] == "CELLCTL_MINIMUM_QUALIFIED_RELEASE"), None)
+                 for item in container.get("env", ()) if item["name"] == name), None)
 
 
-def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str) -> None:
+def configured_cell_image_floor(manifest: str) -> str | None:
+    return cellctl_env_value(manifest, "CELLCTL_MINIMUM_QUALIFIED_RELEASE")
+
+
+def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str, rendered: str | None = None) -> None:
     step = "cell-image-qualification"
     directory = checkout / "infra/image-admission"
     for filename in ("qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"):
@@ -300,10 +304,17 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
     required = parse_release("v" + minimum)
     if required is None or floor is None or floor < required or not record["spec"].get("images"):
         raise Stop(step, "The installed cell image qualification record does not satisfy the requested floor.")
+    # Under the backup retention floor admission pins a credential holder's command, not its environment or mounts.
+    # Only the chart's closed pod templates contain injected code there, and the chart leaves them off by default,
+    # so a release that renders them off, a forward upgrade or a rollback alike, would reopen that gap.
+    if (rendered is not None and record["spec"].get("backupRetentionFloor")
+            and cellctl_env_value(rendered, "CELLCTL_ENFORCE_POD_TEMPLATES") != "true"):
+        raise Stop(step, "The live record sets the backup retention floor, so the release must render "
+                         "cellOperations.enforcePodTemplates on.")
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
 
 
-def review_cellctl_seccomp_node(runner: Runner, manifest: str, checkout: Path) -> None:
+def review_cellctl_seccomp_node(runner: Runner, manifest: str) -> None:
     """With cellctl on the Localhost profile, a Ready, schedulable node must match the Pod's whole nodeSelector.
 
     The chart adds the profile's digest label and amd64 to that selector, and the k3s role labels a node once it
@@ -528,10 +539,10 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     minimum = configured_cell_image_floor(new_manifest)
     if minimum:
-        review_cell_image_qualification(runner, checkout, minimum)
+        review_cell_image_qualification(runner, checkout, minimum, new_manifest)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
-    review_cellctl_seccomp_node(runner, new_manifest, checkout)
+    review_cellctl_seccomp_node(runner, new_manifest)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),

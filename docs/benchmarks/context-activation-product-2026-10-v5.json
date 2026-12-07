@@ -2093,7 +2093,7 @@
       "must_exclude_present": [],
       "must_include_missing": [],
       "observed_status": "ambiguous",
-      "packet_chars": 299,
+      "packet_chars": 307,
       "passed": true,
       "poison": {
         "hit": 0,
@@ -2290,7 +2290,7 @@
       "must_exclude_present": [],
       "must_include_missing": [],
       "observed_status": "ambiguous",
-      "packet_chars": 366,
+      "packet_chars": 374,
       "passed": true,
       "poison": {
         "hit": 0,

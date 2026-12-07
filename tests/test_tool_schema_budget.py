@@ -121,18 +121,20 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
-# each identity a text names and to create the Entity of the one it is about, 194 B each (teach-linking-on-public-writes):
-# the wire measures 36,598 B, and the total, `create_note` and `add_observation` round their measurement up to 10.
-TOTAL_BUDGET = 36_600
+# each identity a text names and to create the Entity of the one it is about, 194 B each (teach-linking-on-public-writes).
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
+# With both, the total and `create_note` budgets round the measured wire up to 10.
+TOTAL_BUDGET = 36_700
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1980,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    "add_record": 1500,
+    # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
+    "add_record": 1580,
     "cancel_uploads": 600,
-    "create_note": 2220,
+    "create_note": 2230,
     "decide_review_item": 1030,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
@@ -156,7 +158,9 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1600,
+    # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
+    # description (rename-stored-identifiers-to-evermatter): 1,601 B.
+    "save_episode": 1610,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
