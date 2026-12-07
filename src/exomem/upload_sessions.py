@@ -961,16 +961,9 @@ def _ticket_key(record: dict) -> str | None:
 
 def _ticket_status_name(record: dict) -> str | None:
     """The status record's name: a claim's name survives onto its minted ticket, else the ticket digest's."""
-    handoff = record.get("source_handoff") or {}
-    status = handoff.get("status")
-    if isinstance(status, str):
-        return status
-    key = _ticket_key(record)
-    if key is None:
-        return None
     from . import upload_handoff
 
-    return upload_handoff.status_name(key)
+    return upload_handoff.status_name_of(record, _ticket_key(record))
 
 
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:

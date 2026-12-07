@@ -208,10 +208,24 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
         pass
 
 
-def status_name_of(record: Mapping, ticket_key: str) -> str:
-    """The status record's name: the name a claim passed to its minted ticket, else the ticket digest's."""
+def status_name_of(record: Mapping, ticket_key: str | None) -> str | None:
+    """The status record's name: the name a claim passed to its minted ticket, else the ticket digest's.
+
+    A session record keeps it under `source_handoff.status`, a ticket record at `status`; either wins
+    over the name derived from `ticket_key` (None when the record names no ticket).
+    """
     stored = record.get("status")
-    return stored if isinstance(stored, str) else status_name(ticket_key)
+    if not isinstance(stored, str):
+        handoff = record.get("source_handoff")
+        stored = handoff.get("status") if isinstance(handoff, Mapping) else None
+    if isinstance(stored, str):
+        return stored
+    return status_name(ticket_key) if isinstance(ticket_key, str) else None
+
+
+def bound_to_save(record: Mapping) -> bool:
+    """Whether a ticket or claim carries a save to run on arrival (`destination` or `save`)."""
+    return "destination" in record or "save" in record
 
 
 def update_status(vault_root: Path, name: str, **fields: object) -> None:
@@ -1036,8 +1050,7 @@ async def claim_upload(
             who = upload_tokens._principal_from_values(dict(record["principal"]))
             # Only a ticket that saves on arrival may go without a digest: a person picks its file on a page,
             # or the send's own `sha256` field or `Upload-Metadata` carries it.
-            bound_to_save = "destination" in record or "save" in record
-            if record["expected_sha256"] is not None or not bound_to_save:
+            if record["expected_sha256"] is not None or not bound_to_save(record):
                 validate_sha256(record["expected_sha256"])
             bound_size = record["max_bytes"]
             if resumable:

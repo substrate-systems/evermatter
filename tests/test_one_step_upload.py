@@ -430,8 +430,10 @@ def test_a_refused_save_on_arrival_leaves_the_held_file_redeemable(
     reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin", "size_bytes": 4})
     payload = tmp_path / "x.bin"
     payload.write_bytes(b"data")
-    original = commands.op_capture_source
-    monkeypatch.setattr(commands, "op_capture_source",
+    from exomem import writer_lease
+
+    original = writer_lease.invoke_command
+    monkeypatch.setattr(writer_lease, "invoke_command",
                         lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("a refused save")))
 
     sent = _send_once(upload_env, reply, payload)
@@ -440,7 +442,7 @@ def test_a_refused_save_on_arrival_leaves_the_held_file_redeemable(
     handle = body["diagnostics"]["file"]
 
     # The send's refusal kept nothing of the save, so the same call with the held handle keeps it.
-    monkeypatch.setattr(commands, "op_capture_source", original)
+    monkeypatch.setattr(writer_lease, "invoke_command", original)
     redeemed = _save_source(upload_env, source_schema, files=[handle])
     assert redeemed["files"][0]["outcome"] == "stored", redeemed
     assert redeemed["files"][0]["hash"] == hashlib.sha256(b"data").hexdigest()

@@ -688,7 +688,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     from . import held_uploads
 
     target = record["target"]
-    bound = "destination" in target or "save" in target
+    bound = upload_handoff.bound_to_save(target)
     handoff = record["source_handoff"]
     status = (handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])) if bound else None
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
@@ -727,7 +727,7 @@ def _keep_status_with_session(vault_root: Path, record: dict) -> None:
 
     target = record.get("target") or {}
     handoff = record.get("source_handoff") or {}
-    if ("destination" in target or "save" in target) and handoff:
+    if upload_handoff.bound_to_save(target) and handoff:
         name = handoff.get("status") or upload_handoff.status_name(handoff["ticket_sha256"])
         upload_handoff.extend_status(vault_root, name,
                                      float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
@@ -1089,7 +1089,7 @@ class _OriginalDownloadResponse(Response):
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
     """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit."""
     key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
-    bound = "destination" in ticket or "save" in ticket
+    bound = upload_handoff.bound_to_save(ticket)
     name = upload_handoff.status_name_of(ticket, key)
     try:
         status, body = await _hold_ticket_upload(vault_root, request, ticket)
@@ -1204,20 +1204,23 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                         upload_handoff.status_name_of(
                             ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
                         )
-                        if "destination" in ticket or "save" in ticket
+                        if upload_handoff.bound_to_save(ticket)
                         else None
                     ),
                     # An import upload is named again by `imports.file` from the ticket token alone.
                     secret=(upload_handoff.hold_secret(ticket["nonce"])
                             if ticket["lane"] == held_uploads.IMPORT_LANE else None),
                 )
+                name = upload_handoff.status_name_of(
+                    ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest())
                 if "destination" in ticket:
-                    return 201, await run_in_threadpool(_save_on_arrival, vault_root, held, ticket["destination"])
-                if "save" in ticket:
-                    name = upload_handoff.status_name_of(
-                        ticket, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest())
                     return 201, await run_in_threadpool(
-                        _save_bound_on_arrival, vault_root, held, ticket["save"], name)
+                        _save_on_arrival, vault_root, held, ticket["destination"],
+                        idempotency_key=name)
+                if "save" in ticket:
+                    return 201, await run_in_threadpool(
+                        _save_bound_on_arrival, vault_root, held, ticket["save"], name,
+                        idempotency_key=name)
         return 201, held
     except (MultiPartException, HTTPException, ClientDisconnect, ValueError):
         return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit or is malformed"}
@@ -1291,23 +1294,38 @@ SEND_PAGE_HEADERS = {
 }
 
 
-def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
+def _save_failure(exc: Exception) -> dict:
+    """The refusal row a failed save-on-arrival reports; both arrival saves map their errors through it."""
+    from .cli_ops import OpError
+
+    if isinstance(exc, OpError):
+        kept = getattr(exc, "kept", None)
+        if isinstance(kept, dict) and kept.get("ref"):
+            # The save's kept row holds the file now, as a pinned file: its hold is gone.
+            return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
+                    "kept_as": kept["ref"]}
+        state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
+        return {"state": state, "code": exc.code, "reason": exc.message[:300]}
+    return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
+
+
+def _save_on_arrival(vault_root: Path, held: dict, destination: dict, *, idempotency_key: str) -> dict:
     """Save a just-held evidence upload where its ticket says, with the same command `save_evidence` runs.
 
-    Runs under the ticket's principal, which owns the hold. A save that fails leaves the hold in place, so the
-    reply carries the held handle and the refusal, and the agent can still redeem it with `save_evidence`.
+    Runs under the ticket's principal, which owns the hold, through the command entry `save_evidence`
+    uses (`invoke_command`, with its receipt and writer manager). A save that fails leaves the hold in
+    place, so the reply carries the held handle and the refusal, and the agent can still redeem it with
+    `save_evidence`.
     """
     from . import commands
     from .cli_ops import OpError
-    from .vault_store import media as store_media
     from .writer_lease import invoke_command
 
     def preserve(**arguments: Any) -> dict:
-        if not store_media.off_store_thread(vault_root):
-            return commands.op_preserve_artifacts(vault_root, **arguments)
-        # Only the store thread may commit a store-mode vault; the dispatcher that `save_evidence` uses hops there.
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
-        return invoke_command(command, vault_root, response_detail="full", **arguments)
+        # The status name keys the write: a restored ticket's resend replays the one save.
+        return invoke_command(command, vault_root, response_detail="full",
+                              idempotency_key=idempotency_key, public_idempotency_key=None, **arguments)
 
     def save(handle: dict) -> dict:
         try:
@@ -1319,15 +1337,9 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
             )
             return dict(result["files"][0])
         except OpError as exc:
-            kept = getattr(exc, "kept", None)
-            if isinstance(kept, dict) and kept.get("ref"):
-                # The save's kept row holds the file now, as a pinned file: its hold is gone.
-                return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
-                        "kept_as": kept["ref"]}
-            state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
-            return {"state": state, "code": exc.code, "reason": exc.message[:300]}
+            return _save_failure(exc)
         except (ValueError, OSError) as exc:
-            return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
+            return _save_failure(exc)
 
     def stored(filename: str) -> dict | None:
         # A repeat of a save that landed, as after a crash, finds its file by its bytes, pooled or not, even
@@ -1367,24 +1379,23 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     return {**row, "lane": held["lane"]}
 
 
-def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> dict:
+def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict, *, idempotency_key: str) -> dict:
     """Save a just-held Source upload with the exact arguments its bound `save_source` call validated.
 
-    Runs under the ticket's principal, which owns the hold, with the same command `save_source` runs. A save
-    that fails leaves the hold in place, so the reply carries the held handle and the refusal, and the agent
-    can still redeem it with `save_source`.
+    Runs under the ticket's principal, which owns the hold, through the same command entry `save_source`
+    uses (`invoke_command`, with its receipt and writer manager). A save that fails leaves the hold in
+    place, so the reply carries the held handle and the refusal, and the agent can still redeem it with
+    `save_source`.
     """
     from . import commands, schema
     from .cli_ops import OpError
-    from .vault_store import media as store_media
     from .writer_lease import invoke_command
 
     def capture(**kwargs: Any) -> dict:
-        if not store_media.off_store_thread(vault_root):
-            return commands.op_capture_source(
-                vault_root, schema.load_source_schema(vault_root), **kwargs)
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "capture_source")
+        # The status name keys the write: a restored ticket's resend replays the one save.
         return invoke_command(command, vault_root, response_detail="full",
+                              idempotency_key=idempotency_key, public_idempotency_key=None,
                               source_schema=schema.load_source_schema(vault_root), **kwargs)
 
     try:
@@ -1397,22 +1408,19 @@ def _save_source_on_arrival(vault_root: Path, held: dict, arguments: dict) -> di
                                  "code": row.get("code") or row.get("outcome") or "SAVE_FAILED",
                                  "reason": row.get("reason") or "the save refused the file"}}
     except OpError as exc:
-        kept = getattr(exc, "kept", None)
-        if isinstance(kept, dict) and kept.get("ref"):
-            return {"save": {"state": "kept", "code": exc.code, "reason": exc.message[:300],
-                             "kept_as": kept["ref"]}}
-        state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
-        return {**held, "save": {"state": state, "code": exc.code, "reason": exc.message[:300]}}
+        # A kept row has no held handle to report: the save's kept file replaced the hold.
+        failure = _save_failure(exc)
+        return ({"save": failure} if failure["state"] == "kept" else {**held, "save": failure})
     except (ValueError, OSError) as exc:
-        return {**held, "save": {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}}
+        return {**held, "save": _save_failure(exc)}
 
 
-def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str) -> dict:
+def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, idempotency_key: str) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
     if save["command"] == "preserve_artifacts":
-        row = _save_on_arrival(vault_root, held, save["arguments"])
+        row = _save_on_arrival(vault_root, held, save["arguments"], idempotency_key=idempotency_key)
     else:
-        row = _save_source_on_arrival(vault_root, held, save["arguments"])
+        row = _save_source_on_arrival(vault_root, held, save["arguments"], idempotency_key=idempotency_key)
     refusal = row.get("save")
     if refusal is not None:
         tool = "save_source" if held["lane"] == "source" else "save_evidence"
