@@ -2,13 +2,18 @@
 
 ### Requirement: save_source takes an upload for a file on the client's disk
 
-`save_source` SHALL accept `upload`, an object of `filename` and `size_bytes`, declaring one file on the client's disk. The same field definition SHALL serve `save_evidence`. `upload` SHALL exclude `files` and `content`. `size_bytes` SHALL be the file's size, read before the call. The shipped skill SHALL name the `upload_files` sequence as the fallback for one case only: an older server that refuses the `upload` argument.
+`save_source` SHALL accept `upload`, an object of `filename` and an optional `size_bytes`, declaring one file on the client's disk. The same field definition SHALL serve `save_evidence`. `upload` SHALL exclude `files` and `content`. The shipped skill SHALL name the `upload_files` sequence as the fallback for one case only: an older server that refuses the `upload` argument.
 
 #### Scenario: An agent declares a file it cannot attach
 
 - **WHEN** an agent calls `save_source` with a title, a source kind and `upload` naming a file on its disk
 - **THEN** the reply issues an upload ticket and nothing is stored yet
 - **AND** no `files` handle was needed
+
+#### Scenario: upload needs no declared size
+
+- **WHEN** an agent calls `save_source` with `upload` carrying only `filename`
+- **THEN** the reply issues an upload ticket bound to the save
 
 #### Scenario: upload excludes the byte fields
 
@@ -60,7 +65,7 @@ One list SHALL settle every field an `upload` call cannot take as sent: `passage
 
 ### Requirement: A save-bound upload ticket carries the save
 
-The reply to an `upload` call SHALL issue a single-use ticket whose record carries the call's validated save arguments, bound to the issuing session. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable and `<file>` for the path. The line SHALL compute a `sha256` field with `sha256sum`, falling back to `shasum -a 256`, and omit it when neither tool prints a digest. The reply SHALL name a `status` read.
+The reply to an `upload` call SHALL issue a single-use ticket whose record carries the call's validated save arguments, bound to the issuing session. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable and `<file>` for the path. The line SHALL measure the file itself. It SHALL compute a `sha256` field with `sha256sum`, falling back to `shasum -a 256`, and omit it when neither tool prints a digest.
 
 #### Scenario: One call and one send
 
@@ -68,15 +73,25 @@ The reply to an `upload` call SHALL issue a single-use ticket whose record carri
 - **THEN** the send's reply reports the save's outcome
 - **AND** the agent makes no second call
 
+### Requirement: An upload call's reply leads with one plain sentence
+
+The reply to an `upload` call SHALL lead with one sentence telling the agent to run the served line. The ticket, the `status` read and other details SHALL sit in a clearly marked diagnostics part below it.
+
+#### Scenario: The call's reply stays plain
+
+- **WHEN** an `upload` call issues its ticket
+- **THEN** the reply's leading sentence tells the agent to run the line
+- **AND** the ticket and the `status` read sit in a marked diagnostics part
+
 ### Requirement: A Source-bound send saves on arrival
 
-When a Source-bound ticket's send is held, the server SHALL save the held bytes under the ticket's principal. The save SHALL run the same command `save_source` runs, with the ticket's save arguments. The send's reply SHALL lead with the outcome the agent repeats to the person and SHALL carry the save's receipt.
+When a Source-bound ticket's send is held, the server SHALL save the held bytes under the ticket's principal. The save SHALL run the same command `save_source` runs, with the ticket's save arguments. The send's reply SHALL lead with one plain outcome sentence the agent repeats to the person and SHALL carry the save's receipt in a marked diagnostics part.
 
 #### Scenario: The send keeps the file
 
 - **WHEN** the send of a Source-bound ticket lands
 - **THEN** the original is stored under `Sources/` with the ticket's save fields
-- **AND** the reply's outcome says the file is saved, with its stored hash
+- **AND** the reply's leading sentence says the file is saved, and its stored hash sits in the diagnostics part
 
 ### Requirement: A failed Source save on arrival keeps the hold
 
