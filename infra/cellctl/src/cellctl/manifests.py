@@ -80,7 +80,6 @@ EXPORT_WORKER_ACCOUNT = "exomem-export-worker"
 EXPORT_AUTHORITY_VOLUME = "export-authority"
 EXPORT_AUTHORITY_DIR = "/run/exomem/export-authority"
 EXPORT_EXECUTOR_URL_ENV = "EXOMEM_CLOUD_EXPORT_EXECUTOR_URL"
-EXPORT_EXECUTOR_PATH = "/internal/v1/export"
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
 CELL_PORT = 8765
@@ -424,8 +423,8 @@ class CellManifestSpec:
     grant_next_public_key: str = ""
     enforce_pod_templates: bool = False
     import_registration_url: str = ""
-    # The executor's export origin plus EXPORT_EXECUTOR_PATH, which is also the audience of the export Jobs' token.
-    # "" renders no protected export Job and no policy for one.
+    # The executor's export URL (its origin plus the protocol's export path), which is also the audience of the
+    # export Jobs' token. "" renders no protected export Job and no policy for one.
     export_executor_url: str = ""
     protected_executor_namespace: str = ""
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
@@ -738,53 +737,45 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
     if spec.import_registration_url:
         if not spec.protected_executor_namespace:
             raise ValueError("import registration requires the protected executor namespace")
-        policies.append({
-            "apiVersion": "networking.k8s.io/v1",
-            "kind": "NetworkPolicy",
-            "metadata": {"name": "import-registration", "namespace": spec.namespace, "labels": _labels(spec)},
-            "spec": {
-                "podSelector": {
-                    "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
-                    "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
-                },
-                "policyTypes": ["Egress"],
-                "egress": [
-                    {"to": [{
-                        "namespaceSelector": {"matchLabels": {
-                            "kubernetes.io/metadata.name": spec.protected_executor_namespace,
-                        }},
-                        "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
-                    }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
-                    dns_egress,
-                ],
-            },
-        })
+        policies.append(_executor_egress_policy(
+            spec, "import-registration", {
+                "matchLabels": {**_selector_labels(spec), IMPORT_REGISTRATION_LABEL: "true"},
+                "matchExpressions": [{"key": JOB_KIND_LABEL, "operator": "DoesNotExist"}],
+            }, dns_egress))
     if spec.export_executor_url:
         if not spec.protected_executor_namespace:
             raise ValueError("protected exports require the protected executor namespace")
-        policies.append({
-            "apiVersion": "networking.k8s.io/v1",
-            "kind": "NetworkPolicy",
-            "metadata": {"name": "export-executor", "namespace": spec.namespace, "labels": _labels(spec)},
-            "spec": {
+        policies.append(_executor_egress_policy(
+            spec, "export-executor", {
                 # Additive to job-egress and runtime-ingress: the pause and the pack gain only this one peer.
-                "podSelector": {"matchExpressions": [
+                "matchExpressions": [
                     {"key": JOB_KIND_LABEL, "operator": "In",
                      "values": [JOB_KIND_EXPORT_PAUSE, JOB_KIND_EXPORT, JOB_KIND_EXPORT_PACK]},
-                ]},
-                "policyTypes": ["Egress"],
-                "egress": [
-                    {"to": [{
-                        "namespaceSelector": {"matchLabels": {
-                            "kubernetes.io/metadata.name": spec.protected_executor_namespace,
-                        }},
-                        "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
-                    }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
-                    dns_egress,
                 ],
-            },
-        })
+            }, dns_egress))
     return policies
+
+
+def _executor_egress_policy(spec: CellManifestSpec, name: str, pod_selector: dict, dns_egress: dict) -> dict:
+    """One egress NetworkPolicy whose only peers are the protected executor and cluster DNS."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": name, "namespace": spec.namespace, "labels": _labels(spec)},
+        "spec": {
+            "podSelector": pod_selector,
+            "policyTypes": ["Egress"],
+            "egress": [
+                {"to": [{
+                    "namespaceSelector": {"matchLabels": {
+                        "kubernetes.io/metadata.name": spec.protected_executor_namespace,
+                    }},
+                    "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
+                }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
+                dns_egress,
+            ],
+        },
+    }
 
 
 def _b64(value: str) -> str:
