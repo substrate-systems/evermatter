@@ -117,6 +117,26 @@ def test_each_files_branch_of_the_saves_validation_answers_under_upload(upload_e
     # A `correction` the save would refuse is refused at issue, before any claim.
     with pytest.raises(ValueError, match="INVALID_SOURCE_CORRECTION"):
         _save_source(upload_env, source_schema, upload={"filename": "x.bin"}, correction={"not": "a correction"})
+    # `link` describes the declared file: it would be refused had `files` not stood in.
+    reply = _save_source(
+        upload_env, source_schema, upload={"filename": "clip.mp4"},
+        link={"provider": "site", "provider_id": "v1", "url": "https://example.com/v/1"})
+    assert reply["outcome"] == "The file is not kept yet."
+    # A correction under `upload` plans against the predecessor with the declared file as its new
+    # original — it is not the metadata-only branch, which keeps the stored original.
+    from exomem import vault as vault_module
+
+    vault, who, *_ = upload_env
+    with principal.request_scope(who):
+        earlier = commands.op_capture_source(
+            vault, source_schema=source_schema, title="Earlier", source_kind="session",
+            content="the earlier text")
+    old_hash = vault_module.content_hash((vault / earlier["source"]["path"]).read_text())
+    reply = _save_source(
+        upload_env, source_schema, upload={"filename": "new.bin"},
+        correction={"supersedes": earlier["source"]["ref"], "expected_hash": old_hash,
+                    "reason": "Replace the text with the file."})
+    assert reply["outcome"] == "The file is not kept yet."
 
 
 def test_a_present_sha256_field_is_checked_against_the_received_bytes(upload_env, source_schema):  # noqa: F811
