@@ -187,6 +187,10 @@ def _product_windows(session, report, decoding, records, observed) -> list[dict]
                 "dropped": False,
                 "slices": [list(s) for s in item["slices"]] if item.get("slices") else None,
                 "n_segments": n_segments.get(index, 0),
+                # the product's own record of the switch rule's look-ahead, the repeat re-decode and the tail call
+                "following": item.get("following"),
+                "redecoded": bool(item.get("redecoded")),
+                "tail_call": item.get("tail_call"),
             }
         )
         chosen_by_chunk[position] = chosen
