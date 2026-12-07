@@ -26,7 +26,7 @@
 
 - [ ] 5.1 Rename the import package to `evermatter` in an announced freeze window. Ship the `exomem` alias package with the same module objects and `python -m` entry points, and re-target `kb_mcp`. Move the internal settings names and every in-process writer to `EVERMATTER_X` in the same commit.
 - [ ] 5.2 Add the explicit command that renames the state directory, the mode config and the import journals on Linux, macOS and Windows, after it stops and re-pins every installed service whose pin lies inside a moving location. Every location takes its name from one decision anchored on the state home, so a machine that never runs the command keeps working.
-- [ ] 5.4 Move the installer-owned paths and local unit names (`$XDG_CONFIG_HOME/exomem`, `$XDG_DATA_HOME/exomem/service`, `~/Library/Application Support/Exomem`, `exomem.service`, `com.exomem`, NSSM `exomem`) through the installer and upgrade path, readers first.
+- [ ] 5.4 Move the installer-owned paths, `%ProgramData%\exomem` and the local unit names (`$XDG_CONFIG_HOME/exomem`, `$XDG_DATA_HOME/exomem/service`, `~/Library/Application Support/Exomem`, `exomem.service`, `com.exomem`, NSSM `exomem`) through the installer and upgrade path: readers first, new installs on the new names, and an existing machine moves only on the owner's explicit request with an undo.
 
 ## 6. Cloud infrastructure (D7)
 
