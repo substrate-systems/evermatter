@@ -167,7 +167,7 @@
       },
       "detection": {
         "switch_probability": 0.9,
-        "redecode_repeats": 3,
+        "redecode_repeats": 2,
         "language_threshold": 0.5,
         "slice_seconds": 10,
         "slice_probability": 0.9,
