@@ -274,6 +274,8 @@ def test_the_exchange_runs_the_evidence_allowance(upload_env, monkeypatch):  # n
     refused = asyncio.run(exchange())
     assert refused.status_code != 201, refused.text
     assert refused.json()["code"] == media_allowance.MEDIA_ALLOWANCE_EXCEEDED
+    assert refused.json()["outcome"] == (
+        "Not sent: the allowance is full. Nothing was kept; the claim still works."), refused.text
     assert upload_handoff.EXCHANGE_TOKEN_HEADER not in refused.headers
     # The allowance check ran on the exchange's lane with the measured size, before any byte moved.
     assert calls and calls[0][1] == 4 and calls[0][3] == "evidence"
