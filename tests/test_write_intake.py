@@ -5813,7 +5813,7 @@ async def test_an_unexpected_lookup_error_answers_retryable_not_missing_and_name
     async def missing():
         return None
 
-    with caplog.at_level(logging.WARNING, logger="exomem.write_intake_access"):
+    with caplog.at_level(logging.WARNING, logger=write_intake_access.__name__):
         with pytest.raises(write_intake_access.StatusUnavailable):
             await write_intake_access.bounded_reference_response(caller, broken)
         # A reference that verifiably does not exist still ends as missing, after one round.

@@ -28,6 +28,7 @@ from test_write_intake import (
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_intake_notice import _wait_for_recorded_call
 from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
@@ -262,8 +263,8 @@ def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Pa
     assert "unsettled_writes" not in block
     assert _kept_rows(vault) == [("kept", 1, 0)]
     reviewed = write_intake.read(vault, ref)  # the owner's review, on the vault's host
-    assert reviewed["user_summary"] == ("Replaced: a later save wrote the same target, so nothing is left to do "
-                                        "for this one. Its input was not kept.")
+    assert reviewed["user_summary"] == ("Not saved: a later save wrote the same target. "
+                                        "This save's input was not kept.")
     assert "redeem" not in reviewed["queued_write"]
 
 
@@ -336,10 +337,10 @@ def test_a_store_from_the_previous_release_still_names_its_failed_saves(vault: P
     assert save["state"] == "failed"
 
 
-def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail) -> tuple[dict, str]:
+def _queued_remember_that_failed(vault: Path, holder, monkeypatch, fail, number: int = 91) -> tuple[dict, str]:
     """Queue a `remember` behind a held boundary and fail its replay with `fail`; return its arguments and ref."""
     command = _command("remember")
-    sent = _remember_kwargs(vault, 91)
+    sent = _remember_kwargs(vault, number)
     (receipt,) = _hold_and_queue(
         holder, vault, lambda: _send(command, vault, sent), monkeypatch=monkeypatch,
         then=lambda: monkeypatch.setattr(write_intake, "command_named", lambda _name: replace(command, leaf=fail)),
@@ -487,3 +488,38 @@ def test_a_failed_append_gets_no_target_key(vault: Path) -> None:
 
     assert added is None
     assert created is not None and created[1:] == ("Queued save 91", "")
+
+
+def test_the_same_call_landed_closes_its_failure_while_a_different_save_only_marks_theirs(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """The two settle rules compose: a queued save that failed ends as replaced once its own call
+    lands, while one whose target a different save wrote stays failed and marked `later_save`."""
+    _writer, holder = managers
+    real_command_named = write_intake.command_named
+    remember = _command("remember")
+
+    # The same call sent again under a new idempotency scope lands and closes its failure.
+    sent, ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+    _wait_for_recorded_call(vault)
+    monkeypatch.setattr(write_intake, "command_named", real_command_named)
+    _send(remember, vault, sent, scope="principal:session-b")
+
+    reviewed = write_intake.read(vault, ref)
+    assert reviewed["user_summary"] == ("Replaced: a later save wrote the same target, so nothing is left to do "
+                                        "for this one. Its input was not kept.")
+    assert "later_save" not in reviewed["queued_write"]
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        row = conn.execute("SELECT state, superseded_at, later_save_at FROM intake WHERE id = ?",
+                           (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone()
+    assert row[0] == "kept" and row[1] is not None and row[2] is None
+
+    # A different save of the same target marks the failure `later_save` and leaves it listed.
+    other, other_ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay, number=92)
+    _send(remember, vault, _corrected(vault, other, content=other["content"].replace(
+        "must not lose", "must never lose")))
+
+    reviewed = write_intake.read(vault, other_ref)
+    assert reviewed["queued_write"]["state"] == "failed"
+    assert reviewed["queued_write"]["later_save"] is True
+    assert reviewed["user_summary"].startswith("The queued save failed, and a later save wrote the same target.")

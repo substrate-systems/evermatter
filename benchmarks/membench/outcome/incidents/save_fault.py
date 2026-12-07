@@ -104,7 +104,7 @@ def _refusal(spec: dict):
     A case words it with `refusal` (message and remediation) when the corrective save must keep the note's title;
     without one it names a title clash, which a different title corrects.
     """
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     said = spec.get("refusal") or {}
     return OpError(
