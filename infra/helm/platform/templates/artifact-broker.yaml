@@ -67,6 +67,26 @@ spec:
               value: {{ .Values.artifactBroker.acquire.usedGrants | quote }}
             - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SLOTS_PER_CELL
               value: {{ .Values.artifactBroker.acquire.slotsPerCell | quote }}
+            # transcribe-youtube-links-on-cloud D4-D6: the captions-vendor route — its adapter, key, pool and
+            # daily cap. The key Secret is optional: without it the adapter is absent and the route answers
+            # vendor_error. The enabled-cell list mounts from the ConfigMap below and ships empty.
+            - name: EVERMATTER_CAPTIONS_VENDOR
+              value: {{ .Values.artifactBroker.captions.vendor | quote }}
+            - name: EVERMATTER_CAPTIONS_VENDOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.artifactBroker.captions.keySecretName }}
+                  key: {{ .Values.artifactBroker.captions.keySecretKey }}
+                  optional: true
+            - name: EVERMATTER_CAPTIONS_CELLS_FILE
+              value: /etc/exomem-captions/cells.txt
+            - name: EVERMATTER_ARTIFACT_BROKER_CAPTIONS_SLOTS
+              value: {{ .Values.artifactBroker.captions.slots | quote }}
+            - name: EVERMATTER_ARTIFACT_BROKER_CAPTIONS_DAILY_CAP
+              value: {{ .Values.artifactBroker.captions.dailyCap | quote }}
+            - name: EVERMATTER_ARTIFACT_BROKER_CAPTIONS_REQUEST_CREDITS
+              value: {{ .Values.artifactBroker.captions.requestCredits | quote }}
+>>>>>>> 647e98ef5f (feat(link-acquisition): save YouTube captions on Cloud through a transcript vendor)
           resources:
             {{- .Values.artifactBroker.resources | toYaml | nindent 12 }}
           securityContext:
@@ -92,10 +112,30 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: captions-cells
+              mountPath: /etc/exomem-captions
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.artifactBroker.acquire.scratchMiB }}Mi
+        - name: captions-cells
+          configMap:
+            name: exomem-artifact-broker-captions-cells
+            optional: true
+---
+# transcribe-youtube-links-on-cloud D4: the cells the captions vendor serves, one id per line, mounted as
+# the file the broker re-reads when the ConfigMap changes. It ships empty: no cell is served until listed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: exomem-artifact-broker-captions-cells
+  namespace: {{ .Values.cellctl.namespace }}
+data:
+  cells.txt: |
+    {{- range .Values.artifactBroker.captions.cellIds }}
+    {{ . }}
+    {{- end }}
 ---
 apiVersion: v1
 kind: Service

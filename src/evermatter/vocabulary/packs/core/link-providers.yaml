@@ -13,8 +13,13 @@ registry: link-providers
 # every subdomain; `mime` matches the response's content type. The service picks a host row first, then a
 # content-type row, then the fallback row. `route` is `page-capture` (raw HTML original, main text supplied),
 # `direct-http` (the file, when its MIME type and its `magic` signatures agree), `feed-list` (an RSS or Atom
-# feed, answered with its episodes and never filed) or `link-only` (the link and the note, nothing fetched). A
-# host row names the route for every response from that host. `max_bytes` caps one transfer. `deployments`
+# feed, answered with its episodes and never filed), `captions-vendor` (the item's captions through the Cloud
+# broker's captions vendor, held as a text document where the cell is enabled) or `link-only` (the link and
+# the note, nothing fetched). A host row names the route for every response from that host. A host row may
+# carry `canonical_url` (the item's one address, with `{id}` where its id goes), `id_from` (the places a link
+# form holds the id: a `host`, `path` or `path_prefix` matcher with a `query` parameter name or a path
+# `segment` index to read it from) and `id_shape` (the pattern an id matches); all three together or none.
+# `max_bytes` caps one transfer. `deployments`
 # gives the row's state in each column the deployment setting selects: `personal` is a personal server,
 # `hosted` a consumer Cloud cell and `business` a business tier. Each state is quoted ("on", "off" or
 # "link-only"), because YAML reads a bare on or off as a boolean. `reason` is the sentence a link-only save
@@ -137,7 +142,7 @@ entries:
     label: Video platform
     description: Hosts whose video pages answer a fetch with a consent wall or a bot check rather than the video. Every deployment keeps only the link.
     attributes:
-      hosts: [youtube.com, youtu.be, instagram.com, facebook.com, fb.watch, x.com, twitter.com, tiktok.com]
+      hosts: [instagram.com, facebook.com, fb.watch, x.com, twitter.com, tiktok.com]
       route: link-only
       max_bytes: 0
       source_kind: video
@@ -153,3 +158,21 @@ entries:
       source_kind: article
       deployments: {personal: link-only, hosted: link-only, business: link-only}
       reason: This site shares copies without the rights holders' permission, so only the link is saved.
+  youtube-captions:
+    label: Video platform whose captions a Cloud cell fetches
+    description: A video page answers a fetch with a consent wall rather than the video, so an enabled Cloud cell keeps the video's captions through the broker's captions vendor; everywhere else the link is kept only.
+    attributes:
+      hosts: [youtube.com, youtu.be]
+      route: captions-vendor
+      max_bytes: 4194304
+      source_kind: video
+      deployments: {personal: link-only, hosted: "on", business: link-only}
+      canonical_url: 'https://www.youtube.com/watch?v={id}'
+      id_from:
+        - {path: /watch, query: v}
+        - {host: youtu.be, segment: 0}
+        - {path_prefix: /shorts/, segment: 1}
+        - {path_prefix: /live/, segment: 1}
+        - {path_prefix: /embed/, segment: 1}
+      id_shape: '^[A-Za-z0-9_-]{11}$'
+      reason: Links from this site are saved as links. For a video, save it with the app's own save or download, then upload the file.

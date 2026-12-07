@@ -44,9 +44,17 @@ REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
 
 # The closed outcomes of a fetch, as the spec names them. A reply carries exactly one.
 SAVED, SAVED_LINK_ONLY, ALREADY_SAVED = "saved", "saved_link_only", "already_saved"  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
+SAVED_TEXT_ONLY = "saved_text_only"  # nosemgrep: ep-word-set -- the closed outcome of a captions save (the text held, not the media).
 STILL_WORKING, REFUSED, FAILED, UNCLASSIFIED = "still_working", "refused", "failed", "unclassified"  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
 # The closed text states of a `saved` reply.
 TEXT_READY, TEXT_PENDING, TEXT_NONE = "ready", "pending", "none"  # nosemgrep: ep-word-set -- the closed text states the spec fixes.
+#: The broker's captions causes that file the link only (transcribe-youtube-links-on-cloud D7), each to its reason.
+# nosemgrep: ep-word-dict -- a protocol mapping from closed wire causes to their sentences, not vocabulary.
+_CAPTIONS_LINK_ONLY = {
+    "captions_none": "this video has no captions",
+    "video_gone": "This video is private or removed; upload the file instead.",
+    "video_restricted": "This video is restricted; upload the file instead.",
+}
 _OPEN, _CLOSED = "open", "closed"  # nosemgrep: ep-word-set -- the two states of a job record.
 
 #: How long one call waits for its job; a longer fetch is read later through the ref.
@@ -141,7 +149,14 @@ def validate_address(value: object) -> Address:
         )
     # A fragment is never sent to an origin, and the hardened fetcher refuses one.
     fetch = parts._replace(fragment="").geturl()
-    return Address(text, canonical, fetch, (parts.hostname or "").lower(), value if isinstance(value, str) else text)
+    host = (parts.hostname or "").lower()
+    row = policy.host_row(host)
+    if row is not None:
+        # A host row that maps its links to one item files them all under the item's canonical address.
+        derived = link_providers.canonical_address(row, fetch)
+        if derived is not None:
+            canonical = derived.address
+    return Address(text, canonical, fetch, host, value if isinstance(value, str) else text)
 
 
 # --------------------------------------------------------------------------- the records
@@ -430,6 +445,23 @@ def acquirer_for(vault_root: Path) -> Acquirer:
 # --------------------------------------------------------------------------- the call
 
 
+def _earlier_lookup(vault_root: Path, canonical: str, given: str) -> dict[str, Any]:
+    """Earlier saves of this address: its canonical form, and the form as given when a host row rewrites it.
+
+    A host row's canonical address may differ from the address as given, so an earlier save under the given
+    form counts too. Either lookup still unready makes the whole answer unknown.
+    """
+    from . import duplicates, sources_by_url
+
+    found = sources_by_url.lookup(vault_root, canonical)
+    if duplicates.canonical_url(given) == canonical:
+        return found
+    other = sources_by_url.lookup(vault_root, given)
+    if "unknown" in (found["state"], other["state"]):
+        return {"state": "unknown", "sources": []}
+    return {**found, "sources": found["sources"] + other["sources"]}
+
+
 def acquire(
     vault_root: Path, *, title: str, url: str | None, source_kind: str | None = None, domain: str | None = None,
     projects: list[str] | None = None, tags: list[str] | None = None, why: str | None = None,
@@ -454,7 +486,7 @@ def acquire(
     except _Stop as stop:
         return _reply_for(None, {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}, title=title)
     deadline = time.monotonic() + WAIT_SECONDS
-    holding, link_only, check_pending = _earlier_save_check(vault_root, address.canonical, deadline=deadline)
+    holding, link_only, check_pending = _earlier_save_check(vault_root, address.canonical, address.given, deadline=deadline)
     if holding is not None:
         return _reply_for(
             None, {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}},
@@ -560,7 +592,7 @@ def _check_fields(
 
 
 def _earlier_save_check(
-    vault_root: Path, canonical: str, *, deadline: float, principal: Any | None = None,
+    vault_root: Path, canonical: str, given: str, *, deadline: float, principal: Any | None = None,
 ) -> tuple[dict[str, str] | None, dict[str, str] | None, bool]:
     """The earlier-save check, re-asked until the index answers or `deadline` ends.
 
@@ -568,15 +600,14 @@ def _earlier_save_check(
     first seconds after a start, so the check re-asks inside the caller's window rather
     than failing. `principal` scopes the lookup when a job thread asks on the caller's behalf.
     """
-    from . import sources_by_url
     from .governance import principal as principal_module
 
     scope = principal_module.request_scope(principal) if principal is not None else contextlib.nullcontext()
     with scope:
-        found = sources_by_url.lookup(vault_root, canonical)
+        found = _earlier_lookup(vault_root, canonical, given)
         while found["state"] == "unknown" and time.monotonic() < deadline:
             time.sleep(_EARLIER_SAVE_POLL_SECONDS)
-            found = sources_by_url.lookup(vault_root, canonical)
+            found = _earlier_lookup(vault_root, canonical, given)
     if found["state"] == "unknown":
         return None, None, True
     return (next((s for s in found["sources"] if s["holds_content"]), None),
@@ -675,7 +706,7 @@ def _reply_for(record: dict[str, Any] | None, result: dict[str, Any] | None, *, 
     source = result.get("source")
     if source:
         reply["source"] = source
-    if outcome == SAVED:
+    if outcome in (SAVED, SAVED_TEXT_ONLY):
         reply["text"] = result["text"]
     for key in ("reason", "fix", "retry_after_ms", "episodes", "queued_write"):
         if result.get(key) is not None:
@@ -691,6 +722,8 @@ def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
         text = {TEXT_READY: "its text is ready to read", TEXT_PENDING: "its text is ready once extraction finishes",
                 TEXT_NONE: "this service does not extract its text"}[result["text"]]
         return f"Saved {title}. The original is stored; {text}."
+    if outcome == SAVED_TEXT_ONLY:
+        return f"Saved the captions of {title} as a text document; the video file was not kept."
     if outcome == SAVED_LINK_ONLY:
         step = result.get("fix") or _LINK_ONLY_FIX
         return (f"Only the link to {title} was kept — the item itself is not stored: "
@@ -776,7 +809,7 @@ class _Job:
 
     def _stopped(self, principal: Any, stop: _Stop) -> dict[str, Any]:
         if stop.outcome == SAVED_LINK_ONLY:
-            return self._file_link_only(principal, stop.reason)
+            return self._file_link_only(principal, stop.reason, fix=stop.fix)
         result = {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}
         if stop.retry_after_ms is not None:
             result["retry_after_ms"] = stop.retry_after_ms
@@ -807,7 +840,8 @@ class _Job:
         """The call could not finish the earlier-save check; the job waits for it once more before it fetches."""
         deadline = time.monotonic() + _JOB_CHECK_WAIT_SECONDS
         holding, link_only, unknown = _earlier_save_check(
-            self.vault_root, self.request["canonical"], deadline=deadline, principal=principal)
+            self.vault_root, self.request["canonical"], self.request["given"], deadline=deadline,
+            principal=principal)
         if unknown:
             self.check_unready = True
             return None  # unready at the budget's end: the job fetches, and the result's diagnostics say so
@@ -819,17 +853,21 @@ class _Job:
 
     def _precheck(self) -> _Stop | None:
         """Stop before any request when the setting leaves no row that could fetch this address."""
-        if policy.any_route_on(self.setting, self.address.host):
-            return None
-        rows = [policy.host_row(self.address.host)] if policy.host_row(self.address.host) else [
-            r for r in link_providers.rows() if r.mime]
-        verdicts = [policy.verdict(r, self.address.host, self.setting) for r in rows if r is not None]
-        kept = next((v for v in verdicts if v.state == "link-only"), None)
-        if kept is not None:
-            return _Stop(SAVED_LINK_ONLY, kept.reason or "this service keeps only the link for this kind of address", "")
-        reason = verdicts[0].reason if verdicts else "this kind of link is turned off"
-        return _Stop(REFUSED, reason or "this kind of link is turned off",
-                     f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+        if not policy.any_route_on(self.setting, self.address.host):
+            rows = [policy.host_row(self.address.host)] if policy.host_row(self.address.host) else [
+                r for r in link_providers.rows() if r.mime]
+            verdicts = [policy.verdict(r, self.address.host, self.setting) for r in rows if r is not None]
+            kept = next((v for v in verdicts if v.state == "link-only"), None)
+            if kept is not None:
+                return _Stop(SAVED_LINK_ONLY, kept.reason or "this service keeps only the link for this kind of address", "")
+            reason = verdicts[0].reason if verdicts else "this kind of link is turned off"
+            return _Stop(REFUSED, reason or "this kind of link is turned off",
+                         f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+        row = policy.host_row(self.address.host)
+        if row is not None and row.id_from and link_providers.canonical_address(row, self.address.fetch) is None:
+            # The link names no item the captions vendor can read (a channel, a listing): the row's reason stands.
+            return _Stop(SAVED_LINK_ONLY, row.reason or "this service keeps only the link for this kind of address", "")
+        return None
 
     # ----- fetching
 
@@ -940,9 +978,31 @@ class _Job:
             if error.cause == "tdm_reserved":
                 # The broker never fetches a page whose site reserves its pages, whatever the cell's column says.
                 raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "") from error
+            if error.cause == "cell_not_enabled":
+                # This cell is not on the captions list: the link is kept with the row's reason, as before this change.
+                raise _Stop(SAVED_LINK_ONLY, self._row_reason(), "") from error
+            if error.cause in _CAPTIONS_LINK_ONLY:
+                raise _Stop(SAVED_LINK_ONLY, _CAPTIONS_LINK_ONLY[error.cause], self._upload_step(saved=False)) from error
             raise
         finally:
             self.acquirer._broker_calls.release()
+
+    def _row_reason(self) -> str:
+        """The link-only reason the address's host row gives under this setting."""
+        row = policy.host_row(self.address.host)
+        if row is None:
+            return "this service keeps only the link for this kind of address"
+        verdict = policy.verdict(row, self.address.host, self.setting)
+        return verdict.reason or row.reason or "this service keeps only the link for this kind of address"
+
+    def _upload_step(self, *, saved: bool) -> str:
+        """The next step an upload would give on this cell, which promises a transcription only with the speech engine."""
+        from . import media_engines
+
+        speech = media_engines.SPEECH in media_engines.enabled_engines()
+        if saved:  # the captions are kept; the upload adds the file itself
+            return "upload the video file to add its audio transcript" if speech else "upload the file to keep it"
+        return "upload the file to transcribe it" if speech else "upload the file to keep it"
 
     def _reserved(self, reservation: policy.Reservation) -> None:
         """What a reservation does is the deployment column's own pack data; the broker reads the same value."""
@@ -1023,7 +1083,53 @@ class _Job:
                 return _failure_result(policy.classify(artifacts.SafeFetchError(
                     "SAFE_FETCH_FAILED", "content does not match", cause="not_expected")))
             return self._file_original(principal, fetched, supplied=None, text_state=self._text_state(staged))
+        if row.route == "captions-vendor":
+            return self._captions(principal, fetched, scratch)
         return self._page(principal, fetched)
+
+    def _captions(self, principal: Any, fetched: _Fetched, scratch: Path) -> dict[str, Any]:
+        """File the vendor's captions document as a text original with its provenance header; the video is never fetched."""
+        from . import semantic_segments
+
+        failure = _failure_result(policy.classify(artifacts.SafeFetchError(
+            "SAFE_FETCH_FAILED", "the captions reply could not be read", cause="vendor_error")))
+        try:
+            document = json.loads(fetched.staged.path.read_bytes())
+        except (OSError, ValueError):
+            return failure
+        segments = document.get("segments")
+        if not isinstance(segments, list) or not segments:
+            return failure
+        timed: list[tuple[float, float, str, None]] = []
+        for item in segments:
+            if not isinstance(item, dict):
+                return failure
+            text, offset, duration = item.get("text"), item.get("offset"), item.get("duration")
+            # Vendor offsets and durations are milliseconds; the timed lines take seconds.
+            if not isinstance(text, str) or not isinstance(offset, int | float) or not isinstance(duration, int | float):
+                return failure
+            timed.append((offset / 1000, (offset + duration) / 1000, text, None))
+        derived = link_providers.canonical_address(fetched.row, self.address.fetch)
+        filename = f"captions-{derived.item_id}.txt" if derived is not None else "captions.txt"
+        retrieved_via = document.get("retrieved_via")
+        language = document.get("language")
+        header = "\n".join([
+            self.address.canonical,
+            "YouTube captions, which may be YouTube's automatic captions.",
+            f"Retrieved via {retrieved_via if isinstance(retrieved_via, str) and retrieved_via else 'the captions vendor'}"
+            f" on {dt.datetime.now(dt.UTC).date().isoformat()}.",
+            f"Language: {language if isinstance(language, str) and language else 'unknown'}",
+            f"Duration: {semantic_segments.format_ts(timed[-1][1])}",
+        ])
+        body = (header + "\n\n" + semantic_segments.render_timed_lines(timed) + "\n").encode("utf-8")
+        path = scratch / filename
+        path.write_bytes(body)
+        staged = artifacts.StagedArtifact(
+            "captions", path, len(body), hashlib.sha256(body).hexdigest(), "text/plain", filename)
+        return self._file_original(
+            principal, _Fetched(staged, fetched.row, fetched.headers, fetched.reservation),
+            supplied=None, text_state=TEXT_READY, document_form="full-text", reply_outcome=SAVED_TEXT_ONLY,
+            reply_extra={"reason": "the video file was not kept", "fix": self._upload_step(saved=True)})
 
     def _page(self, principal: Any, fetched: _Fetched) -> dict[str, Any]:
         html = fetched.staged.path.read_bytes()
@@ -1067,6 +1173,8 @@ class _Job:
 
     def _file_original(
         self, principal: Any, fetched: _Fetched, *, supplied: str | None, text_state: str,
+        document_form: str | None = None, reply_outcome: str | None = None,
+        reply_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         from . import held_uploads
         from .governance import principal as principal_module
@@ -1078,6 +1186,10 @@ class _Job:
                 max_bytes=fetched.row.max_bytes, expected_sha256=staged.sha256)
         filing = {"supplied": supplied, "text": text_state, "row": fetched.row.key, "kind": fetched.row.source_kind,
                   "reservation": _reservation_record(fetched.reservation)}
+        if document_form is not None:
+            filing["document_form"] = document_form
+        if reply_outcome is not None:
+            filing["reply_outcome"], filing["reply_extra"] = reply_outcome, dict(reply_extra or {})
         self._note(phase="filing", handle=handle, filing=filing)
         return self._file_held(principal, handle, filing)
 
@@ -1088,29 +1200,36 @@ class _Job:
             "title": self.request["title"], "source_kind": self.request["source_kind"] or filing["kind"],
             "files": [file], "link": record, **_carried(self.request, filing.get("reservation")),
         }
+        if filing.get("document_form"):
+            arguments["document_form"] = filing["document_form"]
         if filing.get("supplied"):
             arguments["transcriptions"] = [{"file_id": file["file_id"], "text": filing["supplied"]}]
         outcome = self._capture(principal, arguments)
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
                     "fix": "read the save again with its queued_write ref",
-                    "pending": {"outcome": SAVED, "text": filing["text"]}}
-        return {"outcome": SAVED, "text": filing["text"], "source": outcome["source"]}
+                    "pending": {"outcome": filing.get("reply_outcome") or SAVED, "text": filing["text"],
+                                **dict(filing.get("reply_extra") or {})}}
+        return {
+            "outcome": filing.get("reply_outcome") or SAVED, "text": filing["text"],
+            "source": outcome["source"], **dict(filing.get("reply_extra") or {}),
+        }
 
-    def _file_link_only(self, principal: Any, reason: str) -> dict[str, Any]:
+    def _file_link_only(self, principal: Any, reason: str, *, fix: str = "") -> dict[str, Any]:
         from . import document_forms
 
         # The filing-time check, not the call-time one: a moved or deleted Source is not returned,
         # and content that landed while the job fetched answers `already_saved`.
         holding, existing, unknown = _earlier_save_check(
-            self.vault_root, self.request["canonical"], deadline=time.monotonic(), principal=principal)
+            self.vault_root, self.request["canonical"], self.request["given"], deadline=time.monotonic(),
+            principal=principal)
         if unknown:
             existing = self.request.get("existing_link_only")
         if holding is not None:
             return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
         if existing is not None:
             # A repeat that still gives a link-only result returns the Source that is already here.
-            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": existing}
+            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": fix or _LINK_ONLY_FIX, "source": existing}
         row = self.row or policy.host_row(self.address.host) or policy.fallback_row()
         note = (self.request.get("why") or "").strip()
         arguments: dict[str, Any] = {
@@ -1122,8 +1241,8 @@ class _Job:
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
                     "fix": "read the save again with its queued_write ref",
-                    "pending": {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX}}
-        return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": outcome["source"]}
+                    "pending": {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": fix or _LINK_ONLY_FIX}}
+        return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": fix or _LINK_ONLY_FIX, "source": outcome["source"]}
 
     def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         """File through the normal write path, as the owner who asked. The job's id is the identity, so a crash repeats it once."""

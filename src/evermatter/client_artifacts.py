@@ -102,6 +102,10 @@ SIGNAL_HEADERS = (
 CAUSES = frozenset({
     "dns", "not_public", "too_large", "redirects", "downgrade", "timeout", "tls", "reset", "status", "robots",
     "robots_unavailable", "tdm_reserved", "not_expected", "busy", "restarted", "cancelled",
+    # The captions-vendor route's causes (transcribe-youtube-links-on-cloud): the broker's own gates and the
+    # vendor's mapped answers.
+    "cell_not_enabled", "captions_none", "video_gone", "video_restricted", "vendor_error", "captions_cap",
+    "captions_timeout", "quota_spent",
 })
 
 

@@ -522,5 +522,20 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
         return Failure("failed", "the service is busy; call again", "call save_source again shortly", 30_000)
     if cause == "restarted":
         return Failure("failed", "the service restarted; call again", "call save_source again", 5_000)
+    # The captions-vendor route's failure causes (transcribe-youtube-links-on-cloud D6, D7); its link-only
+    # causes stop the job before this point.
+    if cause == "captions_cap":
+        seconds = retry_after_seconds(headers)
+        return Failure("failed", "YouTube transcripts reached today's limit", "call save_source again tomorrow",
+                       None if seconds is None else seconds * 1000)
+    if cause == "quota_spent":
+        return Failure("failed", "YouTube transcripts are paused until the monthly allowance renews",
+                       "call save_source again when the allowance has renewed")
+    if cause == "captions_timeout":
+        return Failure("failed", "the transcript took too long; call again", "call save_source again")
+    if cause == "vendor_error":
+        seconds = retry_after_seconds(headers)
+        return Failure("failed", "the captions service could not answer", _TRY_LATER,
+                       60_000 if seconds is None else seconds * 1000)
     return Failure("unclassified", "the fetch failed for a reason the service cannot name", "try again later",
                    diagnostics={"code": error.code, "cause": cause})

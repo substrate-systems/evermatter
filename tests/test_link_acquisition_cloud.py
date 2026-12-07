@@ -313,7 +313,7 @@ def test_a_cell_saves_an_article_through_the_broker(cell, broker, origin, upload
     (page,) = _pages(upload_env[0])
     assert "neap tide" in page.read_text(encoding="utf-8")
     assert page.with_suffix("").read_bytes() == ARTICLE
-    assert broker.acquisition.pools.in_use == {"small": 0, "large": 0}
+    assert broker.acquisition.pools.in_use == {"small": 0, "large": 0, "captions": 0}
 
 
 @_needs_trafilatura

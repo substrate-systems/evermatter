@@ -93,3 +93,57 @@ def test_a_direct_http_row_lists_the_signatures_of_its_files_and_no_other_row_do
         link_providers.parse([_acquisition(route="direct-http"), _fallback()])
     with pytest.raises(registry.RegistryError, match="direct-http row lists the signatures"):
         link_providers.parse([_acquisition(magic=[{"at": 0, "hex": "25504446"}]), _fallback()])
+
+
+def _captions_row(**attributes: object) -> registry.Entry:
+    base = {"hosts": ["example.com"], "route": "captions-vendor", "max_bytes": 1024, "source_kind": "video",
+            "deployments": {"personal": "link-only", "hosted": "on", "business": "link-only"}, "reason": "a reason"}
+    return _row("captions", **{**base, **attributes})
+
+
+def _canonical_attributes(**overrides: object) -> dict[str, object]:
+    base = {"canonical_url": "https://example.com/watch?v={id}",
+            "id_from": [{"host": "youtu.be", "segment": 0}, {"path": "/watch", "query": "v"}],
+            "id_shape": "^[A-Za-z0-9_-]{11}$"}
+    return {**base, **overrides}
+
+
+def test_a_host_row_carries_canonical_url_id_from_and_id_shape_together_or_none() -> None:
+    """Only part of the triple, so an id could never be checked and every link would look uncanonical."""
+    for missing in ("canonical_url", "id_from", "id_shape"):
+        attributes = {name: value for name, value in _canonical_attributes().items() if name != missing}
+        with pytest.raises(registry.RegistryError, match="together, or none"):
+            link_providers.parse([_captions_row(**attributes), _fallback()])
+
+
+@pytest.mark.parametrize(("attributes", "detail"), [
+    (_canonical_attributes(canonical_url="https://example.com/watch"), "a single {id}"),
+    (_canonical_attributes(canonical_url="not-https://x/{id}"), "a single {id}"),
+    (_canonical_attributes(id_shape="(unclosed"), "id_shape is a regular expression"),
+    (_canonical_attributes(id_from="v"), "one matcher and one extractor"),
+    (_canonical_attributes(id_from=[{"path": "/watch"}]), "exactly one of"),
+    (_canonical_attributes(id_from=[{"path": "/watch", "query": "v", "extra": 1}]), "exactly one of"),
+    (_canonical_attributes(id_from=[{"query": "has&bad", "path": "/watch"}]), "a query name"),
+])
+def test_a_canonical_row_the_service_cannot_serve_is_refused(attributes: dict, detail: str) -> None:
+    with pytest.raises(registry.RegistryError, match=detail):
+        link_providers.parse([_captions_row(**attributes), _fallback()])
+
+
+def test_a_mime_row_never_carries_the_canonical_attributes() -> None:
+    attributes = {name: value for name, value in _canonical_attributes().items() if name != "id_shape"}
+    with pytest.raises(registry.RegistryError, match="together, or none"):
+        link_providers.parse([_acquisition(**attributes), _fallback()])
+
+
+def test_canonical_address_tries_each_id_from_entry_until_one_yields_a_shaped_id() -> None:
+    (row,) = [row for row in link_providers.parse([_captions_row(**_canonical_attributes()), _fallback()])
+              if row.hosts]
+
+    from_short = link_providers.canonical_address(row, "https://youtu.be/A1b2C3d4E5f")
+    assert (from_short.address, from_short.item_id) == ("https://example.com/watch?v=A1b2C3d4E5f", "A1b2C3d4E5f")
+    assert link_providers.canonical_address(row, "https://example.com/watch?v=A1b2C3d4E5f&t=9").address == \
+        "https://example.com/watch?v=A1b2C3d4E5f"
+    assert link_providers.canonical_address(row, "https://example.com/watch?v=too-short") is None
+    assert link_providers.canonical_address(row, "https://example.com/channel/x") is None
+    assert link_providers.canonical_address(row, "https://youtu.be/") is None

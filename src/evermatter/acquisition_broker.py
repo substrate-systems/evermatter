@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 import jwt
 
-from . import acquisition_fetch, link_providers
+from . import acquisition_fetch, captions_vendor, link_providers
 from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
 from .cloud_artifact_transport import (
@@ -66,9 +66,18 @@ DEFAULT_BACKLOG = 64
 ORIGIN_PORTS = frozenset({443})
 _ACQUIRE_CLAIMS = {"v", "aud", "jti", "op", "sub", "url_sha256", "max_bytes", "issued_ms", "exp"}
 _SEND_SECONDS = 60.0
-_POOLS = ("small", "large")
 #: The HTTP status of each closed cause the broker names; a fetch failure that names none is a bad gateway.
 _STATUS_OF_CAUSE = {"busy": 503, "restarted": 409}
+#: The wire cause each closed vendor answer maps to; the cell maps each to an outcome.
+# nosemgrep: ep-word-dict -- a protocol mapping from the adapter's closed answers to wire causes, not vocabulary.
+_CAPTIONS_CAUSES = {
+    captions_vendor.NO_CAPTIONS: "captions_none",
+    captions_vendor.GONE: "video_gone",
+    captions_vendor.RESTRICTED: "video_restricted",
+    captions_vendor.UNAVAILABLE: "vendor_error",
+    captions_vendor.TIMED_OUT: "captions_timeout",
+    captions_vendor.QUOTA_SPENT: "quota_spent",
+}
 
 
 def refusal() -> artifacts.SafeFetchError:
@@ -112,18 +121,22 @@ class UsedGrants:
 
 
 class Pools:
-    """The small and the large acquisition pools: slots apart from attachment fetches, and their saturation.
+    """The small and the large acquisition pools plus the captions-vendor pool: slots apart from attachment
+    fetches, and their saturation.
 
     All state belongs to the broker's event loop. A fetch that ends because no slot freed in time, or because the used-grant
     table was full, marks its pool saturated for one grant window, so a scrape sees it however briefly it lasted.
     """
 
-    def __init__(self, small: int, large: int, backlog: int = DEFAULT_BACKLOG) -> None:
+    def __init__(self, small: int, large: int, captions: int = 0, backlog: int = DEFAULT_BACKLOG) -> None:
         self.backlog = backlog
         self.slots = {"small": small, "large": large}
+        if captions:
+            # Vendor calls run in their own pool, apart from stage 1's, as the design's D5 sets.
+            self.slots["captions"] = captions
         self._free = {name: asyncio.Semaphore(count) for name, count in self.slots.items()}
-        self.in_use = dict.fromkeys(_POOLS, 0)
-        self.waiting = dict.fromkeys(_POOLS, 0)
+        self.in_use = dict.fromkeys(self.slots, 0)
+        self.waiting = dict.fromkeys(self.slots, 0)
         self.cell_use: dict[str, int] = {}
         self.busy_at: dict[str, float] = {}
 
@@ -197,11 +210,13 @@ class AcquisitionBroker:
         self.broker = broker
         small = _setting(SMALL_SLOTS_ENV, DEFAULT_SMALL_SLOTS)
         large = _setting(LARGE_SLOTS_ENV, DEFAULT_LARGE_SLOTS)
-        self.pools = Pools(small, large)
+        captions = _setting(captions_vendor.SLOTS_ENV, captions_vendor.DEFAULT_SLOTS)
+        self.pools = Pools(small, large, captions)
+        self.captions = captions_vendor.Captions.from_env()
         self.grants = UsedGrants(_setting(USED_GRANTS_ENV, DEFAULT_USED_GRANTS))
         self.per_cell = _setting(PER_CELL_ENV, DEFAULT_PER_CELL)
         # One worker for each slot: a fetch holds a slot for as long as its worker thread runs.
-        self.executor = ThreadPoolExecutor(max_workers=small + large, thread_name_prefix="acquire-fetch")
+        self.executor = ThreadPoolExecutor(max_workers=small + large + captions, thread_name_prefix="acquire-fetch")
 
     # ----- admission
 
@@ -271,20 +286,29 @@ class AcquisitionBroker:
                 raise refusal()
             admission = self.admit(authorization[0][7:].decode("ascii"), body)
             admitted = True
+            captions_row = self._captions_row(admission.url)
+            if captions_row is not None and not self.captions.cells.enabled(admission.cell):
+                # A cell off the list costs no vendor request and no slot wait.
+                raise artifacts.SafeFetchError(
+                    "SAFE_FETCH_FAILED", "captions are not enabled for this cell", cause="cell_not_enabled")
             disconnected = asyncio.create_task(self.broker._disconnected(receive))
+            pool = "captions" if captions_row is not None else "small"
+            # A captions call holds a slot and a worker like any acquire, so it counts toward the vault's
+            # per-`sub` bound the same as a link fetch.
             taking = asyncio.create_task(self.pools.take(
-                "small", timeout=admission.expiry - time.time(), sub=admission.cell, per_cell=self.per_cell))
+                pool, timeout=admission.expiry - time.time(), sub=admission.cell, per_cell=self.per_cell))
             await asyncio.wait({taking, disconnected}, return_when=asyncio.FIRST_COMPLETED)
             if not taking.done():
                 taking.cancel()
                 return
             if not taking.result():
                 raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "no pool slot freed in time", cause="busy")
-            slot = _Slot(cell=admission.cell)
+            slot = _Slot(pool=pool, cell=admission.cell)
             if disconnected.done():
                 return
             scratch = Path(tempfile.mkdtemp(prefix="acquire-"))
-            fetch = _Fetch(admission, scratch, cancelled, slot)
+            fetch = _CaptionsFetch(admission, captions_row, scratch, cancelled, self.captions) \
+                if captions_row is not None else _Fetch(admission, scratch, cancelled, slot)
             worker = loop.run_in_executor(self.executor, fetch.run)
             await asyncio.wait({worker, disconnected}, return_when=asyncio.FIRST_COMPLETED)
             if disconnected.done():
@@ -383,20 +407,26 @@ class AcquisitionBroker:
             await send({"type": "http.response.start", "status": _STATUS_OF_CAUSE.get(error.cause, 502), "headers": headers})
             await send({"type": "http.response.body", "body": payload})
 
+    @staticmethod
+    def _captions_row(url: str) -> link_providers.ProviderRow | None:
+        """The host row of a captions-vendor request, or None for every other acquisition."""
+        row = policy.host_row((urlsplit(url).hostname or "").lower())
+        return row if row is not None and row.route == "captions-vendor" else None
+
     # ----- metrics
 
     def metrics(self) -> bytes:
-        """Prometheus text for the pools and the used-grant table, read by cellctl's saturation alert."""
+        """Prometheus text for the pools, the used-grant table and the captions spend, scraped by cellctl's alerts."""
         lines = []
         for metric, kind, values in (
-            ("acquire_pool_slots", "gauge", {name: self.pools.slots[name] for name in _POOLS}),
+            ("acquire_pool_slots", "gauge", dict(self.pools.slots)),
             ("acquire_pool_in_use", "gauge", dict(self.pools.in_use)),
             ("acquire_pool_waiting", "gauge", dict(self.pools.waiting)),
         ):
             lines.append(f"# TYPE exomem_artifact_broker_{metric} {kind}")
             lines.extend(f'exomem_artifact_broker_{metric}{{pool="{name}"}} {value}' for name, value in values.items())
         grants_recent = self.grants.full_at is not None and time.monotonic() - self.grants.full_at < ACQUIRE_WINDOW_SECONDS
-        saturated = {name: self.pools.saturated(name) for name in _POOLS} | {"grants": grants_recent}
+        saturated = {name: self.pools.saturated(name) for name in self.pools.slots} | {"grants": grants_recent}
         lines.append("# TYPE exomem_artifact_broker_acquire_saturated gauge")
         lines.extend(
             f'exomem_artifact_broker_acquire_saturated{{pool="{name}"}} {int(value)}' for name, value in saturated.items()
@@ -406,6 +436,12 @@ class AcquisitionBroker:
             f"exomem_artifact_broker_acquire_grants_used {len(self.grants)}",
             "# TYPE exomem_artifact_broker_acquire_grants_capacity gauge",
             f"exomem_artifact_broker_acquire_grants_capacity {self.grants.capacity}",
+            # The captions spend, for the quota alert (transcribe-youtube-links-on-cloud D6): no vendor detail,
+            # and never the key.
+            "# TYPE exomem_artifact_broker_captions_credits_spent gauge",
+            f"exomem_artifact_broker_captions_credits_spent {self.captions.cap.spent}",
+            "# TYPE exomem_artifact_broker_captions_quota_spent gauge",
+            f"exomem_artifact_broker_captions_quota_spent {int(self.captions.quota_spent)}",
         ]
         return ("\n".join(lines) + "\n").encode()
 
@@ -533,4 +569,57 @@ class _Fetch:
             return bound
         # A small slot's scratch share is sized for the small lane: a body that outgrows its Content-Length stops there.
         return min(bound, policy.SMALL_LANE_BYTES)
+
+class _CaptionsFetch:
+    """One captions-vendor call on a worker thread: the canonical address, the vendor, the staged document.
+
+    A `captions-vendor` host row fetches no origin: the vendor is asked for the item's own captions and the
+    vendor-neutral document is staged as the response. The vendor's key never leaves the adapter.
+    """
+
+    def __init__(
+        self, admission: _Admission, row: link_providers.ProviderRow, scratch: Path, cancelled: threading.Event,
+        captions: captions_vendor.Captions,
+    ) -> None:
+        self.admission = admission
+        self.row = row
+        self.scratch = scratch
+        self.cancelled = cancelled
+        self.captions = captions
+        self.status: int | None = None
+        self.headers: dict[str, str] = {}
+        # A vendor call has no origin and no redirects: the cell resolves its row from the request's own host.
+        self.final_url = admission.url
+
+    def run(self) -> artifacts.StagedArtifact:
+        derived = link_providers.canonical_address(self.row, self.admission.url)
+        if derived is None:
+            # The cell stops these before asking; this is the same-link refusal should one arrive.
+            raise artifacts.SafeFetchError(
+                "SAFE_FETCH_FAILED", "captions are not enabled for this cell", cause="cell_not_enabled")
+        if self.captions.adapter is None:
+            raise artifacts.SafeFetchError(
+                "SAFE_FETCH_FAILED", "no captions vendor is configured", cause="vendor_error")
+        reply = self.captions.adapter.fetch(
+            derived.address, deadline=self.admission.expiry, spend=self._spend, stop=self.cancelled,
+            max_bytes=self.admission.max_bytes)
+        if reply.answer == captions_vendor.CAPTIONS and reply.document is not None:
+            return captions_vendor.staged_document(reply.document, self.scratch, filename="captions.json")
+        raise self._error(reply)
+
+    def _spend(self) -> None:
+        """Charge one vendor request at the worst-case cost; the cap answers with the wait to 00:00 UTC."""
+        if not self.captions.cap.spend():
+            raise artifacts.SafeFetchError(
+                "SAFE_FETCH_FAILED", "the day's captions budget is spent", cause="captions_cap",
+                headers={"retry-after": str(self.captions.cap.retry_seconds())})
+
+    def _error(self, reply: captions_vendor.VendorReply) -> artifacts.SafeFetchError:
+        if reply.answer == captions_vendor.QUOTA_SPENT:
+            # The gauge cellctl's alert reads; the line itself names nothing about the vendor or its key.
+            self.captions.quota_spent = True
+        return artifacts.SafeFetchError(
+            "SAFE_FETCH_FAILED", "the captions service could not answer",
+            cause=_CAPTIONS_CAUSES.get(reply.answer, "vendor_error"),
+            headers={"retry-after": str(reply.retry_after_seconds)} if reply.retry_after_seconds else None)
 

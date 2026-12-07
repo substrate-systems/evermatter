@@ -15,12 +15,14 @@ NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
 SECRET = ("exomem-platform", "exomem-hosted-alert-delivery", "url")
 
 
-def _page(small: int, large: int, grants: int) -> str:
+def _page(small: int, large: int, grants: int, quota: int = 0) -> str:
     return "\n".join([
         "# TYPE exomem_artifact_broker_acquire_saturated gauge",
         f'exomem_artifact_broker_acquire_saturated{{pool="small"}} {small}',
         f'exomem_artifact_broker_acquire_saturated{{pool="large"}} {large}',
         f'exomem_artifact_broker_acquire_saturated{{pool="grants"}} {grants}',
+        "# TYPE exomem_artifact_broker_captions_quota_spent gauge",
+        f'exomem_artifact_broker_captions_quota_spent {quota}',
         "",
     ])
 
@@ -64,8 +66,29 @@ async def test_a_saturated_broker_fires_once_and_resolves_once_and_an_unreadable
     cluster.page = _page(0, 0, 0)
     await read_at(210)
 
-    assert delivered == [(alerts.ACQUIRE_SATURATED_ALERT, True), (alerts.ACQUIRE_SATURATED_ALERT, False)]
+    # The captions-quota alert reads the same scrape: its clean page delivers its first resolved state once.
+    assert delivered == [(alerts.ACQUIRE_SATURATED_ALERT, True), (alerts.CAPTIONS_QUOTA_ALERT, False),
+                         (alerts.ACQUIRE_SATURATED_ALERT, False)]
     assert {(namespace, port) for namespace, _selector, port in cluster.scrapes} == {("exomem-cloud", 8767)}
+
+
+async def test_a_spent_captions_quota_fires_once_and_stays_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # transcribe-youtube-links-on-cloud D6: the same scrape as the saturation alert; the gauge stays 1 until
+    # the pod is replaced, so the alert fires once and never resolves.
+    delivered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(alerts, "deliver", lambda url, *, alert, active, observed_at: delivered.append((alert, active)))
+    cluster = _BrokerGateway()
+    config = ClusterConfig(object_storage_bucket="b", alert_delivery_secret=SECRET,
+                           artifact_broker_metrics_namespace="exomem-cloud")
+    memory = reconcile.LoopMemory()
+
+    cluster.page = _page(0, 0, 0, quota=1)
+    await reconcile._broker_alerts(cluster, config, NOW, memory)
+    cluster.page = _page(0, 0, 0, quota=1)
+    await reconcile._broker_alerts(cluster, config, NOW + timedelta(seconds=70), memory)
+
+    # The saturation alert's clean first read resolves at once; the quota alert fires once and stays on.
+    assert delivered == [(alerts.ACQUIRE_SATURATED_ALERT, False), (alerts.CAPTIONS_QUOTA_ALERT, True)]
 
 
 async def test_with_no_broker_namespace_nothing_is_scraped_or_sent(monkeypatch: pytest.MonkeyPatch) -> None:

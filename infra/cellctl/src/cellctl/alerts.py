@@ -75,6 +75,11 @@ CLEANUP_PENDING_ALERT = "cell-storage-cleanup-pending"
 # receiver keys on; they are not vocabulary.
 ACQUIRE_SATURATED_ALERT = "artifact-broker-acquire-saturated"
 ACQUIRE_SATURATED_METRIC = "exomem_artifact_broker_acquire_saturated"
+# transcribe-youtube-links-on-cloud D6: the captions vendor answered that the plan's monthly allowance is
+# spent. The broker sets the gauge once; only a restart clears it, so the alert fires once and stays on
+# until the operator renews the allowance and the broker's pod is replaced.
+CAPTIONS_QUOTA_ALERT = "artifact-broker-captions-quota-spent"
+CAPTIONS_QUOTA_METRIC = "exomem_artifact_broker_captions_quota_spent"
 # add-cloud-media-store D10: a media prefix holds more bytes than the cell's allowance times the configured
 # headroom, or a physical figure that several tries in a row could not read. The names carry the cell id as
 # above. collect-released-media D4 withdrew the hide alert: every owner deletion now ends in a hide, and the
@@ -380,6 +385,19 @@ def acquire_saturation(scrapes: Mapping[str, str]) -> bool | None:
     for text in scrapes.values():
         samples = _samples(text)
         value = None if samples is None else _gauge(samples, ACQUIRE_SATURATED_METRIC)
+        verdicts.append(None if value is None else value > 0)
+    return _any(verdicts)
+
+
+def captions_quota_spent(scrapes: Mapping[str, str]) -> bool | None:
+    """True while a broker pod reports the captions vendor's monthly allowance spent.
+
+    Same contract as `acquire_saturation`: None sends nothing and never resolves while no pod can be read.
+    """
+    verdicts = []
+    for text in scrapes.values():
+        samples = _samples(text)
+        value = None if samples is None else _gauge(samples, CAPTIONS_QUOTA_METRIC)
         verdicts.append(None if value is None else value > 0)
     return _any(verdicts)
 

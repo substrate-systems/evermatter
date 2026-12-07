@@ -548,6 +548,20 @@ artifactBroker:
     # cell over it answers busy rather than holding the fleet's slots.
     slotsPerCell: 2
     scratchMiB: 1792
+  # transcribe-youtube-links-on-cloud D4-D6: the captions-vendor route. `vendor` names the shipped adapter;
+  # its API key lives in the Secret (create it first: docs/runbooks). `cellIds` is the enabled-cell list —
+  # it ships empty, serves no cell, and is mounted as a file the broker re-reads when it changes, so adding
+  # a cell restarts no pod. `slots` sizes the broker's own captions pool; `dailyCap` bounds the day's spend
+  # at `requestCredits` credits per vendor request (retries and polls included), reset in memory each UTC
+  # day. Size the vendor plan to the cap; its monthly quota without top-up is the hard stop.
+  captions:
+    vendor: supadata
+    keySecretName: exomem-captions-vendor-key
+    keySecretKey: api-key
+    cellIds: []
+    slots: 4
+    dailyCap: 100
+    requestCredits: 1
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}

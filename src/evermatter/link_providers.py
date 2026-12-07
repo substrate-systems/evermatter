@@ -8,9 +8,12 @@ carries `hosts` or `mime` instead is a `link-acquisition` row: it names the rout
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
+from typing import NamedTuple
+from urllib.parse import parse_qs, urlsplit
 
 from . import source_taxonomy
 from .vocabulary import registry
@@ -21,7 +24,7 @@ PACK = "link-providers.yaml"
 KEEPS = frozenset({"original", "link"})
 #: The routes the service implements for a fetched link; a row names one. `link-only` fetches nothing.
 # nosemgrep: ep-word-set -- the closed set of routes that `link_acquisition` implements, not vocabulary.
-ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
+ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only", "captions-vendor"})
 #: What a row says for one deployment column, and the columns themselves.
 # nosemgrep: ep-word-set -- closed states of a row's deployment column; the service implements exactly these.
 STATES = ("on", "off", "link-only")
@@ -30,7 +33,13 @@ COLUMNS = ("personal", "hosted", "business")
 # nosemgrep: ep-word-set -- the closed answers a column gives for a TDM reservation; the service implements exactly these.
 RESERVATIONS = ("record", "link-only")
 _EXTRACTOR_ATTRIBUTES = {"extractor", "keeps", "fallback", "canonical", "source_kind"}
-_ACQUISITION_ATTRIBUTES = {"hosts", "mime", "route", "max_bytes", "source_kind", "deployments", "reason", "magic"}
+_ACQUISITION_ATTRIBUTES = {
+    "hosts", "mime", "route", "max_bytes", "source_kind", "deployments", "reason", "magic",
+    "canonical_url", "id_from", "id_shape",
+}
+#: The matchers an `id_from` entry picks exactly one of, and the extractors it picks exactly one of.
+_ID_FROM_MATCHERS = ("host", "path", "path_prefix")
+_ID_FROM_EXTRACTORS = ("query", "segment")
 #: The most bytes a row may allow: the Cloud broker's grant carries this ceiling (`artifact_broker`).
 MAX_ROW_BYTES = 200 * 1024 * 1024
 
@@ -41,6 +50,25 @@ class Magic:
 
     offset: int
     prefix: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class IdFrom:
+    """One place a link form may carry the item's id: a matcher (`host`, `path` or `path_prefix`) plus an
+    extractor (`query` names the query parameter, `segment` the path segment counting non-empty parts)."""
+
+    host: str | None = None
+    path: str | None = None
+    path_prefix: str | None = None
+    query: str | None = None
+    segment: int | None = None
+
+
+class CanonicalAddress(NamedTuple):
+    """What `canonical_address` derives: the canonical address of the item a link names, and its id."""
+
+    address: str
+    item_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +93,11 @@ class ProviderRow:
     reason: str | None = None
     #: A direct-http row's file signatures; a response whose bytes match none is not the expected content.
     magic: tuple[Magic, ...] = ()
+    #: A host row that maps its links to one item carries the canonical address template `canonical_url`,
+    #: the places `id_from` a link form holds the id, and the compiled `id_shape` an id must match.
+    canonical_url: str | None = None
+    id_from: tuple[IdFrom, ...] | None = None
+    id_shape: re.Pattern[str] | None = None
 
     @property
     def acquisition(self) -> bool:
@@ -190,12 +223,82 @@ def _acquisition_row(entry: registry.Entry) -> ProviderRow:
         raise _invalid(entry, "reason is one line of text")
     if hosts and reason is None and any(state != "on" for state in states.values()):
         raise _invalid(entry, "a host row that is not on everywhere gives its reason")
+    canonical_url, id_from, id_shape = _canonical(entry, hosts)
     return ProviderRow(
         extractor=None, keeps=None, fallback=False, source_kind=attributes["source_kind"], key=entry.key,
         hosts=hosts, mime=mime, route=route, max_bytes=max_bytes,
         deployments=tuple((column, states[column]) for column in COLUMNS), reason=reason,
-        magic=_magic(entry, route),
+        magic=_magic(entry, route), canonical_url=canonical_url, id_from=id_from, id_shape=id_shape,
     )
+
+
+def _canonical(
+    entry: registry.Entry, hosts: tuple[str, ...],
+) -> tuple[str | None, tuple[IdFrom, ...] | None, re.Pattern[str] | None]:
+    """A host row's canonical-address attributes, all three together or none; a mime row never carries them."""
+    attributes = entry.attributes
+    present = {"canonical_url", "id_from", "id_shape"} & set(attributes)
+    if not present:
+        return None, None, None
+    if not hosts or present != {"canonical_url", "id_from", "id_shape"}:
+        raise _invalid(entry, "a host row carries canonical_url, id_from and id_shape together, or none")
+    canonical_url = attributes["canonical_url"]
+    if (
+        not isinstance(canonical_url, str)
+        or not canonical_url.startswith("https://")
+        or canonical_url.count("{id}") != 1
+        or any(character in canonical_url for character in "#\n ")
+    ):
+        raise _invalid(entry, "canonical_url is one https address with a single {id}")
+    id_from = _id_from(entry)
+    shape = attributes["id_shape"]
+    if not isinstance(shape, str):
+        raise _invalid(entry, "id_shape is a regular expression an item id matches")
+    try:
+        # `id_shape` is a format check over one field, which the vocabulary-in-registries rule (C6) allows.
+        id_shape = re.compile(shape)
+    except re.error:
+        raise _invalid(entry, "id_shape is a regular expression an item id matches") from None
+    return canonical_url, id_from, id_shape
+
+
+def _id_from(entry: registry.Entry) -> tuple[IdFrom, ...]:
+    raw = entry.attributes.get("id_from")
+    if not isinstance(raw, list) or not raw or not all(isinstance(item, dict) for item in raw):
+        raise _invalid(entry, "id_from is a list of entries, each with one matcher and one extractor")
+    entries: list[IdFrom] = []
+    for item in raw:
+        matchers = [name for name in _ID_FROM_MATCHERS if name in item]
+        extractors = [name for name in _ID_FROM_EXTRACTORS if name in item]
+        if (
+            set(item) - set(_ID_FROM_MATCHERS + _ID_FROM_EXTRACTORS)
+            or len(matchers) != 1
+            or len(extractors) != 1
+        ):
+            raise _invalid(
+                entry,
+                "each id_from entry sets exactly one of host, path, path_prefix and one of query, segment",
+            )
+        host, path, path_prefix = item.get("host"), item.get("path"), item.get("path_prefix")
+        query, segment = item.get("query"), item.get("segment")
+        if (
+            (host is not None and not is_host_suffix(host))
+            or (path is not None and not _is_path(path))
+            or (path_prefix is not None and not _is_path(path_prefix))
+            or (query is not None and not _is_query(query))
+            or (segment is not None and (type(segment) is not int or segment < 0))
+        ):
+            raise _invalid(entry, "an id_from matcher is a host suffix or a / path, a query name or a segment index")
+        entries.append(IdFrom(host=host, path=path, path_prefix=path_prefix, query=query, segment=segment))
+    return tuple(entries)
+
+
+def _is_path(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("/") and " " not in value
+
+
+def _is_query(value: object) -> bool:
+    return isinstance(value, str) and bool(value) and not any(c in value for c in "&#=?")
 
 
 def _magic(entry: registry.Entry, route: str) -> tuple[Magic, ...]:
@@ -262,6 +365,43 @@ def canonical_url(extractor: str | None, provider_id: str | None) -> str | None:
         if row.extractor == extractor and row.canonical:
             return row.canonical.replace("{id}", provider_id)
     return None
+
+
+def canonical_address(row: ProviderRow, url: str) -> CanonicalAddress | None:
+    """The canonical address of the item a link under a host row names, or None when no `id_from` entry
+    yields an id that matches the row's `id_shape`. Entries are tried in order; each applies when its
+    matcher fits the link."""
+    if not row.id_from or row.canonical_url is None or row.id_shape is None:
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    path = parts.path or "/"
+    query = parse_qs(parts.query)
+    segments = [part for part in path.split("/") if part]
+    for entry in row.id_from:
+        if entry.host is not None and not _host_matches(host, entry.host):
+            continue
+        if entry.path is not None and path != entry.path:
+            continue
+        if entry.path_prefix is not None and not path.startswith(entry.path_prefix):
+            continue
+        item_id = ""
+        if entry.query is not None:
+            values = query.get(entry.query, [])
+            item_id = values[0] if values else ""
+        elif entry.segment is not None and entry.segment < len(segments):
+            item_id = segments[entry.segment]
+        if item_id and row.id_shape.fullmatch(item_id):
+            return CanonicalAddress(row.canonical_url.replace("{id}", item_id), item_id)
+    return None
+
+
+def _host_matches(host: str, suffix: str) -> bool:
+    """Whether `host` is `suffix` or under it, the rule a row's `hosts` applies to a link's host."""
+    return host == suffix or host.endswith("." + suffix)
 
 
 def source_kind(extractor: str | None) -> str:

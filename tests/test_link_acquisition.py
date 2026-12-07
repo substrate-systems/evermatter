@@ -69,6 +69,8 @@ class Origin:
         self.pages: dict[str, Page] = {}
         self.turns: dict[str, list[Page]] = {}
         self.requests: list[tuple[str, str]] = []
+        #: The headers of each request, in the same order as `requests`; the captions-vendor tests read the key.
+        self.request_headers: list[dict[str, str]] = []
         #: While set and not yet released, every answer waits, so a fetch stays open for as long as a test needs.
         self.hold: threading.Event | None = None
         #: Paths whose body write waits on their event after the head is sent, so a download stays open mid-stream.
@@ -116,6 +118,7 @@ def origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         def do_GET(self):  # noqa: N802 - http.server's handler name
             path = self.path.split("?", 1)[0]
             served.requests.append((self.path, self.headers.get("User-Agent", "")))
+            served.request_headers.append(dict(self.headers))
             if served.hold is not None:
                 served.hold.wait(30)
             turns = served.turns.get(path)

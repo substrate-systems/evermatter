@@ -44,13 +44,13 @@ def test_the_business_column_keeps_only_the_link_for_every_content_type_row() ->
 @pytest.mark.parametrize("column", ["personal", "hosted", "business"])
 def test_a_video_platform_link_keeps_only_the_link_on_every_deployment(column: str) -> None:
     """Their pages answer a fetch with a consent wall or a bot check, so the pack names no route that fetches."""
-    row = policy.host_row("www.youtube.com")
+    row = policy.host_row("www.tiktok.com")
 
     assert row is not None
-    assert row is policy.host_row("youtu.be") is policy.host_row("vm.tiktok.com")
-    assert policy.host_row("notyoutube.com") is None
+    assert row is policy.host_row("vm.tiktok.com")
+    assert policy.host_row("nottiktok.com") is None
 
-    verdict = policy.verdict(row, "www.youtube.com", _setting(column))
+    verdict = policy.verdict(row, "www.tiktok.com", _setting(column))
 
     assert verdict.state == "link-only"
     assert verdict.reason == ("Links from this site are saved as links. For a video, save it with the app's own "
@@ -69,6 +69,25 @@ def test_an_unlicensed_copy_site_keeps_only_the_link_on_every_deployment(column:
 
     assert verdict.state == "link-only"
     assert verdict.reason == "This site shares copies without the rights holders' permission, so only the link is saved."
+
+
+@pytest.mark.parametrize(("column", "state"), [("personal", "link-only"), ("hosted", "on"), ("business", "link-only")])
+def test_a_youtube_link_keeps_only_the_link_outside_a_hosted_cell(column: str, state: str) -> None:
+    """`youtube.com` and `youtu.be` are their own row (transcribe-youtube-links-on-cloud D1): on hosted it is
+    `captions-vendor`, which the enabled list still gates; elsewhere the link alone is kept."""
+    row = policy.host_row("www.youtube.com")
+
+    assert row is not None
+    assert row is policy.host_row("youtu.be") is not policy.host_row("vm.tiktok.com")
+    assert row.route == "captions-vendor"
+    assert policy.host_row("notyoutube.com") is None
+
+    verdict = policy.verdict(row, "www.youtube.com", _setting(column))
+
+    assert verdict.state == state
+    if state == "link-only":
+        assert verdict.reason == ("Links from this site are saved as links. For a video, save it with the app's own "
+                                "save or download, then upload the file.")
 
 
 def test_an_override_for_a_host_beats_an_override_for_a_route() -> None:
