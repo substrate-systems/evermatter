@@ -60,6 +60,20 @@ An `upload` call SHALL run the save's own argument validation before it issues a
 - **WHEN** an `upload` call carries `expected_sha256`
 - **THEN** it binds the declared file, and no text digest is checked
 
+### Requirement: An upload call never replays or queues
+
+A `save_source` or `save_evidence` call carrying `upload` SHALL bypass the implicit retry replay: a second identical call SHALL issue its own credential, never replay the spent one. It SHALL never queue as a deferred write; it issues a claim or ticket and writes nothing else.
+
+#### Scenario: A repeated call issues a fresh credential
+
+- **WHEN** the same `upload` call runs twice within the retry window
+- **THEN** each reply issues its own claim or ticket and no stored reply is replayed
+
+#### Scenario: A busy intake never queues the call
+
+- **WHEN** an `upload` call meets a busy intake
+- **THEN** it is refused rather than queued as a deferred write
+
 ### Requirement: The fields an upload call cannot take as sent
 
 One list SHALL settle every field an `upload` call cannot take as sent: `passages`, `correction`, `import_identity`, `adoption`, `archive` and `transcriptions`. The ticket SHALL carry `correction` and `import_identity` to the save on arrival. The call SHALL refuse `passages`, `adoption`, `archive` and `transcriptions` at issue, and the refusal SHALL name the field.
@@ -109,15 +123,20 @@ When a Source-bound ticket's send is held, the server SHALL save the held bytes 
 - **THEN** the original is stored under `Sources/` with the ticket's save fields
 - **AND** the reply's leading sentence says the file is saved, and its stored hash sits in the diagnostics part
 
-### Requirement: A failed Source save on arrival keeps the hold
+### Requirement: A failed Source save on arrival keeps the sent bytes redeemable
 
-When a Source-bound save on arrival is refused, the send's reply SHALL carry the held handle and the refusal. The hold SHALL stay redeemable by `save_source` until it expires.
+When a Source-bound save on arrival is refused, the send's reply SHALL carry the refusal and the sent bytes SHALL stay redeemable. A refusal whose covered save kept its input SHALL name the kept save's ref and the redeem call; a refusal that kept no input SHALL carry the held `file`, which `save_source` redeems before the hold expires.
 
 #### Scenario: The agent can still keep the file
 
 - **WHEN** the save on arrival is refused
-- **THEN** the send's reply names the refusal and carries the held `file`
-- **AND** `save_source` with that `file` keeps it before the hold expires
+- **THEN** the send's reply names the refusal and either a kept save's ref and redeem call or the held `file`
+- **AND** redeeming the kept save, or `save_source` with that `file`, stores it
+
+#### Scenario: A committed save whose reply never arrived
+
+- **WHEN** the arrival save commits but its reply cannot be read
+- **THEN** the send's reply answers the save's stored receipt at its destination, or `unknown` when nothing can be proven — never `failed`
 
 ### Requirement: A save-bound reply's status is readable
 

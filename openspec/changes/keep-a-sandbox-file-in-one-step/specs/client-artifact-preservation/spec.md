@@ -44,12 +44,17 @@ On a personal server, a send with no `Content-Length` on a ticket that declares 
 
 ### Requirement: The served line measures the file and takes its ticket
 
-The served line SHALL measure the file itself and carry the cap of the path it may use. It SHALL refuse an over-cap file before any byte moves, printing the plain refusal. On a personal server it SHALL exchange a claim plus the measured size for the ticket through the issue path a declared `size_bytes` takes. The ticket takes one send at or under the one-request cap, and one resumable session over it. Each length SHALL be admitted before the ticket is spent.
+The served line SHALL measure the file itself and carry the cap of the path it may use. It SHALL refuse an over-cap file and a measured size that differs from a declared `size_bytes`, printing the plain refusal before any byte moves. On a personal server it exchanges claim plus size for the ticket a declared `size_bytes` issues: one send at or under the one-request cap, one resumable session over it. Each length SHALL be admitted before the ticket is spent.
 
 #### Scenario: A file over the line's cap
 
 - **WHEN** the served line measures the file over the cap of the path it may use
 - **THEN** it refuses before any byte moves and prints the plain refusal
+
+#### Scenario: A file of another size than declared
+
+- **WHEN** the call declared `size_bytes` and the served line measures a different size
+- **THEN** it refuses before any byte moves, says nothing was kept, and the ticket is unspent
 
 #### Scenario: A file at or under the cap
 
@@ -142,12 +147,31 @@ On a personal server, a file measured over the one-request cap SHALL be sent in 
 
 ### Requirement: The session's state rides in a response header
 
-A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-State` header. The served line SHALL read the state from the `curl -D` header dump, never by matching the body.
+A session's GET and HEAD answers SHALL carry its state in the `Exomem-Upload-State` header. A bound session's committed read SHALL answer `saved` or `failed` for the arrival save's verdict in that header. The served line SHALL read the state from the `curl -D` header dump, never by matching the body.
 
 #### Scenario: The settle poll reads the header
 
 - **WHEN** the parts line polls the session after the last part
 - **THEN** the state arrives in the `Exomem-Upload-State` header and the line reads it from the header dump
+
+#### Scenario: A bound session's committed read answers the save's verdict
+
+- **WHEN** the parts line polls a committed session whose arrival save ran
+- **THEN** the header answers `saved` or `failed` for the save's verdict, and the line exits on it
+
+### Requirement: A committed arrival save answers its state in a response header
+
+A one-send 2xx answer whose arrival save committed SHALL carry `Exomem-Upload-State: saved`. The served line SHALL decide its exit from the `curl -D` header dump, never by matching a word in the body.
+
+#### Scenario: The one-send exit reads the header
+
+- **WHEN** a one-send arrival save commits
+- **THEN** the answer carries `Exomem-Upload-State: saved` and the line exits on it
+
+#### Scenario: A refused arrival save sets no saved state
+
+- **WHEN** a one-send arrival save is refused
+- **THEN** the answer carries no `saved` state and the line exits non-zero
 
 ### Requirement: A parts send carries its own digest
 
