@@ -223,7 +223,7 @@ def _validate(query, manifest, basis, *, item_key_withheld=False):
         return result
 
     order = query.order_by.keys
-    if order and order[-1] == ir.SortKey(ir.Field(query.source, "item_key", "string")):
+    if order and replace(order[-1], implicit=False) == ir.SortKey(ir.Field(query.source, "item_key", "string")):
         order = order[:-1]
     request = {"version": query.version, "select": [f.path for f in query.select.fields],
                "order_by": [{"field": k.field.path, "direction": k.direction, "nulls": k.nulls}

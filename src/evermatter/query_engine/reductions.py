@@ -209,13 +209,13 @@ def _boundary(bucket: str, identity: str) -> str:
 def requested_order(query) -> tuple[tuple[str, bool, bool], ...] | None:
     """The caller's group order as ``(result name, descending, nulls first)``, or None for the default.
 
-    Validation appends every group key the request leaves out, ascending; a request whose keys are
-    exactly the group keys in that order keeps the stored (bucket, identity) order.
+    Validation appends every group key the request leaves out, ascending, as an implicit tie-breaker;
+    a request that names no key keeps the stored (bucket, identity) order.
     """
-    keys = tuple((_public(key.field), key.direction == "desc", key.nulls == "first")
+    if not any(not key.implicit for key in query.order_by.keys):
+        return None
+    return tuple((_public(key.field), key.direction == "desc", key.nulls == "first")
                  for key in query.order_by.keys)
-    default = tuple((_public(group.field), False, False) for group in query.aggregate.groups)
-    return None if keys == default else keys
 
 
 def _sortable(value):
@@ -651,13 +651,7 @@ def reduce(session, query, *, as_of: str | None = None) -> dict:
     order = requested_order(query)
     # A requested order needs every group before the first page, so the cursor resumes after the sort.
     start = after if order is None else None
-    if plan.strategy == "rollup":
-        stored = _from_rollup(session, shape, plan, start)
-        ordered, flagged = stored, plan.rollup[3]
-    else:
-        ordered, flagged = _from_rows(session, limits, collection_id, shape, layout, predicate, start)
-    if order is not None:
-        ordered = _reordered(limits, shape, order, ordered, after)
+    stored = _from_rollup(session, shape, plan, start) if plan.strategy == "rollup" else None
 
     def mint(boundary: str) -> str:
         nonlocal binding, codec
@@ -665,10 +659,16 @@ def reduce(session, query, *, as_of: str | None = None) -> dict:
         binding = binding or _binding(session, query, collection_id, manifest, shape, uniform, plan.strategy)
         return codec.mint(binding, as_of=frozen, boundary=boundary)
 
-    # Flagged rows have no local day, so they are counted over the released collection, not the window.
-    envelope = {**result, "flagged_rows": flagged, "flagged_scope": "collection", **read}
     try:
+        if stored is not None:
+            ordered, flagged = stored, plan.rollup[3]
+        else:
+            ordered, flagged = _from_rows(session, limits, collection_id, shape, layout, predicate, start)
+        if order is not None:
+            ordered = _reordered(limits, shape, order, ordered, after)
+        # Flagged rows have no local day, so they are counted over the released collection, not the window.
+        envelope = {**result, "flagged_rows": flagged, "flagged_scope": "collection", **read}
         return _assemble(session, query, shape, ordered, envelope, mint)
     finally:
-        if plan.strategy == "rollup":
+        if stored is not None:
             stored.close()

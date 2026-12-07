@@ -126,3 +126,65 @@ def test_a_bulk_row_refused_for_its_source_names_the_vault_path_form(store):
     messages = [row.get("message", "") for row in receipt["rows"]]
     assert "vault path" in messages[0] and "Knowledge Base/Sources/" in messages[0]
     assert '{"item":' in messages[1]
+
+
+def _with_gaps(store):
+    """Albums where one row has no artist, so its group key is null, and play counts that differ as text."""
+    store.create_collection(manifest_path(), manifest(fields=FIELDS, summary=False), why="create", scaffold=False)
+    load(store, [{"id": "a", "artist": "Abba", "plays": 100}, {"id": "b", "artist": "Blur", "plays": 9},
+                 {"id": "c", "artist": "Cure", "plays": 10}, {"id": "n", "plays": 2}])
+
+
+def _groups(store, raw):
+    return [group for page in pages(store, raw) for group in page["groups"]]
+
+
+def test_an_explicit_ascending_key_order_puts_nulls_last_and_numbers_in_number_order(store):
+    _with_gaps(store)
+    by_artist = _groups(store, _by_artist([{"field": "artist", "nulls": "last"}], limit=10))
+    assert [group.get("artist") for group in by_artist] == ["Abba", "Blur", "Cure", None]
+    first = _groups(store, _by_artist([{"field": "artist", "nulls": "first"}], limit=10))
+    assert [group.get("artist") for group in first] == [None, "Abba", "Blur", "Cure"]
+    raw = {"version": 1, "group_by": [{"field": "plays"}], "aggregates": {"n": {"op": "count"}},
+           "order_by": [{"field": "plays"}], "page": {"limit": 2}}
+    assert [group["plays"] for group in _groups(store, raw)] == [2, 9, 10, 100]
+    raw["order_by"] = [{"field": "plays", "direction": "desc"}]
+    assert [group["plays"] for group in _groups(store, raw)] == [100, 10, 9, 2]
+
+
+def test_a_descending_aggregate_order_with_nulls_first(store):
+    store.create_collection(manifest_path(), manifest(fields=FIELDS, summary=False), why="create", scaffold=False)
+    load(store, [{"id": "a", "artist": "Abba", "plays": 100}, {"id": "b", "artist": "Blur", "plays": 9},
+                 {"id": "c", "artist": "Cure"}])
+    raw = {"version": 1, "group_by": [{"field": "artist"}], "aggregates": {"most": {"op": "max", "field": "plays"}},
+           "order_by": [{"field": "most", "direction": "desc", "nulls": "first"}], "page": {"limit": 10}}
+    assert [(group["artist"], group["most"]) for group in _groups(store, raw)] == [
+        ("Cure", None), ("Abba", 100), ("Blur", 9)]
+
+
+def test_a_named_key_order_wins_over_the_bucket_first_stored_order(store):
+    store.create_collection(manifest_path(), manifest(fields={**SUMMARY_FIELDS}, natural_key="date"),
+                            why="create", scaffold=False)
+    load(store, [{"date": "2026-03-01", "source": "z", "steps": 1}, {"date": "2026-03-02", "source": "a", "steps": 2}])
+    raw = {"version": 1, "group_by": [{"field": "source"}, {"field": "date", "bucket": "day"}],
+           "aggregates": {"sum": {"op": "sum", "field": "steps"}}, "order_by": [{"field": "source"}],
+           "page": {"limit": 10}}
+    assert [(group["source"], group["date"]) for group in _groups(store, raw)] == [
+        ("a", "2026-03-02"), ("z", "2026-03-01")]
+
+
+def test_an_order_by_a_field_that_is_neither_key_nor_alias_is_refused(store):
+    _albums(store)
+    with pytest.raises(AssertionError, match="QUERY_FIELD_UNKNOWN"):
+        reduce(store, _by_artist([{"field": "plays"}]))
+
+
+@pytest.mark.parametrize("strategy", ["rollup", "base"])
+def test_an_ordered_daily_answer_past_the_group_cap_is_refused(store, strategy):
+    store.create_collection(manifest_path(), manifest(fields=SUMMARY_FIELDS, natural_key="date",
+                            rollups={"steps": STEPS} if strategy == "rollup" else None), why="create", scaffold=False)
+    load(store, [{"date": f"2026-03-0{day}", "steps": day} for day in range(1, 6)])
+    raw = {"version": 1, "group_by": [{"field": "date", "bucket": "day"}],
+           "aggregates": {"sum": {"op": "sum", "field": "steps"}}, "order_by": [{"field": "sum", "direction": "desc"}]}
+    with pytest.raises(runtime.QueryError, match="QUERY_GROUP_LIMIT"):
+        reduce(store, raw, limits=runtime.QueryLimits(max_groups=3))

@@ -102,6 +102,8 @@ class SortKey:
     field: Field
     direction: str = "asc"
     nulls: str = "last"
+    #: Appended by validation as a tie-breaker; the request did not name it.
+    implicit: bool = False
 
 
 @dataclass(frozen=True, slots=True)

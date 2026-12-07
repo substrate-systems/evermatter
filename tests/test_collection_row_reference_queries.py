@@ -483,8 +483,14 @@ def test_groups_through_a_reference_follow_an_aggregate_order(world):
                          "aggregates": {"total": {"op": "sum", "field": "hours"}},
                          "related": ["site"], "order_by": [{"field": "total", "direction": "desc"}]})
     totals = [group["total"] for group in result["groups"]]
-    assert totals == sorted(totals, key=lambda total: (total is None, -(total or 0)))
+    assert len(set(totals)) == len(totals) > 1 and totals == sorted(totals, reverse=True)
     ascending = run(world, {"group_by": [{"field": "leave"}],
                             "aggregates": {"total": {"op": "sum", "field": "hours"}},
                             "related": ["site"], "order_by": [{"field": "total"}]})
-    assert [group["total"] for group in ascending["groups"]] == list(reversed(totals))
+    assert [group["total"] for group in ascending["groups"]] == sorted(totals)
+
+
+def test_groups_through_a_reference_refuse_an_order_by_a_field_that_is_neither_key_nor_alias(world):
+    error = refused(world, {"group_by": [{"field": "leave"}], "aggregates": {"n": {"op": "count"}},
+                            "related": ["site"], "order_by": [{"field": "hours"}]})
+    assert error.code in {"QUERY_FIELD_UNKNOWN", "QUERY_FIELD_UNAVAILABLE"}
