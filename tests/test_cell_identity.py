@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from exomem import capabilities, cell_identity, commands, passage_evidence, source_capture
+from evermatter import capabilities, cell_identity, commands, passage_evidence, source_capture
 
 
 def test_same_version_source_changes_have_distinct_software_identity(tmp_path: Path):
@@ -36,7 +36,7 @@ def test_discovery_never_reads_a_foreign_sidecar_alias(vault, tmp_path):
 
     import pytest
 
-    from exomem import embedding_index, index_paths, recall_space
+    from evermatter import embedding_index, index_paths, recall_space
 
     foreign = tmp_path / "foreign-vault"
     foreign.mkdir()
@@ -56,7 +56,7 @@ def test_discovery_never_reads_a_foreign_sidecar_alias(vault, tmp_path):
 def _publish_space(vault):
     from contextlib import closing
 
-    from exomem import embedding_index, recall_space
+    from evermatter import embedding_index, recall_space
 
     index = embedding_index.EmbeddingIndex(vault)
     with closing(index._connect()) as connection, connection:
@@ -69,7 +69,7 @@ def _hold_store(vault, seconds):
     """Hold the store lock in another thread, as a concurrent reader or a capture does."""
     import threading
 
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     held = threading.Event()
 

@@ -16,7 +16,7 @@ import test_media_store
 from test_capture_metadata import _dng, _extract_into_sidecar
 from test_capture_metadata_index import EXTERNAL, _govern, _reset
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     capture_backfill,
     capture_metadata,
@@ -26,9 +26,9 @@ from exomem import (
     preserve,
     prior_extraction,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import library_scope, request_scope
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import library_scope, request_scope
 
 pytestmark = pytest.mark.frame_codecs
 
@@ -270,8 +270,8 @@ def test_saves_while_the_census_reads_are_read_again_and_a_write_never_overwrite
     """
     from contextlib import contextmanager
 
-    from exomem import maintenance_jobs, reserved_paths
-    from exomem.kbdir import managed_join, managed_root_rel
+    from evermatter import maintenance_jobs, reserved_paths
+    from evermatter.kbdir import managed_join, managed_root_rel
 
     _original, photo = _file(vault, "phone", _jpeg(taken="2024:06:01 14:03:22", gps=HELSINKI))
     replaced, removed, restless = (
@@ -382,7 +382,7 @@ def test_a_page_published_while_the_preview_lists_its_folder_is_read_again_inste
     A page publication links the new file to the page's name before it drops the staged name, so for a moment the
     page has two names. The preview finishes and plans the photo.
     """
-    from exomem import _held_fs_posix, held_fs
+    from evermatter import _held_fs_posix, held_fs
 
     _photo, page = _file(vault, "phone", _jpeg(taken="2024:06:01 14:03:22", gps=HELSINKI))
     folder = (vault / page).parent
@@ -412,7 +412,7 @@ def test_a_page_published_while_the_preview_lists_its_folder_is_read_again_inste
 @pytest.mark.skipif(os.name == "nt", reason="the removal is injected between the POSIX listing's read of names and its stat")
 def test_a_page_removed_while_the_preview_lists_its_folder_is_left_out_instead_of_stopping_it(vault, monkeypatch):
     """Catches a preview that stops when a page is removed after its folder's names were read but before its entry was."""
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     _photo, page = _file(vault, "phone", _jpeg(taken="2024:06:01 14:03:22", gps=HELSINKI))
     removed = (vault / page).parent / "removed-meanwhile.md"
@@ -439,7 +439,7 @@ def test_a_folder_moved_while_the_preview_reads_is_listed_as_a_skip_instead_of_d
 
     A folder whose name looks like a page's is still a folder.
     """
-    from exomem import _held_fs_posix
+    from evermatter import _held_fs_posix
 
     pages = [_file(vault, name, _jpeg(taken="2024:06:01 14:03:22"), scope=scope)[1] for name in ("one", "two", "three")]
     folder = next(parent for parent in (vault / pages[0]).parents if parent.name == scope)

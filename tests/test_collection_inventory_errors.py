@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from test_planning_mutation import _manifest as _planning_manifest
 
-from exomem.cli_ops import OpError
+from evermatter.cli_ops import OpError
 
 _MISLOCATED_PLANNING_MANIFEST = """---
 type: collection
@@ -52,7 +52,7 @@ _GENERIC_REMEDIATION = "pass the collection's `_collection.md` manifest path"
 
 def _seed_records_collection(vault: Path) -> str:
     """Seed a governed vault holding one released Records collection."""
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     log = vault / "Knowledge Base" / "log.md"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -70,7 +70,7 @@ def _seed_records_collection(vault: Path) -> str:
 
 
 def _seed_planning_collection(vault: Path, path: str = _PLANNING_PATH) -> str:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     plan_memory(
         vault,
@@ -85,12 +85,12 @@ def _seed_planning_collection(vault: Path, path: str = _PLANNING_PATH) -> str:
 def _remediation_probe(vault: Path, surface: str, reference: str) -> dict[str, Any]:
     """Run one collection reference through a public surface, return its envelope."""
     if surface == "plan_memory":
-        from exomem.plan_memory import plan_memory
+        from evermatter.plan_memory import plan_memory
 
         with pytest.raises(OpError) as raised:
             plan_memory(vault, "query", collection=reference)
     else:
-        from exomem.record_memory import record_memory
+        from evermatter.record_memory import record_memory
 
         with pytest.raises(OpError) as raised:
             record_memory(vault, "inspect", collection=reference)
@@ -105,7 +105,7 @@ def _write_manifest(vault: Path, relative: str, text: str) -> str:
 
 
 def test_records_inventory_reports_a_mislocated_planning_manifest(tmp_path: Path) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     released = _seed_records_collection(tmp_path)
     mislocated = _write_manifest(tmp_path, _MISLOCATED_PATH, _MISLOCATED_PLANNING_MANIFEST)
@@ -124,7 +124,7 @@ def test_records_inventory_reports_a_mislocated_planning_manifest(tmp_path: Path
 
 
 def test_planning_inventory_reports_a_mislocated_planning_manifest(tmp_path: Path) -> None:
-    from exomem import record_governance
+    from evermatter import record_governance
 
     _seed_records_collection(tmp_path)
     released = _seed_planning_collection(tmp_path)
@@ -144,7 +144,7 @@ def test_planning_inventory_reports_a_mislocated_planning_manifest(tmp_path: Pat
 
 
 def test_an_unparseable_manifest_is_reported_rather_than_fatal(tmp_path: Path) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     released = _seed_records_collection(tmp_path)
     corrupt = _write_manifest(tmp_path, _UNPARSEABLE_PATH, _UNPARSEABLE_MANIFEST)
@@ -160,7 +160,7 @@ def test_an_unparseable_manifest_is_reported_rather_than_fatal(tmp_path: Path) -
 def test_plan_memory_query_with_a_directory_names_the_manifest_requirement(
     tmp_path: Path,
 ) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     _seed_records_collection(tmp_path)
     _seed_planning_collection(tmp_path)
@@ -179,7 +179,7 @@ def test_plan_memory_query_with_a_directory_names_the_manifest_requirement(
 def test_record_memory_inspect_with_a_directory_names_the_manifest_requirement(
     tmp_path: Path,
 ) -> None:
-    from exomem.record_memory import record_memory
+    from evermatter.record_memory import record_memory
 
     released = _seed_records_collection(tmp_path)
     directory = released.rsplit("/", 1)[0]
@@ -209,7 +209,7 @@ def test_a_reference_that_escapes_the_vault_still_reports_the_vault_boundary(
     tmp_path: Path, reference: str
 ) -> None:
     """A traversal spelled as one segment is still a traversal, not a title."""
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     _seed_records_collection(tmp_path)
 
@@ -225,7 +225,7 @@ def test_a_reference_that_escapes_the_vault_still_reports_the_vault_boundary(
 def test_a_bare_title_is_not_reported_as_a_path_that_escaped_the_vault(
     tmp_path: Path,
 ) -> None:
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     _seed_records_collection(tmp_path)
     _seed_planning_collection(tmp_path)
@@ -246,7 +246,7 @@ def test_a_product_reference_that_selects_no_collection_names_the_accepted_forms
     tmp_path: Path,
 ) -> None:
     """An item reference given as `collection` is told how a collection is selected, not that it left the vault."""
-    from exomem.plan_memory import plan_memory
+    from evermatter.plan_memory import plan_memory
 
     _seed_records_collection(tmp_path)
 
@@ -364,7 +364,7 @@ def test_an_excluded_manifest_path_still_matches_an_absent_one(
 
 
 def test_plan_progress_counts_an_unreadable_manifest_as_unavailable(tmp_path: Path) -> None:
-    from exomem import plan_progress
+    from evermatter import plan_progress
 
     _seed_records_collection(tmp_path)
     _seed_planning_collection(tmp_path)
@@ -382,7 +382,7 @@ def test_plan_progress_counts_an_unreadable_manifest_as_unavailable(tmp_path: Pa
 def test_the_outcome_audit_reports_an_unreadable_manifest_as_unevaluated(
     tmp_path: Path,
 ) -> None:
-    from exomem import audit
+    from evermatter import audit
 
     _seed_records_collection(tmp_path)
     _seed_planning_collection(tmp_path)
@@ -531,7 +531,7 @@ def test_reference_key_folds_every_spelling_of_one_reference(tmp_path: Path) -> 
     on this surface, which is why the fold is pinned directly and not only
     through the behaviour it produces.
     """
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     canonical = "Knowledge Base/Planning/Work/_collection.md"
 

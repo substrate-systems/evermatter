@@ -27,7 +27,7 @@ from test_working_set_carry import CARRY_PAGE, CARRY_TURN, _seed_carry_pages
 from test_working_set_index import _seed_planning, _seed_structure
 from test_working_set_topic_turns import CLEANING, _seed_workshop_vault
 
-from exomem import (
+from evermatter import (
     commands,
     context_catalogue,
     context_pack,
@@ -41,11 +41,11 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.governance import egress
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.published_admission import admission_of
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.published_admission import admission_of
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
@@ -138,7 +138,7 @@ def test_restricted_preview_keeps_its_baseline_when_a_withheld_path_shadows_a_li
 ) -> None:
     from uuid import uuid4
 
-    from exomem import file_watcher, writer_lease
+    from evermatter import file_watcher, writer_lease
 
     source = "Knowledge Base/Sources/Other/coverage-source.md"
     shadow = source.removeprefix("Knowledge Base/")
@@ -248,7 +248,7 @@ def test_a_partial_inbound_patch_cannot_authorize_a_deleted_source(served: Path)
 def test_revocation_during_deleted_inbound_selection_discards_the_retained_reply(
     served: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     _hold_verdicts(served)
     _delete_as_the_service_does(served, HIDDEN)
@@ -327,12 +327,12 @@ def test_a_fault_reading_the_lag_is_logged_once_for_its_class(
         raise RuntimeError("registry delta unreadable")
 
     monkeypatch.setattr(freshness, "delta_since", unreadable)
-    caplog.set_level(logging.WARNING, logger="exomem.view_lag")
+    caplog.set_level(logging.WARNING, logger="evermatter.view_lag")
 
     _links(served, restricted=True)
     _links(served, restricted=True)
 
-    warned = [record for record in caplog.records if record.name == "exomem.view_lag"]
+    warned = [record for record in caplog.records if record.name == "evermatter.view_lag"]
     assert len(warned) == 1
     assert "RuntimeError" in warned[0].getMessage()
 
@@ -1161,7 +1161,7 @@ def mapped(activation: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> Simp
     The catalogue's own fold is warm, so the only lag a hidden write leaves is
     the activation index's: `unlisted` follows that lag alone.
     """
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     stamp = _stamp(activation.vault)
     catalogue = context_catalogue.ContextCatalogue(activation.vault)
     catalogue.rebuild()
@@ -1278,7 +1278,7 @@ def test_a_stored_profile_keeps_one_revision_across_preparation_and_its_lanes(
     from test_vault_store_read_write import put
     from test_vault_store_rederive import store_writer
 
-    from exomem.vault_store import read, write
+    from evermatter.vault_store import read, write
 
     root = store_profile_vault
     path = "Knowledge Base/Notes/Stored profile.md"

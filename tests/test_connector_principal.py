@@ -10,10 +10,10 @@ from fastmcp.server import dependencies
 from fastmcp.server.auth.auth import AccessToken
 from starlette.testclient import TestClient
 
-from exomem import auth_sessions, local_ingress, server, server_auth, upload_tokens
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.governance import principal
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter import auth_sessions, local_ingress, server, server_auth, upload_tokens
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.governance import principal
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 ISSUER = "https://memory.example.test"
 SIGNING_ROOT = "temporary-connector-private-signing-root"
@@ -35,9 +35,9 @@ async def authenticated_owner(authority, monkeypatch):
     token = await ExomemSessionOAuthProxy.load_access_token(
         SimpleNamespace(_session_authority=authority), bearer,
     )
-    monkeypatch.setenv("EXOMEM_BASE_URL", ISSUER)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "4242")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:4242")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", ISSUER)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "4242")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:4242")
     monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
     return principal.resolve_mcp_principal(), record, refresh
 
@@ -127,8 +127,8 @@ def test_delegated_download_stops_when_origin_login_ends(
 ):
     who, record, refresh = asyncio.run(authenticated_owner(authority, monkeypatch))
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_TOKEN", "temporary-public-transfer-token")
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", SIGNING_ROOT)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_TOKEN", "temporary-public-transfer-token")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", SIGNING_ROOT)
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **kwargs: authority)
     capability = upload_tokens.mint_principal(SIGNING_ROOT, who)
     headers = {"Authorization": f"Bearer {capability}"}

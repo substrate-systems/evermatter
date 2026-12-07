@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     relation_registry,
     semantic_contract,
     semantic_language_registry,
     vault,
 )
-from exomem.governance import catalog_publication, graph_producer, projected_graph
+from evermatter.governance import catalog_publication, graph_producer, projected_graph
 
 
 def _source(
@@ -263,7 +263,7 @@ def test_catalog_bridge_forwards_lazy_graph_replacement_provider(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from exomem import semantic_writes
+    from evermatter import semantic_writes
 
     replacement = catalog_publication.GraphMeasurementReplacement(
         "Knowledge Base/Notes/Insights/source.md",
@@ -300,7 +300,7 @@ def test_media_sidecar_writer_forwards_lazy_graph_replacement_provider(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
     sidecar = tmp_path / "Knowledge Base/Evidence/private.bin.md"
     write = vault.PlannedWrite(sidecar, "---\ntitle: Private\n---\n")
@@ -329,7 +329,7 @@ def test_creation_catalog_bridge_builds_provider_from_retained_preflight(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import semantic_writes
+    from evermatter import semantic_writes
 
     source_path = "Knowledge Base/Notes/Insights/source.md"
     created_path = "Knowledge Base/Notes/Insights/created.md"

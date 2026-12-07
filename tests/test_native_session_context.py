@@ -1,7 +1,7 @@
 """Native MCP activation also delivers the session context that changed.
 
 The agent still decides what to recall for each turn. What the hook adds, in
-`EXOMEM_RETRIEVE_INJECT=mcp`, is one empty-turn `recall_context` call that
+`EVERMATTER_RETRIEVE_INJECT=mcp`, is one empty-turn `recall_context` call that
 serves the turn-independent map, stance and skills, so a prompt pays for only
 the blocks the session does not hold yet. The hook sends no user text on that
 call, and every failure leaves the activation text alone.
@@ -23,8 +23,8 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import context_refs, server
-from exomem._hooks import exomem_retrieve_nudge as hook
+from evermatter import context_refs, server
+from evermatter._hooks import exomem_retrieve_nudge as hook
 
 SESSION = "native-session"
 SUBJECT = "Check the adapter decisions we made about the depot schedule"
@@ -50,17 +50,17 @@ SKILLS = {
 @pytest.fixture(autouse=True)
 def _native_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in tuple(os.environ):
-        if name.startswith(("EXOMEM_", "KB_", "CODEX_", "CLAUDE_")):
+        if name.startswith(("EVERMATTER_", "KB_", "CODEX_", "CLAUDE_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path / "hook-home"))
-    monkeypatch.setenv("EXOMEM_HOOK_CLIENT", "claude")
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(tmp_path / "absent-service.env"))
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "absent-config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "balanced")
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "sekret")
+    monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(tmp_path / "hook-home"))
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "claude")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(tmp_path / "absent-service.env"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "absent-config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "sekret")
 
 
 class _Response:
@@ -248,8 +248,8 @@ def test_a_credential_file_that_blocks_costs_the_prompt_no_more_than_the_session
     """Credential discovery reads the service's environment file, and a read that never returns held every prompt."""
     pipe = tmp_path / "service.env"
     os.mkfifo(pipe)
-    monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(pipe))
-    monkeypatch.delenv("EXOMEM_REST_API_KEY")
+    monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(pipe))
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY")
     bodies = _serve(monkeypatch, _packet())
     before = set(threading.enumerate())
     start, stop = threading.Event(), threading.Event()
@@ -281,9 +281,9 @@ def served_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     from conftest import initialize_vault_state_offline
     from test_context_catalogue import _built, _page, _seed, _write
 
-    from exomem import commands, stance, working_set_runtime
-    from exomem.governance import principal
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, stance, working_set_runtime
+    from evermatter.governance import principal
+    from evermatter.writer_lease import invoke_command
 
     vault = tmp_path / "vault"
     _seed(vault)
@@ -294,7 +294,7 @@ def served_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     _page(vault, "global", "stance: true\n", body=f"- [rule] {RULE} ^source\n")
     initialize_vault_state_offline(vault, source="native session context")
     _built(vault).close()
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     working_set_runtime.reset_caches_for_tests()
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     bodies: list[dict] = []
@@ -314,7 +314,7 @@ def test_a_tight_ceiling_still_delivers_the_map_ref_before_the_token_names_it_he
 ) -> None:
     """The service answers a held map `unchanged`, so a token saved while stance took the map's room hid the map
     from the agent for the rest of the session."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "500")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "500")
     # The real service compiles the packet on this worker; the deadline is not what this test measures.
     monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 30.0)
 
@@ -337,7 +337,7 @@ def test_a_changed_map_that_renders_in_no_form_keeps_the_old_token(
     _prompt(monkeypatch, capsys)
     packet.update(map={**MAP, "generation": "map-2"}, skills={"state": "unchanged"}, continuity="token-2")
     # The session header alone takes most of this ceiling, so not even the map's ref fits.
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "300")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "300")
 
     second = _prompt(monkeypatch, capsys, "And what about the winter schedule for the depot")
     third = _prompt(monkeypatch, capsys, "And the spring schedule")
@@ -352,7 +352,7 @@ def test_an_upkeep_item_and_the_map_ref_share_a_tight_ceiling(
 ) -> None:
     """An older service attaches a once-only upkeep item to the session fetch and records it delivered, so the
     hook must show it; the map's ref must still reach the agent, or the token marks an unseen map held."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_MAX_CHARS", "900")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_MAX_CHARS", "900")
     upkeep = {
         "items": [
             {
@@ -473,7 +473,7 @@ def test_without_a_credentialed_lane_the_hook_makes_no_call_and_spawns_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """A CLI spawn cannot fit the session budget, so the CLI rung stays off even when it is enabled."""
-    monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT_CLI", "1")
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT_CLI", "1")
     monkeypatch.setattr(hook, "_credentialed_lanes", lambda: iter(()))
     spawned: list = []
     monkeypatch.setattr(hook.shutil, "which", lambda name: "/usr/bin/exomem")

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import page_fields
-from exomem.vocabulary import registry
+from evermatter import page_fields
+from evermatter.vocabulary import registry
 
 
 def test_the_shipped_pack_declares_the_origin_fields_with_their_source(vault: Path) -> None:

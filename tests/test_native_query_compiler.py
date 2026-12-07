@@ -8,15 +8,15 @@ from uuid import UUID
 import pytest
 from sqlalchemy.dialects.sqlite import dialect
 
-from exomem import item_keys
-from exomem.collection_store import connection, native_layout, native_metadata
-from exomem.collection_store.query_indexes import build_projection_plan, folded_index
-from exomem.query_engine import ir, typed_sql
-from exomem.query_engine.indexes import IndexKey, IndexSpec
-from exomem.query_engine.ordered_seeks import Seek
-from exomem.query_engine.runtime import QueryError
-from exomem.query_engine.validation import normalize_query
-from exomem.structured_collections import FieldSpec
+from evermatter import item_keys
+from evermatter.collection_store import connection, native_layout, native_metadata
+from evermatter.collection_store.query_indexes import build_projection_plan, folded_index
+from evermatter.query_engine import ir, typed_sql
+from evermatter.query_engine.indexes import IndexKey, IndexSpec
+from evermatter.query_engine.ordered_seeks import Seek
+from evermatter.query_engine.runtime import QueryError
+from evermatter.query_engine.validation import normalize_query
+from evermatter.structured_collections import FieldSpec
 
 CID = "00000000-0000-4000-8000-000000000001"
 AS_OF = "2024-01-01T00:00:00Z"

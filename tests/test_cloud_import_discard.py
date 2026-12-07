@@ -12,8 +12,8 @@ import test_adoption_consume as consume
 from test_adoption_consume import PDF
 from test_adoption_rename import OTHER, _job_stage, _stop_after_the_rename_of
 
-from exomem import adoption_run, cloud_import_job, import_stage
-from exomem.cloud_import import ArchiveRefused
+from evermatter import adoption_run, cloud_import_job, import_stage
+from evermatter.cloud_import import ArchiveRefused
 
 KB_SCAN = "Knowledge Base/Sources/Imported/2026-10-27-scan.bin"
 
@@ -72,8 +72,8 @@ def _file_all_but(vault: Path, import_id: str, *left: str) -> str:
 
 def _run_discard(monkeypatch, vault: Path, import_id: str, *flags: str, tmp_path: Path) -> dict:
     """Run the Job's `discard` command as the cell does and return its termination message."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "abcdefghijklmnop")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "abcdefghijklmnop")
     message = tmp_path / "termination.json"
     cloud_import_job.main([
         "discard", "--vault", str(vault), "--import-id", import_id, "--termination-log", str(message), *flags])

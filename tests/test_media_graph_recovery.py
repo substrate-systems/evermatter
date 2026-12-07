@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     epistemic_graph,
     extract,
@@ -15,7 +15,7 @@ from exomem import (
     index_sync,
     mode,
 )
-from exomem import vault as vault_module
+from evermatter import vault as vault_module
 
 
 def _prime_current_graph(vault: Path) -> None:

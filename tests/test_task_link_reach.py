@@ -11,7 +11,7 @@ from test_context_catalogue import _page
 from test_task_context_links import LEAD_BODY, _discover, _lead, _linked
 from test_working_set_index import _seed_structure
 
-from exomem import working_set
+from evermatter import working_set
 
 DEPOT = "Knowledge Base/Records/Depot Stock/_collection.md"
 

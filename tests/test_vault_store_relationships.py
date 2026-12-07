@@ -13,7 +13,7 @@ from test_vault_store_read_write import rows, stored, stored_body, writer  # noq
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import (
+from evermatter import (
     commands,
     context_refs,
     find,
@@ -28,15 +28,15 @@ from exomem import (
     unit_edges,
     vault_portability,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.governance.principal import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     library_scope,
     request_scope,
 )
-from exomem.vault_store import (
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
@@ -45,7 +45,7 @@ from exomem.vault_store import (
     relationships,
     write,
 )
-from exomem.vault_store import read as store_read
+from evermatter.vault_store import read as store_read
 
 
 def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes(
@@ -211,7 +211,7 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
                      "denied_scope_ids": [withheld, residual], "writable_scope_ids": [source_scope]}],
     }
     with monkeypatch.context() as host, request_scope(external_editor):
-        host.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+        host.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
         target_update = {key: value for key, value in update.items() if key != "unit"}
         target_update.update(unit_ref=claim.unit_ref, expected_fingerprint=claim.fingerprint)
         rule = scopes.parent / "rules/secret-external.yaml"
@@ -221,7 +221,7 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
             profile["clients"][0]["denied_scope_ids"] = [residual] if ceiling == 5 else [withheld, residual]
             config.write_text(json.dumps(profile))
             if ceiling == 5:
-                from exomem.governance import egress
+                from evermatter.governance import egress
 
                 assert egress.release_level_for(served, target_path, record=False) == 5
             with pytest.raises(ValueError, match="RELATIONSHIP_END_NOT_FOUND") as hidden:
@@ -597,9 +597,9 @@ def test_a_save_whose_call_deadline_the_preparation_spent_still_proves_its_relat
 def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer, monkeypatch):  # noqa: F811
     from test_context_catalogue import _built
 
-    from exomem import lexstore
-    from exomem.collection_store.preview import unbound
-    from exomem.writer_lease import invoke_command
+    from evermatter import lexstore
+    from evermatter.collection_store.preview import unbound
+    from evermatter.writer_lease import invoke_command
 
     predecessor = "Knowledge Base/Notes/Observations/Beacon.md"
     successor = "Knowledge Base/Notes/Observations/Inspection.md"
@@ -631,7 +631,7 @@ def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer,
         assert receipt["mutated"]
         assert b"supersedes" not in stored_body(served, successor)
         with unbound():
-            monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+            monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
             lexstore.ensure_fresh(served)
             _built(served).close()
             recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
@@ -980,7 +980,7 @@ def test_moving_a_page_only_target_before_projection_keeps_its_witness_until_ret
 
 
 def test_a_rename_into_a_vacant_path_preserves_both_old_and_current_targets(served, writer):  # noqa: F811
-    from exomem import audit, memory_refs
+    from evermatter import audit, memory_refs
 
     other = "Knowledge Base/Notes/Lantern.md"
     alpha_id = "e8f840b6-3cf8-44cf-ab95-12d05683a194"
@@ -1079,7 +1079,7 @@ def test_an_observation_links_a_page_named_by_its_memory_ref_and_a_hidden_ref_re
 
 
 def test_relationships_can_read_endpoints_on_a_read_only_reference(served, writer):  # noqa: F811
-    from exomem import audit
+    from evermatter import audit
 
     manual = "Reference/Manual.md"
     source_path = "Knowledge Base/Notes/Observations/Tide.md"

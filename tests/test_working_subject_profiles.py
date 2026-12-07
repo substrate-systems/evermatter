@@ -31,8 +31,8 @@ from test_domain_profiles import (
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     audit,
     commands,
     domain_profiles,
@@ -41,10 +41,10 @@ from exomem import (
     repository_identity,
     vocabulary_topics,
 )
-from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.cli_ops import OpError
-from exomem.governance import principal
-from exomem.writer_lease import invoke_command
+from evermatter._hooks import exomem_retrieve_nudge as hook
+from evermatter.cli_ops import OpError
+from evermatter.governance import principal
+from evermatter.writer_lease import invoke_command
 
 # The profile suite's vault, re-exported by assignment: a test that takes it is then no redefinition.
 profiles_vault = test_domain_profiles.profiles_vault

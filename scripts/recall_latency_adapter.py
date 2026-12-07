@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 # Load the head's stdlib accounting leaf without importing head's application.
-_SOURCE = Path(__file__).resolve().parents[1] / "src/exomem/recall_timing.py"
+_SOURCE = Path(__file__).resolve().parents[1] / "src/evermatter/recall_timing.py"
 _SPEC = importlib.util.spec_from_file_location("_recall_benchmark_clock", _SOURCE)
 _CLOCK = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = _CLOCK
@@ -24,7 +24,7 @@ Trace = _CLOCK.Trace
 @contextmanager
 def instrument():
     """Wrap constructor/span boundaries only; restore them even after a failure."""
-    from exomem import call_spans, find_types
+    from evermatter import call_spans, find_types
 
     original_init = find_types.FindTimings.__init__
     original_span = find_types.FindTimings.span
@@ -101,7 +101,7 @@ def instrument():
 
 def clear_results() -> None:
     """Legacy-compatible result-only reset inside an isolated benchmark worker."""
-    from exomem import find
+    from evermatter import find
 
     with find._FIND_CACHE_LOCK:
         find._FIND_CACHE.clear()

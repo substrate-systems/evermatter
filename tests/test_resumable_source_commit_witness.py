@@ -15,7 +15,7 @@ from textwrap import dedent
 
 import pytest
 
-from exomem import (
+from evermatter import (
     auth_sessions,
     server_auth,
     server_transfer,
@@ -23,8 +23,8 @@ from exomem import (
     upload_handoff,
     upload_sessions,
 )
-from exomem.governance import principal
-from exomem.state_paths import vault_state_dir
+from evermatter.governance import principal
+from evermatter.state_paths import vault_state_dir
 
 _ISSUER = "https://capture.example"
 _SIGNER = "synthetic-private-signing-key"
@@ -37,19 +37,19 @@ _WORKER = dedent(
     import time
     from pathlib import Path
 
-    from exomem import (
+    from evermatter import (
         auth_sessions, private_state, server_auth, server_transfer, source_imports, upload_sessions,
         vault, writer_lease,
     )
-    from exomem.collection_store import connection, preview
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.vault_store import mode, write as store_write
+    from evermatter.collection_store import connection, preview
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import mode, write as store_write
 
     root, login_dir = (Path(value) for value in sys.argv[1:3])
     session_id, secret, cut = sys.argv[3:]
-    issuer = os.environ["EXOMEM_BASE_URL"]
+    issuer = os.environ["EVERMATTER_BASE_URL"]
     server_auth.build_session_authority = lambda **_: auth_sessions.SessionAuthority.local(
-        directory=login_dir, signing_root=os.environ["EXOMEM_JWT_SIGNING_KEY"],
+        directory=login_dir, signing_root=os.environ["EVERMATTER_JWT_SIGNING_KEY"],
         issuer=issuer, audience=issuer + "/mcp",
     )
     if cut == "before":
@@ -75,7 +75,7 @@ _WORKER = dedent(
                 os._exit(74)
         vault._after_batch_destination_published = stop_after_original
     if cut == "store-pool-first":
-        from exomem import original_pool
+        from evermatter import original_pool
         publish_real = original_pool.PreparedOriginal.publish
         def stop_after_pool_publish(self):
             publish_real(self)
@@ -99,18 +99,18 @@ _WORKER = dedent(
                 os._exit(72)
         writer_lease.log_active_mutation_phase = stop_after_commit
     if cut == "revoked":
-        os.environ.pop("EXOMEM_OWNER_OAUTH_SUBJECT")
+        os.environ.pop("EVERMATTER_OWNER_OAUTH_SUBJECT")
     if cut == "resume-at-floor":
         from types import SimpleNamespace
-        from exomem import media_capacity
+        from evermatter import media_capacity
         config = Path(os.environ["MEDIA_CONFIG_DIR"]) / "media.json"
         config.write_text(json.dumps({"vaults": {str(root.resolve()): {"store": "test", "upload_floor_bytes": 1024**2}}}))
-        os.environ["EXOMEM_MEDIA_STORE_CONFIG"] = str(config)
+        os.environ["EVERMATTER_MEDIA_STORE_CONFIG"] = str(config)
         # One byte above the floor: no commit of the held original fits.
         media_capacity.shutil.disk_usage = lambda _path: SimpleNamespace(total=100 * 1024**2, free=1024**2 + 1)
         # The final part's reservation, which a parked session must not keep holding.
         from contextlib import closing
-        from exomem.state_paths import vault_state_dir
+        from evermatter.state_paths import vault_state_dir
         credits = vault_state_dir(root) / "upload-commit-credit.sqlite"
         credits.parent.mkdir(parents=True, exist_ok=True)
         with closing(media_capacity._open_credits(credits, create=True)) as conn:
@@ -170,11 +170,11 @@ _WORKER = dedent(
 
 @pytest.fixture
 def sent_source(vault, tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", _SIGNER)
-    monkeypatch.setenv("EXOMEM_BASE_URL", _ISSUER)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "8")
+    monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", _SIGNER)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _ISSUER)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     login_dir = tmp_path / "logins"
     authority = auth_sessions.SessionAuthority.local(
         directory=login_dir, signing_root=_SIGNER, issuer=_ISSUER, audience=f"{_ISSUER}/mcp",

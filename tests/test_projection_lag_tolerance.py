@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, file_watcher, freshness, lexstore
+from evermatter import epistemic_graph, file_watcher, freshness, lexstore
 
 
 def _warm_catalog(vault: Path) -> file_watcher.FileWatcher:
@@ -109,7 +109,7 @@ def test_graph_reprojection_window_does_not_refuse(vault: Path) -> None:
 
 
 def _managed_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import readiness
+    from evermatter import readiness
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     monkeypatch.setattr(
@@ -123,7 +123,7 @@ def test_find_serves_a_cold_registry_with_a_staleness_disclosure(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The behaviour that matters: serve, disclose, do not refuse."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     _warm_catalog(vault)
     _go_cold()
@@ -142,7 +142,7 @@ def test_find_at_an_exact_projection_discloses_nothing(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A fully current answer must not carry the staleness marker."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     _warm_catalog(vault)
     _managed_runtime(monkeypatch)
@@ -158,7 +158,7 @@ def test_find_keeps_its_exact_admission_when_the_live_registry_advances(
     vault: Path, monkeypatch: pytest.MonkeyPatch, requires_source_proof: bool
 ) -> None:
     """An intervening event must neither refuse recall nor change its catalogue."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     stable = vault / "Knowledge Base" / "Notes" / "checkpoint-stable.md"
     stable.write_text("# Stable\n\ncheckpointmarker\n", encoding="utf-8")
@@ -226,11 +226,11 @@ def test_find_rechecks_published_catalog_after_readiness_demotion(
     vault: Path, monkeypatch: pytest.MonkeyPatch, invalidate: str
 ) -> None:
     """A strict readiness demotion must not disable proven lag-tolerant recall."""
-    from exomem import find as find_module
-    from exomem import readiness
+    from evermatter import find as find_module
+    from evermatter import readiness
 
     _warm_catalog(vault)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault.resolve()))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault.resolve()))
     # Hold repair to retain the real reprojection window deterministically.
     monkeypatch.setattr(lexstore, "_schedule_repair", lambda *_args, **_kwargs: None)
     readiness.reset()
@@ -267,7 +267,7 @@ def test_find_still_refuses_when_nothing_is_published(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Counter-scenario: no published projection is still a refusal."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     watcher = file_watcher.FileWatcher(vault)
     watcher._reconcile_once(seed=True)
@@ -348,7 +348,7 @@ def test_admitted_catalog_scope_is_nested_and_vault_local(
 def test_admitted_catalog_refuses_a_mid_request_identity_change(
     vault: Path, monkeypatch: pytest.MonkeyPatch, boundary: str, changed_identity: str
 ) -> None:
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     _warm_catalog(vault)
     _go_cold()

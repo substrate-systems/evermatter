@@ -7,7 +7,7 @@ Domain profiles (`domain-profiles`) already give one subject's standing lines to
 - Each profile carries a generation, so an unchanged profile costs nothing.
 - Profile curation (`profile-curation`) keeps it fresh.
 
-`domain_profiles.read` chooses the touched domains from the turn's vector and one keyword query. The native session injection already renders the profiles block (`_hooks/exomem_retrieve_nudge.py`, the session-context renderer). It never shows one at session start, because an empty turn selects nothing (`profile_selection.select`).
+`domain_profiles.read` chooses the touched domains from the turn's vector and one keyword query. The native session injection already renders the profiles block (`_hooks/exomem_retrieve_nudge.py`, the session-context renderer). It never shows one at session start, because an empty turn selects nothing (`domain_profile_selection.select`).
 
 A project key in `_Schema/project-keys.yaml` may name domains through `domain:` or `domains:`. `project_keys.load_project_domains` reads them from the store under the caller's snapshot and caches them by the page's hash. A file-mode vault caches them by a hash of the file's bytes. The scaffold's own example projects ship with no `domain:`.
 

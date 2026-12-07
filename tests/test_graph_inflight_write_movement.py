@@ -37,10 +37,10 @@ from typing import Any
 
 import pytest
 
-from exomem import epistemic_graph, file_watcher, freshness, graph_sync
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import epistemic_graph, file_watcher, freshness, graph_sync
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 PAGE_A = "Knowledge Base/Notes/Insights/inflight-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/inflight-b.md"
@@ -78,7 +78,7 @@ def _run_governed_write(root: Path, rel: str, content: str, failure: list[BaseEx
     `remember` is a narrow-boundary command, which is exactly why its rename
     and its registry publication are not serialized against a rebuild.
     """
-    from exomem.writer_lease import get_manager, mark_active_mutation_committed
+    from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
     def leaf(vault_root: Path, **_kwargs: Any) -> dict[str, Any]:
         target = vault_root / rel

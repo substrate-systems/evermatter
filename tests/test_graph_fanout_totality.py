@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import epistemic_graph, graph_sync, index_sync, vault
+from evermatter import epistemic_graph, graph_sync, index_sync, vault
 
 
 def _checkpoint() -> graph_sync.GraphSyncCheckpoint:
@@ -95,7 +95,7 @@ def test_scheduling_disabled_keeps_exact_deferred_handle(
     checkpoint = _checkpoint()
     graph_sync._write_floor(tmp_path, graph_sync.GraphSyncGenerationFloor.create(1))
     graph_sync._write_checkpoint(tmp_path, checkpoint)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
 
     result = epistemic_graph.upsert_after_write(tmp_path, [note])
 
@@ -160,7 +160,7 @@ def test_constructor_failure_fallback_keeps_invoking_manager_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A worker must retain manager B rather than recover ambient manager A."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     ambient_state = tmp_path / "ambient-state"
     custom_state = tmp_path / "custom-state"

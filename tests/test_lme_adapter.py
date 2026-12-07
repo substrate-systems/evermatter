@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem.init import init_vault
-from exomem.schema import load_source_schema
+from evermatter.init import init_vault
+from evermatter.schema import load_source_schema
 from lme import adapter as adapter_module
 from lme.adapter import LmeExomemAdapter, lme_profile
 from lme.dataset import load_dataset
@@ -38,20 +38,20 @@ def test_adapter_subclasses_product_core_and_keeps_default_capabilities_on() -> 
     assert isinstance(adapter, ExomemLocalAdapter)
     assert adapter._search_kwargs() == {"scope": "kb", "detail": "full", "mode": "hybrid"}
     settings = lme_profile().settings
-    assert settings["EXOMEM_DISABLE_EMBEDDINGS"] == ""
-    assert settings["EXOMEM_ALLOW_CPU_TORCH"] == "1"
+    assert settings["EVERMATTER_DISABLE_EMBEDDINGS"] == ""
+    assert settings["EVERMATTER_ALLOW_CPU_TORCH"] == "1"
     assert settings["HF_HUB_OFFLINE"] == "1"
     assert settings["TRANSFORMERS_OFFLINE"] == "1"
-    assert "EXOMEM_DISABLE_CLIP" not in settings
-    assert "EXOMEM_DISABLE_MEDIA_EXTRACTION" not in settings
+    assert "EVERMATTER_DISABLE_CLIP" not in settings
+    assert "EVERMATTER_DISABLE_MEDIA_EXTRACTION" not in settings
 
 
 def test_lme_profile_selects_cpu_without_probing_ambient_accelerators(monkeypatch) -> None:
-    from exomem import accel, mode
+    from evermatter import accel, mode
 
     ambient = {
-        "EXOMEM_MODE": "performance", "EXOMEM_DEVICE": "cuda",
-        "EXOMEM_EMBED_DEVICE": "cuda:1", "EXOMEM_CLIP_DEVICE": "mps",
+        "EVERMATTER_MODE": "performance", "EVERMATTER_DEVICE": "cuda",
+        "EVERMATTER_EMBED_DEVICE": "cuda:1", "EVERMATTER_CLIP_DEVICE": "mps",
         "CUDA_VISIBLE_DEVICES": "0",
     }
     for key, value in ambient.items():
@@ -64,7 +64,7 @@ def test_lme_profile_selects_cpu_without_probing_ambient_accelerators(monkeypatc
     adapter = LmeExomemAdapter()
     adapter._set_env(lme_profile().settings)
     try:
-        for override in (None, "EXOMEM_EMBED_DEVICE", "EXOMEM_CLIP_DEVICE"):
+        for override in (None, "EVERMATTER_EMBED_DEVICE", "EVERMATTER_CLIP_DEVICE"):
             assert accel.select_device(override_env=override) == "cpu"
         assert mode.resolve_mode() == "normal"
         assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
@@ -79,7 +79,7 @@ def test_each_question_uses_an_isolated_vault_and_preserves_session_time_in_cont
     questions = load_dataset(FIXTURE).questions[:2]
     # The test suite's global offline pin keeps capture lightweight. Production
     # lme_profile explicitly turns the semantic lane back on and refuses load failure.
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     first = _primed_adapter(tmp_path / "first")
     second = _primed_adapter(tmp_path / "second")
     from lme.normalize import neutralize
@@ -99,9 +99,9 @@ def test_each_question_uses_an_isolated_vault_and_preserves_session_time_in_cont
 def test_retrieval_uses_the_same_public_wall_clock_as_the_guest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import find as find_module
-    from exomem import find_policy, structured_filters
-    from exomem.ranking_config import DEFAULT_RANKING
+    from evermatter import find as find_module
+    from evermatter import find_policy, structured_filters
+    from evermatter.ranking_config import DEFAULT_RANKING
 
     question = load_dataset(FIXTURE).questions[0]
     adapter = LmeExomemAdapter()
@@ -129,7 +129,7 @@ def test_retrieval_uses_the_same_public_wall_clock_as_the_guest(
 
 
 def test_retrieval_reads_selected_bodies_through_the_public_product_command(monkeypatch):
-    from exomem import commands
+    from evermatter import commands
     from membench.adapters.base import Hit
 
     adapter = LmeExomemAdapter()
@@ -189,11 +189,11 @@ def test_run_question_uses_the_real_product_lifecycle(tmp_path: Path) -> None:
 
 
 def test_public_source_body_provenance_matches_real_capture_and_read(tmp_path, monkeypatch):
-    from exomem import commands
+    from evermatter import commands
     from lme.exomem_capture import capture_payload, capture_read_body
     from lme.normalize import neutralize
 
-    monkeypatch.setenv('EXOMEM_DISABLE_EMBEDDINGS', '1')
+    monkeypatch.setenv('EVERMATTER_DISABLE_EMBEDDINGS', '1')
     vault = tmp_path / 'source-body'
     init_vault(vault)
     question = load_dataset(FIXTURE).questions[0]

@@ -12,7 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from exomem import (  # noqa: E402
+from evermatter import (  # noqa: E402
     activation_conventions,
     domain_registers,
     read_next_action,
@@ -44,7 +44,7 @@ def main() -> None:
     before, block = text.split(start, 1)
     _, after = block.split(end, 1)
     changes[doc] = before + start + concise + end + after
-    hook = REPO_ROOT / "src/exomem/_hooks/exomem_retrieve_nudge.py"
+    hook = REPO_ROOT / "src/evermatter/_hooks/exomem_retrieve_nudge.py"
     text = hook.read_text(encoding="utf-8")
     start = "# BEGIN GENERATED RECALL COMPATIBILITY\n"
     end = "# END GENERATED RECALL COMPATIBILITY"
