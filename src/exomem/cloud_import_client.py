@@ -133,13 +133,15 @@ def authorized_api_client(config: CloudImportClientConfig, oauth: OAuth | None =
     return httpx2.AsyncClient(auth=oauth or cloud_oauth(config), timeout=60)
 
 
-def add_endpoint_arguments(command: argparse.ArgumentParser) -> None:
+def add_endpoint_arguments(command: argparse.ArgumentParser) -> list[argparse.Action]:
     """The Cloud endpoint options that every `exomem cloud` command shares."""
-    command.add_argument("--mcp-url", default=os.environ.get("EXOMEM_CLOUD_MCP_URL") or PRODUCTION_MCP_URL,
-                         help="Cloud MCP URL (default: Evermatter Cloud, or EXOMEM_CLOUD_MCP_URL)")
-    command.add_argument("--api-base-url", default=os.environ.get("EXOMEM_CLOUD_API_BASE_URL") or PRODUCTION_API_BASE_URL,
-                         help="Cloud API origin (default: Evermatter Cloud, or EXOMEM_CLOUD_API_BASE_URL)")
-    command.add_argument("--oauth-client-id", default="exomem-cloud-cli")
+    return [
+        command.add_argument("--mcp-url", default=os.environ.get("EXOMEM_CLOUD_MCP_URL") or PRODUCTION_MCP_URL,
+                             help="Cloud MCP URL (default: Evermatter Cloud, or EXOMEM_CLOUD_MCP_URL)"),
+        command.add_argument("--api-base-url", default=os.environ.get("EXOMEM_CLOUD_API_BASE_URL") or PRODUCTION_API_BASE_URL,
+                             help="Cloud API origin (default: Evermatter Cloud, or EXOMEM_CLOUD_API_BASE_URL)"),
+        command.add_argument("--oauth-client-id", default="exomem-cloud-cli"),
+    ]
 
 
 @dataclass
