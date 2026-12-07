@@ -19,7 +19,7 @@ import pytest
 from test_episode_recovery import _write_source_rule
 from test_origin_bindings import _write
 
-from exomem import (
+from evermatter import (
     commands,
     epistemic_graph,
     graph_sync,
@@ -28,8 +28,8 @@ from exomem import (
     working_set_index,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import find as find_module
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 READER = RequestPrincipal(audience_id="client-a", surface="mcp")
 REASON = "PRIVATEREASON"
@@ -179,8 +179,8 @@ def test_activation_never_quotes_an_unreleased_origin_carrier_as_an_entity_lede(
 
 
 def test_a_carrier_is_never_an_inbound_link_a_restricted_reader_is_shown(vault: Path) -> None:
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     block, reference = _carrier(vault, reason=f"{REASON} [[Linked page]]")
     _write_source_rule(vault, ceiling=6)

@@ -106,7 +106,7 @@ async def test_settings_names_the_real_ways_to_change_the_vault(make_app):
         await _open(app, pilot, "settings")
         vault = _text(app, "#settings-vault")
         assert "sample-vault" in vault
-        assert "EXOMEM_VAULT_PATH" in vault
+        assert "EVERMATTER_VAULT_PATH" in vault
 
 
 # -- Adopt ------------------------------------------------------------------ #
@@ -194,7 +194,7 @@ async def test_continue_renders_and_copies_a_packet(make_app):
 # -- layout and accessibility ------------------------------------------------ #
 @pytest.mark.parametrize("size", [(80, 24), (100, 30), (120, 40)])
 async def test_every_screen_survives_every_design_target(make_app, size):
-    from exomem.tui.screens.home import DESTINATIONS
+    from evermatter.tui.screens.home import DESTINATIONS
 
     app = make_app()
     async with app.run_test(size=size) as pilot:
@@ -224,8 +224,8 @@ async def test_side_pane_replaces_the_status_block_when_wide(make_app):
 
 
 async def test_no_color_keeps_every_status_legible(make_app, monkeypatch):
-    from exomem.tui.app import ExomemTuiApp
-    from exomem.tui.theme import GLYPHS_ASCII
+    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.theme import GLYPHS_ASCII
 
     monkeypatch.setenv("NO_COLOR", "1")
     app = ExomemTuiApp(FakeBackend(), glyphs=GLYPHS_ASCII, color=False)

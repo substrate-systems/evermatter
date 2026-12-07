@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem.service_ingress import (
+from evermatter.service_ingress import (
     INGRESS_KEY_ENV,
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
@@ -326,7 +326,7 @@ def test_the_drain_waits_for_a_forwarded_local_request() -> None:
 def manager():
     if sys.platform != "linux":
         pytest.skip("Managed lifecycle is Linux-only")
-    from exomem import service_manager
+    from evermatter import service_manager
 
     return service_manager
 
@@ -348,7 +348,7 @@ def manager():
     ],
 )
 def test_the_local_port_setting_is_optional_and_never_fatal(manager, value, expected) -> None:
-    environ = {} if value is None else {"EXOMEM_LOCAL_PORT": value}
+    environ = {} if value is None else {"EVERMATTER_LOCAL_PORT": value}
     assert manager.local_port_setting(8765, environ) == expected
 
 
@@ -370,7 +370,7 @@ def test_every_spawned_worker_receives_the_managers_proof_over_the_file(
     manager, tmp_path, monkeypatch
 ) -> None:
     env_file = tmp_path / "service.env"
-    env_file.write_text(f"{INGRESS_KEY_ENV}=operator-value\nEXOMEM_OTHER=1\n")
+    env_file.write_text(f"{INGRESS_KEY_ENV}=operator-value\nEVERMATTER_OTHER=1\n")
     runtime = manager.WorkerRuntime(
         tmp_path / "worker.sock",
         host="127.0.0.1",
@@ -380,7 +380,7 @@ def test_every_spawned_worker_receives_the_managers_proof_over_the_file(
     )
     environment = runtime._spawn_environment()
     assert environment[INGRESS_KEY_ENV] == KEY
-    assert environment["EXOMEM_OTHER"] == "1"
+    assert environment["EVERMATTER_OTHER"] == "1"
     assert INGRESS_KEY_ENV not in os.environ
 
 

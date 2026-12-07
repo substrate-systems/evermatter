@@ -31,12 +31,12 @@ def _policy_patch(overrides, section=("faster_whisper", "detection")):
 
     `section` names the policy dict the overrides update: the faster-whisper detection settings
     by default, `("decoding",)` for the ONNX engine's switches. The patch sits on the module the
-    product imports (`exomem.media_models`); the returned spec is a deep copy, so the JSON data
+    product imports (`evermatter.media_models`); the returned spec is a deep copy, so the JSON data
     and any other caller's spec are untouched.
     """
     import copy
 
-    from exomem import media_models
+    from evermatter import media_models
 
     original = media_models.model_spec
 

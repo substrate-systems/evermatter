@@ -6,7 +6,7 @@ Three subcommands, one script (see README.md for the method, licences and the he
     run    one arm over a case directory -> one JSONL of per-case records
     score  case directory + run files -> per-region, per-case and per-category metrics, paired differences
 
-The run path drives the product's own decoding (`exomem.extract._get_whisper`, `_decode_audio_float32`,
+The run path drives the product's own decoding (`evermatter.extract._get_whisper`, `_decode_audio_float32`,
 `_start_decoding`, the policy in `media_models.json`) so an arm measures what the product would do.
 Python standard library, numpy, `huggingface_hub` and the product's own dependencies only.
 """
@@ -778,14 +778,14 @@ class Session:
 
     def __init__(self, device: str, model: str, batch_size: int | None, force_batched: bool, chunk_seconds: int | None = None,
                  force_sequential: bool = False, switch_probability: float | None = None, threads: int | None = None):
-        os.environ["EXOMEM_ASR_DEVICE"] = device
-        os.environ["EXOMEM_WHISPER_MODEL"] = model
+        os.environ["EVERMATTER_ASR_DEVICE"] = device
+        os.environ["EVERMATTER_WHISPER_MODEL"] = model
         self.threads = threads
         sys.path.insert(0, str(REPO / "src"))  # this checkout's product code, not an editable install elsewhere
         import ctranslate2
         import faster_whisper
 
-        from exomem import extract, media_models
+        from evermatter import extract, media_models
 
         self.extract, self.faster_whisper, self.ctranslate2 = extract, faster_whisper, ctranslate2
         self.policy = copy.deepcopy(media_models.model_spec("speech")["faster_whisper"])
@@ -960,13 +960,13 @@ class OnnxSession:
     """The product's ONNX ASR backend on CPU: the engine for arms O0 and O1, loaded once per run.
 
     There is no faster-whisper model here: `decode` calls `OnnxWhisperBackend.transcribe`, which reads
-    the WAV itself, so `load_audio` only sizes the case record. Threading is `EXOMEM_CPU_THREADS`, set
+    the WAV itself, so `load_audio` only sizes the case record. Threading is `EVERMATTER_CPU_THREADS`, set
     by `run --threads` before this session loads.
     """
 
     def __init__(self, threads: int | None = None, decoding_override: dict | None = None):
         sys.path.insert(0, str(REPO / "src"))
-        from exomem import extract, onnx_asr_runtime
+        from evermatter import extract, onnx_asr_runtime
 
         self.extract, self.onnx = extract, onnx_asr_runtime
         self.decoding_override = decoding_override
@@ -1279,7 +1279,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     if args.threads is not None:
         if args.threads < 1:
             fail("--threads takes a positive whole number")
-        os.environ["EXOMEM_CPU_THREADS"] = str(args.threads)  # read when the engine loads, product's own mechanism
+        os.environ["EVERMATTER_CPU_THREADS"] = str(args.threads)  # read when the engine loads, product's own mechanism
     if arm.onnx:
         session = OnnxSession(args.threads, arm.onnx_decoding)
     else:
@@ -2588,7 +2588,7 @@ def main() -> None:
                           "records decoding=sequential. Not with OracleRouting, --chunk-seconds or --batch-size")
     run.add_argument("--only", nargs="+", metavar="CASE_ID", help="decode only these cases of the build")
     run.add_argument("--threads", type=int, metavar="N",
-                     help="fixed CPU thread count (EXOMEM_CPU_THREADS) for the CPU arms; recorded in the run header")
+                     help="fixed CPU thread count (EVERMATTER_CPU_THREADS) for the CPU arms; recorded in the run header")
     run.set_defaults(handler=cmd_run)
 
     score = commands.add_parser("score", help="metrics per region, case and category; paired differences between arms")

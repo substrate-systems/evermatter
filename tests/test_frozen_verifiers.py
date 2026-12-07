@@ -16,7 +16,7 @@ import math
 
 import pytest
 
-from exomem import claims
+from evermatter import claims
 
 # ---------------- 1.1 label map v2 (versioned in-repo artifact) ----------------
 
@@ -156,7 +156,7 @@ def _manifest_digest(snapshot, files: tuple[str, ...] = _FAKE_ARTIFACTS) -> str:
 
 def _plant_weights(tmp_path, monkeypatch, *, model_name: str = _FAKE_MODEL) -> str:
     """Plant a resident snapshot in a throwaway hub cache; return its true digest."""
-    from exomem import model_cache
+    from evermatter import model_cache
 
     hub = tmp_path / "hub"
     snapshot = hub / model_cache.snapshot_dirname(model_name) / "snapshots" / _FAKE_REVISION
@@ -229,7 +229,7 @@ def test_pin_identity_requires_an_exact_revision_and_artifact_manifest() -> None
 def test_extra_cache_files_and_revisions_do_not_change_the_pinned_digest(
     tmp_path, monkeypatch
 ) -> None:
-    from exomem import model_cache
+    from evermatter import model_cache
 
     digest = _plant_weights(tmp_path, monkeypatch)
     root = tmp_path / "hub" / model_cache.snapshot_dirname(_FAKE_MODEL) / "snapshots"
@@ -247,7 +247,7 @@ def test_extra_cache_files_and_revisions_do_not_change_the_pinned_digest(
 def test_a_missing_declared_artifact_refuses_before_model_construction(
     tmp_path, monkeypatch
 ) -> None:
-    from exomem import model_cache
+    from evermatter import model_cache
 
     digest = _plant_weights(tmp_path, monkeypatch)
     snapshot = (
@@ -259,7 +259,7 @@ def test_a_missing_declared_artifact_refuses_before_model_construction(
     )
     (snapshot / "model.safetensors").unlink()
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     called = False
 
     def should_not_load(pin):
@@ -280,18 +280,18 @@ def test_no_runtime_configuration_reads_a_model_name_into_a_pin() -> None:
 
     Checked on the compiled code object, not the prose: pin selection may read
     the repository registry and nothing else, so neither an environment lookup
-    nor an `EXOMEM_*` literal may appear in the only function that chooses one.
+    nor an `EVERMATTER_*` literal may appear in the only function that chooses one.
     """
     code = claims._active_pin.__code__
     assert not {"environ", "environb", "getenv"} & set(code.co_names)
-    assert not [c for c in code.co_consts if isinstance(c, str) and c.startswith("EXOMEM_")]
+    assert not [c for c in code.co_consts if isinstance(c, str) and c.startswith("EVERMATTER_")]
     assert "VERIFIER_PINS" in code.co_names
 
 
 def test_gate_off_refuses_to_absence(tmp_path, monkeypatch) -> None:
     digest = _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
 
     admission = claims.verifier_admission()
     assert admission.admitted is False
@@ -301,7 +301,7 @@ def test_gate_off_refuses_to_absence(tmp_path, monkeypatch) -> None:
 
 def test_empty_registry_refuses_even_with_the_gate_on(monkeypatch) -> None:
     monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     admission = claims.verifier_admission()
     assert admission.admitted is False
@@ -313,8 +313,8 @@ def test_runtime_pin_injection_attempt_does_not_admit(tmp_path, monkeypatch) -> 
     the ignored value is reported on the diagnostic surface."""
     _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
-    monkeypatch.setenv("EXOMEM_CLAIM_NLI_MODEL", _FAKE_MODEL)
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", _FAKE_MODEL)
 
     admission = claims.verifier_admission()
     assert admission.admitted is False
@@ -327,7 +327,7 @@ def test_runtime_pin_injection_attempt_does_not_admit(tmp_path, monkeypatch) -> 
 def test_wrong_digest_refuses_and_records_the_degradation(tmp_path, monkeypatch) -> None:
     _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin("0" * 64))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     admission = claims.verifier_admission()
     assert admission.admitted is False
@@ -340,7 +340,7 @@ def test_wrong_digest_refuses_and_records_the_degradation(tmp_path, monkeypatch)
 def test_missing_weights_refuse(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty-hub"))
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin("0" * 64))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     admission = claims.verifier_admission()
     assert admission.admitted is False
@@ -350,7 +350,7 @@ def test_missing_weights_refuse(tmp_path, monkeypatch) -> None:
 def test_unknown_label_map_in_a_pin_refuses(tmp_path, monkeypatch) -> None:
     digest = _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest, label_map_version="v9"))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     admission = claims.verifier_admission()
     assert admission.admitted is False
@@ -360,7 +360,7 @@ def test_unknown_label_map_in_a_pin_refuses(tmp_path, monkeypatch) -> None:
 def test_weights_are_hashed_once_per_process_and_cached(tmp_path, monkeypatch) -> None:
     digest = _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     calls = {"n": 0}
     real = claims._artifact_manifest_digest
@@ -378,7 +378,7 @@ def test_weights_are_hashed_once_per_process_and_cached(tmp_path, monkeypatch) -
 def test_a_second_resident_revision_does_not_change_admission_identity(
     tmp_path, monkeypatch
 ) -> None:
-    from exomem import model_cache
+    from evermatter import model_cache
 
     digest = _plant_weights(tmp_path, monkeypatch)
     second = (
@@ -387,7 +387,7 @@ def test_a_second_resident_revision_does_not_change_admission_identity(
     second.mkdir(parents=True)
     (second / "model.safetensors").write_bytes(b"a different revision entirely")
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: _oracle_predict())
 
     admission = claims.verifier_admission()
@@ -397,8 +397,8 @@ def test_a_second_resident_revision_does_not_change_admission_identity(
 
 def test_refused_verifier_returns_no_polarity(monkeypatch) -> None:
     monkeypatch.setattr(claims, "VERIFIER_PINS", ())
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     assert claims.verifier_polarity("Caching improves latency", "Caching degrades latency") is None
 
@@ -414,7 +414,7 @@ def test_doctor_loads_only_the_exact_hashed_snapshot_without_hub_fallback(
     import sys
     import types
 
-    from exomem import accel, doctor, model_cache
+    from evermatter import accel, doctor, model_cache
 
     digest = _plant_weights(tmp_path, monkeypatch)
     snapshot = (
@@ -440,7 +440,7 @@ def test_doctor_loads_only_the_exact_hashed_snapshot_without_hub_fallback(
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake_module)
     monkeypatch.setattr(accel, "select_device", lambda: "cpu")
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     check = doctor._check_frozen_verifier()
 
@@ -457,7 +457,7 @@ def test_doctor_loads_only_the_exact_hashed_snapshot_without_hub_fallback(
 
 
 def test_polarity_gate_is_default_off(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
     assert claims._nli_enabled() is False
     assert claims.verifier_admission().reason == "gate-off"
 
@@ -467,29 +467,29 @@ def test_polarity_gate_is_default_off(monkeypatch) -> None:
     ["", "0", "false", "FALSE", "no", "No", "off", "OFF", "  false  "],
 )
 def test_polarity_gate_parses_conventional_falsey_values(value: str, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", value)
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", value)
     assert claims._nli_enabled() is False
     assert claims.verifier_admission().reason == "gate-off"
 
 
 def test_retired_model_knob_is_reported_on_the_diagnostic_surface(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CLAIM_POLARITY_NLI", raising=False)
-    monkeypatch.setenv("EXOMEM_CLAIM_NLI_MODEL", "somebody/some-cross-encoder")
+    monkeypatch.delenv("EVERMATTER_CLAIM_POLARITY_NLI", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", "somebody/some-cross-encoder")
 
     status = claims.verifier_status()
-    assert status["retired_model_env"] == "EXOMEM_CLAIM_NLI_MODEL"
+    assert status["retired_model_env"] == "EVERMATTER_CLAIM_NLI_MODEL"
     assert status["ignored_model_env"] == "somebody/some-cross-encoder"
     assert status["admitted"] is False
     assert status["reason"] == "gate-off"
-    assert status["gate"] == "EXOMEM_CLAIM_POLARITY_NLI"
+    assert status["gate"] == "EVERMATTER_CLAIM_POLARITY_NLI"
 
 
 def test_retired_model_knob_enables_nothing_on_its_own(tmp_path, monkeypatch) -> None:
     """Setting the retired knob does not turn the verifier on, and does not
     become the model even when weights under that name are resident."""
     _plant_weights(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_CLAIM_NLI_MODEL", _FAKE_MODEL)
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_NLI_MODEL", _FAKE_MODEL)
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "VERIFIER_PINS", ())
 
     status = claims.verifier_status()
@@ -502,7 +502,7 @@ def test_retired_model_knob_enables_nothing_on_its_own(tmp_path, monkeypatch) ->
 def test_status_names_the_registry_and_the_shipped_label_maps(tmp_path, monkeypatch) -> None:
     digest = _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
 
     status = claims.verifier_status()
     assert status["pinned_models"] == [_FAKE_MODEL]
@@ -561,7 +561,7 @@ def _admit(tmp_path, monkeypatch, predict) -> str:
     """Plant weights, pin their true digest, set the gate, inject `predict`."""
     digest = _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: predict)
     return digest
 
@@ -631,7 +631,7 @@ def test_a_label_map_change_without_a_version_bump_refuses(tmp_path, monkeypatch
 def test_absent_extra_refuses_as_a_missing_dependency(tmp_path, monkeypatch) -> None:
     digest = _plant_weights(tmp_path, monkeypatch)
     monkeypatch.setattr(claims, "VERIFIER_PINS", _pin(digest))
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: None)
 
     admission = claims.verifier_admission()
@@ -655,7 +655,7 @@ def test_unknown_fixture_set_in_a_pin_refuses(tmp_path, monkeypatch) -> None:
             ),
         ),
     )
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "_load_verifier_predictor", lambda pin: _oracle_predict())
 
     admission = claims.verifier_admission()
@@ -760,7 +760,7 @@ def test_verifier_output_is_drawn_from_the_label_maps_closed_set(tmp_path, monke
 
 # ---------------- 3.x queue enrichment (design D2, D3) ----------------
 
-from exomem import audit as audit_module  # noqa: E402
+from evermatter import audit as audit_module  # noqa: E402
 
 #: Two pages whose claims are a fixture pair, so the oracle labels them.
 _PAGE_A = "Knowledge Base/Notes/Insights/ttl-reduces.md"
@@ -838,7 +838,7 @@ def _enrichable(tmp_path, monkeypatch, *, predict=None) -> None:
     """Seed admitted ledger evidence; audit itself never calls the predictor."""
     import sensing_fixture as sf
 
-    from exomem import sensing, sensing_ledger
+    from evermatter import sensing, sensing_ledger
 
     fixture = _contradiction_fixture()
     _admit(tmp_path, monkeypatch, predict or _oracle_predict())
@@ -863,7 +863,7 @@ def _enrichable(tmp_path, monkeypatch, *, predict=None) -> None:
     conn = ledger.connect()
     ledger.append(conn, [reading])
     conn.close()
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
 
 
 def _enrich(vault, findings):
@@ -901,8 +901,8 @@ def test_refused_verifier_writes_no_polarity_label(tmp_path, monkeypatch) -> Non
     """A refused verifier leaves the finding exactly as it was: no polarity at all."""
     fixture = _contradiction_fixture()
     _wire_claim_texts(monkeypatch, {_PAGE_A: fixture.claim_a, _PAGE_B: fixture.claim_b})
-    monkeypatch.setenv("EXOMEM_CLAIM_LEVEL", "1")
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_LEVEL", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     monkeypatch.setattr(claims, "VERIFIER_PINS", ())
     findings = [_proximity_finding()]
     before = dict(findings[0].meta)
@@ -916,7 +916,7 @@ def test_refused_verifier_writes_no_polarity_label(tmp_path, monkeypatch) -> Non
 
 def test_sensing_gate_off_enriches_nothing(tmp_path, monkeypatch) -> None:
     _enrichable(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_SENSING", "off")
+    monkeypatch.setenv("EVERMATTER_SENSING", "off")
     findings = [_proximity_finding()]
     before = dict(findings[0].meta)
 
@@ -948,7 +948,7 @@ def test_one_raising_pair_leaves_that_entry_unenriched_and_the_pass_completes(
     fixture = _contradiction_fixture()
     _enrichable(tmp_path, monkeypatch)
     claims.verifier_admission()
-    from exomem import sensing_ledger
+    from evermatter import sensing_ledger
 
     lookup = sensing_ledger.lookup_current
 
@@ -1115,7 +1115,7 @@ def test_labelling_changes_no_signal_version_provenance_order_or_cap(tmp_path, m
 def test_a_dismissed_entry_stays_dismissed_when_a_label_arrives(tmp_path, monkeypatch) -> None:
     """A triage decision binds to the entry's fingerprint, which is composed from
     the signal version the label may not change."""
-    from exomem import review_state
+    from evermatter import review_state
 
     _enrichable(tmp_path, monkeypatch)
     finding = _proximity_finding()

@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import due_state as due_state_module
-from exomem import memory_refs
-from exomem import review_state as review_state_module
-from exomem import structured_collections as collections
+from evermatter import audit as audit_module
+from evermatter import due_state as due_state_module
+from evermatter import memory_refs
+from evermatter import review_state as review_state_module
+from evermatter import structured_collections as collections
 
 FAMILY = "recurring_outcomes"
 
@@ -127,7 +128,7 @@ def _note(vault_root: Path, name: str, *, page_type: str = "failure", extra: str
 
 
 def seed_vault(vault_root: Path, *, manifest: str | None = None) -> None:
-    from exomem import records
+    from evermatter import records
 
     kb = vault_root / "Knowledge Base"
     kb.mkdir(parents=True, exist_ok=True)
@@ -145,7 +146,7 @@ def file_incident(
     status: str = "open",
     links: tuple[str, ...] = (),
 ) -> dict:
-    from exomem import records
+    from evermatter import records
 
     item: dict = {"occurred_on": occurred_on, "summary": summary, "status": status}
     if links:
@@ -156,8 +157,8 @@ def file_incident(
 
 
 def _update_row(vault_root: Path, key: str, changes: dict) -> dict:
-    from exomem import record_formats, records
-    from exomem import structured_collections as collections
+    from evermatter import record_formats, records
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(vault_root, vault_root / INCIDENTS_PATH)
     snapshot = record_formats.load_adapter(vault_root, manifest).read()
@@ -203,7 +204,7 @@ def _open_group(vault_root: Path, page: str, n: int, *, status: str = "open", mo
 
 
 def test_the_family_is_registered_in_every_category_surface() -> None:
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     assert FAMILY in audit_module.ALL_CATEGORIES
     assert FAMILY in attention_module.DEFAULT_ATTENTION_CATEGORIES
@@ -289,7 +290,7 @@ def test_an_invalid_binding_is_unevaluated_not_guessed(
 
 
 def test_a_binding_on_a_non_records_profile_is_unevaluated(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     kb = tmp_path / "Knowledge Base"
     kb.mkdir(parents=True, exist_ok=True)
@@ -443,7 +444,7 @@ def test_read_order_does_not_change_the_result(tmp_path: Path) -> None:
 
 
 def test_a_dismissed_finding_resurfaces_on_a_new_open_row(tmp_path: Path) -> None:
-    from exomem.commands import op_triage_memory
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     page = _note(tmp_path, "diagnosis-a")
@@ -471,7 +472,7 @@ def test_a_dismissed_finding_resurfaces_on_a_new_open_row(tmp_path: Path) -> Non
 
 
 def test_the_family_can_be_quieted_through_the_existing_surface(tmp_path: Path) -> None:
-    from exomem.commands import op_triage_memory
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     page = _note(tmp_path, "diagnosis-a")
@@ -727,7 +728,7 @@ def _write_release_rules(vault: Path, *, hidden: str | list[str]) -> None:
 
 
 def _external(vault_root: Path):
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     return request_scope(RequestPrincipal(audience_id="external", surface="mcp"))
 
@@ -774,7 +775,7 @@ def test_a_withheld_group_page_drops_the_finding(tmp_path: Path) -> None:
 # --- the recall packet block ---------------------------------------------------------
 
 def _caller(*, projects: bool = True, visible=None):
-    from exomem.context_views import CallerView
+    from evermatter.context_views import CallerView
 
     return CallerView(visible, None, "recurrence-test", False, projects)
 
@@ -794,7 +795,7 @@ def _packet(
 
 
 def _recurrence_block(vault_root: Path, caller, packet):
-    from exomem import context_views
+    from evermatter import context_views
 
     return context_views._recurrence_block(vault_root, caller, packet)  # noqa: SLF001
 
@@ -923,7 +924,7 @@ def test_the_recall_block_leaves_the_rest_of_the_packet_alone(tmp_path: Path) ->
 
 def _evict_resolver(vault_root: Path) -> None:
     """Drop the resident page resolver so the next read sees none."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     find_module._evict_resolver(Path(vault_root))  # noqa: SLF001
 
@@ -988,7 +989,7 @@ def test_a_path_linked_row_delta_applies_without_a_resident_resolver(
 
 
 def test_the_group_order_puts_a_dateless_group_last(tmp_path: Path) -> None:
-    from exomem import recurrence as recurrence_module
+    from evermatter import recurrence as recurrence_module
 
     dated = {"open_count": 3, "last_open": "2026-09-01", "path": "b.md"}
     dateless = {"open_count": 3, "last_open": None, "path": "a.md"}
@@ -998,7 +999,7 @@ def test_the_group_order_puts_a_dateless_group_last(tmp_path: Path) -> None:
 
 def test_the_pointer_names_the_two_latest_open_rows(tmp_path: Path) -> None:
     """Ten open rows: the pointer names rows 9 and 10, not rows 7 and 8."""
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     seed_vault(tmp_path)
     page = _note(tmp_path, "diagnosis-a")
@@ -1030,7 +1031,7 @@ def test_each_pointer_leads_with_a_repeatable_line(tmp_path: Path) -> None:
 
 
 def test_a_regressed_group_line_names_the_settled_date() -> None:
-    from exomem import recurrence as recurrence_module
+    from evermatter import recurrence as recurrence_module
 
     group = {
         "title": "diagnosis-a",
@@ -1089,7 +1090,7 @@ def test_a_served_manifest_the_collection_does_not_bind_qualifies_nothing(
     tmp_path: Path,
 ) -> None:
     """Serving ANOTHER collection's manifest is not the bound collection's."""
-    from exomem import records
+    from evermatter import records
 
     _seed_recall_vault(tmp_path)
     other = "Knowledge Base/Records/Notes/_collection.md"
@@ -1118,7 +1119,7 @@ def test_a_malformed_target_is_unevaluated_and_never_fails_the_pass(
 ) -> None:
     """One malformed binding reports itself; it cannot take down the audit,
     reconcile, or the valid bound collection beside it."""
-    from exomem import records
+    from evermatter import records
 
     seed_vault(tmp_path, manifest=incident_manifest().replace(
         "{type: [failure]}", target
@@ -1219,7 +1220,7 @@ def test_a_dead_group_leaves_the_index_and_the_advisory_ranking(
 
 
 def test_the_pointer_line_says_on_for_a_single_date() -> None:
-    from exomem import recurrence as recurrence_module
+    from evermatter import recurrence as recurrence_module
 
     group = {
         "title": "diagnosis-a",
@@ -1232,22 +1233,21 @@ def test_the_pointer_line_says_on_for_a_single_date() -> None:
     )
 
 
-def test_the_family_runs_on_a_store_backed_collection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """sqlite rows have no frontmatter file: the advisory computes facts from the
-    write's committed values, reconcile reads the store, and the view serves it."""
+@contextmanager
+def _served_incident_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A running service whose store keeps the bound incident collection; yields `(root, append)`.
+
+    `append(summary, occurred_on, links)` files one open incident through the real route and returns
+    its receipt.
+    """
     from test_collection_store_s1_gate import _until, coordinator
     from test_collection_store_service import ON, OPERATOR, Service, call, offline_create
 
-    from exomem import state_migration, writer_lease
-    from exomem.collection_store import capability, custody, runtime
-    from exomem.governance.principal import owner_principal, request_scope
-
-    owner = owner_principal(surface="mcp")
+    from evermatter import state_migration, writer_lease
+    from evermatter.collection_store import capability, custody
 
     root = tmp_path / "vault"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
     (root / "Knowledge Base/_Schema").mkdir(parents=True)
@@ -1255,13 +1255,13 @@ def test_the_family_runs_on_a_store_backed_collection(
     (root / "Knowledge Base/log.md").write_text("# Activity\n")
     state_migration.require_vault_state_ready(root)
     for name, value in {
-        "EXOMEM_VAULT_PATH": str(root),
-        "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "gate",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
-        "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+        "EVERMATTER_VAULT_PATH": str(root),
+        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "gate",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
     }.items():
         monkeypatch.setenv(name, value)
     (tmp_path / "c.md").write_text(
@@ -1295,35 +1295,140 @@ def test_the_family_runs_on_a_store_backed_collection(
                 lambda: service.manager.status().get("collection_store", {}).get("status")
                 == "admitted"
             )
-            page = _note(root, "diagnosis-a")
-            for index in range(1, 4):
-                append(f"incident {index}", f"2026-09-0{index}", (page,))
-
-            server = runtime._server(root)  # noqa: SLF001 -- run inside the binding
-
-            def in_owner_scope(work):
-                def wrapped():
-                    with request_scope(owner):
-                        return work()
-
-                return server.call(wrapped, wake_maintenance=False)
-
-            in_owner_scope(lambda: due_state_module.reconcile(root))
-            findings = in_owner_scope(lambda: _findings(root))
-            assert [finding.category for finding in findings] == [FAMILY]
-
-            receipt = append("incident 4", "2026-09-04", (page,))
-            advisory = receipt.get("recurrence")
-            assert advisory is not None, "a store row's receipt carries the advisory"
-            assert advisory["kind"] == "joined_group"
-            assert advisory["group_path"] == page
-            assert advisory["position"] == 4
-
-            view = in_owner_scope(lambda: due_state_module.recurrence_view(root))
-            assert [group["collection"] for group in view] == [INCIDENTS_PATH]
-            assert view[0]["open_count"] == 4
+            yield root, append
         finally:
             service.stop()
+
+
+def test_the_family_runs_on_a_store_backed_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sqlite rows have no frontmatter file: the advisory computes facts from the
+    write's committed values, reconcile reads the store, and the view serves it."""
+    from evermatter.collection_store import runtime
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    owner = owner_principal(surface="mcp")
+
+    with _served_incident_store(tmp_path, monkeypatch) as (root, append):
+        page = _note(root, "diagnosis-a")
+        for index in range(1, 4):
+            append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+        server = runtime._server(root)  # noqa: SLF001 -- run inside the binding
+
+        def in_owner_scope(work):
+            def wrapped():
+                with request_scope(owner):
+                    return work()
+
+            return server.call(wrapped, wake_maintenance=False)
+
+        in_owner_scope(lambda: due_state_module.reconcile(root))
+        findings = in_owner_scope(lambda: _findings(root))
+        assert [finding.category for finding in findings] == [FAMILY]
+
+        receipt = append("incident 4", "2026-09-04", (page,))
+        advisory = receipt.get("recurrence")
+        assert advisory is not None, "a store row's receipt carries the advisory"
+        assert advisory["kind"] == "joined_group"
+        assert advisory["group_path"] == page
+        assert advisory["position"] == 4
+
+        view = in_owner_scope(lambda: due_state_module.recurrence_view(root))
+        assert [group["collection"] for group in view] == [INCIDENTS_PATH]
+        assert view[0]["open_count"] == 4
+
+
+def test_the_alarm_runs_on_the_route_a_service_call_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit and the reconcile command run off the store thread, so nothing binds a store
+    writer for them. The alarm still finds the group, also after the store released its writer
+    when idle, and a later append joins it."""
+    import time
+
+    from test_collection_store_service import call
+
+    from evermatter.collection_store import runtime
+
+    with _served_incident_store(tmp_path, monkeypatch) as (root, append):
+        page = _note(root, "diagnosis-a")
+        for index in range(1, 4):
+            append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+        report = call(root, "maintain_memory", mode="audit", categories=[FAMILY])
+        assert [finding["category"] for finding in report["findings"]] == [FAMILY], report
+        assert FAMILY not in (report.get("metadata") or {}), "the collection was evaluated"
+
+        manager = runtime._server(root).manager  # noqa: SLF001 -- the release an idle store makes
+        assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 5)
+        assert not runtime.writer_admitted(root)
+        report = call(root, "maintain_memory", mode="audit", categories=[FAMILY])
+        assert [finding["category"] for finding in report["findings"]] == [FAMILY], report
+
+        call(root, "maintain_memory", mode="reconcile", dry_run=False)
+
+        claims = (due_state_module.load(root) or {}).get("claims", {}).get(INCIDENTS_PATH, {})
+        assert claims.get("complete") is True and len(claims["items"]) == 3, "the claims census read the rows"
+        advisory = append("incident 4", "2026-09-04", (page,)).get("recurrence")
+        assert advisory is not None, "the reconcile wrote the collection's recurrence index row"
+        assert advisory["kind"] == "joined_group"
+        assert advisory["group_path"] == page
+        assert advisory["position"] == 4
+
+
+def test_a_store_collection_the_alarm_cannot_read_is_unevaluated_never_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that cannot answer must read as unknown: a clean audit would hide a recurring failure."""
+    from test_collection_store_service import call
+
+    from evermatter.collection_store import connection, runtime
+
+    served = runtime.StoreServer.read_beside
+
+    def refusing_after(allowed: int):
+        """Refuse every slice of the pass after the first `allowed`; other readers keep their store."""
+        taken: list[object] = []
+
+        def read_beside(self, work, **kwargs):
+            if kwargs.get("queue") is not True:
+                return served(self, work, **kwargs)
+            taken.append(work)
+            if len(taken) > allowed:
+                raise connection.busy("the store is busy")
+            return served(self, work, **kwargs)
+
+        return read_beside
+
+    def audit() -> dict:
+        return call(root, "maintain_memory", mode="audit", categories=[FAMILY])
+
+    with _served_incident_store(tmp_path, monkeypatch) as (root, append):
+        page = _note(root, "diagnosis-a")
+        for index in range(1, 4):
+            append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+        # No slice is served, so the sweep cannot list the collection.
+        monkeypatch.setattr(runtime.StoreServer, "read_beside", refusing_after(0))
+        report = audit()
+        assert report["findings"] == []
+        entry = report["metadata"][FAMILY]["unevaluated"][0]
+        assert (entry["collection"], entry["reason"]) == (INCIDENTS_PATH, "unreadable_manifest")
+
+        # The sweep is served, then the collection's rows are not.
+        monkeypatch.setattr(runtime.StoreServer, "read_beside", refusing_after(1))
+        report = audit()
+        assert report["findings"] == []
+        entry = report["metadata"][FAMILY]["unevaluated"][0]
+        assert (entry["collection"], entry["reason"]) == (INCIDENTS_PATH, "unreadable_rows")
+
+        # A store that answers evaluates it.
+        monkeypatch.setattr(runtime.StoreServer, "read_beside", served)
+        report = audit()
+        assert [finding["category"] for finding in report["findings"]] == [FAMILY]
+        assert "unevaluated" not in (report.get("metadata") or {}).get(FAMILY, {})
 
 
 # --- review fixes, round 3 ---------------------------------------------------------
@@ -1367,7 +1472,7 @@ def test_an_unlinked_row_with_an_undecidable_link_gets_no_false_no_group_claim(
 
 def test_a_quiet_family_carries_no_write_advisory(tmp_path: Path) -> None:
     """The disposition the carrier serves through is the advisory's too."""
-    from exomem.commands import op_triage_memory
+    from evermatter.commands import op_triage_memory
 
     seed_vault(tmp_path)
     page = _note(tmp_path, "diagnosis-a")
@@ -1403,7 +1508,7 @@ def test_the_advisory_never_names_a_group_page_the_writer_cannot_read(
     _write_release_rules(
         tmp_path, hidden=Path(page_a).relative_to("Knowledge Base").as_posix()
     )
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(tmp_path, tmp_path / INCIDENTS_PATH)
     advisory = due_state_module.recurrence_advisory

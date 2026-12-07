@@ -2,7 +2,7 @@
 name: evermatter-research
 description: 'Research a focused question with Evermatter: check what is already known, gather and keep sources, and save attributed findings. Use when the user asks to research, investigate, compare options, check a claim, or dig deeper into a topic.'
 metadata:
-  skill_contract: 2ce930ce1467c0b689bdbedac03dec72a1930a8de3a73ec7982bafc6c0cf78fe
+  skill_contract: 332b6df7960e232a5e625f52470778d3c1d193e60a7951731aaaef93b5334cdc
   version: "0.2.0"
 ---
 

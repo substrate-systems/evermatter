@@ -123,7 +123,7 @@ def compare_faces(kind: str, spec: dict, built: Path, source: Path, fixtures: Pa
     import onnxruntime as ort
     from PIL import Image
 
-    from exomem import face_models, media_models
+    from evermatter import face_models, media_models
 
     def session(graph: Path):
         return ort.InferenceSession(str(graph), providers=["CPUExecutionProvider"])
@@ -186,7 +186,7 @@ def extend_published(published: Path, source: Path, spec: dict, root: Path) -> N
     snapshot at the pinned revision, and must match their `source_files` digests. `source.json` is
     written afresh by the caller, so the published one is not copied.
     """
-    from exomem.embedding_backend import artifact_sha256
+    from evermatter.embedding_backend import artifact_sha256
 
     base, added = spec["recipe"]["base"], spec["recipe"]["base"]["added_files"]
     # The manifest lists the new artifact's files in the old order with the added ones inserted.
@@ -205,8 +205,8 @@ def extend_published(published: Path, source: Path, spec: dict, root: Path) -> N
 
 
 def pack(root: Path, spec: dict, destination: Path) -> dict:
-    from exomem.embedding_backend import artifact_sha256, write_artifact_asset
-    from exomem.media_models import artifact_spec
+    from evermatter.embedding_backend import artifact_sha256, write_artifact_asset
+    from evermatter.media_models import artifact_spec
 
     served = artifact_spec(spec)
     identity = artifact_sha256(root, served.files)
@@ -232,7 +232,7 @@ def main() -> None:
     # The Cyrillic recogniser and speech recipe 3 copy bytes only, so their builds need no ONNX tooling.
     onnx = None if args.kind == OCR_SECOND_READER or args.published is not None else __import__("onnx")
 
-    from exomem.media_models import check_entry
+    from evermatter.media_models import check_entry
 
     spec = json.loads(args.registry.read_text())[args.kind]
     check_entry(args.kind, spec)

@@ -378,7 +378,7 @@ def select_cases(cases: list[run.Case], only: list[str] | None) -> list[run.Case
 
 def term_arms(hints: dict) -> dict[str, tuple]:
     """The case's arms as ranked terms. A case with no true terms (noise) has only the no-hints and distractor arms."""
-    from exomem.speech_hints_catalogue import HintTerm  # the product's own term type
+    from evermatter.speech_hints_catalogue import HintTerm  # the product's own term type
 
     if hints["kind"] == "member":
         return {"none": ()}  # a member's turns only teach the prior what a no-hints decode gets right
@@ -395,7 +395,7 @@ def plan_arm(engine, terms: tuple, pool: str) -> dict:
 
     Arms whose packed text is identical share one decode, so the key is the text, not the arm.
     """
-    from exomem import speech_hints
+    from evermatter import speech_hints
 
     packed = engine.pack(terms)
     key = hashlib.sha256(packed.text.encode()).hexdigest()[:16] if packed.applied else "none"
@@ -440,7 +440,7 @@ def channel_members(names: dict, call: str) -> list[str]:
 
 def _every_layer_on():
     """The hints policy with every candidate layer on: the evaluation measures the channel prior, which ships off."""
-    from exomem import speech_hints
+    from evermatter import speech_hints
 
     restore = product_arm._policy_patch(
         {"layers": {layer: True for layer in speech_hints.HINT_LAYERS}}, section=("hints",)
@@ -464,7 +464,7 @@ def prior_for_call(tmp: Path, order: list[str], right: dict[str, set[str]], name
     name beyond the `pages` first by channel order has no page.
     Returns the resolved terms per channel size, the calls each channel holds, the catalogue's titles and the pages.
     """
-    from exomem import speech_hints_catalogue as catalogue
+    from evermatter import speech_hints_catalogue as catalogue
 
     call = order[0]
     linked = {member: [e for e in names[member] if e["term"].casefold() in right[member]] for member in order}
@@ -499,7 +499,7 @@ def prior_for_call(tmp: Path, order: list[str], right: dict[str, set[str]], name
 
 def language_prior(tmp: Path, language: str, groups: list[list[dict]]) -> dict:
     """A channel prior in one language: one note per bilingual case, each linking that case's terms in `language`."""
-    from exomem import speech_hints_catalogue as catalogue
+    from evermatter import speech_hints_catalogue as catalogue
 
     unique = list({e["term"].casefold(): e for group in groups for e in group}.values())
     with hints_vault.isolated_vault(tmp) as vault:
@@ -528,7 +528,7 @@ class FasterWhisperEngine:
     name = "faster-whisper"
 
     def __init__(self, threads: int | None, model: str, device: str = "cpu"):
-        os.environ["EXOMEM_ASR_BACKEND"] = "faster-whisper"
+        os.environ["EVERMATTER_ASR_BACKEND"] = "faster-whisper"
         self.session = run.Session(device, model, None, False, None, False, None, threads)
 
     def pack(self, terms: tuple):
@@ -546,7 +546,7 @@ class OnnxEngine:
 
     def __init__(self, threads: int | None, model: str):
         del model  # the artifact is the product's pinned one
-        os.environ["EXOMEM_ASR_BACKEND"] = "onnx"
+        os.environ["EVERMATTER_ASR_BACKEND"] = "onnx"
         self.session = run.OnnxSession(threads)
         self.session.backend._load()
 
@@ -569,7 +569,7 @@ ENGINES = {FasterWhisperEngine.name: FasterWhisperEngine, OnnxEngine.name: OnnxE
 
 def make_engine(name: str, threads: int | None, model: str, device: str = "cpu"):
     if threads is not None:
-        os.environ["EXOMEM_CPU_THREADS"] = str(threads)  # read when the engine loads, the product's own mechanism
+        os.environ["EVERMATTER_CPU_THREADS"] = str(threads)  # read when the engine loads, the product's own mechanism
     if name == OnnxEngine.name:
         if device != "cpu":
             run.fail("the ONNX engine decodes on CPU only; --device applies to faster-whisper")
@@ -725,7 +725,7 @@ def seed_draws(case: run.Case, draws: int) -> list[list[str]] | None:
 
 def _draw_terms(hints: dict, arm: str, drawn: list[str]) -> tuple:
     """One draw's ranked terms for a distractor-bearing arm: the true terms first for `true+distractors`."""
-    from exomem.speech_hints_catalogue import HintTerm
+    from evermatter.speech_hints_catalogue import HintTerm
 
     noise = tuple(HintTerm(term, "vocabulary_unscoped") for term in drawn)
     if arm == "true+distractors":

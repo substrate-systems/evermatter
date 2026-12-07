@@ -149,7 +149,7 @@ def publish(root: Path) -> Publication:
     names the tree would otherwise serve one tree's catalogue to the other.
     """
 
-    from exomem import (
+    from evermatter import (
         epistemic_graph,
         graph_sync,
         lexstore,
@@ -237,7 +237,7 @@ def trusted_key_to_ref(
     cannot mint a scoring identity.
     """
 
-    from exomem import context_refs, memory_refs, vault
+    from evermatter import context_refs, memory_refs, vault
 
     by_path = publication.by_path()
     out: dict[str, str] = {}
@@ -268,7 +268,7 @@ def unit_parents(root: Path, corpus: CorpusManifest, binding: ReferenceBinding) 
     the fixtures already bind.
     """
 
-    from exomem import context_refs, memory_refs, vault
+    from evermatter import context_refs, memory_refs, vault
 
     out: dict[str, str] = {}
     for key, ref in binding.key_to_ref:
@@ -308,7 +308,7 @@ def audit_topology(corpus: CorpusManifest, publication: Publication) -> tuple[To
     corpus below ``working_set.RETRIEVAL_CARRY_MIN_PAGES`` indexed pages.
     """
 
-    from exomem import working_set
+    from evermatter import working_set
 
     by_path = publication.by_path()
     # A Planning item's anchor is filed under its collection and reports the
@@ -344,7 +344,7 @@ def audit_topology(corpus: CorpusManifest, publication: Publication) -> tuple[To
 
 #: What each removable mechanism takes out of the running compiler.
 MECHANISMS: dict[str, str] = {
-    "working_set": "the whole compiler: the documented EXOMEM_DISABLE_WORKING_SET kill switch",
+    "working_set": "the whole compiler: the documented EVERMATTER_DISABLE_WORKING_SET kill switch",
     "resolver": "anchor resolution: no candidate resolves, so no anchor, lane or current state is served",
     "soundness": "the soundness rule: any one contact kind (a rare term or retrieval alone) resolves",
     "competing_senses": (
@@ -388,10 +388,10 @@ FIXTURE_MECHANISMS: dict[str, str] = {
 def removed(mechanism: str) -> Iterator[None]:
     """Run the enclosed activations with ``mechanism`` taken out."""
 
-    from exomem import working_set_resolve, working_set_state
+    from evermatter import working_set_resolve, working_set_state
 
     if mechanism == "working_set":
-        with mock.patch.dict(os.environ, {"EXOMEM_DISABLE_WORKING_SET": "1"}):
+        with mock.patch.dict(os.environ, {"EVERMATTER_DISABLE_WORKING_SET": "1"}):
             yield
         return
     if mechanism == "resolver":
@@ -429,7 +429,7 @@ def removed(mechanism: str) -> Iterator[None]:
             yield
         return
     if mechanism == "naming_gate":
-        from exomem import lexstore, working_set, working_set_runtime
+        from evermatter import lexstore, working_set, working_set_runtime
 
         def recall_hits(vault_root, turn, **_kwargs):
             result = lexstore.search_bm25_result(
@@ -483,7 +483,7 @@ def removed(mechanism: str) -> Iterator[None]:
 def activate(root: Path, fixture: FixtureCase) -> dict[str, Any]:
     """One real ``activate_context`` call for one fixture turn, cold."""
 
-    from exomem import commands, working_set_runtime
+    from evermatter import commands, working_set_runtime
 
     working_set_runtime.reset_caches_for_tests()
     return commands.op_activate_context(Path(root), turn=fixture.turn, include_timings=True)

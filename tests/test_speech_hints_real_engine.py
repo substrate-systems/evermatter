@@ -13,16 +13,16 @@ import pytest
 pytest.importorskip("faster_whisper")
 pytest.importorskip("av")
 
-from exomem import extract  # noqa: E402
-from exomem.speech_hints_catalogue import HintTerm  # noqa: E402
+from evermatter import extract  # noqa: E402
+from evermatter.speech_hints_catalogue import HintTerm  # noqa: E402
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "media-samples" / "speech-languages.ogg"
 
 
 @pytest.fixture(autouse=True)
 def _real_base_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_BACKEND", "faster-whisper")
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cpu")  # the claim is about the CPU's batched path; a GPU host must not change it
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "faster-whisper")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cpu")  # the claim is about the CPU's batched path; a GPU host must not change it
     monkeypatch.setattr(extract, "WHISPER_MODEL", "base")
     monkeypatch.setattr(extract, "_WHISPER", None)  # the module's cached model belongs to another test
 

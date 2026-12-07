@@ -48,8 +48,8 @@ def probe(vault: Path, relative: str) -> dict:
 
     ``lifecycle_class`` is None when the arm's status registry cannot classify the label.
     """
-    from exomem import lifecycle_statuses, memory_refs
-    from exomem.vault import parse_frontmatter
+    from evermatter import lifecycle_statuses, memory_refs
+    from evermatter.vault import parse_frontmatter
 
     page = vault / relative
     if not page.exists():
@@ -82,10 +82,10 @@ def seed(
     ``relation_disposition`` and ``relation_review_reason``, which go to the writer as given: the reviewed
     outcome for a page that has no truthful relation to the others.
     """
-    from exomem import commands
-    from exomem.client_config import place_learning_instruction
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.prominence import LEARNING_INSTRUCTION
+    from evermatter import commands
+    from evermatter.client_config import place_learning_instruction
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.prominence import LEARNING_INSTRUCTION
 
     if instruction:
         place_learning_instruction(work / "CLAUDE.md", LEARNING_INSTRUCTION)
@@ -133,14 +133,14 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
     as if the speech engine had run and no engine does. A failed capture or attach raises: a case whose
     seed is missing would measure nothing.
     """
-    from exomem import commands, held_uploads, upload_handoff
-    from exomem.governance.principal import (
+    from evermatter import commands, held_uploads, upload_handoff
+    from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
         owner_principal,
         request_scope,
     )
-    from exomem.schema import load_source_schema
+    from evermatter.schema import load_source_schema
 
     owner = owner_principal(surface="mcp")
     # A hold belongs to a verified client session. Seeding is the owner acting on its own disposable
@@ -203,8 +203,8 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
 def method_link(vault: Path, path: str, title: str, form: str) -> str:
     """How a manifest's ``capture.method`` names the page just written: its memory ref (the form the
     guidance recommends, which needs no resolver), its ``[[title]]`` or its vault-relative path."""
-    from exomem import memory_refs
-    from exomem.vault import parse_frontmatter
+    from evermatter import memory_refs
+    from evermatter.vault import parse_frontmatter
 
     if form == "title":
         return f"[[{title}]]"
@@ -220,14 +220,14 @@ def parses_capture() -> bool:
     An arm from before the declaration shipped stores a `capture` block inertly and never reads it, so
     seeding one would measure an arm that cannot see the method, and reading it back would fail.
     """
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     return hasattr(structured_collections.CollectionManifest, "capture_method")
 
 
 def manifest_method(vault: Path, path: str) -> str | None:
     """The ``capture.method`` that the arm's own manifest parser reads from the collection at ``path``."""
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     return structured_collections.load_manifest(vault, vault / path).capture_method
 
@@ -245,9 +245,9 @@ def seed_collections(vault: Path, collections: list[dict]) -> list[dict]:
     nothing. The arm's own due-state heal then runs, as the maintenance job of a vault that has held its
     collections for a while would have run it: the write path routes by that projection.
     """
-    from exomem import commands, due_state
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault import (
+    from evermatter import commands, due_state
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import (
         content_hash,
         kb_root,
         render_frontmatter_document,
@@ -332,7 +332,7 @@ def build_indexes(vault: Path) -> dict:
     """
     import time
 
-    from exomem import context_catalogue, epistemic_graph, lexstore, working_set_index
+    from evermatter import context_catalogue, epistemic_graph, lexstore, working_set_index
 
     started = time.perf_counter()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
@@ -350,7 +350,7 @@ def build_embeddings(vault: Path) -> dict:
     """
     import time
 
-    from exomem import embeddings
+    from evermatter import embeddings
 
     started = time.perf_counter()
     index = embeddings.get_embedding_index(vault)
@@ -366,7 +366,7 @@ def prominence(level: str) -> dict:
     The server and the hooks of the unit read the same pinned config file, so the declared-route
     disposition of a write follows this level. ``capture_level`` is what the arm then applies to capture.
     """
-    from exomem import prominence as arm_prominence
+    from evermatter import prominence as arm_prominence
 
     arm_prominence.write_prominence(level)
     return {"level": level, "capture_level": arm_prominence.effective_capture_level()}
@@ -377,7 +377,7 @@ def capture_disposition(disposition: str) -> dict:
 
     The server of the unit reads the same pinned config file, so an `advisory` case measures the advisory route.
     """
-    from exomem import envelope
+    from evermatter import envelope
 
     envelope.set_disposition("proactive_capture", disposition)
     return {"set": disposition, "in_force": envelope.active()["proactive_capture"]}
@@ -385,17 +385,17 @@ def capture_disposition(disposition: str) -> dict:
 
 def has_store() -> bool:
     """Whether the unit has a lease coordinator, which is what a store vault is served under."""
-    return bool(os.environ.get("EXOMEM_WRITER_LEASE_URL"))
+    return bool(os.environ.get("EVERMATTER_WRITER_LEASE_URL"))
 
 
 def record_memory(vault: Path, **arguments) -> dict:
     """The arm's ``record_memory`` command. A store collection answers only through the dispatcher that its tools
     use, so a unit with a store reads through that; a file vault calls the command as it always has."""
-    from exomem import commands
+    from evermatter import commands
 
     if not has_store():
         return commands.op_record_memory(vault, **arguments)
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
     return writer_lease.invoke_command(command, vault, **arguments)
@@ -404,7 +404,7 @@ def record_memory(vault: Path, **arguments) -> dict:
 @contextmanager
 def served_store():
     """Serve the unit's collection store in this process, as the personal service does, when the unit has a lease
-    coordinator (``EXOMEM_WRITER_LEASE_URL``); a plain file vault needs nothing.
+    coordinator (``EVERMATTER_WRITER_LEASE_URL``); a plain file vault needs nothing.
 
     A store collection answers only in a process that serves its store. The lease is handed back when the block
     ends, so the unit's own server takes it at once and not after the lease's time to live.
@@ -412,7 +412,7 @@ def served_store():
     if not has_store():
         yield
         return
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     manager = writer_lease.start_server_lifecycle()
     try:
@@ -438,7 +438,7 @@ def _record_rows(vault: Path, collection: str, manifest=None) -> list | str:
     gets the plain call. The parsed ``storage.source`` is vault-relative; an arm that keeps the
     bare folder name resolves it beside the manifest.
     """
-    from exomem import structured_collections
+    from evermatter import structured_collections
 
     if manifest is None:
         try:
@@ -467,8 +467,8 @@ def records(vault: Path, collections: list[str]) -> dict:
 
     A collection the arm cannot read reports ``error`` and no rows: unknown, never an empty collection.
     """
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault import kb_root
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import kb_root
 
     listed = {}
     with served_store(), request_scope(owner_principal(surface="mcp")):
@@ -492,9 +492,9 @@ def collections(vault: Path) -> dict:
     not read it. A vault the arm could not list in full reports ``error`` and no collections: unknown, never an
     empty vault.
     """
-    from exomem import structured_collections
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault import kb_root
+    from evermatter import structured_collections
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import kb_root
 
     with served_store(), request_scope(owner_principal(surface="mcp")):
         found, unreadable = structured_collections.discover_collections_with_errors(vault)
@@ -578,7 +578,7 @@ def lay_seed_dir(seed: Path, kb_root: Path) -> None:
 
 def seed_dir(vault: Path, dirs: list[str]) -> dict:
     """Lay each seed directory into the vault's knowledge base, in argument order."""
-    from exomem.kbdir import kb_dirname
+    from evermatter.kbdir import kb_dirname
 
     root = vault / kb_dirname()
     for directory in dirs:
@@ -588,10 +588,10 @@ def seed_dir(vault: Path, dirs: list[str]) -> dict:
 
 def _build_server():
     """The arm's server built in this process, on the pinned vault, feature-detected for old arms."""
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     try:
-        from exomem import state_migration
+        from evermatter import state_migration
 
         reset = getattr(state_migration, "reset_state_resolution_cache_for_tests", None)
         if reset is not None:
@@ -614,7 +614,7 @@ def read(vault: Path, tool: str, arguments: dict) -> dict:
     """
     import asyncio
 
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     del vault  # the pinned environment already names the vault the server reads
     mcp = _build_server()
@@ -649,7 +649,7 @@ def tool_classes() -> dict:
     # the split reports an empty doors map.
     doors = {}
     try:
-        from exomem import public_surface
+        from evermatter import public_surface
 
         doors = {door: effect for effect, door in public_surface.DOORS.items()}
     except (ImportError, AttributeError):
@@ -666,8 +666,8 @@ def tool_classes() -> dict:
 def surfaced_refs(vault: Path) -> dict:
     """What of the vault a read result could name, at session start: every page's memory id and
     knowledge-base-relative path, and every Records row's id, all as the arm's own code reads them."""
-    from exomem import memory_refs
-    from exomem.vault import kb_root, parse_frontmatter, walk_vault_md
+    from evermatter import memory_refs
+    from evermatter.vault import kb_root, parse_frontmatter, walk_vault_md
 
     root = kb_root(vault)
     pages = []
@@ -697,7 +697,7 @@ def write_tools() -> dict:
     A check that says "no write" reads this list from the arm, so a tool that the arm adds later is counted
     without a change here.
     """
-    from exomem import public_surface, public_tools
+    from evermatter import public_surface, public_tools
 
     typed = [name for name, tool in public_tools.TOOLS.items() if tool.effect == "write"]
     return {"tools": sorted([*typed, public_surface.DOORS["write"]])}
@@ -718,8 +718,8 @@ def withhold() -> dict:
     from fastmcp.tools import FunctionTool
     from mcp.types import CallToolResult
 
-    from exomem import cli_ops, command_surface
-    from exomem.collection_store import runtime
+    from evermatter import cli_ops, command_surface
+    from evermatter.collection_store import runtime
 
     code = "MUTATION_ACKNOWLEDGEMENT_PENDING"
     raised = next(
@@ -761,7 +761,7 @@ def withhold() -> dict:
 
 def instructions() -> dict:
     """The text the arm's own server hands every client when it connects."""
-    from exomem.server import SERVER_INSTRUCTIONS
+    from evermatter.server import SERVER_INSTRUCTIONS
 
     return {"server": SERVER_INSTRUCTIONS}
 
@@ -777,8 +777,8 @@ def sources(vault: Path) -> dict:
     link resolution: a wikilink and the page it names have the same key. An Evidence row carries its
     frontmatter and the SHA-256 of the original beside it (None when there is none).
     """
-    from exomem import lifecycle_statuses, media_store, reserved_paths, source_corrections
-    from exomem.vault import (
+    from evermatter import lifecycle_statuses, media_store, reserved_paths, source_corrections
+    from evermatter.vault import (
         kb_root,
         parse_frontmatter,
         split_wikilink_target,
@@ -870,11 +870,11 @@ def speech_terms(vault: Path, sidecar: str) -> dict:
     from before hints has no catalogue and decodes with no term: ``supported`` is false and the terms are
     empty, a fact about the product and not a fault.
     """
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault import parse_frontmatter
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.vault import parse_frontmatter
 
     try:
-        from exomem import speech_hints_catalogue
+        from evermatter import speech_hints_catalogue
     except ImportError:
         return {"supported": False, "terms": []}
     frontmatter, _, _ = parse_frontmatter((vault / sidecar).read_text(encoding="utf-8"))
@@ -901,7 +901,7 @@ def mint(session: dict) -> dict:
     """
     import asyncio
 
-    from exomem.auth_sessions import SessionAuthority, SessionIdentity
+    from evermatter.auth_sessions import SessionAuthority, SessionIdentity
 
     authority = SessionAuthority.local(
         directory=Path(session["home"]) / "oauth-sessions",

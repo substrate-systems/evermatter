@@ -8,13 +8,14 @@ import logging
 import random
 import sys
 import types
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from _identity_pdf import make_pdf
 
-from exomem import (
+from evermatter import (
     asr_runtime,
     extract,
     speaker_attribution,
@@ -64,15 +65,15 @@ def test_is_extractable() -> None:
 
 
 def test_extraction_enabled_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     assert extract.extraction_enabled() is False
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     assert extract.extraction_enabled() is True
 
 
 def test_prewarm_loads_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
-    monkeypatch.setenv("EXOMEM_ASR_PREWARM", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_ASR_PREWARM", "1")
     called: list[bool] = []
 
     class _FakeTranscriber:
@@ -85,8 +86,8 @@ def test_prewarm_loads_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_prewarm_soft_fails_when_engine_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
-    monkeypatch.setenv("EXOMEM_ASR_PREWARM", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_ASR_PREWARM", "1")
 
     class _UnavailableTranscriber:
         def prewarm(self) -> None:
@@ -97,7 +98,7 @@ def test_prewarm_soft_fails_when_engine_unavailable(monkeypatch: pytest.MonkeyPa
 
 
 def test_prewarm_skipped_when_extraction_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     called: list[bool] = []
     monkeypatch.setattr(extract, "_get_whisper", lambda: called.append(True))
     extract.prewarm()
@@ -105,15 +106,15 @@ def test_prewarm_skipped_when_extraction_disabled(monkeypatch: pytest.MonkeyPatc
 
 
 def test_asr_prewarm_defaults_off_on_apple_silicon(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_ASR_PREWARM", raising=False)
-    monkeypatch.delenv("EXOMEM_ENABLE_ASR_PREWARM", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_ASR_PREWARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_ASR_PREWARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_ENABLE_ASR_PREWARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_ASR_PREWARM", raising=False)
     monkeypatch.setattr(extract.sys, "platform", "darwin")
     monkeypatch.setattr(extract.platform, "machine", lambda: "arm64")
 
     assert extract.asr_prewarm_enabled() is False
 
-    monkeypatch.setenv("EXOMEM_ASR_PREWARM", "1")
+    monkeypatch.setenv("EVERMATTER_ASR_PREWARM", "1")
     assert extract.asr_prewarm_enabled() is True
 
 
@@ -223,11 +224,8 @@ def test_constructor_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch) -> N
         extract._get_whisper()
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_lazy_segment_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     class _Model:
-        feature_extractor = SimpleNamespace(chunk_length=30)
-
         def transcribe(self, _audio, **_options):
             def segments():
                 raise RuntimeError("CUDA driver version is insufficient")
@@ -434,7 +432,7 @@ def test_unreadable_document_fails_as_the_file_not_as_a_missing_engine(tmp_path)
         extract._extract_document(tmp_path / "does-not-exist.docx", "docx")
 
 
-# ---------------- optional: ASR speaker diarization (EXOMEM_DIARIZE, default OFF) ----
+# ---------------- optional: ASR speaker diarization (EVERMATTER_DIARIZE, default OFF) ----
 
 
 class _FakeSeg:
@@ -452,7 +450,6 @@ class _FakeWhisper:
         self._info = info
         self.supported_languages = supported
         self.model = SimpleNamespace(device=device)  # where CTranslate2 reports that it runs
-        self.feature_extractor = SimpleNamespace(chunk_length=30, nb_max_frames=3000, time_per_frame=0.01)
         self.calls: list[tuple[object, dict]] = []
 
     def transcribe(self, audio, **options):  # faster-whisper returns (segments_generator, info)
@@ -461,15 +458,14 @@ class _FakeWhisper:
 
 
 def test_diarize_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     assert extract._diarize_enabled() is False
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     assert extract._diarize_enabled() is True
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("hello there", 0.0, 1.0), _FakeSeg("general kenobi", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     r = extract._transcribe(Path("x.wav"), "audio")
@@ -478,10 +474,37 @@ def test_transcribe_plain_when_diarize_off(monkeypatch: pytest.MonkeyPatch) -> N
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"
 
 
+@pytest.fixture
+def batched_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object, dict]]:
+    """faster-whisper's batched pipeline, recording the model, audio and options it is given."""
+    calls: list[tuple[object, object, dict]] = []
+
+    class _Pipeline:
+        def __init__(self, model) -> None:
+            self.model = model
+
+        def transcribe(self, audio, **options):
+            calls.append((self.model, audio, options))
+            failure = getattr(self.model, "batched_failure", None)
+
+            def decode():
+                if failure is not None:  # the engine fails when it decodes the first batch
+                    raise failure
+                yield from self.model._segs
+
+            return decode(), self.model._info
+
+    module = types.ModuleType("faster_whisper")
+    module.__spec__ = ModuleSpec("faster_whisper", loader=None)  # engine selection asks importlib for it
+    module.BatchedInferencePipeline = _Pipeline
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    return calls
+
+
 def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
     monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float], batched_calls: list
 ) -> None:
-    from exomem import media_models
+    from evermatter import media_models
 
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
     info = SimpleNamespace(language="et", language_probability=0.91, duration=61.5, duration_after_vad=40.25)
@@ -492,45 +515,38 @@ def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
 
     policy = media_models.model_spec("speech")["faster_whisper"]
     ((used, audio, options),) = batched_calls
-    # The per-window default wraps the shared model in the recording hook; the copy decodes.
-    assert used.model._real is model.model and audio is decoded_audio
+    assert used is model and audio is decoded_audio
     assert options == {
-        "language": None, "multilingual": True, "batch_size": policy["batched"]["batch_size"],
-        "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
+        "language": None, "multilingual": False, "batch_size": policy["batched"]["batch_size"],
         **policy["batched"]["options"],
-        # The speech cuts come from the policy and the model's window length, so the language check cuts alike.
-        "vad_parameters": {**policy["batched"]["vad"], "max_speech_duration_s": 30},
     }
     assert options["without_timestamps"] is False  # the pipeline's own default gives one line per window
+    assert model.calls == []
     assert result.text == "tere" and result.asr.policy == policy["revision"]
     assert result.asr.decoding == "batched"
 
 
-@pytest.mark.parametrize(
-    ("device", "failure"),
-    [("cuda", RuntimeError("CUDA failed with error out of memory")), ("cpu", MemoryError())],
-)
-def test_a_device_too_small_for_the_batch_decodes_the_file_sequentially_and_records_it(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list, device: str, failure: Exception
+def test_a_gpu_too_small_for_the_batch_decodes_the_file_sequentially_and_records_it(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
 ) -> None:
-    from exomem import media_models
+    from evermatter import media_models
 
-    model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device=device)
-    model.batched_failure = failure
+    model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cuda")
+    model.batched_failure = RuntimeError("CUDA failed with error out of memory")
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
 
     result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
     assert len(batched_calls) == 1  # the batched pipeline was tried first
-    assert model.calls[0][1] == {"language": None, "multilingual": True, **policy["options"]}
+    assert model.calls[0][1] == {"language": None, "multilingual": False, **policy["options"]}
     assert result.text == "tere" and result.asr.decoding == "sequential"
 
 
-def test_a_cpu_run_decodes_in_batches_at_the_policy_cpu_batch_size(
+def test_a_cpu_run_decodes_sequentially_even_where_the_batched_pipeline_exists(
     monkeypatch: pytest.MonkeyPatch, batched_calls: list
 ) -> None:
-    from exomem import media_models
+    from evermatter import media_models
 
     model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cpu")
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
@@ -538,131 +554,13 @@ def test_a_cpu_run_decodes_in_batches_at_the_policy_cpu_batch_size(
     result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
-    ((_used, _audio, options),) = batched_calls
-    assert options["batch_size"] == policy["batched"]["cpu_batch_size"] > 0
-    assert result.text == "tere" and result.asr.decoding == "batched"
-
-
-def _resolved(*terms: str, state: str = "ok"):
-    """Ranked candidate terms as the worker's claim resolves them, each from the recording's own declaration."""
-    from exomem.speech_hints_catalogue import HintTerm, ResolvedHints
-
-    return ResolvedHints(terms=tuple(HintTerm(term, "recording") for term in terms), withheld=0, state=state)
-
-
-def _byte_tokenizer(model: _FakeWhisper) -> _FakeWhisper:
-    """The model's own tokenizer, here reading each byte of a hint as one token."""
-    model.hf_tokenizer = SimpleNamespace(
-        encode=lambda text, add_special_tokens: SimpleNamespace(ids=list(text.encode()))
-    )
-    return model
-
-
-def test_hint_terms_reach_every_batched_window_as_hotwords_and_never_as_an_initial_prompt(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
-) -> None:
-    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
-    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor", "Kestrel Labs"))
-
-    options = batched_calls[0][2]
-    assert options["hotwords"] == "Vantor, Kestrel Labs" and "initial_prompt" not in options
-    assert [item["term"] for item in result.asr.hints] == ["Vantor", "Kestrel Labs"]
-    assert (result.asr.hints_state, result.asr.hints_dropped) == ("applied", 0)
-
-
-def test_hint_terms_reach_the_sequential_decode_after_an_out_of_memory_fallback(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
-) -> None:
-    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cuda"))
-    model.batched_failure = RuntimeError("CUDA failed with error out of memory")
-    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor"))
-
+    assert batched_calls == []
+    assert model.calls[0][1] == {"language": None, "multilingual": False, **policy["options"]}
     assert result.asr.decoding == "sequential"
-    assert model.calls[0][1]["hotwords"] == "Vantor"
-
-
-def test_a_term_that_does_not_fit_the_budget_is_dropped_whole_and_counted(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
-) -> None:
-    from exomem import speech_hints
-
-    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 12)  # " Vantor" is 7 tokens; with the next 21
-    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
-    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor", "Kestrel Labs", "Mu 630"))
-
-    assert batched_calls[0][2]["hotwords"] == "Vantor"
-    assert [item["term"] for item in result.asr.hints] == ["Vantor"] and result.asr.hints_dropped == 2
-
-
-def test_a_decode_with_no_applicable_term_is_called_with_the_options_it_had_before_hints(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
-) -> None:
-    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
-    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-
-    extract._transcribe(Path("x.wav"), "audio")
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved())
-
-    assert batched_calls[1][2] == batched_calls[0][2] and "hotwords" not in batched_calls[1][2]
-    assert (result.asr.hints_state, result.asr.hints) == ("none", None)
-
-
-def test_a_term_budget_of_zero_decodes_without_terms_and_records_disabled(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
-) -> None:
-    from exomem import speech_hints
-
-    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 0)
-    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
-    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor"))
-
-    assert "hotwords" not in batched_calls[0][2]
-    assert (result.asr.hints_state, result.asr.hints) == ("disabled", None)
-
-
-def test_an_engine_without_hint_support_decodes_as_before_and_records_unsupported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    taken: list[dict] = []
-
-    class _Mlx:
-        def transcribe(self, audio, *, path_or_hf_repo, **options):
-            taken.append(options)
-            return {"language": "en", "segments": [{"text": "tere", "start": 0.0, "end": 4.0}]}
-
-    backend = extract.MlxWhisperBackend()
-    monkeypatch.setattr(backend, "_require_mlx", _Mlx)
-    monkeypatch.setattr(backend, "_load_audio", lambda _path: [0.0])
-    monkeypatch.setattr(extract, "get_transcriber", lambda: backend)
-
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor"))
-
-    assert taken == [{}]  # the engine takes no terms, so its call is the one it had
-    assert (result.asr.hints_state, result.asr.hints) == ("unsupported", None)
-
-
-def test_a_catalogue_that_could_not_be_read_is_recorded_beside_the_terms_that_were_applied(
-    monkeypatch: pytest.MonkeyPatch, batched_calls: list
-) -> None:
-    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
-    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
-
-    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor", state="vocabulary_unreadable"))
-
-    assert batched_calls[0][2]["hotwords"] == "Vantor"
-    assert result.asr.hints_state == "vocabulary_unreadable" and len(result.asr.hints) == 1
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_the_multilingual_mode_reaches_the_engine_on_either_device_and_is_recorded(
+def test_the_multilingual_mode_reaches_the_engine_in_either_pipeline_and_is_recorded(
     monkeypatch: pytest.MonkeyPatch, batched_calls: list, device: str
 ) -> None:
     monkeypatch.setenv(extract.ASR_LANGUAGE_ENV, "fi")  # the mode is a request, so it beats the default
@@ -672,13 +570,11 @@ def test_the_multilingual_mode_reaches_the_engine_on_either_device_and_is_record
 
     result = extract.extract_text(Path("x.wav"), media_type="audio", multilingual=True)
 
-    options = batched_calls[0][2]
+    options = batched_calls[0][2] if device == "cuda" else model.calls[0][1]
     assert options["multilingual"] is True and options["language"] is None
     facts = result.asr
-    # A declared mode pins the mode, not the language; detection still owns the source.
-    assert (facts.language_mode, facts.language_source, facts.language) == ("multilingual", "detected", "et")
-    assert facts.language_mode_requested == "multilingual"
-    assert facts.language_requested is None and facts.language_probability == 0.6
+    assert (facts.language_mode, facts.language_source, facts.language) == ("multilingual", "requested", "et")
+    assert facts.language_requested is None and facts.language_probability is None
 
 
 def test_a_declared_hallucination_guard_travels_with_the_word_timestamps_it_needs(
@@ -686,11 +582,10 @@ def test_a_declared_hallucination_guard_travels_with_the_word_timestamps_it_need
 ) -> None:
     import copy
 
-    from exomem import media_models
+    from evermatter import media_models
 
     spec = copy.deepcopy(media_models.model_spec("speech"))
     spec["faster_whisper"]["options"]["hallucination_silence_threshold"] = 2.0
-    spec["faster_whisper"]["batched"]["cpu_batch_size"] = 0  # the guard lives on the sequential path
     monkeypatch.setattr(media_models, "model_spec", lambda _name: spec)
     model = _FakeWhisper([_FakeSeg("tere", 0.0, 4.0)])
     monkeypatch.setattr(extract, "_get_whisper", lambda: model)
@@ -701,19 +596,22 @@ def test_a_declared_hallucination_guard_travels_with_the_word_timestamps_it_need
     assert options["hallucination_silence_threshold"] == 2.0 and options["word_timestamps"] is True
 
 
-def test_an_engine_that_reads_one_language_per_file_refuses_the_multilingual_mode() -> None:
-    backend = extract.MlxWhisperBackend()
+@pytest.mark.parametrize("engine", ["mlx", "onnx"])
+def test_an_engine_that_reads_one_language_per_file_refuses_the_multilingual_mode(engine: str) -> None:
+    from evermatter import onnx_asr_runtime
+
+    backend = extract.MlxWhisperBackend() if engine == "mlx" else onnx_asr_runtime.OnnxWhisperBackend()
 
     with pytest.raises(extract.MultilingualUnsupported):
         backend.transcribe(Path("x.wav"), multilingual=True)
 
 
 def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_recorded(
-    monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float], batched_calls: list
+    monkeypatch: pytest.MonkeyPatch, decoded_audio: list[float]
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem import asr_facts, media_models
+    from evermatter import asr_facts, media_models
 
     monkeypatch.delenv(extract.ASR_LANGUAGE_ENV, raising=False)
     info = SimpleNamespace(
@@ -725,25 +623,13 @@ def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_record
     result = extract._transcribe(Path("x.wav"), "audio")
 
     policy = media_models.model_spec("speech")["faster_whisper"]
-    ((_used, audio, options),) = batched_calls
+    audio, options = model.calls[0]
     assert audio is decoded_audio
-    assert options == {
-        "language": None, "multilingual": True, "batch_size": policy["batched"]["cpu_batch_size"],
-        "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
-        **policy["batched"]["options"],
-        "vad_parameters": {**policy["batched"]["vad"], "max_speech_duration_s": 30},
-    }
+    assert options == {"language": None, "multilingual": False, **policy["options"]}
     assert options["vad_filter"] is True  # language is detected on speech, not on a quiet opening
     assert result.asr == asr_facts.AsrFacts(
-        language="et", language_probability=0.91, language_source="detected", language_mode="multilingual",
-        decoding="batched", speech_seconds=40.25, duration_seconds=61.5, policy=policy["revision"],
-        languages={"et": 1.0}, language_seconds={"et": 1.0}, language_probability_seconds={"et": 0.91},
-        language_spans=[{"language": "et", "start": 0.0, "end": 1.0}], language_spans_truncated=False,
-        flags=[], flags_truncated=False,
-        thresholds={
-            **policy["detection"],
-            "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
-        },
+        language="et", language_probability=0.91, language_source="detected", language_mode="single",
+        decoding="sequential", speech_seconds=40.25, duration_seconds=61.5, policy=policy["revision"],
     )
 
 
@@ -755,7 +641,6 @@ def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_record
         (None, None, None, "detected"),
     ],
 )
-@pytest.mark.usefixtures("batched_calls")
 def test_a_requested_language_beats_the_configured_one_and_both_beat_detection(
     monkeypatch: pytest.MonkeyPatch, requested, configured, forced, source
 ) -> None:
@@ -812,9 +697,8 @@ def test_pdf_text_names_each_page_including_a_page_read_by_ocr(
     )
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_labels_speakers_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("hello there", 0.0, 1.0), _FakeSeg("general kenobi", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     # Stub the raw diarization → two turns mapped to distinct speakers (no real model).
@@ -832,11 +716,10 @@ def test_transcribe_labels_speakers_when_enabled(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize(("deployment_default", "requested"), [("1", False), ("0", True)])
-@pytest.mark.usefixtures("batched_calls")
 def test_speech_item_choice_overrides_deployment_diarization(
     monkeypatch: pytest.MonkeyPatch, deployment_default: str, requested: bool
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", deployment_default)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", deployment_default)
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper([_FakeSeg("hello", 0.0, 1.0)]))
     monkeypatch.setattr(extract, "_run_diarization", lambda _path: [(0.0, 1.0, "SPEAKER_00")])
 
@@ -846,9 +729,8 @@ def test_speech_item_choice_overrides_deployment_diarization(
     assert ("Speaker A" in result.text) is requested
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_merges_consecutive_same_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("part one", 0.0, 1.0), _FakeSeg("part two", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(
@@ -860,11 +742,10 @@ def test_transcribe_merges_consecutive_same_speaker(monkeypatch: pytest.MonkeyPa
     assert len(r.speakers) == 1
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_soft_fails_to_plain_when_diarization_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("solo line", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
 
@@ -877,13 +758,12 @@ def test_transcribe_soft_fails_to_plain_when_diarization_unavailable(
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"
 
 
-# ---------------- optional: timed transcripts (EXOMEM_SEMANTIC_SEGMENTS, default OFF) ----
+# ---------------- optional: timed transcripts (EVERMATTER_SEMANTIC_SEGMENTS, default OFF) ----
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_gate_off_is_byte_identical_plain(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("hello there", 0.0, 1.0), _FakeSeg("general kenobi", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     r = extract._transcribe(Path("x.wav"), "audio")
@@ -891,10 +771,9 @@ def test_transcribe_gate_off_is_byte_identical_plain(monkeypatch: pytest.MonkeyP
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_plain_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("hello there", 5.0, 8.0), _FakeSeg("general kenobi", 3080.0, 3084.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     r = extract._transcribe(Path("x.wav"), "audio")
@@ -903,12 +782,11 @@ def test_transcribe_timed_plain_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r.speakers is None
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_explicit_timestamps_override_environment_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("automatic transcript", 65.0, 67.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
 
@@ -918,12 +796,11 @@ def test_transcribe_explicit_timestamps_override_environment_gate(
     assert result.engine == f"faster-whisper:{extract.WHISPER_MODEL}+timed"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_diarization_records_anonymous_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("unknown participant", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(
@@ -937,12 +814,11 @@ def test_transcribe_diarization_records_anonymous_verification(
     assert result.speaker_verification == "anonymous"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_profile_label_is_only_used_when_resolver_returns_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("known participant", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(
@@ -967,7 +843,6 @@ def test_transcribe_profile_label_is_only_used_when_resolver_returns_it(
         ("Speaker 27", None, "anonymous"),
     ],
 )
-@pytest.mark.usefixtures("batched_calls")
 def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
     label: str,
     matched_profile: str | None,
@@ -975,7 +850,7 @@ def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("speaker line", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(
@@ -1008,11 +883,10 @@ def test_speaker_verification_uses_resolver_match_metadata_not_label_shape(
     assert result.speaker_verification == verification
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_accepts_legacy_two_tuple_diarization_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("legacy seam", 0.0, 1.0)]
     speakers = [{"speaker": "Speaker A", "start": 0.0, "end": 1.0, "text": "legacy seam"}]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
@@ -1028,12 +902,11 @@ def test_transcribe_accepts_legacy_two_tuple_diarization_result(
 
 
 @pytest.mark.parametrize(("deployment_default", "requested"), [("1", None), ("0", True)])
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_records_unavailable_when_requested_diarization_cannot_run(
     monkeypatch: pytest.MonkeyPatch, deployment_default: str, requested: bool | None,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.setenv("EXOMEM_DIARIZE", deployment_default)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", deployment_default)
     segs = [_FakeSeg("plain fallback", 2.0, 3.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: None)
@@ -1045,10 +918,9 @@ def test_transcribe_records_unavailable_when_requested_diarization_cannot_run(
     assert result.speaker_verification == "unavailable"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_diarized_per_segment_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [
         _FakeSeg("part one", 0.0, 1.0),
         _FakeSeg("part two", 1.0, 2.0),
@@ -1073,10 +945,9 @@ def test_transcribe_timed_diarized_per_segment_lines(monkeypatch: pytest.MonkeyP
     assert r.speakers[0]["text"] == "part one part two"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_gate_off_diarized_byte_identical(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("part one", 0.0, 1.0), _FakeSeg("part two", 1.0, 2.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(extract, "_run_diarization", lambda p: [(0.0, 2.0, "SPEAKER_00")])
@@ -1085,12 +956,11 @@ def test_transcribe_gate_off_diarized_byte_identical(monkeypatch: pytest.MonkeyP
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}+diarized"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_survives_diarization_soft_fail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("solo line", 5.0, 6.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: None)
@@ -1099,12 +969,11 @@ def test_transcribe_timed_survives_diarization_soft_fail(
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}+timed"
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_timed_render_failure_falls_back_flat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_SEMANTIC_SEGMENTS", "1")
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("hello there", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     class _BoomSemanticSegments:
@@ -1120,12 +989,11 @@ def test_transcribe_timed_render_failure_falls_back_flat(
     assert r.engine == f"faster-whisper:{extract.WHISPER_MODEL}"  # no lying +timed marker
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_explicit_timestamp_render_failure_does_not_return_untimed_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     segs = [_FakeSeg("must stay timed", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
 
@@ -1142,12 +1010,11 @@ def test_explicit_timestamp_render_failure_does_not_return_untimed_transcript(
         extract._transcribe(Path("automatic.m4a"), "audio", timestamps=True)
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_explicit_timestamp_transcription_treats_silent_audio_as_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper([]))
 
     result = extract._transcribe(Path("silent.m4a"), "audio", timestamps=True)
@@ -1168,9 +1035,9 @@ def test_explicit_timestamp_transcription_treats_silent_audio_as_success(
     ],
 )
 def test_env_flag_truthy_parse(monkeypatch: pytest.MonkeyPatch, value: str, expected: bool) -> None:
-    # A bare presence check would read `EXOMEM_DIARIZE=0` as opted IN — falsy values
+    # A bare presence check would read `EVERMATTER_DIARIZE=0` as opted IN — falsy values
     # must count as unset.
-    monkeypatch.setenv("EXOMEM_DIARIZE", value)
+    monkeypatch.setenv("EVERMATTER_DIARIZE", value)
     assert extract._diarize_enabled() is expected
 
 
@@ -1181,7 +1048,7 @@ def _readiness_record(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
 def test_readiness_healthy_logs_info_with_profiles(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     monkeypatch.setenv("HUGGINGFACE_TOKEN", "hf_secret_value_123")
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: Path(sys.executable))
     monkeypatch.setattr(
@@ -1190,7 +1057,7 @@ def test_readiness_healthy_logs_info_with_profiles(
         lambda _path, **_kwargs: {"Fixture Speaker": object(), "Maria": object()},
     )
     monkeypatch.setattr(voice_embed, "installed", lambda: True)
-    with caplog.at_level(logging.INFO, logger="exomem.extract"):
+    with caplog.at_level(logging.INFO, logger="evermatter.extract"):
         extract.log_diarization_readiness(tmp_path)
     rec = _readiness_record(caplog)
     assert rec.levelno == logging.INFO
@@ -1205,14 +1072,14 @@ def test_readiness_warns_when_voiceprints_are_enrolled_but_the_embedder_is_missi
 ) -> None:
     # A managed install without the `diarization` extra left every cluster anonymous with
     # nothing in the boot log: the worker named no speakers and no line said why.
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     monkeypatch.setenv("HUGGINGFACE_TOKEN", "x")
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: Path(sys.executable))
     monkeypatch.setattr(
         voice_profiles, "load_profiles", lambda _path, **_kwargs: {"Maria": object()}
     )
     monkeypatch.setattr(voice_embed, "installed", lambda: False)
-    with caplog.at_level(logging.INFO, logger="exomem.extract"):
+    with caplog.at_level(logging.INFO, logger="evermatter.extract"):
         extract.log_diarization_readiness(tmp_path)
     rec = _readiness_record(caplog)
     assert rec.levelno == logging.WARNING
@@ -1223,10 +1090,10 @@ def test_readiness_warns_when_voiceprints_are_enrolled_but_the_embedder_is_missi
 def test_readiness_warns_when_enabled_but_venv_missing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     monkeypatch.setenv("HUGGINGFACE_TOKEN", "x")
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: None)
-    with caplog.at_level(logging.INFO, logger="exomem.extract"):
+    with caplog.at_level(logging.INFO, logger="evermatter.extract"):
         extract.log_diarization_readiness(tmp_path)
     assert _readiness_record(caplog).levelno == logging.WARNING
 
@@ -1235,11 +1102,11 @@ def test_readiness_disabled_logs_info(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     # A lean box with diarization off must not be nagged with warnings.
-    monkeypatch.delenv("EXOMEM_DIARIZE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE", raising=False)
     monkeypatch.delenv("HUGGINGFACE_TOKEN", raising=False)
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: None)
-    with caplog.at_level(logging.INFO, logger="exomem.extract"):
+    with caplog.at_level(logging.INFO, logger="evermatter.extract"):
         extract.log_diarization_readiness(tmp_path)
     rec = _readiness_record(caplog)
     assert rec.levelno == logging.INFO
@@ -1247,7 +1114,7 @@ def test_readiness_disabled_logs_info(
 
 
 def test_readiness_never_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
 
     def _boom(p):
         raise RuntimeError("profile store exploded")
@@ -1256,14 +1123,13 @@ def test_readiness_never_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     extract.log_diarization_readiness(tmp_path)  # must not raise (prewarm contract)
 
 
-@pytest.mark.usefixtures("batched_calls")
 def test_transcribe_soft_fails_when_diarize_raises(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Spec: Soft-Fail Degradation — an exception ANYWHERE in the optional diarization
     # layer must degrade to the plain transcript, never break extraction. (A mid-run
     # source change once escaped via an unguarded import inside _diarize.)
-    monkeypatch.setenv("EXOMEM_DIARIZE", "1")
+    monkeypatch.setenv("EVERMATTER_DIARIZE", "1")
     segs = [_FakeSeg("solo line", 0.0, 1.0)]
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
 
@@ -1271,7 +1137,7 @@ def test_transcribe_soft_fails_when_diarize_raises(
         raise RuntimeError("import exploded mid-run")
 
     monkeypatch.setattr(extract, "_diarize", _boom)
-    with caplog.at_level(logging.WARNING, logger="exomem.extract"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.extract"):
         r = extract._transcribe(Path("x.wav"), "audio")
     assert r.text == "solo line"
     assert not r.engine.endswith("+diarized")
@@ -1283,8 +1149,8 @@ def test_resolve_named_labels_prefers_explicit_vault_root(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # A caller-supplied vault_root must reach the profile store WITHOUT env resolution —
-    # a CLI back-fill run with only --vault has no EXOMEM_VAULT_PATH exported.
-    from exomem import vault as vault_module
+    # a CLI back-fill run with only --vault has no EVERMATTER_VAULT_PATH exported.
+    from evermatter import vault as vault_module
 
     seen: list[Path] = []
 
@@ -1330,7 +1196,7 @@ def test_new_document_formats_extract_their_text(name: str, library: str) -> Non
 
 
 def test_ocr_reads_a_script_with_its_own_models_only() -> None:
-    from exomem.ocr_models import Model, passes_for
+    from evermatter.ocr_models import Model, passes_for
 
     def model(name: str, script: str) -> Model:
         return Model(name, script, name[:1].isupper(), name.endswith("_vert"))
@@ -1384,7 +1250,7 @@ def test_a_scanned_page_that_exhausts_memory_while_rendering_is_a_memory_stop(
 def test_a_scanned_page_that_tesseract_refuses_is_named_and_the_other_pages_are_kept(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import ocr_models
+    from evermatter import ocr_models
 
     pytest.importorskip("pypdfium2")
     pdf = make_pdf(tmp_path / "scan.pdf", ["A page with a text layer.", "", "Another page with text."])
@@ -1480,7 +1346,7 @@ def test_a_scanned_pdf_page_releases_its_raster_before_tesseract_starts(tmp_path
     import gc
     import weakref
 
-    from exomem import ocr_models
+    from evermatter import ocr_models
 
     pdf = make_pdf(tmp_path / "scan.pdf", [""])  # no text layer, as a scanned page has none
     rendered: list[weakref.ref] = []
@@ -1518,7 +1384,7 @@ def test_a_scanned_pdf_page_reaches_tesseract_as_dark_text_on_white_at_the_ocr_r
     pdfium = pytest.importorskip("pypdfium2")
     from PIL import Image
 
-    from exomem import ocr_models
+    from evermatter import ocr_models
 
     pdf = make_pdf(tmp_path / "page.pdf", ["A study of harbour lanterns."])
     seen: dict[str, object] = {}
@@ -1548,7 +1414,7 @@ def test_dark_text_on_a_transparent_image_reaches_tesseract_dark_on_white(tmp_pa
     PIL = pytest.importorskip("PIL")
     from PIL import Image, ImageDraw
 
-    from exomem import ocr_models
+    from evermatter import ocr_models
 
     source = Image.new("RGBA", (200, 60), (0, 0, 0, 0))
     ImageDraw.Draw(source).rectangle((20, 20, 60, 40), fill=(0, 0, 0, 255))
@@ -1576,7 +1442,7 @@ def test_a_phone_photo_stored_sideways_reaches_tesseract_upright(tmp_path, monke
     PIL = pytest.importorskip("PIL")
     from PIL import Image
 
-    from exomem import ocr_models
+    from evermatter import ocr_models
 
     stored = Image.new("RGB", (300, 100), (255, 255, 255))
     stored.paste((0, 0, 0), (0, 0, 30, 100))  # the top of the upright picture is the stored left edge
@@ -1629,7 +1495,7 @@ def _fake_tesseract(tmp_path: Path, listing: str) -> str:
 def test_tesseract_4_without_a_tessdata_path_still_reads_the_image(tmp_path) -> None:
     # Tesseract 4.1 (Ubuntu 22.04) lists its languages without their directory. Taken
     # as "OCR unavailable", every image would block with install wording forever.
-    from exomem import ocr_models
+    from evermatter import ocr_models
 
     tesseract = _fake_tesseract(tmp_path, "List of available languages (2):\neng\nosd")
     image = tmp_path / "page.png"
@@ -1676,8 +1542,8 @@ def _always_read_install(tmp_path: Path, monkeypatch) -> tuple[str, Path]:
     script = tmp_path / "tesseract"
     script.write_text(f"#!{sys.executable}\n" + _RECORDING_TESSERACT.format(listing=listing, calls=str(calls)))
     script.chmod(0o755)
-    monkeypatch.setenv("EXOMEM_OCR_INVENTORY", str(tmp_path / "inventory.json"))
-    monkeypatch.setenv("EXOMEM_OCR_ALWAYS_LANGS", "eng+Latin+Arabic+Japanese_vert+Thai")
+    monkeypatch.setenv("EVERMATTER_OCR_INVENTORY", str(tmp_path / "inventory.json"))
+    monkeypatch.setenv("EVERMATTER_OCR_ALWAYS_LANGS", "eng+Latin+Arabic+Japanese_vert+Thai")
     return str(script), calls
 
 
@@ -1687,8 +1553,8 @@ def test_an_always_read_list_reads_each_image_once_with_its_installed_horizontal
     # combined pass. A vertical model in that pass would misread the page, a listed model that is
     # not installed would make Tesseract fail every image, and a script model installed by a
     # distribution package is named `script/<Name>`.
-    from exomem import ocr_models
-    from exomem.cloud_cell import CLOUD_MODE_ENV
+    from evermatter import ocr_models
+    from evermatter.cloud_cell import CLOUD_MODE_ENV
 
     tesseract, calls = _always_read_install(tmp_path, monkeypatch)
     image = tmp_path / "page.png"
@@ -1706,7 +1572,7 @@ def test_an_always_read_list_reads_each_image_once_with_its_installed_horizontal
 def test_doctor_names_always_read_models_that_are_not_installed(tmp_path, monkeypatch) -> None:
     # OCR skips a listed model that is missing and keeps working, so doctor is where the
     # owner learns that pictures are read with less than they configured.
-    from exomem import doctor, extract
+    from evermatter import doctor, extract
 
     tesseract, _ = _always_read_install(tmp_path, monkeypatch)
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: tesseract)
@@ -1720,7 +1586,7 @@ def test_doctor_names_always_read_models_that_are_not_installed(tmp_path, monkey
     assert "est" in check.details["unlisted"]
 
     # A list no model of which can read is ignored, and doctor must not report a combined pass.
-    monkeypatch.setenv("EXOMEM_OCR_ALWAYS_LANGS", "Japanese_vert")
+    monkeypatch.setenv("EVERMATTER_OCR_ALWAYS_LANGS", "Japanese_vert")
     ignored = doctor._check_ocr_always_langs()
     assert ignored.status == "warn" and "routes each picture by its script" in ignored.message
 
@@ -1735,8 +1601,8 @@ def test_a_fresh_process_reads_the_ocr_inventory_from_its_cache(tmp_path) -> Non
     tessdata = tmp_path / "tessdata"
     tessdata.mkdir()
     _traineddata(tessdata / "eng.traineddata", "Latin")
-    env = {**os.environ, "EXOMEM_OCR_INVENTORY": str(tmp_path / "inventory.json")}
-    probe = "import sys; from exomem import ocr_models; print([(m.name, m.script) for m in ocr_models.installed_models(sys.argv[1])])"
+    env = {**os.environ, "EVERMATTER_OCR_INVENTORY": str(tmp_path / "inventory.json")}
+    probe = "import sys; from evermatter import ocr_models; print([(m.name, m.script) for m in ocr_models.installed_models(sys.argv[1])])"
 
     def fresh_inventory(listing: str) -> str:
         tesseract = _fake_tesseract(tmp_path, listing)
@@ -1755,231 +1621,3 @@ def test_a_fresh_process_reads_the_ocr_inventory_from_its_cache(tmp_path) -> Non
     # A pack added to the deployment changes the listing, so the inventory is read again.
     _traineddata(tessdata / "est.traineddata", "Latin")
     assert "('est', 'Latin')" in fresh_inventory(f'List of available languages in "{tessdata}/" (2):\neng\nest')
-
-
-def test_the_per_window_hooks_call_sites_are_still_where_1_2_x_put_them() -> None:
-    """Fails when the pinned faster-whisper moves the internals the hook wraps."""
-    pytest.importorskip("faster_whisper")
-
-    import inspect
-
-    from faster_whisper.audio import pad_or_trim
-    from faster_whisper.transcribe import BatchedInferencePipeline, WhisperModel
-
-    # The batched path: one detect_language call per window, fed by the encoder
-    # output the same forward call produced — the proxy both records and reorders it.
-    batched = inspect.getsource(BatchedInferencePipeline.generate_segment_batched)
-    assert "self.model.model.detect_language(encoder_output)" in batched
-    # The library decodes each window in the first entry of its detection, which the switch rule reorders.
-    assert "token_to_id(segment_langs[0][0])" in batched
-    # The hook wraps `forward`: its signature and per-chunk offset/mel layout are the contract.
-    assert str(inspect.signature(BatchedInferencePipeline.forward)) == (
-        "(self, features, tokenizer, chunks_metadata, options)"
-    )
-    forward = inspect.getsource(BatchedInferencePipeline.forward)
-    assert 'chunk_metadata["duration"]' in forward and 'chunk_metadata["offset"]' in forward
-    # A segment's seek names its window: int(offset * frames_per_second).
-    assert 'seek=int(' in forward and 'chunk_metadata["offset"] * self.model.frames_per_second' in forward
-    # The generator pairs features[i] with chunks_metadata[i]; the tail resume slices by it.
-    generator = inspect.getsource(BatchedInferencePipeline._batched_segments_generator)
-    assert "features[i : i + batch_size]" in generator
-    assert "chunks_metadata[i : i + batch_size]" in generator
-    # The sequential path detects per window inside generate_segments, after
-    # `encoder_output = self.encode(segment)`, and sets tokenizer.language from results[0][0].
-    sequential = inspect.getsource(WhisperModel.generate_segments)
-    assert "self.model.detect_language(encoder_output)" in sequential
-    assert "results[0][0]" in sequential
-    assert "tokenizer.language = tokenizer.tokenizer.token_to_id(language_token)" in sequential
-    # The resume pads a window's own mel frames the library's way; window seconds come
-    # from the feature extractor.
-    model_source = inspect.getsource(WhisperModel)
-    assert "self.frames_per_second" in model_source
-    assert "time_per_frame" in model_source and "nb_max_frames" in model_source
-    assert callable(pad_or_trim)
-
-
-class _FakeView:
-    """A ctranslate2 StorageView stand-in: a numpy array plus a device label and a move log."""
-
-    def __init__(self, array, device: str = "cpu") -> None:
-        self.array = array
-        self.device = device
-        self.to_device_calls: list[str] = []
-        self.array_reads = 0
-
-    @property
-    def shape(self):
-        return self.array.shape
-
-    def __getitem__(self, key):
-        return self.array[key]
-
-    def __array__(self, dtype=None):
-        self.array_reads += 1
-        return self.array if dtype is None else self.array.astype(dtype)
-
-    def to_device(self, device):
-        label = device if isinstance(device, str) else getattr(device, "name", str(device))
-        self.to_device_calls.append(str(label).lower())
-        return _FakeView(self.array, str(label).lower())
-
-
-def _fake_ctranslate2(monkeypatch: pytest.MonkeyPatch):
-    """A `ctranslate2` module whose Device/StorageView keep the move log inspectable."""
-
-    class _Device:
-        cpu = "cpu"
-        cuda = "cuda"
-
-    class _StorageView:
-        @staticmethod
-        def from_array(array):
-            return _FakeView(array, "cpu")
-
-    module = types.ModuleType("ctranslate2")
-    module.Device = _Device
-    module.StorageView = _StorageView
-    monkeypatch.setitem(sys.modules, "ctranslate2", module)
-    return module
-
-
-def test_detect_slices_reads_a_cuda_encoder_output_from_a_host_copy(monkeypatch) -> None:
-    """StorageView.device reports the plain string 'cuda'; np.asarray on the device view
-
-    yields a shape-() object array, whose `host.shape[1]` raised IndexError and failed
-    every arm-P window on GPU. The host read must go through a moved copy.
-    """
-    import numpy as np
-
-    _fake_ctranslate2(monkeypatch)
-    detections = extract._WindowDetections({"slice_seconds": 10}, window_seconds=30.0, switch=True)
-    encoder = _FakeView(np.ones((2, 300, 8), dtype=np.float32), "cuda")
-    seen: list[_FakeView] = []
-
-    def detect(view):
-        seen.append(view)
-        return [(("<|et|>", 0.9),)] * len(view.array)
-
-    slices = detections._detect_slices(encoder, detect)
-
-    # The host read came off a moved copy; the device view itself was never read as an array.
-    assert encoder.array_reads == 0 and encoder.to_device_calls == ["cpu"]
-    # The slice batch moved back to the model's device before detection.
-    assert len(seen) == 1 and seen[0].device == "cuda"
-    assert slices is not None and len(slices) == 2 and all(len(each) == 3 for each in slices)
-    assert all(code == "et" for each in slices for code, _prob in each)
-
-
-def test_detect_slices_keeps_cpu_views_on_the_host(monkeypatch) -> None:
-    import numpy as np
-
-    _fake_ctranslate2(monkeypatch)
-    detections = extract._WindowDetections({"slice_seconds": 10}, window_seconds=30.0, switch=True)
-    encoder = _FakeView(np.ones((1, 300, 8), dtype=np.float32), "cpu")
-
-    def detect(view):
-        assert view.device == "cpu" and view.to_device_calls == []
-        return [(("<|en|>", 0.8),)] * len(view.array)
-
-    slices = detections._detect_slices(encoder, detect)
-
-    assert encoder.array_reads == 1 and encoder.to_device_calls == []
-    assert slices == [(("en", 0.8), ("en", 0.8), ("en", 0.8))]
-
-
-def test_a_window_with_no_detection_holds_the_language_the_rule_keeps() -> None:
-    """An empty per-window dist reached the decoder as `()` and crashed it with
-
-    IndexError; the held language decodes it instead, recorded as undetected.
-    """
-    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-    detections.previous = "et"
-    shown = detections.record(object(), lambda _view: [[("<|et|>", 0.9)], ()])
-    assert shown == [[("<|et|>", 0.9)], [("<|et|>", 0.0)]]
-    assert detections.items[1]["language"] is None
-    assert detections.items[1]["chosen"] == "et" and detections.items[1]["probability"] == 0.0
-    assert len(detections.items) == 2  # one item per window keeps by_seek/main aligned
-
-
-def test_an_undetected_first_window_has_no_language_to_decode_in() -> None:
-    """No earlier window holds a language, and the code names none: the decode stops and says why."""
-    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-
-    with pytest.raises(extract.ExtractionUnavailable, match="no language"):
-        detections.record(object(), lambda _view: [()])
-
-
-def _batch(*windows: tuple[str, float]) -> list:
-    """One `detect_language` result: like the model's, each window scores every code, top-1 first."""
-    codes = sorted({code for code, _ in windows} | {"de", "en"})
-    result = []
-    for top, probability in windows:
-        rest = (1.0 - probability) / (len(codes) - 1)
-        result.append([(f"<|{top}|>", probability)] + [(f"<|{code}|>", rest) for code in codes if code != top])
-    return result
-
-
-def _chosen(detections) -> list[str]:
-    return [item["chosen"] for item in detections.items]
-
-
-def test_an_isolated_weak_flip_decodes_in_the_language_around_it() -> None:
-    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-    detections.previous = "de"
-
-    shown = detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6), ("de", 0.97)))
-
-    assert _chosen(detections) == ["de", "de", "de"]
-    assert shown[1][0][0] == "<|de|>"  # the library decodes the first entry
-    assert detections.items[1]["overridden"] is True
-    # The held window carries the probability of the language it decodes in, not of the rejected one.
-    assert detections.items[1]["chosen_probability"] == pytest.approx(0.4)
-
-
-def test_a_weak_change_is_taken_when_the_next_window_also_leaves_the_language_before_it() -> None:
-    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-    detections.previous = "de"
-
-    detections.record(object(), lambda _view: _batch(("de", 0.95), ("hi", 0.6), ("ur", 0.7), ("hi", 0.8)))
-
-    # The next window need not agree on the new code; it only must not return to "de".
-    # Inside the new language, the isolated weak "ur" window is held like any other flip.
-    assert _chosen(detections) == ["de", "hi", "hi", "hi"]
-
-
-def test_a_weak_change_in_the_last_window_of_a_batch_is_taken() -> None:
-    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-    detections.previous = "de"
-
-    detections.record(object(), lambda _view: _batch(("de", 0.95), ("en", 0.6)))
-
-    # No next window shows a flip, and holding would decode a real change in "de".
-    assert _chosen(detections) == ["de", "en"]
-
-
-def test_a_resumed_tail_looks_ahead_to_the_main_window_after_its_own() -> None:
-    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
-    detections.phase = "chunk"
-    detections.round, detections.parents, detections.ahead = 1, ["de", "de"], ["en", "de"]
-
-    detections.record(object(), lambda _view: _batch(("en", 0.6), ("en", 0.6)))
-
-    # The first tail's next main window is in "en", the second's returns to "de".
-    assert _chosen(detections) == ["en", "de"]
-
-
-def test_a_path_that_detects_each_window_alone_takes_every_window_s_own_language() -> None:
-    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=False)
-    detections.phase = "chunk"
-    detections.previous = "de"
-
-    for window in (("de", 0.95), ("en", 0.6), ("de", 0.97)):
-        detections.record(object(), lambda _view, window=window: _batch(window))
-
-    assert _chosen(detections) == ["de", "en", "de"]
-

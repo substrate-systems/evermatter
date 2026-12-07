@@ -1,4 +1,4 @@
-"""The shared product-command invocation seam (`exomem.product_invoke`).
+"""The shared product-command invocation seam (`evermatter.product_invoke`).
 
 The CLI and the terminal UI both reach the unified registry through this seam;
 these tests pin the semantics the two surfaces must share: Param coercion,
@@ -18,12 +18,12 @@ from pathlib import Path
 import pytest
 from held_boundary import held_boundary
 
-from exomem import cli_ops, product_invoke, writer_lease
+from evermatter import cli_ops, product_invoke, writer_lease
 
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease-state"))
     writer_lease.reset_managers_for_tests()
     yield
     writer_lease.reset_managers_for_tests()
@@ -106,7 +106,7 @@ def test_env_uninitialized_root_allows_browse(
 ):
     plain = tmp_path / "plain-env-folder"
     plain.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(plain))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(plain))
     result = product_invoke.invoke_product("browse_memory", {"mode": "list"})
     assert isinstance(result, dict)
     with pytest.raises(RuntimeError):
@@ -118,7 +118,7 @@ def test_preinit_allowances_do_not_require_state_readiness(
 ):
     plain = tmp_path / "plain-folder"
     plain.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(plain))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(plain))
 
     assert product_invoke.invoke_product("browse_memory", {"mode": "list"})
     assert product_invoke.invoke_product("adopt_vault", {"mode": "scan-only"})
@@ -132,7 +132,7 @@ def test_coerce_accepts_native_types(vault: Path):
 
 
 def test_tier2_opt_out_hides_commands(vault: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_DISABLE_TIER2", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_TIER2", "1")
     with pytest.raises(cli_ops.OpError) as excinfo:
         product_invoke.invoke_product("govern_memory", {"operation": "status"})
     assert excinfo.value.code == "UNKNOWN_OP"

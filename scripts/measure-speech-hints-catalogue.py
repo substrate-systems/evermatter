@@ -103,8 +103,8 @@ class Boundary:
     """Every completed hold of the vault boundary, from any thread, and a probe that takes it repeatedly."""
 
     def __init__(self, vault: Path) -> None:
-        from exomem import mutation_lock
-        from exomem.writer_lease import LeaseConfig
+        from evermatter import mutation_lock
+        from evermatter.writer_lease import LeaseConfig
 
         self.mutation_lock = mutation_lock
         self.coordinator = mutation_lock.VaultMutationCoordinator(LeaseConfig.from_env().state_dir, vault)
@@ -179,10 +179,10 @@ def timed(boundary: Boundary, work) -> dict:
 @contextlib.contextmanager
 def store_session(vault: Path):
     """The Records store's writer, bound to this thread as a serving reader finds it, with an owner's request scope."""
-    from exomem.collection_store import connection
-    from exomem.collection_store.preview import preview_store
-    from exomem.collection_store.writer import CollectionWriter
-    from exomem.governance.principal import library_scope, owner_principal, request_scope
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
     with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle, library_scope():
         store = CollectionWriter(vault, handle)
@@ -224,8 +224,8 @@ def upsert_row(store, term: str) -> None:
 
 def seed_freshness(vault: Path) -> int:
     """Make the vault's freshness scope live, as the file watcher does at boot, so `update` can patch."""
-    from exomem import freshness
-    from exomem.vault import walk_vault_md
+    from evermatter import freshness
+    from evermatter.vault import walk_vault_md
 
     entries = [(str(path), freshness.stat_signature(path)) for path in walk_vault_md(vault)]
     freshness.seed(vault, "vault", entries)
@@ -249,8 +249,8 @@ def measure(args: argparse.Namespace) -> dict:
     import hints_vault
     import product_arm
 
-    from exomem import speech_hints
-    from exomem import speech_hints_catalogue as catalogue
+    from evermatter import speech_hints
+    from evermatter import speech_hints_catalogue as catalogue
 
     # The run measures the catalogue at the load target with every layer on, including the shipped-off channel prior.
     product_arm._policy_patch({"layers": {layer: True for layer in speech_hints.HINT_LAYERS}}, section=("hints",))
@@ -326,9 +326,9 @@ def update_phase(boundary: Boundary, vault: Path, calls: list, change, check, ev
     maintainer's next poll; those two steps belong to the write path, so they run outside the timed window.
     `event=False` reports nothing: the change is one the product emits no event for.
     """
-    from exomem import freshness
-    from exomem import speech_hints_catalogue as catalogue
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import freshness
+    from evermatter import speech_hints_catalogue as catalogue
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     changed = change(vault)
     if changed is not None and event:
@@ -350,7 +350,7 @@ def report_row_change(vault: Path) -> None:
     root classifies as a vocabulary change and rebuilds that section, which reads every row: the cost a
     reported row change would have. The result records this as an injected trigger.
     """
-    from exomem import freshness
+    from evermatter import freshness
 
     page = vault / TOUCH_REL
     page.parent.mkdir(parents=True, exist_ok=True)

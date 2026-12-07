@@ -20,18 +20,18 @@ def test_parse_importtime_and_aggregate_top_level_packages() -> None:
         """\
 import time: self [us] | cumulative | imported package
 import time:       120 |        120 | _io
-import time:        80 |        200 | exomem.kbdir
-import time:        30 |        230 | exomem.__main__
+import time:        80 |        200 | evermatter.kbdir
+import time:        30 |        230 | evermatter.__main__
 unrelated stderr message
 """
     )
 
     assert timings == [
         startup_benchmark.ImportTiming(module="_io", self_us=120, cumulative_us=120),
-        startup_benchmark.ImportTiming(module="exomem.kbdir", self_us=80, cumulative_us=200),
-        startup_benchmark.ImportTiming(module="exomem.__main__", self_us=30, cumulative_us=230),
+        startup_benchmark.ImportTiming(module="evermatter.kbdir", self_us=80, cumulative_us=200),
+        startup_benchmark.ImportTiming(module="evermatter.__main__", self_us=30, cumulative_us=230),
     ]
     assert startup_benchmark.aggregate_by_top_level(timings) == [
-        {"package": "exomem", "cumulative_ms": 0.43},
+        {"package": "evermatter", "cumulative_ms": 0.43},
         {"package": "_io", "cumulative_ms": 0.12},
     ]

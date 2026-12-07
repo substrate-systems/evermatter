@@ -212,7 +212,7 @@ def test_arm_resources_per_hour_and_peak():
 
 def test_the_o1_arm_decodes_with_both_onnx_switches_on_and_o0_with_the_shipped_policy(monkeypatch):
     """The shipped ONNX policy detects once per file, so an O1 that only asked for the mode would decode like O0."""
-    from exomem import media_models, onnx_asr_runtime
+    from evermatter import media_models, onnx_asr_runtime
 
     monkeypatch.setattr(onnx_asr_runtime, "_backend", None)  # `get_backend` builds a fresh one under the shipped policy
     shipped = media_models.model_spec("speech")["decoding"]

@@ -76,13 +76,13 @@ The minimum span and the span limit are policy data in `media_models.json`, unde
 
 ### 4. The default is not a pin; a request still is
 
-Today the multilingual mode pins on the sidecar: a later run reads `asr_language_mode: multilingual` as a request. With per-window detection as the default, that rule would turn every new sidecar into a pin and override `EXOMEM_ASR_LANGUAGE`.
+Today the multilingual mode pins on the sidecar: a later run reads `asr_language_mode: multilingual` as a request. With per-window detection as the default, that rule would turn every new sidecar into a pin and override `EVERMATTER_ASR_LANGUAGE`.
 
 The precedence becomes:
 
 1. a language code or a mode requested on the call;
 2. a language code or a mode pinned on the sidecar by an earlier request;
-3. the configured language (`EXOMEM_ASR_LANGUAGE`);
+3. the configured language (`EVERMATTER_ASR_LANGUAGE`);
 4. detection: per window where the engine supports it, else once per file.
 
 A pin is read from `asr_language_requested` for a code and from the new field `asr_language_mode_requested` for a mode. Only a request writes either field. A sidecar written before this change pins the multilingual mode when it records `asr_language_mode: multilingual` together with `asr_language_source: requested`, which only a request could produce.
@@ -240,4 +240,4 @@ After such a revert, a sidecar written by this change records `asr_language_mode
 3. An owner or agent runs the finding's action. The checked reprocess keeps one-language recordings as they are and re-decodes the rest.
 4. Each text-changing reprocess flags the notes compiled from the old text. The owner or agent revises those notes in place.
 
-Undo: set `EXOMEM_ASR_LANGUAGE`, or pass a `language` or `multilingual: false` on the call, to force one language. A revert of the release follows decision 12.
+Undo: set `EVERMATTER_ASR_LANGUAGE`, or pass a `language` or `multilingual: false` on the call, to force one language. A revert of the release follows decision 12.

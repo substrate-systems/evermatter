@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from exomem import context_refs
-from exomem import source_result_attribution as attribution
+from evermatter import context_refs
+from evermatter import source_result_attribution as attribution
 
 SOURCE_A = "exomem://memory/11111111-1111-4111-8111-111111111111"
 SOURCE_B = "exomem://memory/22222222-2222-4222-8222-222222222222"
@@ -27,7 +27,7 @@ def owned(result, source):
 
 
 def test_result_field_move_keeps_advisory_ownership_separate_from_primary() -> None:
-    from exomem import add, duplicates, mutation_terminal, source_result_custody
+    from evermatter import add, duplicates, mutation_terminal, source_result_custody
 
     with attribution.scope():
         earlier = duplicates.Duplicate("source-a.md", SOURCE_A, duplicates.PagePayload(
@@ -69,7 +69,7 @@ def test_result_field_move_keeps_advisory_ownership_separate_from_primary() -> N
 def test_same_url_total_records_uncertainty_when_typed_members_are_truncated(count, unknown) -> None:
     import uuid
 
-    from exomem import add, duplicates, mutation_terminal
+    from evermatter import add, duplicates, mutation_terminal
 
     shown = tuple(
         duplicates.Duplicate(
@@ -168,8 +168,8 @@ def test_recipe_rejects_noncanonical_reference_and_negative_ordinal() -> None:
 
 
 def test_corrected_source_owns_proposal_title_excerpt_and_guidance(vault, source_schema, monkeypatch) -> None:
-    from exomem import add, compile_proposal, corpus_aware
-    from exomem import vault as vault_module
+    from evermatter import add, compile_proposal, corpus_aware
+    from evermatter import vault as vault_module
 
     original = add.add(vault, source_schema, source_type="session", title="Earlier transcript", content="Earlier text")
     corrected = add.add(
@@ -192,7 +192,7 @@ def test_corrected_source_owns_proposal_title_excerpt_and_guidance(vault, source
 def test_mixed_artifacts_keep_source_ordinals_and_partial_summary_through_compaction(vault, source_schema, tmp_path, monkeypatch) -> None:
     import hashlib
 
-    from exomem import client_artifacts, commands, mutation_terminal, source_result_custody
+    from evermatter import client_artifacts, commands, mutation_terminal, source_result_custody
 
     staged = []
     for ordinal, body in enumerate((b"first original", b"second original")):
@@ -245,7 +245,7 @@ def test_every_page_of_a_many_file_save_is_named_for_citation_by_its_own_source(
     note that cites from it misses none, and each path is owned by its Source so custody can withhold it."""
     import hashlib
 
-    from exomem import client_artifacts, commands, source_coverage
+    from evermatter import client_artifacts, commands, source_coverage
 
     count = source_coverage.COMPILATION_SOURCES_LISTED + 2
     staged = []
@@ -274,7 +274,7 @@ def test_every_page_of_a_many_file_save_is_named_for_citation_by_its_own_source(
 def test_artifact_adoption_replay_keeps_ownership_when_public_row_has_no_ref(vault, source_schema, tmp_path, monkeypatch) -> None:
     import hashlib
 
-    from exomem import client_artifacts, commands, source_result_custody
+    from evermatter import client_artifacts, commands, source_result_custody
 
     body = b"original file bytes"
 
@@ -309,7 +309,7 @@ def test_artifact_adoption_replay_keeps_ownership_when_public_row_has_no_ref(vau
 
 
 def test_whole_source_retirement_marker_survives_replay_and_both_terminal_views() -> None:
-    from exomem import add, mutation_terminal, source_result_custody
+    from evermatter import add, mutation_terminal, source_result_custody
 
     with attribution.scope():
         source = add.AddResult("source-a.md", SOURCE_A, [], capture_outcome="created").as_dict()
@@ -329,7 +329,7 @@ def test_whole_source_retirement_marker_survives_replay_and_both_terminal_views(
     {"state": "another_state", "reason": "source_retired"},
 ])
 def test_terminal_does_not_forward_an_arbitrary_source_projection_field(marker) -> None:
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     terminal = mutation_terminal.committed_terminal({}, request_id="capture", receipt_id="receipt", idempotency_key=None)
     terminal["source_projection"] = marker

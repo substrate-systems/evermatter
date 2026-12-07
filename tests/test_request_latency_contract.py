@@ -8,7 +8,7 @@ from importlib.resources import files
 
 import pytest
 
-from exomem import latency_watch
+from evermatter import latency_watch
 
 NOW = 1_800_000_601.0
 
@@ -114,10 +114,10 @@ def test_boundary_and_profile_mismatch_cannot_pass() -> None:
 
 
 def test_the_packaged_contract_keeps_owners_and_strict_comparisons() -> None:
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
-    raw = json.loads(files("exomem").joinpath("request_latency_contract.json").read_text())
+    raw = json.loads(files("evermatter").joinpath("request_latency_contract.json").read_text())
     assert contract.revision == raw["revision"]
     assert contract.revision == "request-latency-v8"
     assert contract.bar("activation-live-warm").comparison == "<"
@@ -141,7 +141,7 @@ def test_the_packaged_contract_keeps_owners_and_strict_comparisons() -> None:
 @pytest.mark.parametrize("bar_id", ["passage-single", "passage-four"])
 def test_passage_bar_rejects_a_tail_at_its_strict_limit(bar_id):
     """The passage gate must fail a complete but too-slow reference series."""
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     bar = load_contract().bar(bar_id)
     for elapsed, expected in ((bar.threshold_ms - 1, "observed-within-bar"), (bar.threshold_ms, "failed")):
@@ -154,7 +154,7 @@ def test_passage_bar_rejects_a_tail_at_its_strict_limit(bar_id):
 
 
 def test_the_paired_mcp_read_bar_is_pending_and_never_labels_live_traffic() -> None:
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     bar = contract.bar("mcp-read-paired-pending")
@@ -184,7 +184,7 @@ def test_the_paired_mcp_read_bar_is_pending_and_never_labels_live_traffic() -> N
 
 
 def test_a_selected_observation_bar_always_covers_the_sample_it_labels() -> None:
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     contract = load_contract()
     for surface in ("mcp", "rest", "activation"):

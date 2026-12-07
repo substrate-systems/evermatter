@@ -12,11 +12,11 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from exomem import access, commands, mutation_lock, review_state, server, writer_lease
-from exomem import commands as commands_module
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
+from evermatter import access, commands, mutation_lock, review_state, server, writer_lease
+from evermatter import commands as commands_module
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 
 PRODUCT_ROUTES = [
     "bootstrap",
@@ -98,15 +98,15 @@ def test_governed_continuation_is_shared_by_product_read_surfaces() -> None:
 def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD",
-        "EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_VAULT_ID",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID", "EXOMEM_WRITER_LEASE_TOKEN",
-        "EXOMEM_WRITER_LEASE_STATE_DIR",
+        "EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD",
+        "EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_VAULT_ID",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID", "EVERMATTER_WRITER_LEASE_TOKEN",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR",
     ):
         monkeypatch.delenv(leaky, raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
-    env.setdefault("EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
+    env.setdefault("EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state"))
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     mcp = server.build_server(require_auth=False)
@@ -123,8 +123,8 @@ def test_one_rest_preview_deadline_spans_admission_to_rendered_response(vault, m
     import time
     from types import SimpleNamespace
 
-    from exomem import file_watcher, freshness, lexstore, move_file, request_budget, server_rest
-    from exomem.governance import authorization_request, egress
+    from evermatter import file_watcher, freshness, lexstore, move_file, request_budget, server_rest
+    from evermatter.governance import authorization_request, egress
 
     source = "Knowledge Base/Sources/Other/field-samples.md"
     page = vault / source
@@ -140,7 +140,7 @@ def test_one_rest_preview_deadline_spans_admission_to_rendered_response(vault, m
         lexstore.ensure_fresh(vault)
         stop = threading.Event()
         monkeypatch.setattr(file_watcher, "observing_inbound_recovery_stop", lambda _: stop)
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     elapsed = 0.0
     reached = False
     release_completed = False
@@ -187,14 +187,14 @@ def test_one_rest_preview_deadline_spans_admission_to_rendered_response(vault, m
 
 
 def test_all_product_routes_exist(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     for name in PRODUCT_ROUTES:
         r = client.post(f"/api/{name}", json={}, headers=_auth())
         assert r.status_code != 404, f"/api/{name} missing: {r.status_code} {r.text}"
 
 
 def test_preserve_artifacts_rest_schema_and_malformed_file_error(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     schema = client.get("/api/openapi.json").json()["paths"]["/api/preserve_artifacts"]["post"][
         "requestBody"
     ]["content"]["application/json"]["schema"]["properties"]["files"]
@@ -238,7 +238,7 @@ def test_preserve_artifacts_rest_schema_and_malformed_file_error(vault, monkeypa
 
 
 def test_ask_memory_route_calls_the_same_find_leaf(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/ask_memory",
         json={"query": "metabolism", "mode": "keyword", "detail": "full"},
@@ -271,7 +271,7 @@ def test_ask_memory_route_calls_the_same_find_leaf(vault, monkeypatch: pytest.Mo
 
 
 def test_replace_memory_route_exists(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post("/api/replace_memory", json={}, headers=_auth())
     assert r.status_code != 404, r.text
     body = r.json()
@@ -294,7 +294,7 @@ def test_observe_memory_route_mutates_one_structured_unit(
         "# REST observe\n",
         encoding="utf-8",
     )
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     response = client.post(
         "/api/observe_memory",
@@ -317,7 +317,7 @@ def test_observe_memory_route_mutates_one_structured_unit(
 def test_product_review_connection_dataset_and_file_routes_exist(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     for name in (
         "connect_memory",
         "review_memory",
@@ -333,7 +333,7 @@ def test_reserved_path_rest_outcomes_are_presence_independent(
     vault,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     read_request = {"path": "Knowledge Base/.governance.sqlite"}
     write_request = {
         "operation": "create",
@@ -364,7 +364,7 @@ def test_reserved_path_rest_outcomes_are_presence_independent(
 
 
 def test_success_uses_envelope(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/review_memory",
         json={"mode": "audit", "categories": ["broken_wikilink"]},
@@ -377,7 +377,7 @@ def test_success_uses_envelope(vault, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_validation_error_uses_envelope_with_code(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/remember",
         json={"note_type": "research-note", "title": "no project", "content": "x"},
@@ -415,8 +415,8 @@ def test_committed_batch_failure_rest_replay_is_exact_409_and_invokes_once(
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_REST_API_KEY="sekret",
-        EXOMEM_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
+        EVERMATTER_REST_API_KEY="sekret",
+        EVERMATTER_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
     )
     headers = {**_auth(), "Idempotency-Key": "rest-committed"}
     request = {
@@ -468,11 +468,11 @@ def test_structured_busy_error_matches_openapi_and_preserves_public_identity(
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_REST_API_KEY="sekret",
-        EXOMEM_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
+        EVERMATTER_REST_API_KEY="sekret",
+        EVERMATTER_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
         # The leaf stays busy, so the server-side wait runs out; keep it short.
-        EXOMEM_CAPTURE_WAIT_SECONDS="0.2",
-        EXOMEM_CAPTURE_CONTENTION_ABSORB=absorb,
+        EVERMATTER_CAPTURE_WAIT_SECONDS="0.2",
+        EVERMATTER_CAPTURE_CONTENTION_ABSORB=absorb,
     )
     request_id = "11111111-1111-4111-8111-111111111111"
     response = client.post(
@@ -533,10 +533,10 @@ def test_busy_holder_telemetry_matches_nested_openapi_schema(
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_REST_API_KEY="sekret",
-        EXOMEM_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
+        EVERMATTER_REST_API_KEY="sekret",
+        EVERMATTER_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
         # The leaf stays busy, so the server-side wait runs out; keep it short.
-        EXOMEM_CAPTURE_WAIT_SECONDS="0.2",
+        EVERMATTER_CAPTURE_WAIT_SECONDS="0.2",
     )
     response = client.post(
         "/api/manage_memory_file",
@@ -574,15 +574,15 @@ def test_cf_access_principals_isolate_explicit_rest_idempotency(
 
     writer_lease.reset_managers_for_tests()
     monkeypatch.setattr(commands, "op_create_file", committed_create)
-    monkeypatch.setattr("exomem.cf_access.make_jwks_client", lambda _team: object())
-    monkeypatch.setattr("exomem.cf_access.verified_claims", verified_claims)
+    monkeypatch.setattr("evermatter.cf_access.make_jwks_client", lambda _team: object())
+    monkeypatch.setattr("evermatter.cf_access.verified_claims", verified_claims)
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_REST_API_KEY="sekret",
-        EXOMEM_CF_ACCESS_TEAM_DOMAIN="team.cloudflareaccess.com",
-        EXOMEM_CF_ACCESS_AUD="rest-audience",
-        EXOMEM_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
+        EVERMATTER_REST_API_KEY="sekret",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="team.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="rest-audience",
+        EVERMATTER_WRITER_LEASE_STATE_DIR=str(tmp_path / "lease-state"),
     )
     request = {
         "operation": "create",
@@ -614,7 +614,7 @@ def test_cf_access_principals_isolate_explicit_rest_idempotency(
 def test_remember_route_preserves_unicode_title_and_explicit_slug(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     response = client.post(
         "/api/remember",
         json={
@@ -636,7 +636,7 @@ def test_remember_route_preserves_unicode_title_and_explicit_slug(
 def test_remember_route_projects_experiment_vocabulary(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     response = client.post(
         "/api/remember",
         json={
@@ -659,7 +659,7 @@ def test_remember_route_projects_experiment_vocabulary(
 
 
 def test_remember_route_carries_neighbour_domain_decision(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     base = {
         "title": "REST prepared experiment",
         "content": "# REST prepared experiment\n\n## Hypothesis\n\nA bounded trial.\n",
@@ -695,7 +695,7 @@ def test_remember_route_carries_neighbour_domain_decision(vault, monkeypatch: py
 def test_remember_route_completes_creation_review_round_trip(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     base = {
         "title": "REST review round trip",
         "slug": "rest-review-round-trip",
@@ -736,7 +736,7 @@ def test_remember_route_completes_creation_review_round_trip(
 
 
 def test_unknown_param_rejected(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post(
         "/api/ask_memory", json={"query": "x", "mode": "keyword", "bogus": 1}, headers=_auth()
     )
@@ -746,7 +746,7 @@ def test_unknown_param_rejected(vault, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("name", ("remember", "create_note"))
 def test_blob_guard_preserved(vault, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     blob = "data:image/png;base64," + "A" * 40000
     r = client.post(
         f"/api/{name}",
@@ -759,7 +759,7 @@ def test_blob_guard_preserved(vault, monkeypatch: pytest.MonkeyPatch, name: str)
 
 @pytest.mark.parametrize("name", ("edit_memory", "edit_note"))
 def test_blob_guard_nested_edits_preserved(vault, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     blob = "data:image/png;base64," + "A" * 40000
     r = client.post(
         f"/api/{name}",
@@ -780,7 +780,7 @@ def test_blob_guard_nested_edits_preserved(vault, monkeypatch: pytest.MonkeyPatc
 def test_edit_memory_rest_and_openapi_use_discriminated_primary_shape(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     schema = client.get("/api/openapi.json").json()["paths"]["/api/edit_note"]["post"][
         "requestBody"
     ]["content"]["application/json"]["schema"]
@@ -849,7 +849,7 @@ def test_edit_memory_rest_accepts_primary_and_legacy_runtime_shapes(
             "---\ntype: insight\nstatus: active\ncreated: 2026-07-20\nupdated: 2026-07-20\n---\n\nBefore\n",
             encoding="utf-8",
         )
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     primary = client.post(
         "/api/edit_memory",
@@ -894,7 +894,7 @@ def test_invalid_rest_edit_fails_before_shared_invocation(
         "invoke_command",
         lambda *_args, **_kwargs: pytest.fail("invalid edit reached invocation"),
     )
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     response = client.post(
         "/api/edit_memory",
@@ -934,7 +934,7 @@ def test_invalid_rest_batch_edit_fails_before_shared_invocation(
         "invoke_command",
         lambda *_args, **_kwargs: pytest.fail("invalid batch reached invocation"),
     )
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     response = client.post(
         "/api/edit_memory",
@@ -952,7 +952,7 @@ def test_invalid_rest_batch_edit_fails_before_shared_invocation(
 
 
 def test_openapi_lists_real_product_params(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     doc = client.get("/api/openapi.json").json()
     assert doc["openapi"].startswith("3.1")
     assert "/api/supersede_note" in doc["paths"]
@@ -1093,7 +1093,7 @@ def test_openapi_lists_real_product_params(vault, monkeypatch: pytest.MonkeyPatc
 
 
 def test_review_memory_route_and_openapi_params(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     r = client.post("/api/review_memory", json={"mode": "attention"}, headers=_auth())
     assert r.status_code != 404, f"/api/review_memory missing: {r.status_code} {r.text}"
     body = r.json()
@@ -1129,7 +1129,7 @@ def test_review_memory_route_and_openapi_params(vault, monkeypatch: pytest.Monke
 
 
 def test_review_memory_activation_route(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     response = client.post(
         "/api/review_memory",
         json={"mode": "activation", "limit": 3},
@@ -1144,7 +1144,7 @@ def test_review_memory_activation_route(vault, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_review_item_context_route_and_openapi(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     review = client.post(
         "/api/review_memory",
         json={"mode": "activation", "limit": 1},
@@ -1182,7 +1182,7 @@ def test_review_item_context_route_and_openapi(vault, monkeypatch: pytest.Monkey
 
 
 def test_openapi_has_no_hand_list(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     doc = client.get("/api/openapi.json").json()
     assert "/api/query_dataset" in doc["paths"]
 
@@ -1205,7 +1205,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.write_bytes(b"tiny media")
     relative = binary.relative_to(vault).as_posix()
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     response = client.post(
         "/api/process_media",
         json={"path": relative, "operation": "process"},
@@ -1245,7 +1245,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
 def test_process_media_rest_uses_shared_actionable_error_envelope(
     vault, monkeypatch: pytest.MonkeyPatch, case: str, expected_code: str
 ) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     operation = "invalid" if case == "invalid-operation" else "process"
     relative = "Knowledge Base/Evidence/Audio/item.m4a"
     if case == "unsupported":
@@ -1278,13 +1278,13 @@ def test_process_media_rest_uses_shared_actionable_error_envelope(
 def test_loopback_http_skips_oauth_only_with_all_three_conditions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """EXOMEM_REST_API_KEY documents /api/* as a personal loopback facade, and the
+    """EVERMATTER_REST_API_KEY documents /api/* as a personal loopback facade, and the
     retrieve hook builds that exact URL — but no HTTP transport would start
     without a public base URL and a GitHub OAuth app, so it was unreachable."""
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "local-key")
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "local-key")
 
     assert server_module.local_http_allowed("127.0.0.1") is True
     assert server_module.local_http_allowed("::1") is True
@@ -1293,10 +1293,10 @@ def test_loopback_http_skips_oauth_only_with_all_three_conditions(
 def test_loopback_gate_fails_closed_on_every_non_local_signal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "local-key")
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "local-key")
 
     # A routable bind host can receive packets from other machines.
     assert server_module.local_http_allowed("0.0.0.0") is False
@@ -1307,12 +1307,12 @@ def test_loopback_gate_fails_closed_on_every_non_local_signal(
 
     # A public base URL is remote intent — a misconfigured remote deployment
     # must never silently degrade into an unauthenticated server.
-    monkeypatch.setenv("EXOMEM_BASE_URL", "https://memory.example.test")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example.test")
     assert server_module.local_http_allowed("127.0.0.1") is False
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
 
     # Without the REST key there is no operator statement of local intent.
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     assert server_module.local_http_allowed("127.0.0.1") is False
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "   ")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "   ")
     assert server_module.local_http_allowed("127.0.0.1") is False

@@ -23,7 +23,7 @@ from membench.outcome.incidents.fixtures import build_files
 from membench.outcome.incidents.server import lay_exomem_command, loopback_mcp
 from membench.outcome.isolation import REPO_ROOT, child_env, fresh_vault
 
-from exomem import document_identity
+from evermatter import document_identity
 
 ARM = Path(os.environ.get("INCIDENT_TEST_ARM", REPO_ROOT)).resolve()
 SPECS = {
@@ -46,7 +46,7 @@ def arm_side(root: Path, *args: str, stdin: object = None) -> dict:
 SHARED_ORIGINALS = """
 import sys
 from pathlib import Path
-from exomem import artifact_lifecycle, original_pool, state_migration
+from evermatter import artifact_lifecycle, original_pool, state_migration
 artifact_lifecycle._supported = frozenset(artifact_lifecycle.LIFECYCLE_IDS)
 vault = Path(sys.argv[1])
 authority = state_migration.assert_offline_migration_authority(
@@ -248,8 +248,8 @@ def test_seeded_sources_and_a_citing_page_are_read_back_through_the_arms_own_cod
 
     [source] = facts["sources"]
     cite = (
-        "import sys; from pathlib import Path; from exomem import commands; "
-        "from exomem.governance.principal import owner_principal, request_scope\n"
+        "import sys; from pathlib import Path; from evermatter import commands; "
+        "from evermatter.governance.principal import owner_principal, request_scope\n"
         "with request_scope(owner_principal(surface='mcp')):\n"
         "    commands.op_note(Path(sys.argv[1]), title='Compiled', note_type='insight', "
         "content=sys.argv[3], sources=[sys.argv[2]])"
@@ -272,8 +272,8 @@ def test_file_kept_sees_a_file_kept_as_evidence_and_its_class(tmp_path: Path) ->
     work.mkdir()
     digests = build_files({"note.txt": SPECS["note.txt"]}, work)
     keep = (
-        "import sys; from pathlib import Path; from exomem import commands; "
-        "from exomem.governance.principal import owner_principal, request_scope\n"
+        "import sys; from pathlib import Path; from evermatter import commands; "
+        "from evermatter.governance.principal import owner_principal, request_scope\n"
         "with request_scope(owner_principal(surface='mcp')):\n"
         "    commands.op_preserve_evidence(Path(sys.argv[1]), 'personal', 'cards', 'note.txt', "
         "Path(sys.argv[2]).read_text(), sensitivity=['identity'])"

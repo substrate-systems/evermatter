@@ -17,10 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, reserved_paths, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import authority, connection, replica, schema, snapshot, tokens
-from exomem.kbdir import kb_dirname
+from evermatter import held_fs, reserved_paths, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority, connection, replica, schema, snapshot, tokens
+from evermatter.kbdir import kb_dirname
 
 
 @pytest.fixture
@@ -203,7 +203,7 @@ def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, mo
 def test_doctor_reports_the_hold_that_publication_recorded(store):
     """Doctor listed only folders that nothing touched for an hour, so it passed while fresh folders
     held publication."""
-    from exomem import doctor
+    from evermatter import doctor
 
     root, writer = store
     assert _publish(root, writer).status == "published"
@@ -383,7 +383,7 @@ def test_matching_installed_copy_retires_the_still_owned_redundant_stage(
 
 
 def test_a_stage_stopped_by_a_busy_gate_is_retired_once_the_gate_frees(store, monkeypatch):
-    from exomem.writer_lease import active_manager
+    from evermatter.writer_lease import active_manager
 
     root, writer = store
     assert _publish(root, writer).status == "published"
@@ -808,8 +808,8 @@ def test_hard_process_crash_resumes_verified_stage_after_displacement(store):
     script = """
 import os, sys, time
 from pathlib import Path
-from exomem import held_fs
-from exomem.collection_store import connection, replica
+from evermatter import held_fs
+from evermatter.collection_store import connection, replica
 root = Path(sys.argv[1])
 with held_fs.acquire(root).require() as fs:
     filesystem_type = type(fs)
@@ -1130,8 +1130,8 @@ def note(phase):
 note('entry')
 from pathlib import Path
 from contextlib import contextmanager
-from exomem import held_fs
-from exomem.collection_store import connection, replica, snapshot
+from evermatter import held_fs
+from evermatter.collection_store import connection, replica, snapshot
 note('imports-returned')
 root, boundary = Path(sys.argv[1]), sys.argv[2]
 note('filesystem-enter')
@@ -1369,7 +1369,7 @@ def _complete_ready_in_another_process(root, *, advance=False):
     script = """
 import hashlib, json, sys, time
 from pathlib import Path
-from exomem.collection_store import connection, replica
+from evermatter.collection_store import connection, replica
 sys.path.insert(0, sys.argv[3])
 from test_collection_store_replica import _commit
 root = Path(sys.argv[1])

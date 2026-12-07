@@ -19,7 +19,7 @@ from test_collection_store_service import service as service  # noqa: F401  (the
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_path, manifest_text
 
-from exomem import (
+from evermatter import (
     commands,
     freshness,
     media_jobs,
@@ -29,12 +29,12 @@ from exomem import (
     speech_hints_catalogue,
     structured_collections,
 )
-from exomem.cli_ops import OpError
-from exomem.epistemic_graph import EpistemicGraphIndex
-from exomem.governance import egress
-from exomem.governance import policy as governance_policy
-from exomem.query_engine import runtime as query_runtime
-from exomem.vault import parse_frontmatter
+from evermatter.cli_ops import OpError
+from evermatter.epistemic_graph import EpistemicGraphIndex
+from evermatter.governance import egress
+from evermatter.governance import policy as governance_policy
+from evermatter.query_engine import runtime as query_runtime
+from evermatter.vault import parse_frontmatter
 
 WHY = "testing speech hints"
 
@@ -326,7 +326,7 @@ def test_a_zero_hint_budget_in_the_engine_policy_marks_the_engine_as_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Policy `speech.<engine block>.hints.max_tokens: 0` — the reply note and the engine state say hints are off."""
-    from exomem import extract, speech_hints
+    from evermatter import extract, speech_hints
 
     monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 0)
     monkeypatch.setattr(extract, "get_transcriber", lambda: extract.FasterWhisperBackend())

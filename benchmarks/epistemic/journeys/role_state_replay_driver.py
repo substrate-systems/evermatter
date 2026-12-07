@@ -53,7 +53,7 @@ def project_replay_snapshot(
     vault: Path, *, phase: str, taken_at: str, runtime_surfaces: bool = False
 ) -> EpistemicStateSnapshot:
     """Add exact parsed public units to the existing canonical-file projection."""
-    from exomem.semantic_contract import build_page_state
+    from evermatter.semantic_contract import build_page_state
 
     snapshot = VaultProjector(vault, runtime_surfaces=runtime_surfaces).project(
         phase=phase, taken_at=taken_at
@@ -141,7 +141,7 @@ def run_development(
         "corpus_sha256": corpus.digest(),
         "fixture_sha256": hashlib.sha256(fixture_bytes).hexdigest(),
         "model": model,
-        "exomem_version": __import__("exomem").__version__,
+        "exomem_version": __import__("evermatter").__version__,
         "amendment_sequence": 5,
         "amendment_acknowledged": corpus.family_id not in withheld_family_ids(),
         "claim_status": "development-only",
@@ -207,12 +207,12 @@ def run_development(
         env = client.arm_environment(floor, arm=arm, workdir=workdir, vault=vault)
         env.update(
             {
-                "EXOMEM_STATE_ROOT": str(workdir / "state"),
+                "EVERMATTER_STATE_ROOT": str(workdir / "state"),
                 "XDG_STATE_HOME": str(workdir / "xdg-state"),
-                "EXOMEM_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
+                "EVERMATTER_WRITER_LEASE_STATE_DIR": str(workdir / "leases"),
                 "KB_MCP_DISABLE_EMBEDDINGS": "1",
                 "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
-                "EXOMEM_DISABLE_CLIP": "1",
+                "EVERMATTER_DISABLE_CLIP": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTHONPATH": os.pathsep.join(
                     str(client.REPO_ROOT / part) for part in ("src", "benchmarks")
@@ -263,10 +263,10 @@ def run_development(
                 {
                     key: env[key]
                     for key in (
-                        "EXOMEM_STATE_ROOT",
-                        "EXOMEM_VAULT_PATH",
+                        "EVERMATTER_STATE_ROOT",
+                        "EVERMATTER_VAULT_PATH",
                         "XDG_STATE_HOME",
-                        "EXOMEM_WRITER_LEASE_STATE_DIR",
+                        "EVERMATTER_WRITER_LEASE_STATE_DIR",
                     )
                 }
             )

@@ -19,15 +19,15 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from exomem import commands as commands_module
-from exomem import graph_sync, media_jobs, media_worker, memory_refs
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
+from evermatter import commands as commands_module
+from evermatter import graph_sync, media_jobs, media_worker, memory_refs
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 
 
 def _media_processing():
     """Import inside each test so a missing leaf is reported as a feature failure."""
-    return importlib.import_module("exomem.media_processing")
+    return importlib.import_module("evermatter.media_processing")
 
 
 def _drop_media(
@@ -236,7 +236,7 @@ def test_dated_evidence_tags_do_not_rewrite_pending_recording(vault: Path) -> No
     import io
     import wave
 
-    from exomem import preserve
+    from evermatter import preserve
 
     audio = io.BytesIO()
     with wave.open(audio, "wb") as recording:
@@ -284,8 +284,8 @@ def test_a_page_captured_before_its_extension_had_a_reader_keeps_what_the_captur
     vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
     tree: str, supplied: str | None, names_original: bool, jobs: int,
 ) -> None:
-    from exomem import add, media_types, preserve
-    from exomem.governance import companions
+    from evermatter import add, media_types, preserve
+    from evermatter.governance import companions
 
     payload = b"1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n"
     with monkeypatch.context() as earlier:
@@ -610,7 +610,7 @@ def test_unchanged_pending_reconciliation_adds_missing_ocr_stage(vault: Path) ->
 def test_unchanged_pending_reconciliation_adds_missing_clip_without_new_ocr(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     media_processing = _media_processing()
     binary = _drop_media(vault, "missing-clip-stage.jpg", data=b"\xff\xd8\xff")
     first = media_processing.reconcile_media(vault, binary)
@@ -672,7 +672,7 @@ def test_background_commit_fans_out_derived_indexes_after_guard_release(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import index_sync
+    from evermatter import index_sync
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "guarded-fanout.m4a")
@@ -717,7 +717,7 @@ def test_runtime_unavailable_background_commit_fans_out_once_after_guard_release
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import index_sync
+    from evermatter import index_sync
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "guarded-unavailable-fanout.m4a")
@@ -790,7 +790,7 @@ def test_post_write_enqueue_failure_still_fans_out_after_guard_release(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import index_sync
+    from evermatter import index_sync
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "guarded-enqueue-failure.m4a")
@@ -835,7 +835,7 @@ def test_mark_processing_unavailable_commits_each_sidecar_before_fanout(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import index_sync
+    from evermatter import index_sync
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "startup-pending.m4a")
@@ -912,7 +912,7 @@ def test_background_batch_rechecks_access_policy_changed_during_staging(
 ) -> None:
     from contextlib import contextmanager
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "staging-policy-race.m4a")
@@ -1227,7 +1227,7 @@ def test_a_bulk_reconcile_that_meets_a_busy_vault_returns_the_transient_error(
 ) -> None:
     """The bulk reconcile command, which asks for transient errors, met a store-mode vault
     boundary held by another write and got a raw exception with no code or remediation."""
-    from exomem.vault_store.projector import BoundaryBusy
+    from evermatter.vault_store.projector import BoundaryBusy
 
     media_processing = _media_processing()
     _drop_media(vault, "busy.m4a")
@@ -1671,7 +1671,7 @@ def test_retry_all_media_reconciles_stale_completed_before_requeue(vault: Path) 
 
 def _photo_whose_clip_stage_waits(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """A photo with its text read, whose CLIP stage is still queued."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     media_processing = _media_processing()
     binary = _drop_media(vault, "paused-photo.jpg", data=b"\xff\xd8\xff")
     queued = media_processing.reconcile_media(vault, binary)
@@ -1691,7 +1691,7 @@ def _image_whose_clip_stage_the_pause_blocked(
     binary, sidecar = _photo_whose_clip_stage_waits(vault, monkeypatch)
     _media_processing().mark_processing_unavailable(
         vault,
-        reason="MediaExtractionDisabled: EXOMEM_DISABLE_MEDIA_EXTRACTION is set",
+        reason="MediaExtractionDisabled: EVERMATTER_DISABLE_MEDIA_EXTRACTION is set",
         next_action=media_jobs.EXTRACTION_DISABLED_ACTION,
     )
     return binary, sidecar
@@ -1699,7 +1699,7 @@ def _image_whose_clip_stage_the_pause_blocked(
 
 def _supervisor_starts_no_child(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real supervisor runs its passes and requeues the work, but starts no media child."""
-    from exomem import extract
+    from evermatter import extract
 
     monkeypatch.setattr(media_worker.MediaWorker, "_launch_child", lambda _self: None)
     monkeypatch.setattr(media_worker, "_probe_writer_authority", lambda: None)
@@ -1719,7 +1719,7 @@ def _no_runtime_block_left(vault: Path) -> bool:
 
 def _recordings_a_paused_start_blocked(vault: Path) -> list[Path]:
     """Three recordings queued while the pause flag is set, and the paused start that blocked them."""
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     media_processing = _media_processing()
     sidecars = [
@@ -1742,7 +1742,7 @@ def _rows_and_pages(vault: Path, sidecars: list[Path]) -> list[tuple[str, object
 def test_a_start_with_media_extraction_requeues_the_clip_stage_a_paused_start_blocked(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     media_processing = _media_processing()
     binary, sidecar = _photo_whose_clip_stage_waits(vault, monkeypatch)
@@ -1755,11 +1755,11 @@ def test_a_start_with_media_extraction_requeues_the_clip_stage_a_paused_start_bl
         assert server_runtime._start_media_worker(vault) is None
         [paused] = media_jobs.status(vault)["jobs"]
         assert paused["state"] == media_jobs.BLOCKED
-        assert "EXOMEM_DISABLE_MEDIA_EXTRACTION" in paused["next_action"]
+        assert "EVERMATTER_DISABLE_MEDIA_EXTRACTION" in paused["next_action"]
         # The next start requeues the work, so a retry after the restart would do nothing.
         assert paused["next_action"].endswith("restart the service")
 
-        monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+        monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
         worker = server_runtime._start_media_worker(vault)
         assert worker is not None
         _wait_for(lambda: _no_runtime_block_left(vault), "requeue the paused stage")
@@ -1779,7 +1779,7 @@ def test_a_start_with_media_extraction_requeues_the_clip_stage_a_paused_start_bl
 def test_a_start_with_media_extraction_shows_a_recording_a_paused_start_blocked_as_pending(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "paused-memo.m4a")
@@ -1798,7 +1798,7 @@ def test_a_start_with_media_extraction_shows_a_recording_a_paused_start_blocked_
         assert server_runtime._start_media_worker(vault) is None
         assert _frontmatter_and_body(sidecar)[0]["processing_state"] == "blocked"
 
-        monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+        monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
         worker = server_runtime._start_media_worker(vault)
         assert worker is not None
         _wait_for(lambda: _no_runtime_block_left(vault), "requeue the paused recording")
@@ -1820,7 +1820,7 @@ def test_a_start_with_media_extraction_shows_a_recording_a_paused_start_blocked_
 def test_a_start_with_media_extraction_returns_before_the_supervisor_shows_and_requeues_paused_work(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -1834,7 +1834,7 @@ def test_a_start_with_media_extraction_returns_before_the_supervisor_shows_and_r
         return present(worker, job)
 
     monkeypatch.setattr(media_worker.MediaWorker, "present_runtime_requeue", present_after_the_start_returns)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -1858,7 +1858,7 @@ class _ProcessStopped(BaseException):
 def test_a_process_stopped_inside_the_requeue_of_one_row_leaves_only_that_page_ahead_until_the_next_start(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -1872,7 +1872,7 @@ def test_a_process_stopped_inside_the_requeue_of_one_row_leaves_only_that_page_a
 
     monkeypatch.setattr(media_jobs.MediaJobStore, "requeue_runtime_block", stop_inside_the_second_requeue)
     monkeypatch.setattr(threading, "excepthook", lambda args: stopped.append(args.exc_type))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     workers: list[media_worker.MediaWorker] = []
     try:
         workers.append(server_runtime._start_media_worker(vault))
@@ -1901,7 +1901,7 @@ def test_a_process_stopped_inside_the_requeue_of_one_row_leaves_only_that_page_a
 def test_a_worker_stopped_during_the_requeue_finishes_the_row_in_hand_and_leaves_the_rest_blocked(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -1915,7 +1915,7 @@ def test_a_worker_stopped_during_the_requeue_finishes_the_row_in_hand_and_leaves
         return present(worker, job)
 
     monkeypatch.setattr(media_worker.MediaWorker, "present_runtime_requeue", present_the_second_row_once_stopped)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     workers: list[media_worker.MediaWorker] = []
     try:
         workers.append(server_runtime._start_media_worker(vault))
@@ -1943,7 +1943,7 @@ def test_a_worker_stopped_during_the_requeue_finishes_the_row_in_hand_and_leaves
 def test_a_ledger_error_on_one_paused_row_leaves_it_blocked_and_requeues_the_rows_after_it(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -1957,7 +1957,7 @@ def test_a_ledger_error_on_one_paused_row_leaves_it_blocked_and_requeues_the_row
         return reread(store, job)
 
     monkeypatch.setattr(media_jobs.MediaJobStore, "current_runtime_block", ledger_unreadable_for_the_second_row)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -1981,7 +1981,7 @@ def test_a_ledger_error_on_one_paused_row_leaves_it_blocked_and_requeues_the_row
 def test_a_job_ledger_held_past_its_busy_timeout_delays_the_paused_rows_until_it_is_released(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -2007,7 +2007,7 @@ def test_a_job_ledger_held_past_its_busy_timeout_delays_the_paused_rows_until_it
 
     monkeypatch.setattr(media_worker.MediaWorker, "present_runtime_requeue", present_once_another_writer_holds_the_ledger)
     monkeypatch.setattr(media_jobs.MediaJobStore, "requeue_runtime_block", requeue_and_note_a_refusal)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -2035,8 +2035,8 @@ def test_a_job_ledger_held_past_its_busy_timeout_delays_the_paused_rows_until_it
 def test_a_job_ledger_domain_that_another_holder_keeps_past_the_mutation_timeout_delays_the_paused_rows_until_it_is_free(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
-    from exomem.writer_lease import get_manager
+    from evermatter import server_runtime
+    from evermatter.writer_lease import get_manager
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -2072,7 +2072,7 @@ def test_a_job_ledger_domain_that_another_holder_keeps_past_the_mutation_timeout
         media_worker.MediaWorker, "present_runtime_requeue", present_once_another_holder_keeps_the_domain
     )
     monkeypatch.setattr(media_jobs.MediaJobStore, "requeue_runtime_block", requeue_and_note_a_refusal)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -2101,7 +2101,7 @@ def test_a_job_ledger_domain_that_another_holder_keeps_past_the_mutation_timeout
 def test_a_failure_that_is_not_a_busy_ledger_still_ends_the_supervisor_and_leaves_the_paused_rows_blocked(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -2112,7 +2112,7 @@ def test_a_failure_that_is_not_a_busy_ledger_still_ends_the_supervisor_and_leave
         raise RuntimeError("injected by the test")
 
     monkeypatch.setattr(media_jobs.MediaJobStore, "has_parent_work", a_failure_no_later_pass_can_outlast)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -2129,8 +2129,8 @@ def test_a_failure_that_is_not_a_busy_ledger_still_ends_the_supervisor_and_leave
 def test_a_start_writes_no_page_for_a_paused_row_that_a_retry_returned_and_a_child_claimed_after_the_reread(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
-    from exomem.writer_lease import get_manager
+    from evermatter import server_runtime
+    from evermatter.writer_lease import get_manager
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "paused-memo.m4a")
@@ -2163,7 +2163,7 @@ def test_a_start_writes_no_page_for_a_paused_row_that_a_retry_returned_and_a_chi
         return current
 
     monkeypatch.setattr(media_jobs.MediaJobStore, "current_runtime_block", a_retry_and_a_claim_after_the_reread)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -2209,7 +2209,7 @@ def test_a_paused_row_is_read_again_without_waiting_for_a_writer_that_holds_the_
 def test_a_start_skips_a_paused_row_claimed_and_blocked_again_after_the_handover(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     sidecars = _recordings_a_paused_start_blocked(vault)
     _supervisor_starts_no_child(monkeypatch)
@@ -2230,7 +2230,7 @@ def test_a_start_skips_a_paused_row_claimed_and_blocked_again_after_the_handover
         return present(worker, job)
 
     monkeypatch.setattr(media_worker.MediaWorker, "present_runtime_requeue", another_start_reblocks_the_second_row)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     worker = None
     try:
         worker = server_runtime._start_media_worker(vault)
@@ -2373,7 +2373,7 @@ def test_targeted_retry_resolves_matching_completed_transcript_without_extractio
 def test_targeted_retry_of_a_completed_photo_keeps_the_clip_stage_its_failed_job_owes(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     media_processing = _media_processing()
     binary = _drop_media(vault, "ambiguous-photo.jpg", data=b"\xff\xd8\xff")
     reconciled, store = _mark_ambiguous_terminal_job(vault, binary)
@@ -2399,7 +2399,7 @@ def test_targeted_retry_of_a_completed_photo_keeps_the_clip_stage_its_failed_job
 def test_targeted_retry_of_a_completed_photo_reports_the_row_a_claim_took_before_the_drop(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     media_processing = _media_processing()
     binary = _drop_media(vault, "ambiguous-photo-claimed.jpg", data=b"\xff\xd8\xff")
     reconciled, store = _mark_ambiguous_terminal_job(vault, binary)
@@ -2479,7 +2479,7 @@ def _store_with_pending_page(vault: Path, payload: bytes) -> Path:
     """A media original stored the way `preserve_artifacts` does: its page already pending."""
     import io
 
-    from exomem import preserve
+    from evermatter import preserve
 
     return preserve.preserve_stream(
         vault, scope="Audio", category="raw", filename="born.m4a",
@@ -2736,7 +2736,7 @@ def test_process_media_product_leaf_dispatches_process_status_and_retry(vault: P
 
 def test_exact_media_status_finds_old_work_and_only_its_index_demand(vault: Path) -> None:
     """A requested job must survive a newer global prefix without inheriting unrelated totals."""
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     binary = _drop_media(vault, "older.m4a")
     relative = binary.relative_to(vault).as_posix()
@@ -2790,7 +2790,7 @@ def test_exact_media_status_does_not_mistake_a_recorded_claim_for_live_inference
 
 def test_exact_media_status_does_not_invent_completion_or_repair_custody(vault: Path) -> None:
     """A bare completed field and missing or corrupt ledgers do not prove completed processing."""
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     binary = _drop_media(vault, "unprocessed.m4a")
     relative = binary.relative_to(vault).as_posix()
@@ -2865,7 +2865,7 @@ def test_process_media_shows_memory_blocked_work_only_as_waiting(vault: Path) ->
 def test_process_media_reports_global_full_index_work_without_draining(
     vault: Path
 ) -> None:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     media_processing = _media_processing()
     binary = _drop_media(vault, "product-index-retry.m4a")
@@ -2898,7 +2898,7 @@ def test_process_media_keeps_deferred_full_upserts_for_the_background_owner(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Foreground reconciliation enqueues; it never drains shared projections."""
-    from exomem import deferred_index, index_sync
+    from evermatter import deferred_index, index_sync
 
     binary = _drop_media(vault, "enqueue-only.m4a")
     relative = binary.relative_to(vault).as_posix()
@@ -2988,7 +2988,7 @@ def test_process_media_rejects_conflicting_or_duplicate_selected_paths_before_wo
 def test_process_media_selected_batch_replays_without_reconciliation(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     binary = _drop_media(vault, "selected-replay.m4a")
     relative = binary.relative_to(vault).as_posix()
@@ -3043,7 +3043,7 @@ def test_selected_media_retry_without_canonical_commit_has_a_settled_terminal(
     vault: Path,
 ) -> None:
     """A queue-only retry still has one validated, replayable public result."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     binary = _drop_media(vault, "selected-queue-retry.m4a")
     relative = binary.relative_to(vault).as_posix()
@@ -3118,7 +3118,7 @@ def test_selected_media_retry_without_canonical_commit_has_a_settled_terminal(
 
 
 def test_single_media_retry_preserves_the_legacy_leaf_result(vault: Path) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     binary = _drop_media(vault, "legacy-queue-retry.m4a")
     relative = binary.relative_to(vault).as_posix()
@@ -3147,7 +3147,7 @@ def test_single_media_retry_preserves_the_legacy_leaf_result(vault: Path) -> Non
 def test_selected_media_batch_reports_policy_and_disappearance_failures_per_item(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     media_processing = _media_processing()
     first = _drop_media(vault, "selected-policy-first.m4a")
@@ -3205,7 +3205,7 @@ def _selected_media_batch(
     vault: Path, monkeypatch: pytest.MonkeyPatch, operation: str, refuse: str, vanish: str, paths: list[str]
 ):
     """Run one selected-media batch in which `refuse` raises a policy refusal and `vanish` is gone."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     media_processing = _media_processing()
     real = {
@@ -3256,7 +3256,7 @@ def test_a_media_batch_in_a_renamed_knowledge_base_folder_still_says_which_files
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (vault / "Knowledge Base").rename(vault / "Brain")
-    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Brain")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Brain")
     first = vault / "Brain" / "Evidence" / "Audio" / "renamed-first.m4a"
     vanished = vault / "Brain" / "Evidence" / "Audio" / "renamed-vanished.m4a"
     first.parent.mkdir(parents=True, exist_ok=True)
@@ -3303,7 +3303,7 @@ def test_selected_media_batch_reports_provenance_open_races_per_item(
     code: str,
     remediation: str,
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     first = _drop_media(vault, "selected-provenance-first.m4a")
     denied = _drop_media(vault, "selected-provenance-denied.m4a")
@@ -3342,7 +3342,7 @@ def test_selected_media_batch_reports_provenance_open_races_per_item(
 def test_selected_media_batch_keeps_unexpected_provenance_oserrors_uncertain(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     first = _drop_media(vault, "selected-provenance-unexpected-first.m4a")
     broken = _drop_media(vault, "selected-provenance-unexpected-broken.m4a")
@@ -3376,7 +3376,7 @@ def test_selected_media_batch_keeps_unexpected_provenance_oserrors_uncertain(
 def test_selected_media_batch_makes_existing_terminal_jobs_actionable(
     vault: Path, state: str
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     media_processing = _media_processing()
     fresh = _drop_media(vault, f"selected-actionable-fresh-{state}.m4a")
@@ -3575,11 +3575,11 @@ def test_reconcile_all_media_logs_read_only_replica_once_without_traceback(
         ),
     )
 
-    with caplog.at_level(logging.WARNING, logger="exomem.media_processing"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.media_processing"):
         attempted = media_processing.reconcile_all_media(vault, limit=10)
 
     assert attempted == 2  # both artifacts were attempted
-    records = [r for r in caplog.records if r.name == "exomem.media_processing"]
+    records = [r for r in caplog.records if r.name == "evermatter.media_processing"]
     assert len(records) == 1  # throttled to a single line despite two failures
     record = records[0]
     assert record.levelno == logging.WARNING
@@ -3603,10 +3603,10 @@ def test_reconcile_all_media_keeps_traceback_for_other_op_error(
         _reconcile_raising(OpError("MEDIA_NOT_FOUND", "vanished mid-pass")),
     )
 
-    with caplog.at_level(logging.WARNING, logger="exomem.media_processing"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.media_processing"):
         media_processing.reconcile_all_media(vault, limit=10)
 
-    records = [r for r in caplog.records if r.name == "exomem.media_processing"]
+    records = [r for r in caplog.records if r.name == "evermatter.media_processing"]
     assert len(records) == 1
     record = records[0]
     assert record.levelno == logging.WARNING
@@ -3627,10 +3627,10 @@ def test_reconcile_all_media_keeps_traceback_for_unexpected_exception(
         _reconcile_raising(OSError("disk gremlin")),
     )
 
-    with caplog.at_level(logging.WARNING, logger="exomem.media_processing"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.media_processing"):
         media_processing.reconcile_all_media(vault, limit=10)
 
-    records = [r for r in caplog.records if r.name == "exomem.media_processing"]
+    records = [r for r in caplog.records if r.name == "evermatter.media_processing"]
     assert len(records) == 1
     assert records[0].exc_info is not None
     assert records[0].exc_info[0] is OSError
@@ -3657,11 +3657,11 @@ def test_retry_all_media_logs_read_only_replica_without_traceback(
 
     monkeypatch.setattr(media_processing, "retry_media", _raise_lease)
 
-    with caplog.at_level(logging.WARNING, logger="exomem.media_processing"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.media_processing"):
         requeued = media_processing.retry_all_media(vault, limit=10)
 
     assert requeued == 0
-    records = [r for r in caplog.records if r.name == "exomem.media_processing"]
+    records = [r for r in caplog.records if r.name == "evermatter.media_processing"]
     assert len(records) == 1
     record = records[0]
     assert record.exc_info is None
@@ -3795,7 +3795,7 @@ def test_switched_off_engine_waits_with_a_pending_sidecar_and_no_job(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     media_processing = _media_processing()
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr")  # documents off
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr")  # documents off
     binary = _drop_media(vault, name="minutes.pdf", data=b"%PDF-1.4 fake")
 
     result = media_processing.reconcile_media(vault, binary, explicit=False)
@@ -3808,7 +3808,7 @@ def test_switched_off_engine_waits_with_a_pending_sidecar_and_no_job(
     assert media_worker.MediaWorker(vault, execution_mode="process").scan_pending() == 0
 
     # Switching the engine on restarts the cell; its startup scan queues the backlog.
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "ocr,documents")
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "ocr,documents")
     assert media_worker.MediaWorker(vault, execution_mode="process").scan_pending() == 1
     assert media_jobs.status(vault)["counts"]["pending"] == 1
 
@@ -3819,7 +3819,7 @@ def test_a_date_shaped_tag_keeps_the_captured_source_through_processing(
 ):
     """A tag such as `2026-10-24` reads back as a date. That used to make reconciliation reject
     the pending Source and rebuild it as a bare sidecar, losing its title, kind and tags."""
-    from exomem import add, preserve
+    from evermatter import add, preserve
 
     staged = tmp_path / "speaker-labelled-transcript.txt"
     staged.write_text("Speaker 1: the budget review moves to Friday\n")

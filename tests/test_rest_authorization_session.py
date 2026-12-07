@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import server, server_rest, writer_lease
+from evermatter import server, server_rest, writer_lease
 
 BEARER = (
     "as1.AQEBAQEBAQEBAQEBAQEBAQ."
@@ -22,14 +22,14 @@ def _reset_writer_state() -> None:
 
 def _client(vault, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "service-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "service-key")
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(vault.parent / "writer-lease-state")
     )
     for name in (
-        "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN",
-        "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN",
+        "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(name, raising=False)
     return TestClient(server.build_server(require_auth=False).http_app())

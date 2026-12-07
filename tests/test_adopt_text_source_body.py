@@ -5,8 +5,8 @@ import hashlib
 
 import pytest
 
-from exomem import adopt as adopt_module
-from exomem.vault import append_frontmatter_list_item
+from evermatter import adopt as adopt_module
+from evermatter.vault import append_frontmatter_list_item
 
 HOSTILE_TEXTS = {
     "a capture heading inside the text": "intro\n## Capture\n\nnot the real one\n",

@@ -192,7 +192,7 @@ def name_spans(words: list[Word], categories: dict[str, str]) -> list[dict]:
 def speech_hints():
     """The product's hint rules, read from this checkout's source, not an installed copy."""
     sys.path.insert(0, str(run.REPO / "src"))
-    from exomem import speech_hints as module
+    from evermatter import speech_hints as module
 
     return module
 

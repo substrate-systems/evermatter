@@ -25,9 +25,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness, graph_sync, lexstore, readiness, service_standby, warmup
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import freshness, graph_sync, lexstore, readiness, service_standby, warmup
+from evermatter import vault as vault_module
 
 MARKER = "quokkacatalogueseed"
 NOTES = {
@@ -89,8 +89,8 @@ def _temps(root: Path) -> list[Path]:
 @pytest.fixture
 def older_catalogue(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A vault whose live lexical catalogue an earlier release published."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     for relative, text in NOTES.items():
         path = vault / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,7 +362,7 @@ def test_a_removal_that_raises_still_releases_the_build(
 
 
 def _stub_graph_and_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     monkeypatch.setattr(service_standby.warmup, "model_preload_allowed", lambda *a: False)
     monkeypatch.setattr(service_standby, "snapshot_token", lambda root: "checkpoint-1")
@@ -399,7 +399,7 @@ def test_a_waiting_standby_recovers_after_the_serving_worker_repairs_its_catalog
     path.write_text(path.read_text(encoding="utf-8") + "\nAnother owner write.\n", encoding="utf-8")
     subprocess.run(
         [sys.executable, "-c", "import sys; from pathlib import Path; "
-         "from exomem import lexstore; lexstore.ensure_fresh(Path(sys.argv[1]))", str(root)],
+         "from evermatter import lexstore; lexstore.ensure_fresh(Path(sys.argv[1]))", str(root)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=30,
     )
     before = lexstore.lexical_path(root).read_bytes()
@@ -445,7 +445,7 @@ def test_a_transient_assessment_is_retried_without_a_live_publication(
     before = lexstore.lexical_path(root).read_bytes()
     locked = False
     if not graph_recovers:
-        from exomem import epistemic_graph
+        from evermatter import epistemic_graph
 
         monkeypatch.setattr(
             epistemic_graph.EpistemicGraphIndex,
@@ -616,7 +616,7 @@ def test_stopping_an_unpromoted_worker_discards_what_its_standby_built(
 ) -> None:
     import asyncio
 
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     discarded: list[str] = []
     monkeypatch.setattr(service_standby, "discard", lambda: discarded.append("discard"))
@@ -1315,7 +1315,7 @@ def test_a_downgraded_promoted_worker_does_not_wait_for_a_heal_it_cannot_run(
     A lag repair that kept waiting for it would leave retrieval unrepaired for the
     life of the process.
     """
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     root = older_catalogue
     _promote_over_older_catalogue(root, monkeypatch, between=_serving_writes)
@@ -1337,11 +1337,11 @@ def test_a_slow_seed_after_promotion_admits_retrieval_through_a_save_without_a_r
     that a save refused or that could not prove itself live; retrieval stayed
     unadmitted for as long as writes continued.
     """
-    from exomem import server_runtime
+    from evermatter import server_runtime
 
     root = older_catalogue
     _promote_over_older_catalogue(root, monkeypatch, between=_serving_writes)
-    monkeypatch.delenv("EXOMEM_DISABLE_WARMUP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_WARMUP", raising=False)
     seed_done = threading.Event()
 
     class SlowSeedWatcher:

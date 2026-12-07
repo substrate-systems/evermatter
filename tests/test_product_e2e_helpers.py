@@ -159,9 +159,9 @@ def test_clean_env_constructs_an_external_state_root(tmp_path: Path) -> None:
 
     env = e2e_product_loop._clean_env(home, vault)
 
-    assert env["EXOMEM_VAULT_PATH"] == str(vault)
-    assert env["EXOMEM_STATE_ROOT"] == str(home / "state")
-    assert Path(env["EXOMEM_STATE_ROOT"]).parent != vault
+    assert env["EVERMATTER_VAULT_PATH"] == str(vault)
+    assert env["EVERMATTER_STATE_ROOT"] == str(home / "state")
+    assert Path(env["EVERMATTER_STATE_ROOT"]).parent != vault
 
 
 def test_port_reservations_are_distinct_and_release_individually() -> None:

@@ -10,8 +10,8 @@ from test_resumable_source_commit_witness import sent_source  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 
-from exomem import artifact_lifecycle, original_pool, source_imports, upload_sessions
-from exomem.collection_store import connection
+from evermatter import artifact_lifecycle, original_pool, source_imports, upload_sessions
+from evermatter.collection_store import connection
 
 
 def receipt_rows(root, capture):

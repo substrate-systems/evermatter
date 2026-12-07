@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     corpus_aware,
     epistemic_graph,
@@ -1049,7 +1049,7 @@ def test_wikilink_candidates_resolve_a_dense_page_with_one_vault_walk(
 ) -> None:
     # Each bare link used to build its own resolver, one vault walk per link;
     # a link-dense page made one suggest-relations call run for over an hour.
-    from exomem import vault
+    from evermatter import vault
 
     names = [f"Target {index}" for index in range(12)]
     for name in names:

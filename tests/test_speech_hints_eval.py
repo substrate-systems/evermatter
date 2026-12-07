@@ -144,7 +144,7 @@ class StandInEngine:
         self.budget, self.heard, self.decodes = budget, heard or {}, []
 
     def pack(self, terms):
-        from exomem import speech_hints
+        from evermatter import speech_hints
 
         return speech_hints.pack_terms(terms, self.budget, lambda text: text.split())
 

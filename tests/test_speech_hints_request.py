@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     call_ledger,
     commands,
     extract,
@@ -25,17 +25,17 @@ from exomem import (
     speech_hints,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem.cli_ops import OpError
+from evermatter import server as server_module
+from evermatter.cli_ops import OpError
 
 
 @pytest.fixture
 def build(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
     call_ledger.reset_chain_cache()
     yield lambda: server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()

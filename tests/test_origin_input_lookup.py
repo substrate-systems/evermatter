@@ -12,8 +12,8 @@ from test_latency_gate import _seed_freshness_live
 from test_observe_memory import _write_page
 from test_origin_bindings import _write
 
-from exomem import cli_ops, commands, origin_bindings, provenance, readiness, working_set_runtime
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter import cli_ops, commands, origin_bindings, provenance, readiness, working_set_runtime
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 READER = RequestPrincipal(audience_id="client-a", surface="mcp")
 TARGET = "Knowledge Base/Sources/visible-title.md"

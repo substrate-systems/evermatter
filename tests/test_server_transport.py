@@ -10,9 +10,9 @@ import httpx
 import pytest
 from sse_starlette.sse import AppStatus
 
-from exomem import logging_config, server
-from exomem.server_assets import register_oauth_metadata_route
-from exomem.server_transport import PrimeMcpSSEMiddleware
+from evermatter import logging_config, server
+from evermatter.server_assets import register_oauth_metadata_route
+from evermatter.server_transport import PrimeMcpSSEMiddleware
 
 
 async def _receive() -> dict:
@@ -150,7 +150,7 @@ def test_remote_http_runs_stateless(
     monkeypatch: pytest.MonkeyPatch,
     transport: str,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_HOST", raising=False)
+    monkeypatch.delenv("EVERMATTER_HOST", raising=False)
 
     server.run(transport=transport, host="127.0.0.1", port=9876)
 
@@ -173,7 +173,7 @@ def test_remote_http_runs_stateless(
 def test_a_foreground_serve_hides_the_gpu_from_its_own_process_and_keeps_the_list_for_the_media_child(
     fake_mcp: _FakeMcp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import cuda_containment
+    from evermatter import cuda_containment
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.delenv(cuda_containment.CHILD_DEVICES_ENV, raising=False)
@@ -207,7 +207,7 @@ def test_access_event_separates_worker_auth_and_final_body_handoff(
     import httpx
     from fastmcp.server.auth.providers.debug import DebugTokenVerifier
 
-    from exomem import access_log
+    from evermatter import access_log
 
     clock = [0.0]
     verified: list[str] = []
@@ -351,9 +351,9 @@ def test_bare_protected_resource_alias_omits_protocol_scope() -> None:
 
 def test_managed_worker_socket_preserves_public_auth_intent(fake_mcp, monkeypatch, tmp_path):
     requested = []
-    monkeypatch.delenv("EXOMEM_HOST", raising=False)
-    monkeypatch.delenv("EXOMEM_BASE_URL", raising=False)
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "test-only-key")
+    monkeypatch.delenv("EVERMATTER_HOST", raising=False)
+    monkeypatch.delenv("EVERMATTER_BASE_URL", raising=False)
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-only-key")
     monkeypatch.setattr(
         server, "build_server", lambda **kwargs: requested.append(kwargs) or fake_mcp
     )

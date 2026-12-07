@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import extract, media_models, media_types
-from exomem.asr_facts import AsrFacts
+from evermatter import extract, media_models, media_types
+from evermatter.asr_facts import AsrFacts
 
 GATE = Path(__file__).resolve().parents[1] / "scripts" / "check-media-samples.py"
 ONNX_ENGINE = "onnx-asr:test-model:0123456789abcdef:decoding-3+timed"

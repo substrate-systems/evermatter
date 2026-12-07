@@ -104,7 +104,7 @@ The image vector sidecar records the vector space it holds and refuses vectors f
 Image tags need the PyTorch text tower, so they stay unavailable in the Cloud image.
 Cloud keeps image search disabled with `EXOMEM_DISABLE_CLIP` until its separate acceptance passes; a cell enables it by unsetting that variable.
 
-The [media model manifest](../../src/exomem/media_models.json) records source revisions, recipe versions and artifact digests.
+The [media model manifest](../../src/evermatter/media_models.json) records source revisions, recipe versions and artifact digests.
 The Cloud build fetches those pinned release artifacts before its offline load gates.
 Runtime loads file-backed weights with prepacking disabled and network access off.
 The speech decoder ships with its constants already folded, so a load folds nothing large into private memory and concurrent jobs share the folded tables.

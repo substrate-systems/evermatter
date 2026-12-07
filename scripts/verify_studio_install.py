@@ -19,23 +19,23 @@ def main() -> int:
     with scratch_root.scratch_root("exomem-studio-wheel-") as root:
         vault = root / "vault"
         subprocess.run(
-            [sys.executable, "-m", "exomem", "init", "--vault", str(vault)],
+            [sys.executable, "-m", "evermatter", "init", "--vault", str(vault)],
             check=True,
             capture_output=True,
             text=True,
         )
         os.environ.update(
             {
-                "EXOMEM_VAULT_PATH": str(vault),
-                "EXOMEM_REST_API_KEY": "wheel-acceptance-key",
-                "EXOMEM_DISABLE_EMBEDDINGS": "1",
-                "EXOMEM_DISABLE_WATCHER": "1",
-                "EXOMEM_LOG_DIR": str(root / "logs"),
+                "EVERMATTER_VAULT_PATH": str(vault),
+                "EVERMATTER_REST_API_KEY": "wheel-acceptance-key",
+                "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+                "EVERMATTER_DISABLE_WATCHER": "1",
+                "EVERMATTER_LOG_DIR": str(root / "logs"),
             }
         )
         from starlette.testclient import TestClient
 
-        from exomem import server
+        from evermatter import server
 
         server.load_dotenv = lambda *args, **kwargs: None
         client = TestClient(server.build_server(require_auth=False).http_app())
@@ -87,12 +87,12 @@ def main() -> int:
         assert triage.json()["data"]["state"] == "dismissed"
 
         manifest = json.loads(
-            files("exomem").joinpath("studio/manifest.json").read_text(encoding="utf-8")
+            files("evermatter").joinpath("studio/manifest.json").read_text(encoding="utf-8")
         )
         print(
             json.dumps(
                 {
-                    "installed_from": str(files("exomem")),
+                    "installed_from": str(files("evermatter")),
                     "studio_assets": len(manifest["assets"]),
                     "created_path": created_path,
                     "triage_state": "dismissed",

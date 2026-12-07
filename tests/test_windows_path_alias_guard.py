@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     epistemic_graph,
     freshness,
     graph_sync,
@@ -19,8 +19,8 @@ from exomem import (
     state_paths,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.vault import PlannedWrite
+from evermatter import vault as vault_module
+from evermatter.vault import PlannedWrite
 
 
 def test_epoch_writes_preserve_the_caller_vault_spelling(
@@ -107,7 +107,7 @@ def isolated_windows_writer_state(
     state_dir = tmp_path / "writer-state"
     owners_dir = state_dir / "idempotency-owners"
     mutation_lock.prepare_windows_idempotency_runtime_paths(state_dir, owners_dir)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_dir))
     writer_lease.reset_managers_for_tests()
     try:
         yield state_dir

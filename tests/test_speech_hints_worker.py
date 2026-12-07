@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     commands,
     extract,
     find,
@@ -26,8 +26,8 @@ from exomem import (
     speech_hints,
     speech_hints_catalogue,
 )
-from exomem.epistemic_graph import EpistemicGraphIndex
-from exomem.vault import parse_frontmatter
+from evermatter.epistemic_graph import EpistemicGraphIndex
+from evermatter.vault import parse_frontmatter
 
 WHY = "testing speech hints"
 
@@ -36,7 +36,7 @@ def _switch_layers(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, **switches: bool
 ) -> None:
     """Set `speech.hints.layers` in the shipped hints policy as the evaluation writes it."""
-    from exomem import media_models
+    from evermatter import media_models
 
     shipped = media_models.model_spec
 
@@ -200,7 +200,7 @@ class _Model:
 @pytest.fixture
 def whisper(monkeypatch: pytest.MonkeyPatch, batched_calls: list) -> list:
     """The real faster-whisper wrapper over a stand-in model; returns the decodes it was given: (model, audio, options)."""
-    monkeypatch.setenv("EXOMEM_ASR_BACKEND", "faster-whisper")
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "faster-whisper")
     monkeypatch.setattr(extract, "_decode_audio_float32", lambda *_track: [0.0])
     monkeypatch.setattr(extract, "_get_whisper", _Model)
     return batched_calls

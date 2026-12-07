@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 from fastmcp import Client
 
-from exomem import __main__ as cli
-from exomem import (
+from evermatter import __main__ as cli
+from evermatter import (
     cli_ops,
     commands,
     face_groups,
@@ -30,9 +30,9 @@ from exomem import (
     media_models,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import server as server_module
-from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from evermatter import find as find_module
+from evermatter import server as server_module
+from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
 MODEL = face_models.embedder_model_id()
 WIDTH = int(media_models.model_spec("face-embed")["dimensions"])
@@ -53,9 +53,9 @@ def turn_on(vault: Path) -> None:
 def doors(vault, monkeypatch, tmp_path):
     """Call `inspect_memory` or `manage_memory` with one operation, as a host does."""
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     mcp = server_module.build_server(require_auth=False)
 
     def call(door: str, operation: str, arguments: dict) -> dict:
@@ -121,7 +121,7 @@ def test_every_faces_command_takes_the_vault_option_that_on_takes(vault, tmp_pat
     turn_on(vault)
     other = tmp_path / "another-vault"
     other.mkdir()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(other))  # The option, not the environment, names the vault.
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(other))  # The option, not the environment, names the vault.
 
     stopped = cli.main(["faces", "off", "--vault", str(vault)])
     shown = cli.main(["faces", "status", "--vault", str(vault), "--json"])
@@ -160,7 +160,7 @@ def test_a_vault_copied_into_another_account_arrives_with_faces_off(vault, tmp_p
     face_groups.record_page(vault, "Photos/a.jpg", [face(0)], model_id=MODEL)
     copy = tmp_path / "other-account" / "vault"
     shutil.copytree(vault, copy)
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "other-account" / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "other-account" / "state"))
 
     with library_scope():
         reply = commands.op_manage_faces(copy, "status")
@@ -219,7 +219,7 @@ def test_two_groups_named_one_name_in_different_case_belong_to_one_person(doors,
 
 def test_a_hosted_deployment_refuses_turn_on_without_its_operator_setting(vault, monkeypatch, capsys) -> None:
     """Catches faces turned on where the operator never enabled them."""
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     monkeypatch.delenv(face_store.HOSTED_SETTING, raising=False)
 
     monkeypatch.setattr("sys.stdin", Terminal("turn faces on\n"))
@@ -234,7 +234,7 @@ def test_a_cloud_account_that_never_turned_faces_on_is_told_the_deployment_does_
     doors, vault, monkeypatch
 ) -> None:
     """Catches a Cloud owner told to run `exomem faces on`, which this deployment would refuse anyway."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.delenv(face_store.HOSTED_SETTING, raising=False)
 
     with library_scope(), pytest.raises(cli_ops.OpError) as search:
@@ -342,7 +342,7 @@ def test_a_delete_that_cannot_remove_a_file_reports_partial_and_a_repeat_finishe
 ) -> None:
     """Catches a partial delete reported as complete, or one that never says when a repeat can finish it."""
     seed_two_people_and_strangers(vault)
-    monkeypatch.setenv("EXOMEM_MEDIA_IDLE_SECONDS", "600")  # A media child holds files until it idles this long.
+    monkeypatch.setenv("EVERMATTER_MEDIA_IDLE_SECONDS", "600")  # A media child holds files until it idles this long.
     real_unlink = Path.unlink
 
     def people_store_held(path, *args, **kwargs):
@@ -470,7 +470,7 @@ def test_the_delete_result_and_status_name_what_the_delete_cannot_reach_and_when
 def test_a_cloud_cell_delete_also_names_the_running_backups_snapshot(doors, vault, monkeypatch) -> None:
     """Catches a Cloud owner not told that a backup in progress still holds the deleted store."""
     seed_two_people_and_strangers(vault)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv(face_store.HOSTED_SETTING, "1")
 
     reply = doors("manage_memory", "faces.delete", {})

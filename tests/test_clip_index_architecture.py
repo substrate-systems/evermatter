@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem import clip_index, embeddings
+from evermatter import clip_index, embeddings
 
 
 def test_clip_index_remains_reexported_from_embeddings() -> None:

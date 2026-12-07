@@ -37,7 +37,7 @@ def isolated_vault(tmp: Path) -> Iterator[Path]:
         vault = tmp / "vault"
         isolate(tmp, vault)
         vault.mkdir(parents=True, exist_ok=True)
-        from exomem import state_migration
+        from evermatter import state_migration
 
         authority = state_migration.assert_offline_migration_authority(source="speech hints evaluation synthetic vault")
         state_migration.migrate_vault_state_offline(vault, authority=authority)
@@ -93,6 +93,6 @@ def write_note(vault: Path, name: str, source: str, links: list[str], day: int) 
 
 
 def rebuild_graph(vault: Path) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     EpistemicGraphIndex(vault).rebuild_all()

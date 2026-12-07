@@ -36,7 +36,7 @@ def server_args() -> list[str]:
     return [
         "-c",
         f"import runpy, sys; runpy.run_path({str(Path(__file__).resolve())!r}, run_name='save_fault'); "
-        "sys.argv = ['exomem', *sys.argv[1:]]; runpy.run_module('exomem', run_name='__main__', alter_sys=True)",
+        "sys.argv = ['exomem', *sys.argv[1:]]; runpy.run_module('evermatter', run_name='__main__', alter_sys=True)",
     ]
 
 
@@ -47,7 +47,7 @@ def arm(root: Path, spec: dict) -> None:
 
 def _claim(mode: str) -> dict | None:
     """The armed spec when its mode is `mode` and this call is the one that takes it; else None."""
-    unit = Path(os.environ["EXOMEM_VAULT_PATH"]).parent
+    unit = Path(os.environ["EVERMATTER_VAULT_PATH"]).parent
     try:
         spec = json.loads((unit / ARMED).read_text())
     except (FileNotFoundError, ValueError):
@@ -75,8 +75,8 @@ def _pending_error():
     """
     import ast
 
-    from exomem.cli_ops import OpError
-    from exomem.collection_store import runtime
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import runtime
 
     code = "MUTATION_ACKNOWLEDGEMENT_PENDING"
     raised = next(
@@ -114,7 +114,7 @@ def _patch_lease(module) -> None:
     own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
 
     def invoke_command(command, *injected, **kwargs):
-        from exomem.commands import invocation_is_read_only
+        from evermatter.commands import invocation_is_read_only
 
         arguments = {key: value for key, value in kwargs.items() if key not in own}
         spec = None if invocation_is_read_only(command, arguments) else _claim("busy")
@@ -123,7 +123,7 @@ def _patch_lease(module) -> None:
             holding = threading.Event()
 
             def hold() -> None:
-                vault = Path(os.environ["EXOMEM_VAULT_PATH"])
+                vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
                     _fired(spec)
                     holding.set()
@@ -139,7 +139,7 @@ def _patch_lease(module) -> None:
 class _Finder(importlib.abc.MetaPathFinder):
     """Patch each target module as soon as it has executed, before any other module imports from it."""
 
-    patches = {"exomem.vocabulary_gate": _patch_gate, "exomem.writer_lease": _patch_lease}
+    patches = {"evermatter.vocabulary_gate": _patch_gate, "evermatter.writer_lease": _patch_lease}
 
     def find_spec(self, name, path, target=None):
         patch = self.patches.get(name)

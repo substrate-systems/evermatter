@@ -11,7 +11,7 @@ import pytest
 import pytest_timeout
 
 # This marker identifies the exact pytest node that the child must measure.
-_CHILD_NODE = "EXOMEM_TEST_FRESH_INTERPRETER"
+_CHILD_NODE = "EVERMATTER_TEST_FRESH_INTERPRETER"
 # Settling keeps this many names alive, which covers one resize of any intern table a test sees.
 _SETTLE_LIMIT = 1 << 21
 # A chunk of short names allocates far less than this; the table's own growth allocates more.

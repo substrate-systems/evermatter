@@ -9,8 +9,8 @@ import copy
 
 import pytest
 
-from exomem import media_models, speech_hints
-from exomem.speech_hints_catalogue import HintTerm
+from evermatter import media_models, speech_hints
+from evermatter.speech_hints_catalogue import HintTerm
 
 
 def _bytes(text: str) -> list[int]:
