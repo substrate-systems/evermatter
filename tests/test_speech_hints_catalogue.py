@@ -677,6 +677,39 @@ def test_a_store_row_write_reaches_the_next_update_with_no_file_event(service) -
         freshness.clear()
 
 
+@pytest.mark.parametrize("service", [STORE_VOCABULARY], ids=["store-vocabulary"], indirect=True)
+def test_a_refused_store_vocabulary_read_keeps_the_published_terms_and_marks_them_unreadable(
+    service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = service.root
+    freshness.clear()
+    freshness.seed(root, "vault", [
+        (str(path), freshness.stat_signature(path))
+        for path in root.rglob("*.md")
+        if freshness.scopes_for(root, path)[1]
+    ])
+    try:
+        speech_hints_catalogue.rebuild(root)
+        assert _store_terms(speech_hints_catalogue.load(root)) == ["Canonical"]
+
+        def refused(*_args, **_kwargs):
+            raise query_runtime.RecordVisitLimit
+
+        monkeypatch.setattr(speech_hints_catalogue, "_store_rows", refused)
+        # The row write moves the collection version, so the update reads the vocabulary again.
+        call(root, "record_memory", action="append", collection=CID, item={"title": "Kestrel"},
+             item_key=LATER, why=WHY)
+        speech_hints_catalogue.update(root)
+
+        entry = next(
+            entry for entry in speech_hints_catalogue.load(root)["vocabularies"] if entry["collection"] == CID
+        )
+        assert entry["unreadable"]
+        assert [row["term"] for row in entry["terms"]] == ["Canonical"]
+    finally:
+        freshness.clear()
+
+
 # --- the channel prior follows a change incrementally -------------------------------------------------------------
 
 

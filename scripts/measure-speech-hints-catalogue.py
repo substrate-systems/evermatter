@@ -259,7 +259,9 @@ def measure(args: argparse.Namespace) -> dict:
     try:
         with hints_vault.isolated_vault(root) as vault, store_session(vault) as store:
             result["setup"]["pages_s"] = write_pages(vault, args.pages, args.notes, args.links)
-            result["setup"]["records_s"] = seed_records(vault, store, args.rows)
+            # The two row phases write one row each, and the store refuses a read above its 100,000-row
+            # bound, so the seed writes only what keeps the collection at --rows while the updates run.
+            result["setup"]["records_s"] = seed_records(vault, store, args.rows - 2)
             # The scope goes live before the graph is built, so the graph's checkpoint is the live one; a graph
             # built first reads as stale to the catalogue and its channel as unavailable.
             result["setup"]["live_files"] = seed_freshness(vault)
@@ -403,8 +405,8 @@ def main() -> None:
     parser.add_argument("--work-dir", help="keep the invented vault here instead of a deleted temporary tree")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    if min(args.pages, args.notes, args.links) < 2 or args.rows < 1:
-        parser.error("--pages, --notes and --links need at least 2, --rows at least 1")
+    if min(args.pages, args.notes, args.links) < 2 or args.rows < 2:
+        parser.error("--pages, --notes and --links need at least 2, --rows at least 2")
     result = measure(args)
     Path(args.out).write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     for name, phase in result["phases"].items():

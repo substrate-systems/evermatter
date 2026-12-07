@@ -278,11 +278,10 @@ def _read_vocabularies(
                 snapshot = adapter.read()
                 entry["version"] = snapshot.snapshot
                 records = _newest_file_rows(vault_root, snapshot.records)[:rows_read]
-        except (CollectionStoreError, OpError):
+        except (CollectionStoreError, OpError) as error:
             log.debug("speech hints catalogue: vocabulary %s was refused now", manifest.collection_id, exc_info=True)
             unread = True
-            if (kept := by_collection.get(manifest.collection_id)) is not None:
-                out.append(dict(kept))
+            out.append(_refused_entry(entry, by_collection.get(manifest.collection_id), error))
             continue
         except Exception as error:  # noqa: BLE001 - one unreadable collection leaves the rest served
             log.warning(
@@ -290,8 +289,7 @@ def _read_vocabularies(
                 manifest.collection_id,
                 type(error).__name__,
             )
-            entry["unreadable"] = True
-            out.append(entry)
+            out.append(_refused_entry(entry, by_collection.get(manifest.collection_id), error))
             continue
         # Invalid rows are counted over the rows read, which is what the status reports them against.
         entry["rows_read"] = len(records)
@@ -303,6 +301,20 @@ def _read_vocabularies(
             entry["terms"].append({"term": value, "row": record.source.path, "d": key_for(record.source.path)})
         out.append(entry)
     return out, unread
+
+
+def _refused_entry(entry: dict[str, Any], kept: Mapping[str, Any] | None, error: BaseException) -> dict[str, Any]:
+    """The entry a vocabulary keeps while its read is refused or fails: marked `unreadable` with the reason.
+
+    A held entry's last published terms stay: a refused read must not remove names that already
+    reach prompts. A vocabulary never read before is `unreadable` with no terms.
+    """
+    if kept is not None:
+        for key in ("store", "version", "terms", "skipped", "rows_read"):
+            if key in kept:
+                entry[key] = kept[key]
+    entry["unreadable"] = getattr(error, "code", None) or type(error).__name__
+    return entry
 
 
 def _store_rows(adapter: Any, rows: int) -> list[Any]:
@@ -805,8 +817,7 @@ def resolve(
         take(term, "recording")
 
     for entry in doc.get("vocabularies") or ():
-        if entry.get("unreadable"):
-            continue
+        # `unreadable` marks the read state, never the terms: an entry keeps serving what it last published.
         declared = collection_claims.normalize_match(entry.get("match"))
         if not declared:
             continue  # a vocabulary without `match` ranks after the channel prior
@@ -824,7 +835,7 @@ def resolve(
         take(term, "channel", origin)
 
     for entry in doc.get("vocabularies") or ():
-        if entry.get("unreadable") or entry.get("match"):
+        if entry.get("match"):
             continue  # unscoped: applies to every recording, after the channel prior
         for row in entry.get("terms") or ():
             if recording_key is None or row.get("d") != recording_key:
