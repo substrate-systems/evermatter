@@ -760,7 +760,7 @@ accepts only the closed set in `cellctl.manifests.MODEL_ENV_KEYS` and their alia
 names. The chart refuses any other name when it renders, from its copy of the set
 in `files/cell-model-environment-v1.json`, and `cellctl` refuses it at startup. So
 that map cannot select `EVERMATTER_CLOUD_*` policy or change state placement. Offline jobs
-using the Cloud image retain `EVERMATTER_CLOUD_CELL=1`, as the existing init job does.
+using the Cloud image retain `EXOMEM_CLOUD_CELL=1`, as the existing init job does.
 
 The `cloud` image sets `EVERMATTER_DISABLE_CLIP=1` because it carries no CLIP stack.
 Recall then reports no image-search degradation, and the media worker does not

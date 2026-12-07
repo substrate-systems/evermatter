@@ -114,7 +114,7 @@ The skills inside it are `evermatter-*`.
 ### Move an existing install to the Evermatter names
 
 After you update the package, an install made before the rename keeps working until you run
-`evermatter setup` or `evermatter install-skill`. Its `evermatter` server key, tool names,
+`evermatter setup` or `evermatter install-skill`. Its `exomem` server key, tool names,
 hooks, permission rules and managed instruction block still match. Those two commands
 install the `evermatter` skills. They move each old `exomem` skill folder, with your
 edits, to `exomem-retired-skills` beside the client's `skills` folder, where the client
@@ -177,9 +177,9 @@ evermatter setup --vault "/path/to/your/Obsidian"
 ```
 
 Replace `<version>` with the newest release on
-[PyPI](https://pypi.org/project/evermatter/). An existing install named `evermatter`
+[PyPI](https://pypi.org/project/evermatter/). An existing install named `exomem`
 keeps upgrading under that name: rerun the one-line installer or
-`uv tool upgrade evermatter`, and do not install `exomem` beside it.
+`uv tool upgrade exomem`, and do not install `evermatter` beside it.
 `evermatter --version --json` is a model-free provenance check, so it also works in
 the intentional lean CLI paired with a fuller managed service.
 
@@ -614,11 +614,11 @@ substitute. What "absent" means, per tier:
 | Vector KNN (`sqlite-vec`) | with `embeddings` | Exact in-memory scan over the same vectors; identical results, more work. |
 | Frozen stance verifier | `--extra nli` | Review-queue entries carry **no** model polarity label — never a differently-produced label under the verifier's name. Write responses, rankings, and every other surface are byte-identical to a build with no verifier tier at all; only `evermatter doctor` names the absence. The verifier runs only under an exact pinned revision and artifact-manifest digest, a versioned label map, and a green bounded multilingual fixture set, and it labels review-queue entries only. Hosted cells do not install or enable it. |
 
-Every setting takes the `EVERMATTER_` prefix. The earlier `EVERMATTER_` and `KB_MCP_`
+Every setting takes the `EVERMATTER_` prefix. The earlier `EXOMEM_` and `KB_MCP_`
 prefixes still work as aliases, so an existing `.env` or service file needs no
 change. When one setting holds different values under two names, `EVERMATTER_` wins
-over `EVERMATTER_`, and `EVERMATTER_` wins over `KB_MCP_`. The service logs a
-warning only when an `EVERMATTER_` and an `EVERMATTER_` name differ; a `KB_MCP_` name
+over `EXOMEM_`, and `EXOMEM_` wins over `KB_MCP_`. The service logs a
+warning only when an `EVERMATTER_` and an `EXOMEM_` name differ; a `KB_MCP_` name
 that loses is ignored silently. For `VAULT_PATH`, `STATE_ROOT` and
 `HOSTED_STATE_ROOT`, that difference stops the service instead. To settle it, set
 the value once, under its `EVERMATTER_` name, and remove the other name.

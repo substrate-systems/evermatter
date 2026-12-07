@@ -136,7 +136,7 @@ Removing a retained restore copy is a separate operator action under the restore
 
 Every engine is off in a Cloud cell unless the platform values switch it on, for one cell or for the fleet. A switched-off engine queues no job: the file stays searchable by its name and metadata, and its sidecar stays pending. Runtime status (`evermatter status --resources`) and `evermatter doctor` show each engine as `enabled`, `disabled` or `unavailable`. A tenant sees no message about a disabled engine.
 
-cellctl renders `EVERMATTER_MEDIA_ENGINES` into the cells that `cellctl.mediaEngineCellIds` names, and into every cell for an engine in `cellctl.mediaEngineFleetDefault`. A change restarts only the cells whose engine set changed.
+cellctl renders `EXOMEM_MEDIA_ENGINES` into the cells that `cellctl.mediaEngineCellIds` names, and into every cell for an engine in `cellctl.mediaEngineFleetDefault`. A change restarts only the cells whose engine set changed.
 
 1. Choose a time outside 02:00-05:00 UTC. Expect no overlap with the nightly backup window.
 2. Set the chosen engines under `cellctl.mediaEngineCellIds`, including `speech` for transcripts. Expect the intended per-cell selection.

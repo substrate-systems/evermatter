@@ -442,7 +442,7 @@ nothing is the failure this catches — #578), repairs the CUDA torch build, gat
 `doctor`, restarts, and then asserts the **live** `/health` version matches what it
 just installed. It then records a
 non-secret managed-install manifest and, in the default `auto` mode, aligns an
-existing uv-managed `evermatter`/`kb` command to that exact verified release. `auto`
+existing uv-managed `evermatter`, `exomem` or `kb` command to that exact verified release. `auto`
 never installs a command that was absent; `always` may install it; `never` leaves
 CLI management alone. `-SkipRestart` stages only the service venv and deliberately
 defers CLI alignment until a later run verifies the live release. No elevation is
@@ -2569,7 +2569,7 @@ sc.exe start exomem
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | claude.ai "Couldn't reach the MCP server" during connector add | OAuth discovery failed | `curl.exe -i https://<your-host>/.well-known/oauth-authorization-server` should return JSON (or run `evermatter doctor --profile remote --probe`, which checks this plus the bare well-known path). If 404, the OAuthProxy isn't mounted — most likely `EVERMATTER_BASE_URL` has a trailing slash or includes `/mcp`. |
-| GitHub redirects to "The redirect_uri MUST match…" error | OAuth App callback URL mismatch | At github.com/settings/developers → your OAuth App (`Evermatter` by default; `evermatter` if created earlier), set the callback to exactly `https://<your-host>/auth/callback` (no trailing slash). |
+| GitHub redirects to "The redirect_uri MUST match…" error | OAuth App callback URL mismatch | At github.com/settings/developers → your OAuth App (`Evermatter` by default; `exomem` if created earlier), set the callback to exactly `https://<your-host>/auth/callback` (no trailing slash). |
 | GitHub: "The redirect_uri is not associated with this application" on a *second* machine | Reused another host's OAuth App client ID/secret (the app's one callback points at the other host) | Create a per-host OAuth App with callback `https://<this-host>.example.com/auth/callback`, put its client ID/secret in this `.env`, restart the service. See § Deploying on a second machine. |
 | claude.ai connector connects but every tool call returns 401 | Wrong GitHub user | `EVERMATTER_GITHUB_USERNAME` must equal the login of the GitHub account you authorized with. Check the Evermatter log for `rejecting token for github login=...`. |
 | Existing client receives one `401 invalid_token` after the durable-session cutover | Legacy FastMCP reference JWT is intentionally not dual-read | Complete one final login without deleting or changing the connector URL. If a durable session later gets 401, inspect it with `evermatter auth sessions`. |

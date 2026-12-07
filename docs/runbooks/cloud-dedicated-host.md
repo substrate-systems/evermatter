@@ -671,7 +671,7 @@ Steps, with `CELL_ID` set to the cell's ID:
    ```bash
    NS="exo-cell-$CELL_ID"
    VOLUME=$(kubectl get pv "$(kubectl -n "$NS" get persistentvolumeclaim cell-data -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')
-   kubectl -n "$NS" exec cell-0 -c exomem -- evermatter governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
+   kubectl -n "$NS" exec cell-0 -c exomem -- exomem governance-schema status --vault /data/vault --json > "governance-$CELL_ID-before.json"
    ```
 
    `$VOLUME` must be the row's `volume_id`. A mark naming any other volume moves nothing.

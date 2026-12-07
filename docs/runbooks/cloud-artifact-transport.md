@@ -35,7 +35,7 @@ registry before any subsequent registry-based apply. The gateway alone receives 
 `EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY`. The broker receives only the public PEM from
 `artifactBroker.publicKeySecretName` / `publicKeySecretKey`
 (defaults: `exomem-artifact-broker-public-key` / `public-key`), exposed as
-`EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
+`EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY`. Both Secrets belong in `exomem-cloud`.
 Neither cellctl nor a cell receives the private PEM. The upload handoff
 (`cloud-upload-handoff.md`) describes what the cells do with the same public PEM. Do not reuse the Cloud
 cell-token root or a database credential. Keep key bytes and temporary file
@@ -89,7 +89,7 @@ Keep the current key until its last signed request or grant expires. The broker 
    are 16 lowercase base32 characters. Cellctl receives the list as JSON in
    `CELLCTL_ARTIFACT_BROKER_CELL_IDS` and the endpoint in
    `CELLCTL_ARTIFACT_BROKER_URL`. Only selected cells receive
-   `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` and an updated render digest. Admission
+   `EXOMEM_CLOUD_ARTIFACT_BROKER_URL` and an updated render digest. Admission
    allows their exact broker namespace/pod peer on TCP 8767. The broker admits
    only those namespaces' runtime pods, excluding backup/restore Job labels.
 4. Wait for the reviewer runtime to converge on the compatible image and
@@ -137,7 +137,7 @@ of tenants grows.
 6. Deploy the platform chart and the compatible cellctl and gateway images by the normal release path.
 7. Run the command from step 4 again and compare it with the before snapshot.
 8. Check that only cells outside `cellIds` have a new start time, and that each listed cell kept its start time.
-9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EVERMATTER_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint.
+9. Pick one newly covered cell. Read its `cell` StatefulSet and check that `EXOMEM_CLOUD_ARTIFACT_BROKER_URL` is the broker endpoint.
 10. Read that cell's `runtime-ingress` NetworkPolicy and check that its one egress rule reaches the broker pod on TCP 8767.
 11. Operator step: attach a synthetic file in a real client to a tenant on a newly covered cell.
 12. Ask the client to preserve the file, then read it back and compare its size and SHA-256 with the original.
