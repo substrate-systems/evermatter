@@ -342,7 +342,7 @@ def acquire_grant(url: str) -> str | None:
     """
     from fastmcp.server import dependencies
 
-    cell = os.environ.get("EXOMEM_CLOUD_CELL_ID", "")
+    cell = os.environ.get("EVERMATTER_CLOUD_CELL_ID", "")
     if not _is_this_cell(cell):
         return None
     grant = dependencies.get_http_headers().get(GRANT_HEADER)
@@ -416,8 +416,8 @@ def stage_cloud_acquisition(
     The grant is presented once: the broker makes the site-policy reads and the narrow retries inside that use. `gate`
     sees the origin's status and allow-listed headers before a body byte is read, as it does for a direct fetch.
     """
-    endpoint = broker_endpoint(os.environ.get("EXOMEM_CLOUD_ARTIFACT_BROKER_URL", ""))
-    cell = os.environ.get("EXOMEM_CLOUD_CELL_ID", "")
+    endpoint = broker_endpoint(os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", ""))
+    cell = os.environ.get("EVERMATTER_CLOUD_CELL_ID", "")
     try:
         window = float(jwt.decode(grant, options={"verify_signature": False})["exp"]) - time.time()
     except (jwt.PyJWTError, KeyError, TypeError, ValueError) as error:

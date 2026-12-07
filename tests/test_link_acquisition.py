@@ -24,7 +24,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from duplicate_fixtures import index
-from test_agent_upload_handoff import _mcp_client, _reply, upload_env  # noqa: F401 - upload_env is a fixture
+from test_agent_upload_handoff import (  # noqa: F401 - upload_env is a fixture
+    _mcp_client,
+    _reply,
+    upload_env,
+)
 
 from evermatter import client_artifacts, link_acquisition
 
@@ -275,7 +279,7 @@ def test_a_short_throttle_is_waited_out_and_fetched_again(upload_env, origin, mo
 
 
 def _hosted(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_LINK_ACQUISITION", json.dumps({"column": "hosted"}))
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "hosted"}))
 
 
 def test_robots_txt_that_disallows_the_agent_refuses_the_fetch(upload_env, origin, monkeypatch, tmp_path):
@@ -331,7 +335,7 @@ def test_a_personal_fetch_that_meets_a_reservation_files_the_page_and_records_it
 
 
 def test_the_business_column_keeps_only_the_link_of_a_public_article(upload_env, origin, monkeypatch, tmp_path):
-    monkeypatch.setenv("EXOMEM_LINK_ACQUISITION", json.dumps({"column": "business"}))
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"column": "business"}))
     origin.serve("/article", ARTICLE)
 
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
@@ -341,7 +345,7 @@ def test_the_business_column_keeps_only_the_link_of_a_public_article(upload_env,
 
 
 def test_an_operator_override_turns_page_links_off_without_a_release(upload_env, origin, monkeypatch, tmp_path):
-    monkeypatch.setenv("EXOMEM_LINK_ACQUISITION", json.dumps({"routes": {"page-capture": "off"}}))
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"routes": {"page-capture": "off"}}))
     origin.serve("/article", ARTICLE)
 
     reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})

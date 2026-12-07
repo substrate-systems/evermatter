@@ -895,7 +895,7 @@ def _container_security_context() -> dict:
 # variable the runtime's media_engines module reads.
 MEDIA_ENGINES_ENV = "EXOMEM_MEDIA_ENGINES"
 # The per-cell link-acquisition setting, the variable the runtime's acquisition_policy module reads.
-LINK_ACQUISITION_ENV = "EXOMEM_LINK_ACQUISITION"
+LINK_ACQUISITION_ENV = "EVERMATTER_LINK_ACQUISITION"
 # The per-cell Source erasure policy, the variable the runtime's source_erasure module reads.
 SOURCE_ERASURE_POLICY_ENV = "EXOMEM_SOURCE_ERASURE_POLICY"
 # The per-cell face search switch, the variable the runtime's face_store module reads.

@@ -59,11 +59,11 @@ spec:
             - name: TMPDIR
               value: /tmp
             # The link-fetch pools and the used-grant table (acquire-sources-from-links D11).
-            - name: EXOMEM_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS
               value: {{ .Values.artifactBroker.acquire.smallSlots | quote }}
-            - name: EXOMEM_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS
               value: {{ .Values.artifactBroker.acquire.largeSlots | quote }}
-            - name: EXOMEM_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS
               value: {{ .Values.artifactBroker.acquire.usedGrants | quote }}
           resources:
             {{- .Values.artifactBroker.resources | toYaml | nindent 12 }}

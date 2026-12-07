@@ -48,11 +48,11 @@ def test_no_setting_renders_nothing_and_leaves_the_cells_own_column() -> None:
     config = _cluster_config()
 
     assert config.link_acquisition_for_cell(CANARY) == ""
-    assert "EXOMEM_LINK_ACQUISITION" not in _env(config.link_acquisition_for_cell(CANARY))
+    assert "EVERMATTER_LINK_ACQUISITION" not in _env(config.link_acquisition_for_cell(CANARY))
 
 
 def test_the_setting_reaches_the_cells_runtime_as_one_json_value() -> None:
-    value = _env('{"column":"business","routes":{"feed-list":"off"}}')["EXOMEM_LINK_ACQUISITION"]
+    value = _env('{"column":"business","routes":{"feed-list":"off"}}')["EVERMATTER_LINK_ACQUISITION"]
 
     assert json.loads(value) == {"column": "business", "routes": {"feed-list": "off"}}
 

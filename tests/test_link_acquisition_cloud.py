@@ -230,10 +230,10 @@ def cell(upload_env, broker, gateway, monkeypatch):
             super().connect()
 
     grant = {"value": None}
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", "cell-bearer-" + "x" * 40)
-    monkeypatch.setenv("EXOMEM_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "cell-bearer-" + "x" * 40)
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
     monkeypatch.setattr(cloud_artifact_transport, "_PrivateConnection", Local)
     monkeypatch.setattr(dependencies, "get_access_token", lambda: SimpleNamespace(claims={"sub": CELL, "iss": "exomem-cloud-cell"}))
     monkeypatch.setattr(

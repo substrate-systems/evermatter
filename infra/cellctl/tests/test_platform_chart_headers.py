@@ -1375,8 +1375,8 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     public_key = next(e for e in container["env"] if e["name"] == "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY")
     assert public_key["valueFrom"]["secretKeyRef"] == {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
     assert {e["name"] for e in container["env"]} == {
-        "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR", "EXOMEM_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS",
-        "EXOMEM_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS", "EXOMEM_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS"}
+        "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS",
+        "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS"}
     service = _find(documents, "Service", "exomem-artifact-broker")["spec"]
     assert service["type"] == "ClusterIP"
     assert service["clusterIP"] == "10.43.0.25"

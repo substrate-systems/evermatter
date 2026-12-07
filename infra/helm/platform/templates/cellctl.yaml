@@ -1186,7 +1186,7 @@ spec:
          'EXOMEM_CLOUD_ARTIFACT_BROKER_URL', 'EXOMEM_CLOUD_MEDIA_SLOT_URL', 'EXOMEM_MEDIA_STORE_CONFIG',
          'EXOMEM_MEDIA_EDGE_URL', 'EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE', 'EXOMEM_MEDIA_ENGINES',
          'EXOMEM_VAULT_PATH', 'TMPDIR', 'EXOMEM_LOG_DIR', 'EXOMEM_PASSAGE_MATRIX_BYTES',
-         'EXOMEM_SOURCE_ERASURE_POLICY', 'EXOMEM_LINK_ACQUISITION'{{ if $allowImportRegistration }}, 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.publicAnchorNames
+         'EXOMEM_SOURCE_ERASURE_POLICY', 'EVERMATTER_LINK_ACQUISITION'{{ if $allowImportRegistration }}, 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.publicAnchorNames
     - name: servingPaths
       expression: >-
         {'EXOMEM_VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', 'EXOMEM_LOG_DIR': '/tmp/exomem-logs',

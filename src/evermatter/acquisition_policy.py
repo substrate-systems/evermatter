@@ -21,7 +21,7 @@ from typing import Any
 from . import client_artifacts as artifacts
 from . import link_providers
 
-SETTING_ENV = "EXOMEM_LINK_ACQUISITION"
+SETTING_ENV = "EVERMATTER_LINK_ACQUISITION"
 #: The agent token that `robots.txt` names this fetcher by, and the `User-Agent` that says what fetches and for whom.
 AGENT_TOKEN = "Evermatter"
 USER_AGENT = "Evermatter/1.0 (fetches one page for one person, on their request; +https://evermatter.ai)"
@@ -67,7 +67,7 @@ def default_column() -> str:
 
 
 def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
-    """The setting from `EXOMEM_LINK_ACQUISITION`, a JSON object; unset gives this deployment's own column.
+    """The setting from `EVERMATTER_LINK_ACQUISITION`, a JSON object; unset gives this deployment's own column.
 
     Read at each fetch, so an operator's change takes effect without a release (cellctl renders the same value per cell).
     """
