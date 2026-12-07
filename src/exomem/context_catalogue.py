@@ -802,7 +802,11 @@ class ContextCatalogue:
             return {"entries": 0, "generation": 0, "unavailable": True}
         for _attempt in range(WRITE_ATTEMPTS):
             token = sidecar_store.read_meta_token(conn)
-            plan = _Fold(self.vault_root, conn, prove=prove)
+            try:
+                plan = _Fold(self.vault_root, conn, prove=prove)
+            except working_set_index.ManifestReadBudgetExhausted:
+                # The budget cut the collection set off, so nothing is folded or committed; a caller serves the stored rows as behind.
+                return {"entries": 0, "generation": 0, "unavailable": True}
             plan.decide(
                 full=full or not self.built(),
                 changed=changed,

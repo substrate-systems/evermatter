@@ -27,8 +27,6 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
@@ -709,32 +707,13 @@ def published_view(vault_root: Path) -> CensusView | None:
     return CensusView(base, overlay, published=True)
 
 
-_WALK_ALLOWANCE: ContextVar[request_budget.ReadCheckpoint | None] = ContextVar(
-    "artifact_census_walk_allowance", default=None,
-)
-
-
-@contextmanager
-def walking_within(check: request_budget.ReadCheckpoint | None) -> Iterator[None]:
-    """Stop a request's own walk of the vault at `check`'s deadline, for a request that holds no allowance of its own.
-
-    Only the walk: a request with a published census reads no directory, so nothing here can refuse it.
-    """
-    token = _WALK_ALLOWANCE.set(check)
-    try:
-        yield
-    finally:
-        _WALK_ALLOWANCE.reset(token)
-
-
 def request_census(vault_root: Path) -> CensusView:
     """What a request resolves against: the published census, else a walk of the vault."""
     published = published_view(vault_root)
     if published is not None:
         return published
     try:
-        with request_budget.checking(request_budget.current_checkpoint() or _WALK_ALLOWANCE.get()):
-            return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
+        return CensusView(_walk_census(vault_root, store_paths=_store_page_paths(vault_root)))
     finally:
         # Wake the publisher after the first fallback. It can reuse the walk's
         # listings and aliases, and it cannot compete with that first walk.

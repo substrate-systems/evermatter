@@ -11204,8 +11204,7 @@ def invoke_command(
     with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
-        from .cli_ops import _AuditBudgetExhausted, _ReleaseBudgetExhausted
-        from .governance import artifact_census
+        from .cli_ops import _AuditBudgetExhausted
         from .query_engine.runtime import current_deadline, current_queued_checkpoint
 
         preview_checkpoint = None
@@ -11221,14 +11220,6 @@ def invoke_command(
         )
         queued_checkpoint = current_queued_checkpoint()
         checkpoint = audit_checkpoint or preview_checkpoint or queued_checkpoint
-        # Any other read has no allowance of its own, so a census walk on this thread, which a vault with no published
-        # census needs, ran past the request's deadline. Only that walk stops at the deadline and refuses: a reply
-        # the stages cut at the deadline is still released when the census is already published.
-        read_only_checkpoint = (
-            request_budget.ReadCheckpoint(budget)
-            if budget is not None and checkpoint is None else None
-        )
-        snapshot_scope.enter_context(artifact_census.walking_within(read_only_checkpoint))
 
         def finish_ownership(check: request_budget.ReadCheckpoint | None) -> None:
             with request_budget.checking(check), call_spans.span("command.ownership_finish"):
@@ -11438,9 +11429,6 @@ def invoke_command(
                         from .reclassify_source import preview_warming
 
                         raise preview_warming() from None
-                    if read_only_checkpoint is not None:
-                        budget.note_truncated("egress.release")
-                        raise _ReleaseBudgetExhausted() from None
                     if budget is not None:
                         budget.note_truncated("audit.release")
                     raise _AuditBudgetExhausted() from None

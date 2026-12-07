@@ -3309,10 +3309,8 @@ def op_find(
                     "status": "disabled",
                     "reason": "explain_does_not_trace_dataset_values",
                 }
-            elif not working_set_module.budget_exhausted(dataset_values_module.LANE):
-                # Starts only with the stage reserve left: a lane that started on any time left ran seconds past
-                # the deadline, because its card reads and its SQLite queries each finish whole. Inside the
-                # budget scope so its catalogue reads stop at the deadline as `find`'s do.
+            elif not request_budget_module.skipped_at_deadline(dataset_values_module.LANE):
+                # Inside the budget scope so its catalogue reads stop at the deadline as `find`'s do.
                 with find_module._span(timings, "dataset_values"), find_module.reading_within_budget():
                     value_lane = dataset_values_module.search(
                         vault_root, query=query, scope=scope, admit_path=admit_path, limit=retrieval_limit

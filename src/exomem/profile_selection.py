@@ -134,7 +134,7 @@ def _lexical_scores(
     try:
         # Stopped at the request's deadline like the activation's other catalogue queries: outside a scope the
         # budget interrupt does nothing, and this query ran to the end on a starved host.
-        with lexstore.stopping_at_budget():
+        with lexstore.stopping_at_budget(bound_waits=True):
             result = lexstore.search_bm25_result(
                 root, words, len(pages), scope="kb", freshness=basis.freshness, recall_checkpoint=basis.checkpoint,
                 allowed_paths=pages, allow_delta=False,

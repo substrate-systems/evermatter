@@ -94,11 +94,11 @@ def test_a_catalogue_fold_that_loses_its_manifests_to_the_deadline_keeps_the_sto
 
     token = request_budget.set_current(budget)
     try:
-        with pytest.raises(working_set_index.ManifestReadBudgetExhausted):
-            catalogue.update([])
+        folded = catalogue.update([])
     finally:
         request_budget.reset_current(token)
 
+    assert folded.get("unavailable") is True, "a fold the budget cut off must answer as unavailable, not raise to a view read"
     assert PLANNING_PATH in {entry.path for entry in catalogue.entries()}, "the fold dropped a collection it never read"
     assert "working_set.collection_manifests" in budget.truncated
 
