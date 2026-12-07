@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import get_type_hints
 
 import pytest
@@ -91,7 +92,7 @@ def test_mcp_canary_proves_material_over_parsed_public_calls(tmp_path):
         assert secret not in rendered
 
 
-def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path):
+def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path, caplog):
     from fastmcp import FastMCP
 
     server = FastMCP("test")
@@ -107,6 +108,7 @@ def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path):
         material_paths=[["body"]],
     )
     case.update(tool="read_page", arguments={"page": "private-page"})
+    caplog.set_level(logging.INFO, logger="exomem.recall_canary")
 
     report = _run_canary(tmp_path, server, [case])
 
@@ -114,6 +116,10 @@ def test_mcp_canary_accepts_a_positive_read_page_case(tmp_path):
     assert report["positive_coverage"]["read_page"]["successful_cases"] == 1
     assert report["verdict"] == "passed"
     assert "private-page" not in json.dumps(report)
+    # A pass is an event too, so the event log gives the canary's pass rate, not only its failures.
+    events = [record.event for record in caplog.records if hasattr(record, "event")]
+    assert "recall_canary_passed" in events
+    assert "recall_canary_failed" not in events
 
 
 @pytest.mark.parametrize("tool", ["search_memory", "recall_context"])
