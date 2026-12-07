@@ -62,6 +62,21 @@ def _resolve_existing(found: dict[str, str], source: str) -> str:
     return next((found[name] for name in NAMES if name in found), "")
 
 
+def _env_values(lines: list[str]) -> dict[str, str]:
+    """The state-root settings a dotenv's lines name, each name's last value as python-dotenv gives it."""
+    found: dict[str, str] = {}
+    for line in lines:
+        name, sep, value = line.partition("=")
+        if sep and name.strip() in NAMES:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1].replace(r'\"', '"').replace(r"\\", "\\")
+            elif len(value) >= 2 and value[0] == value[-1] == "'":
+                value = value[1:-1]
+            found[name.strip()] = value
+    return found
+
+
 def read(unit: Path, platform: str) -> Binding:
     """Read the unit's binding. Raise `BindingError` or `OSError` when it cannot be read; never guess."""
     if platform == "Darwin":
@@ -69,6 +84,13 @@ def read(unit: Path, platform: str) -> Binding:
         environment = payload.setdefault("EnvironmentVariables", {})
         existing = _resolve_existing({name: str(environment[name]) for name in NAMES if name in environment}, str(unit))
         return Binding(platform, unit, existing, payload=payload)
+    if platform == "Windows":
+        # `unit` is the managed service's dotenv itself: the pin is a line in the NSSM app
+        # directory's `.env` (scripts/_service-common.ps1's Get-ExomemDotenvStateRootBinding).
+        if not unit.is_file():
+            raise BindingError("the managed service dotenv is missing")
+        lines = unit.read_text(encoding="utf-8").splitlines()
+        return Binding(platform, unit, _resolve_existing(_env_values(lines), str(unit)), lines=lines)
     text = unit.read_text(encoding="utf-8")
     match = re.search(r"(?m)^EnvironmentFile=([^\n]+)$", text)
     if not match:
@@ -76,14 +98,27 @@ def read(unit: Path, platform: str) -> Binding:
     encoded = match.group(1).strip().lstrip("-")
     env_path = Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), encoded))
     lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
-    found: dict[str, str] = {}
+    return Binding(platform, env_path, _resolve_existing(_env_values(lines), str(env_path)), lines=lines)
+
+
+def _windows_env_lines(lines: list[str], value: str) -> list[str]:
+    """The service dotenv's lines with the binding written `EVERMATTER_STATE_ROOT=value`, unquoted.
+
+    Mirrors `Ensure-ExomemDotenvStateRootBinding` in scripts/_service-common.ps1: the new binding
+    takes the first state-root line's place (and its indentation), the other names for it go, and a
+    dotenv without one gains it at the end, so the file never holds two names for the state root.
+    """
+    kept, written = [], False
     for line in lines:
-        name, sep, value = line.partition("=")
-        if sep and name in NAMES:
-            if len(value) >= 2 and value[0] == value[-1] == '"':
-                value = value[1:-1].replace(r'\"', '"').replace(r"\\", "\\")
-            found[name] = value
-    return Binding(platform, env_path, _resolve_existing(found, str(env_path)), lines=lines)
+        if line.partition("=")[0].strip() in NAMES:
+            if not written:
+                kept.append(f"{line[: len(line) - len(line.lstrip())]}{EMITTED}={value}")
+                written = True
+            continue
+        kept.append(line)
+    if not written:
+        kept.append(f"{EMITTED}={value}")
+    return kept
 
 
 def write(binding: Binding, value: str) -> None:
@@ -94,6 +129,12 @@ def write(binding: Binding, value: str) -> None:
             environment.pop(name, None)
         environment[EMITTED] = value
         _atomic_write(binding.path, plistlib.dumps(binding._payload, sort_keys=False))
+        return
+    if binding.platform == "Windows":
+        # The dotenv reader is python-dotenv, which takes the line as written: no quoting, unlike the
+        # systemd env-file grammar the POSIX branch quotes for.
+        binding.path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(binding.path, ("\n".join(_windows_env_lines(binding._lines, value)) + "\n").encode())
         return
     rendered = value.replace("\\", "\\\\").replace('"', r"\"")
     written = False

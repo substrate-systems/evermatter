@@ -1,8 +1,9 @@
 """`evermatter move-state`: the one command that renames the machine-local state to the new product name.
 
 Every test builds the machine layout in a temporary HOME and state tree and runs the real command, so no
-test reaches the real state home, the real config file or the real service. The Windows layout is planned
-on any host by replacing `machine_paths.system`; the command itself refuses on Windows.
+test reaches the real state home, the real config file or the real service. The Windows layout runs on
+any host by replacing `machine_paths.system` and standing `sc.exe` and `cmd` up on PATH; the registry
+read is stubbed behind `_windows_service_parameters`.
 """
 
 from __future__ import annotations
@@ -257,7 +258,10 @@ def test_the_windows_layout_moves_the_state_home_and_then_its_nested_journals(
 ) -> None:
     """platformdirs nests the journals under the product name twice; the machine-wide config folder never moves."""
     local = tmp_path / "AppData" / "Local"
+    programdata = tmp_path / "ProgramData"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
     monkeypatch.setattr(machine_paths, "system", lambda: "windows")
 
     forward = {move.key: (move.found, move.src, move.dst) for move in state_move.plan()}
@@ -271,6 +275,13 @@ def test_the_windows_layout_moves_the_state_home_and_then_its_nested_journals(
         local / "evermatter" / "evermatter" / "local-imports",
     )
     assert undo == ["journals:cloud-imports", "journals:local-imports", "state-home"]
+    # The machine-wide folder keeps its name: no move touches it or the mode config it holds.
+    assert mode.config_path() == programdata / "exomem" / "config.json"
+    assert not any(
+        programdata == path or programdata in path.parents
+        for move in (*state_move.plan(), *state_move.plan(undo=True))
+        for path in (move.found, move.src, move.dst)
+    )
 
 
 def _load_hook(name: str):
@@ -420,23 +431,233 @@ def test_an_unreadable_service_setting_refuses_before_anything_moves(
     assert _readers() == machine.old()
 
 
-def test_the_command_refuses_on_windows_without_changing_anything(
-    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The managed service pins its state root in the app `.env`, which no link can carry, so the move is refused."""
-    _install_old_layout(machine)
-    monkeypatch.setenv("LOCALAPPDATA", str(machine.state_home_base))
-    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+def _fake_service_manager(directory: Path, log: Path) -> Path:
+    """An `sc.exe` and a `cmd` stand-in: the service state lives in a file, `mklink /J` makes a symlink."""
+    sc = directory / "sc.exe"
+    sc.write_text(
+        f"""#!/bin/bash
+echo "$*" >> '{log}'
+verb="$1"; name="$2"; state_file='{directory}'/"sc-$name.state"
+case "$verb" in
+  query) [[ -f "$state_file" ]] && state="$(cat "$state_file")" || state=STOPPED
+         [[ "$state" == RUNNING ]] && printf '        STATE              : 4  RUNNING\\n' || printf '        STATE              : 1  STOPPED\\n' ;;
+  stop)  echo STOPPED > "$state_file" ;;
+  start) echo RUNNING > "$state_file" ;;
+esac
+exit 0
+""",
+        encoding="utf-8",
+    )
+    sc.chmod(sc.stat().st_mode | stat.S_IXUSR)
+    cmd = directory / "cmd"
+    cmd.write_text(
+        """#!/bin/bash
+if [[ "$1" == "/c" && "$2" == "mklink" && "$3" == "/J" ]]; then ln -s "$5" "$4"; exit 0; fi
+echo "unsupported command: $*" >&2
+exit 1
+""",
+        encoding="utf-8",
+    )
+    cmd.chmod(cmd.stat().st_mode | stat.S_IXUSR)
+    return sc
 
-    for argv in (["move-state"], ["move-state", "--dry-run"], ["move-state", "--undo"]):
-        assert cli.main(argv) == 2, argv
+
+def test_the_windows_move_stops_repins_and_starts_the_service(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The managed service's `.env` pin follows the data; the junctions and %ProgramData% name are right."""
+    local = machine.state_home_base
+    programdata = tmp_path / "ProgramData"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("PROGRAMDATA", str(programdata))
+    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+    old_home, new_home = local / "exomem", local / "evermatter"
+    (old_home / "state").mkdir(parents=True)
+    (old_home / "state" / "marker").write_text("index data", encoding="utf-8")
+    for folder in machine_paths.JOURNAL_FOLDERS:
+        (old_home / "exomem" / folder).mkdir(parents=True)
+    (programdata / "exomem").mkdir(parents=True)
+    (programdata / "exomem" / "config.json").write_text('{"mode": "quiet"}', encoding="utf-8")
+    app_dir = tmp_path / "service-app"
+    app_dir.mkdir()
+    env_file = app_dir / ".env"
+    env_file.write_text(
+        f"EVERMATTER_VAULT_PATH={tmp_path / 'vault'}\nEVERMATTER_STATE_ROOT={old_home / 'state'}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        state_move,
+        "_windows_service_parameters",
+        lambda name: {
+            "exomem": {
+                "Application": str(tmp_path / "venv" / "bin" / "python.exe"),
+                "AppParameters": "-m exomem --transport streamable-http",
+                "AppDirectory": str(app_dir),
+            }
+        }.get(name),
+    )
+    (tmp_path / "sc-exomem.state").write_text("RUNNING", encoding="utf-8")
+    sc, log = _fake_service_manager(tmp_path, tmp_path / "sc.log"), tmp_path / "sc.log"
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("sc.exe") == str(sc) and shutil.which("cmd") is not None  # the shims, never the real tools
+
+    assert cli.main(["move-state"]) == 0
+    out = capsys.readouterr().out
+
+    assert (new_home / "state" / "marker").read_text(encoding="utf-8") == "index data"
+    assert (new_home / "evermatter" / "local-imports").is_dir()
+    # The junction stand-in at the old state home reaches the moved data; ProgramData keeps its name.
+    assert machine_paths.links_to(old_home, new_home)
+    assert (programdata / "exomem" / "config.json").read_text(encoding="utf-8") == '{"mode": "quiet"}'
+    assert not os.path.lexists(machine.home / ".exomem") and not os.path.lexists(machine.home / ".evermatter")
+    # The .env pin is rewritten unquoted, the way python-dotenv and the PowerShell writer leave it.
+    assert f"EVERMATTER_STATE_ROOT={new_home / 'state'}\n" in env_file.read_text(encoding="utf-8")
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls.index("stop exomem") < calls.index("start exomem")
+    assert "service: exomem state root setting now" in out
+
+
+def test_the_windows_dotenv_pin_rewrite_keeps_other_lines_and_stays_unquoted(tmp_path: Path) -> None:
+    """python-dotenv reads the pin as written: a quoted rewrite or a lost line would break the service."""
+    env = tmp_path / ".env"
+    env.write_text(
+        "EVERMATTER_VAULT_PATH=/vault\nEVERMATTER_STATE_ROOT=/old/exomem/state\n# kept comment\nOTHER=yes\n",
+        encoding="utf-8",
+    )
+    binding = service_state_binding.read(env, "Windows")
+    assert binding.existing == "/old/exomem/state"
+
+    service_state_binding.write(binding, "/new/evermatter/state")
+
+    assert env.read_text(encoding="utf-8") == (
+        "EVERMATTER_VAULT_PATH=/vault\nEVERMATTER_STATE_ROOT=/new/evermatter/state\n# kept comment\nOTHER=yes\n"
+    )
+    assert service_state_binding.read(env, "Windows").existing == "/new/evermatter/state"
+
+
+def test_the_windows_service_calls_and_junction_run_as_list_arguments() -> None:
+    """sc.exe and mklink go out as argv lists, so a path with spaces never meets a shell string."""
+    assert state_move._sc_exe_argv("stop", "exomem") == ["sc.exe", "stop", "exomem"]
+    assert state_move._junction_argv(Path("/old path"), Path("/new path")) == [
+        "cmd",
+        "/c",
+        "mklink",
+        "/J",
+        "/old path",
+        "/new path",
+    ]
+    assert state_move._sc_state("        STATE              : 4  RUNNING\n") is True
+    assert state_move._sc_state("        STATE              : 1  STOPPED\n") is False
+    assert state_move._sc_state("SERVICE_NAME: exomem\n") is False
+
+
+def _fake_systemctl_units(directory: Path, log: Path) -> Path:
+    """A `systemctl` that keeps one worker per unit alive between `start` and `stop` and logs each call."""
+    shim = directory / "systemctl"
+    shim.write_text(
+        f"""#!/bin/bash
+echo "$*" >> '{log}'
+unit=""; prev=""
+for arg in "$@"; do case "$prev" in show|stop|start) unit="$arg" ;; esac; prev="$arg"; done
+pid_file='{directory}'/"worker-$unit.pid"
+pid="$(cat "$pid_file" 2>/dev/null || echo 0)"
+case "$*" in
+  *" show "*) [[ "$pid" == 0 ]] && printf 'ActiveState=inactive\\nMainPID=0\\n' || printf 'ActiveState=active\\nMainPID=%s\\n' "$pid" ;;
+  *" stop "*) kill "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done; echo 0 > "$pid_file" ;;
+  *" start "*) setsid sleep 300 >/dev/null 2>&1 & echo $! > "$pid_file" ;;
+esac
+exit 0
+""",
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim
+
+
+def _spawn_worker() -> int:
+    """A detached `sleep` standing in for a service's worker; init reaps it once killed."""
+    return int(
+        subprocess.run(
+            ["bash", "-c", "setsid sleep 300 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True, check=True
+        ).stdout
+    )
+
+
+def test_every_unit_that_uses_the_state_is_stopped_repinned_and_started(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A second unit with its own EnvironmentFile pins the same store and moves with it, not just the default."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_one, env_two = tmp_path / "one.env", tmp_path / "two.env"
+    env_one.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    env_two.write_text(f'EXOMEM_STATE_ROOT="{machine.old()["state"]}"\nOTHER_SETTING=kept\n', encoding="utf-8")
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_one}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    (unit_dir / "exomem-lease-coordinator.service").write_text(
+        f"[Service]\nEnvironmentFile={env_two}\n"
+        f"ExecStart=/venv/bin/python -m exomem.lease_coordinator --database {tmp_path}/leases.sqlite\n",
+        encoding="utf-8",
+    )
+    worker_pids = {}
+    for name in ("exomem", "exomem-lease-coordinator"):
+        worker_pids[name] = _spawn_worker()
+        (tmp_path / f"worker-{name}.pid").write_text(str(worker_pids[name]), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    restarted: dict[str, int] = {}
+    try:
+        assert cli.main(["move-state"]) == 0
+        out = capsys.readouterr().out
+        calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()
+        restarted = {
+            name: int((tmp_path / f"worker-{name}.pid").read_text(encoding="utf-8"))
+            for name in worker_pids
+        }
+    finally:
+        for pid in {*worker_pids.values(), *restarted.values()} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    for name in ("exomem", "exomem-lease-coordinator"):
+        verbs = {verb: next(i for i, c in enumerate(calls) if c.split() == ["--user", verb, name]) for verb in ("stop", "start")}
+        assert verbs["stop"] < verbs["start"], name
+        assert restarted[name] not in (0, worker_pids[name]), name
+    assert env_one.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert env_two.read_text(encoding="utf-8") == (
+        f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\nOTHER_SETTING=kept\n'
+    )
+    assert out.count("service: started again") == 2
+
+
+def test_a_unit_that_names_a_moving_path_where_it_cannot_be_rewritten_refuses(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An ExecStart path inside the state home can only be a stale name after the move: refuse and name it."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_file = tmp_path / "lease.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    database = machine.old()["state"] / "leases.sqlite"
+    (unit_dir / "exomem-lease-coordinator.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\n"
+        f"ExecStart=/venv/bin/python -m exomem.lease_coordinator --database {database}\n",
+        encoding="utf-8",
+    )
+
+    assert cli.main(["move-state"]) == 2
     refusal = capsys.readouterr().err
-    assert refusal.count("not available on Windows yet") == 3
-    assert "keeps working on its current paths" in refusal
-    for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
-        assert name.is_dir() and not name.is_symlink()
+    assert refusal.startswith("Nothing moved.")
+    assert "exomem-lease-coordinator" in refusal
+    assert str(database) in refusal
+    assert _readers() == machine.old()
     assert not os.path.lexists(machine.state_home_base / "evermatter")
-    assert not os.path.lexists(machine.home / ".evermatter")
 
 
 def test_a_failed_pin_rewrite_rolls_the_move_back(
@@ -463,7 +684,7 @@ def test_a_failed_pin_rewrite_rolls_the_move_back(
     assert cli.main(["move-state", "--service-stopped"]) == 1
     report = capsys.readouterr().err
     assert report.startswith("Rolled back, nothing is moved:")
-    assert "could not set the service's state root" in report
+    assert "could not set the exomem service's state root" in report
     assert _readers() == machine.old()
     for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
         assert name.is_dir() and not name.is_symlink()

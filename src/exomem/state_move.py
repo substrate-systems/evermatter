@@ -1,23 +1,27 @@
 """`evermatter move-state`: rename the machine-local product directories to the new name.
 
-OpenSpec change `rename-stored-identifiers-to-evermatter`, design D6. On POSIX the command renames
-every location that `machine_paths` names from the `exomem` name to `evermatter` (`--undo` renames
-them back) and leaves a symbolic link at each old path. Each rename is one `os.rename`, atomic and
-free of extra disk. The machine's one name decision (`machine_paths.name_for`) flips with the state
-home, so every reader follows at once, and the links carry a stale path of an older release or an
-old hook to the same data. What opens a stale path securely fails closed through a link, never on an
-empty store, which is why the service's own state root setting is rewritten rather than left on the
-link. `--undo` removes the old-path links and leaves a link at each new path, so a process the scan
-missed writes through it into the restored store instead of recreating a real directory that the
-name decision would prefer over it. The command refuses on Windows: the managed service's pin there
-lives in the app directory's `.env`, which the command does not rewrite, and the service's secure
-directory walk refuses the reparse point a link would need.
+OpenSpec change `rename-stored-identifiers-to-evermatter`, design D6. On Linux, macOS and Windows
+the command renames every location that `machine_paths` names from the `exomem` name to
+`evermatter` (`--undo` renames them back) and leaves a link at each old path: a symbolic link on
+POSIX, a directory junction on Windows. Each rename is one `os.rename`, atomic and free of extra
+disk. The machine's one name decision (`machine_paths.name_for`) flips with the state home, so
+every reader follows at once, and the links carry a stale path of an older release or an old hook
+to the same data. What opens a stale path securely fails closed through a link, never on an empty
+store, which is why each service's own state root setting is rewritten rather than left on the
+link. `--undo` removes the old-path links and leaves a link at each new path, so a process the
+scan missed writes through it into the restored store instead of recreating a real directory that
+the name decision would prefer over it. The Windows machine-wide folder under %ProgramData% (the
+mode config, logs and custody root) keeps its name; only the per-user locations move.
 
-The command moves nothing while the data may be in use. It stops the managed background service
-first and starts it again afterwards, whatever happens between. It refuses when both names hold
-data, when a rename would cross filesystems, while a service upgrade or install is unfinished or
-running, and while another process holds a lock or a file under a location. A failed rename or
-link rolls back every location already moved, so no location stays half-moved.
+The command moves nothing while the data may be in use. It stops every installed unit that runs
+the product — systemd user units, launchd agents and the Windows services — rewrites each pin that
+names a place inside a moving location, and starts each one that ran again afterwards, whatever
+happens between. It refuses when both names hold data, when a rename would cross filesystems,
+while a service upgrade or install is unfinished or running, while another process holds a lock or
+a file under a location, and while a unit names a moving path where the command cannot rewrite it
+(an ExecStart argument, another environment setting or an unreadable pin). A failed rename or link
+rolls back every location already moved, so no location stays half-moved; on Windows a rename
+refused over open handles lands in that rollback too.
 """
 
 from __future__ import annotations
@@ -26,15 +30,18 @@ import argparse
 import errno
 import os
 import plistlib
+import re
+import shlex
+import stat
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import machine_paths, service_state_binding
+from . import machine_paths, managed_runtime, service_state_binding
 
 
 @dataclass(frozen=True)
@@ -241,7 +248,7 @@ def _users(moves: list[Move]) -> list[str]:
             return _users_on_macos(roots)
         except (OSError, subprocess.TimeoutExpired):
             return []
-    return []  # the command refuses on Windows before this runs; no other layout has a scan
+    return []  # Windows relies on the rename itself failing on open handles; no other layout has a scan
 
 
 # --------------------------------------------------------------------------- #
@@ -299,39 +306,265 @@ def _launchd_state(service_id: str) -> tuple[bool, int]:
     return True, int(pids[0]) if pids and pids[0].isdigit() else 0
 
 
-def find_service() -> Service | None:
-    """The installed service, or None. Raise `Refusal` when it exists but cannot be read."""
+#: Unit-file name prefixes that mark a service as the product's even when its ExecStart is a wrapper.
+UNIT_NAME_PREFIXES = ("exomem", "evermatter")
+#: The launchd label prefix the installer writes (scripts/_service-common.sh renders `com.exomem.*`).
+LAUNCHD_LABEL_PREFIXES = ("com.exomem", "com.evermatter")
+#: The NSSM service names _service-common.ps1's ExomemServiceNames tries, in the same order.
+WINDOWS_SERVICE_NAMES = ("exomem", "kb-mcp")
+
+_SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _unit_directory() -> Path:
+    """The systemd user unit directory the installer writes to (the `~/.config/systemd/user` tree)."""
+    config = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    return (Path(config) if config else Path.home() / ".config") / "systemd" / "user"
+
+
+def _words(value: str) -> list[str]:
+    """One directive or parameter string's argument vector; systemd's ExecStart prefixes come off."""
+    value = value.lstrip("@-:+! \t")
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return value.split()
+
+
+def _runs_product(words: list[str]) -> bool:
+    """Whether an argument vector launches the product: `-m exomem…`/`-m evermatter…` or its console script."""
+    for index, word in enumerate(words):
+        if word == "-m" and index + 1 < len(words) and words[index + 1].split(".")[0] in UNIT_NAME_PREFIXES:
+            return True
+        base = word.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+        if base.removesuffix(".exe") in UNIT_NAME_PREFIXES:
+            return True
+    return False
+
+
+def _moving_args_in(words: list[str], moves: list[Move]) -> list[str]:
+    """The argument words that name a path inside a location that moves — where nothing rewrites them."""
+    found = []
+    for word in words:
+        name, sep, value = word.partition("=")
+        # `NAME=value` and `--flag=value` words name the path in the value; `--flag value` is caught by the next word.
+        token = value if sep and (_SETTING_NAME.fullmatch(name.strip()) or name.startswith("-")) else word
+        if _path_in_moves(token, moves) is not None:
+            found.append(word.strip())
+    return found
+
+
+def _env_moving_args(lines: list[str], moves: list[Move]) -> list[str]:
+    """The non-pin settings in a dotenv or unit env file that name a path inside a moving location."""
+    found = []
+    for line in lines:
+        name, sep, value = line.partition("=")
+        name = name.strip()
+        if not sep or not _SETTING_NAME.fullmatch(name) or name in service_state_binding.NAMES:
+            continue  # blanks and comments hold no value; the pin lines themselves are rewritten
+        if _path_in_moves(value.strip().strip('"').strip("'"), moves) is not None:
+            found.append(f"{name}={value.strip()}")
+    return found
+
+
+def _unit_moving_args(text: str, moves: list[Move]) -> list[str]:
+    """The words of a systemd unit file that name a moving path outside its EnvironmentFile.
+
+    `EnvironmentFile=` is skipped: its path resolves through the link the move leaves, and the pin
+    the file holds is the one thing this command rewrites.
+    """
+    found = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        if key.strip() == "EnvironmentFile":
+            continue
+        for word in _moving_args_in(_words(value), moves):
+            found.append(f"{key.strip()}: {word}")
+    return found
+
+
+def _plist_moving_args(payload: dict, moves: list[Move]) -> list[str]:
+    """The plist's program arguments and non-pin environment values that name a moving path."""
+    words = [str(arg) for arg in payload.get("ProgramArguments", [])]
+    workdir = payload.get("WorkingDirectory")
+    if isinstance(workdir, str):
+        words.append(workdir)
+    for key, value in payload.get("EnvironmentVariables", {}).items():
+        if str(key) not in service_state_binding.NAMES:
+            words.append(f"{key}={value}")
+    return _moving_args_in(words, moves)
+
+
+def _windows_service_parameters(name: str) -> dict[str, str] | None:
+    """NSSM's Parameters values for the service (Application, AppParameters, AppDirectory), or None.
+
+    The registry read mirrors Get-ExomemServiceAppDirectory in scripts/_service-common.ps1: it needs
+    no elevation, and a service that is not installed or was not installed by NSSM reads as absent.
+    """
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{name}\Parameters")
+    except OSError:
+        return None
+    with key:
+        params = {}
+        for value_name in ("Application", "AppParameters", "AppDirectory"):
+            try:
+                params[value_name] = os.path.expandvars(str(winreg.QueryValueEx(key, value_name)[0]))
+            except OSError:
+                pass
+    return params
+
+
+def _sc_exe_argv(*args: str) -> list[str]:
+    """An `sc.exe` call as an argv list. The installer grants the user start and stop rights, so
+    `sc.exe stop|start|query` runs unelevated (scripts/install-service.ps1, scripts/upgrade.ps1)."""
+    return ["sc.exe", *args]
+
+
+def _sc_state(stdout: str) -> bool:
+    """Whether `sc.exe query` shows the service up; pending states count as up, like activating."""
+    match = re.search(r"(?m)^\s*STATE\s*:\s*\d+\s+(\w+)", stdout)
+    return match is not None and match.group(1) != "STOPPED"
+
+
+def _windows_state(service_id: str) -> tuple[bool, int]:
+    out = _call(_sc_exe_argv("query", service_id), timeout=60)
+    # The SCM state is the proof Windows offers; a leftover worker process makes the rename fail.
+    return _sc_state(out), 0
+
+
+def _windows_services(pending: list[Move]) -> list[Service]:
+    """The installed NSSM services, each with its `.env` binding and SCM state."""
+    services, problems = [], []
+    for name in WINDOWS_SERVICE_NAMES:
+        try:
+            params = _windows_service_parameters(name)
+        except OSError as error:
+            problems.append(f"{name}: its service parameters cannot be read ({error})")
+            continue
+        if params is None:
+            continue
+        app_directory = params.get("AppDirectory", "").strip()
+        if not app_directory:
+            problems.append(f"{name}: its service parameters name no AppDirectory, so its .env state root cannot be read")
+            continue
+        env = Path(app_directory) / ".env"
+        try:
+            binding = service_state_binding.read(env, "Windows")
+        except (service_state_binding.BindingError, OSError, UnicodeError) as error:
+            problems.append(f"{name}: could not read {env} or its state root setting ({error})")
+            continue
+        for word in _moving_args_in(
+            [params.get("Application", ""), *params.get("AppParameters", "").split()], pending
+        ):
+            problems.append(f"{name}: {word} (service parameter) names a path that moves; set it yourself")
+        for line in _env_moving_args(binding._lines, pending):
+            problems.append(f"{name}: {line} in {env} names a path that moves; set it yourself")
+        if len(problems):
+            continue  # the run refuses on this service; its state is not needed
+        try:
+            running, pid = _windows_state(name)
+        except ServiceError as error:
+            services.append(Service(env, name, "Windows", binding, None, 0, None, str(error)))
+            continue
+        services.append(Service(env, name, "Windows", binding, running, pid, None))
+    if problems:
+        raise Refusal(
+            "Installed units stand in the way; fix each, then run it again.\n  " + "\n  ".join(problems)
+        )
+    return services
+
+
+def _service_state(service_id: str, platform: str) -> tuple[bool, int]:
+    if platform == "Darwin":
+        return _launchd_state(service_id)
+    if platform == "Windows":
+        return _windows_state(service_id)
+    return _systemd_state(service_id)
+
+
+def find_services(pending: list[Move]) -> list[Service]:
+    """Every installed unit that runs the product, in install order; or Refusal naming each blocker.
+
+    A unit is collected when its name wears the product or its arguments launch it. A unit whose
+    state root setting cannot be read, or that names a moving path where the command cannot rewrite
+    it, makes the command refuse before anything stops — nothing can prove which store it uses or
+    that it would keep working.
+    """
     layout = machine_paths.system()
     if layout == "windows":
-        return None
+        return _windows_services(pending)
     if layout == "macos":
-        unit = Path.home() / "Library" / "LaunchAgents" / "com.exomem.plist"
+        candidates = sorted(
+            path
+            for prefix in LAUNCHD_LABEL_PREFIXES
+            for path in (Path.home() / "Library" / "LaunchAgents").glob(f"{prefix}*.plist")
+        )
     else:
-        from . import managed_runtime
-
-        unit = managed_runtime.default_unit_path()
-    if not unit.is_file():
-        return None
-    platform = "Darwin" if layout == "macos" else "Linux"
-    try:
-        # A setting that cannot be read never counts as no setting: the service could start on an empty store.
-        binding = service_state_binding.read(unit, platform)
-        service_id = str(plistlib.loads(unit.read_bytes())["Label"]) if layout == "macos" else unit.name.removesuffix(".service")
-    except (service_state_binding.BindingError, OSError, UnicodeError, ValueError, KeyError) as error:
+        candidates = sorted(_unit_directory().glob("*.service"))
+    services, problems = [], []
+    for unit in candidates:
+        text = ""
+        if layout == "macos":
+            try:
+                payload = plistlib.loads(unit.read_bytes())
+            except (OSError, ValueError):
+                payload = None
+            if payload is not None and not _runs_product([str(arg) for arg in payload.get("ProgramArguments", [])]):
+                continue  # the label prefix names it, but its program is not the product
+            platform = "Darwin"
+            service_id = str(payload["Label"]) if payload is not None and "Label" in payload else unit.stem
+        else:
+            try:
+                text = unit.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                pass  # unreadable: keep it only when the name claims it, so the pin read below reports
+            vectors = [
+                _words(line.partition("=")[2])
+                for line in text.splitlines()
+                if line.strip().startswith(("ExecStart=", "ExecStartPre=", "ExecStartPost="))
+            ]
+            if not any(_runs_product(vector) for vector in vectors) and not unit.name.startswith(UNIT_NAME_PREFIXES):
+                continue
+            platform = "Linux"
+            service_id = unit.name.removesuffix(".service")
+        try:
+            # A setting that cannot be read never counts as no setting: the service could start on an empty store.
+            binding = service_state_binding.read(unit, platform)
+        except (service_state_binding.BindingError, OSError, UnicodeError, ValueError, KeyError) as error:
+            problems.append(
+                f"Could not read the service unit {unit} or its state root setting ({error}). "
+                "Nothing can prove which store the service uses."
+            )
+            continue
+        if platform == "Darwin":
+            unrewritable = _plist_moving_args(binding._payload, pending)
+        else:
+            unrewritable = _unit_moving_args(text, pending)
+        for word in unrewritable:
+            problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
+        if platform != "Darwin":
+            for line in _env_moving_args(binding._lines, pending):
+                problems.append(f"{service_id}: {line} in {binding.path} names a path that moves; set it yourself")
+        if len(problems):
+            continue  # the run refuses on this unit; its state is not needed
+        runtime = managed_runtime.runtime_dir(unit) if platform == "Linux" else None
+        try:
+            running, pid = _service_state(service_id, platform)
+        except ServiceError as error:
+            services.append(Service(unit, service_id, platform, binding, None, 0, runtime, str(error)))
+            continue
+        services.append(Service(unit, service_id, platform, binding, running, pid, runtime))
+    if problems:
         raise Refusal(
-            f"Could not read the service unit {unit} or its state root setting ({error}). Nothing can prove which "
-            "store the service uses, so fix the unit, then run it again."
-        ) from error
-    runtime = None
-    if layout != "macos":
-        from . import managed_runtime
-
-        runtime = managed_runtime.runtime_dir(unit)
-    try:
-        running, pid = (_launchd_state if layout == "macos" else _systemd_state)(service_id)
-    except ServiceError as error:
-        return Service(unit, service_id, platform, binding, None, 0, runtime, str(error))
-    return Service(unit, service_id, platform, binding, running, pid, runtime)
+            "Installed units stand in the way; fix each, then run it again.\n  " + "\n  ".join(problems)
+        )
+    return services
 
 
 def _stop(service: Service) -> None:
@@ -339,6 +572,9 @@ def _stop(service: Service) -> None:
     if service.platform == "Darwin":
         _call(["launchctl", "bootout", f"gui/{os.getuid()}/{service.service_id}"], timeout=120)
         state = _launchd_state
+    elif service.platform == "Windows":
+        _call(_sc_exe_argv("stop", service.service_id), timeout=120)
+        state = _windows_state
     else:
         _call(["systemctl", "--user", "stop", service.service_id], timeout=300)
         state = _systemd_state
@@ -367,6 +603,9 @@ def _start(service: Service) -> str:
         _call(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(service.unit)], timeout=120)
         _call(["launchctl", "kickstart", f"gui/{os.getuid()}/{service.service_id}"], timeout=120)
         running, pid = _launchd_state(service.service_id)
+    elif service.platform == "Windows":
+        _call(_sc_exe_argv("start", service.service_id), timeout=120)
+        running, pid = _windows_state(service.service_id)
     else:
         _call(["systemctl", "--user", "start", service.service_id], timeout=300)
         running, pid = _systemd_state(service.service_id)
@@ -380,7 +619,6 @@ def _operator_lock(runtime: Path | None) -> Iterator[None]:
         yield  # no managed runtime: no operator can hold it
         return
     import fcntl
-    import stat
 
     path = runtime / "operator.lock"
     try:
@@ -395,6 +633,15 @@ def _operator_lock(runtime: Path | None) -> Iterator[None]:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             raise Refusal(f"A service upgrade or install holds {path}. Let it finish, then run it again.") from error
+        yield
+
+
+@contextmanager
+def _operator_locks(runtimes: list[Path | None]) -> Iterator[None]:
+    """Every distinct managed unit's operator lock held at once, so no upgrade races the move."""
+    with ExitStack() as stack:
+        for runtime in dict.fromkeys(runtime for runtime in runtimes if runtime is not None):
+            stack.enter_context(_operator_lock(runtime))
         yield
 
 
@@ -413,8 +660,6 @@ def _unfinished_operation(service: Service) -> str | None:
 
     Each names the state root it works on; moving the store under it would strand that operation.
     """
-    from . import managed_runtime
-
     receipt = _transition_receipt(service)
     if os.path.lexists(receipt):
         return f"An interrupted service upgrade left {receipt}. Finish it with `bash scripts/upgrade.sh --resume-stopped-transition`"
@@ -434,20 +679,56 @@ def _unfinished_operation(service: Service) -> str | None:
 # --------------------------------------------------------------------------- #
 
 
-def _pin_target(pin: str, frm: str, to: str) -> str | None:
-    """The pin rewritten to the new name, when it names a place in the state home that moves; else None.
+def _move_roots(move: Move) -> list[tuple[Path, Path]]:
+    """(old spelling, new spelling) pairs for one location: literal, then through its resolved parent.
 
-    It matches the words of the path, never its resolution: a pin that reaches the state home through
-    another link keeps working through the link this command leaves. The unresolved and the resolved state
-    folder both count, because the installer writes the pin resolved.
+    The resolved folder counts as well as the literal one, because the installer writes a pin resolved.
+    """
+    old, new = move.old, move.new
+    return list(
+        dict.fromkeys(
+            (
+                (Path(os.path.normpath(old)), Path(os.path.normpath(new))),
+                (Path(os.path.realpath(old.parent)) / old.name, Path(os.path.realpath(old.parent)) / new.name),
+            )
+        )
+    )
+
+
+def _pin_target_in_moves(pin: str, moves: list[Move]) -> str | None:
+    """The pin rewritten to the moved path, when it names a place inside a location that moves; else None.
+
+    It matches the words of the path, never its resolution: a pin that reaches a location through
+    another link keeps working through the link this command leaves.
     """
     if not pin:
         return None
-    path = Path(os.path.normpath(Path(pin).expanduser()))
-    base = machine_paths.state_base()
-    for folder in dict.fromkeys((Path(os.path.normpath(base)), Path(os.path.realpath(base)))):
-        if path.is_relative_to(folder / frm):
-            return str(folder / to / path.relative_to(folder / frm))
+    try:
+        path = Path(os.path.normpath(Path(pin).expanduser()))
+    except (OSError, ValueError):
+        return None
+    for move in moves:
+        for old_root, new_root in _move_roots(move):
+            if path.is_relative_to(old_root):
+                return str(new_root / path.relative_to(old_root))
+    return None
+
+
+def _path_in_moves(token: str, moves: list[Move]) -> Path | None:
+    """The location that moves which `token` names inside, or None; like `_pin_target_in_moves`, for any word."""
+    token = token.strip().strip('"').strip("'")
+    if not token:
+        return None
+    try:
+        path = Path(token).expanduser()
+    except (OSError, ValueError):
+        return None
+    if not path.is_absolute():
+        return None
+    path = Path(os.path.normpath(path))
+    for move in moves:
+        if any(path.is_relative_to(old_root) for old_root, _ in _move_roots(move)):
+            return move.old
     return None
 
 
@@ -470,12 +751,27 @@ class Refusal(Exception):
     """The command stopped before it renamed anything; the message says what to change."""
 
 
+def _junction_argv(link: Path, target: Path) -> list[str]:
+    """`cmd /c mklink /J LINK TARGET` as an argv list — the supported junction, never a shell string."""
+    return ["cmd", "/c", "mklink", "/J", str(link), str(target)]
+
+
 def _make_link(link: Path, target: Path) -> None:
+    if machine_paths.system() == "windows":
+        try:
+            _call(_junction_argv(link, target))
+        except ServiceError as error:
+            raise OSError(str(error)) from error
+        return
     os.symlink(os.path.relpath(target, link.parent), link)
 
 
 def _remove_link(link: Path) -> None:
-    os.unlink(link)
+    # A symlink is removed by unlink; a junction is a directory entry and goes by rmdir (never its target).
+    if stat.S_ISLNK(os.lstat(link).st_mode):
+        os.unlink(link)
+    else:
+        os.rmdir(link)
 
 
 def _prune(folder: Path) -> None:
@@ -530,6 +826,10 @@ def _revert(move: Move) -> None:
 def _describe(error: OSError) -> str:
     if error.errno == errno.EXDEV:
         return "the rename crosses filesystems"
+    if getattr(error, "winerror", None) in (32, 33):
+        # ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: Windows refuses to rename a directory
+        # another process holds open, so the check that scans processes has no Windows form.
+        return "another process holds it, or a file in it, open"
     return error.strerror or str(error)
 
 
@@ -591,8 +891,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="evermatter move-state",
         description=f"Rename the machine-local state directory, the mode config directory and the import journals from the "
-        f"old `{machine_paths.LEGACY_NAME}` name to `{machine_paths.NAME}`, and leave a link at each old path. Stops the "
-        "managed service first and starts it again afterwards. A machine that never runs this keeps working.",
+        f"old `{machine_paths.LEGACY_NAME}` name to `{machine_paths.NAME}`, and leave a link at each old path. Stops "
+        "every installed service that runs the product first and starts it again afterwards. A machine that never "
+        "runs this keeps working.",
     )
     parser.add_argument(
         "--undo",
@@ -617,9 +918,9 @@ class Run:
     to: str
     moves: list[Move]
     statuses: dict[str, str] = field(default_factory=dict)
-    service: Service | None = None
+    services: list[Service] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    #: Set when the service failed to start again after the move; the exit code reports it.
+    #: Set when a service failed to start again after the move; the exit code reports it.
     failed_start: bool = False
 
     def pending(self) -> list[Move]:
@@ -671,16 +972,19 @@ def _check(run: Run, *, scan: bool) -> None:
     if crossing:
         rows = "\n".join(_row("crosses", move) for move in crossing)
         raise Refusal(f"A rename would cross filesystems, which needs a copy. Put both names on one filesystem and run it again.\n{rows}")
-    service = run.service
-    if service is not None:
+    for service in run.services:
         unfinished = _unfinished_operation(service)
         if unfinished:
             raise Refusal(f"{unfinished}, then run it again.")
-        if run.args.undo and _pin_target(service.binding.existing, run.frm, run.to) is None and _strands_pin(service.binding.existing, run.pending()):
+        if (
+            run.args.undo
+            and _pin_target_in_moves(service.binding.existing, run.moves) is None
+            and _strands_pin(service.binding.existing, run.pending())
+        ):
             raise Refusal(
-                f"The service's state root setting ({service.binding.existing}, in {service.binding.path}) reaches the "
-                "state directory through another path, and no link will be left to keep it valid. Set it to the "
-                f"`{run.to}` path yourself, then run it again."
+                f"The {service.service_id} service's state root setting ({service.binding.existing}, in "
+                f"{service.binding.path}) reaches the state directory through another path, and no link will "
+                f"be left to keep it valid. Set it to the `{run.to}` path yourself, then run it again."
             )
     home = next((move.found for move in run.pending() if move.key == "state-home"), None)
     # The process check below sees only this account's processes; the lock probe also sees a lock whose holder it cannot read.
@@ -692,35 +996,52 @@ def _check(run: Run, *, scan: bool) -> None:
         raise Refusal(f"These processes use the data: {', '.join(users)}. Close them and run it again.")
 
 
-def _service_plan(run: Run) -> tuple[bool, str]:
-    """Whether this run stops the service, and the sentence that says what happens to it."""
-    service = run.service
-    if service is None:
-        return False, "service: none installed"
+def _service_plan(run: Run) -> tuple[list[Service], list[str]]:
+    """The services this run stops, and one line saying what happens to each installed one."""
+    services = run.services
+    if not services:
+        return [], ["service: none installed"]
     if run.args.service_stopped:
-        if service.running:
-            raise Refusal(f"--service-stopped was given, but the service {service.service_id} runs.")
-        return False, f"service: {service.service_id} is stopped (--service-stopped) and stays stopped"
-    if service.running is None:
-        raise Refusal(
-            f"Could not read whether the service {service.service_id} runs ({service.state_error}). Stop it yourself, "
-            "then run it with --service-stopped."
+        running = [service.service_id for service in services if service.running]
+        if running:
+            raise Refusal(f"--service-stopped was given, but the service {', '.join(running)} runs.")
+        return [], [f"service: {service.service_id} is stopped (--service-stopped) and stays stopped" for service in services]
+    for service in services:
+        if service.running is None:
+            raise Refusal(
+                f"Could not read whether the service {service.service_id} runs ({service.state_error}). Stop it "
+                "yourself, then run it with --service-stopped."
+            )
+    stops = [service for service in services if service.running]
+    lines = [
+        (
+            f"service: {service.service_id} is stopped before the move and started again after it"
+            if service.running
+            else f"service: {service.service_id} is not running and stays stopped"
         )
-    if service.running:
-        return True, f"service: {service.service_id} is stopped before the move and started again after it"
-    return False, f"service: {service.service_id} is not running and stays stopped"
+        for service in services
+    ]
+    return stops, lines
 
 
-def _pin_note(run: Run) -> str | None:
-    service = run.service
-    if service is None:
-        return None
-    target = _pin_target(service.binding.existing, run.frm, run.to)
-    if target is not None:
-        return f"service: state root setting {service.binding.existing} -> {target} (in {service.binding.path})"
-    if service.binding.existing:
-        return f"service: state root setting {service.binding.existing} is not in a location that moves; it stays"
-    return None
+def _pin_notes(run: Run) -> list[str]:
+    """One line per installed unit's state root setting: its rewritten path, or why it is left."""
+    lines = []
+    for service in run.services:
+        target = _pin_target_in_moves(service.binding.existing, run.moves)
+        if target is not None:
+            lines.append(
+                f"service: {service.service_id} state root setting {service.binding.existing} -> {target} "
+                f"(in {service.binding.path})"
+            )
+        elif service.binding.existing:
+            lines.append(
+                f"service: {service.service_id} state root setting {service.binding.existing} "
+                "is not in a location that moves; it stays"
+            )
+        else:
+            lines.append(f"service: {service.service_id} has no state root setting; it follows the state home")
+    return lines
 
 
 def main(argv: list[str]) -> int:
@@ -739,50 +1060,48 @@ def main(argv: list[str]) -> int:
 
 
 def _main(run: Run) -> int:
-    if machine_paths.system() == "windows":
-        raise Refusal("The move is not available on Windows yet; this machine keeps working on its current paths.")
     run.statuses = {move.key: classify(move) for move in run.moves}
     if not run.pending() and CONFLICT not in run.statuses.values():
         print(f"Nothing to move: no location holds data under the `{run.frm}` name that still needs to move.")
         return 0
-    run.service = find_service()
-    stops, service_line = _service_plan(run)
-    pin_line = _pin_note(run)
+    run.services = find_services(run.pending())
+    stops, service_lines = _service_plan(run)
+    pin_lines = _pin_notes(run)
     if run.args.dry_run:
         _check(run, scan=not stops)
         lines = [_row("would move" if run.statuses[move.key] == MOVE else run.statuses[move.key], move) for move in run.moves]
         print(f"Would move {len(run.pending())} location(s) from the `{run.frm}` name to `{run.to}`. Nothing changed.")
-        print("\n".join([*lines, f"  {service_line}", *([f"  {pin_line}"] if pin_line else [])]))
+        print("\n".join([*lines, *(f"  {line}" for line in service_lines), *(f"  {line}" for line in pin_lines)]))
         return 0
 
-    service = run.service
-    with _operator_lock(service.runtime if service is not None else None):
+    with _operator_locks([service.runtime for service in run.services]):
         _check(run, scan=not stops)
-        stopped = False
+        stopped: list[Service] = []
         try:
-            if stops:
-                assert service is not None
-                stopped = True  # set first: a stop that fails half-way still gets a start
+            for service in stops:
+                stopped.append(service)  # before the stop: a stop that fails half-way still gets a start
                 try:
                     _stop(service)
                 except ServiceError as error:
-                    raise Refusal(f"The service did not stop cleanly, so its state was left alone: {error}") from error
-                run.notes.append(f"service: stopped (pid {service.pid}) before the move")
-                _check(run, scan=True)  # the service is down: nothing may use the data now
-            outcome = _transact(run.moves, run.statuses, lambda: _rewrite_pin(run))
-        finally:
+                    raise Refusal(
+                        f"The {service.service_id} service did not stop cleanly, so its state was left alone: {error}"
+                    ) from error
+                run.notes.append(f"service: stopped {service.service_id} (pid {service.pid}) before the move")
             if stopped:
-                assert service is not None
+                _check(run, scan=True)  # the services are down: nothing may use the data now
+            outcome = _transact(run.moves, run.statuses, lambda: _rewrite_pins(run))
+        finally:
+            for service in stopped:
                 try:
-                    run.notes.append(f"service: started again ({_start(service)})")
+                    run.notes.append(f"service: started again ({service.service_id}, {_start(service)})")
                 except ServiceError as error:
                     run.failed_start = True
-                    run.notes.append(f"service: did NOT start again ({error}); start it yourself")
+                    run.notes.append(f"service: {service.service_id} did NOT start again ({error}); start it yourself")
     if outcome.failure is None and not run.args.undo:
         # The new state home anchors the machine's name decision, also when no state home existed to move.
         machine_paths.state_home(machine_paths.NAME).mkdir(mode=0o700, parents=True, exist_ok=True)
     for setting in ("EXOMEM_STATE_ROOT", "EVERMATTER_STATE_ROOT"):
-        target = _pin_target(os.environ.get(setting, ""), run.frm, run.to)
+        target = _pin_target_in_moves(os.environ.get(setting, ""), run.moves)
         if outcome.failure is None and target:
             run.notes.append(f"{setting} in this environment names {os.environ[setting]}; set it to {target}")
     report = "\n".join([*outcome.rows, *(f"  {note}" for note in run.notes)])
@@ -795,22 +1114,20 @@ def _main(run: Run) -> int:
     return 1
 
 
-def _rewrite_pin(run: Run) -> str | None:
-    """Point the service's state root setting at the moved directory. Return why it failed; that rolls the move back.
+def _rewrite_pins(run: Run) -> str | None:
+    """Point each service's state root setting at its moved directory. Return why a write failed.
 
     A setting left on the old path does NOT keep working through the link the move leaves: the service's
     secure opens refuse to follow it, so a failed rewrite would leave the service failing closed on its
     store. The move is undone instead, exactly as `--undo` does on a pin failure.
     """
-    service = run.service
-    if service is None:
-        return None
-    target = _pin_target(service.binding.existing, run.frm, run.to)
-    if target is None:
-        return None
-    try:
-        service_state_binding.write(service.binding, target)
-    except OSError as error:
-        return f"could not set the service's state root to {target} ({error})"
-    run.notes.append(f"service: state root setting now {target}")
+    for service in run.services:
+        target = _pin_target_in_moves(service.binding.existing, run.moves)
+        if target is None:
+            continue
+        try:
+            service_state_binding.write(service.binding, target)
+        except OSError as error:
+            return f"could not set the {service.service_id} service's state root to {target} ({error})"
+        run.notes.append(f"service: {service.service_id} state root setting now {target}")
     return None
