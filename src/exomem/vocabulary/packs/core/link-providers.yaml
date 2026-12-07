@@ -124,3 +124,13 @@ entries:
       source_kind: webpage-snapshot
       deployments: {personal: "on", hosted: link-only, business: link-only}
       reason: this site's terms do not allow a hosted service to store its pages
+  video-platforms:
+    label: Video platform
+    description: Hosts whose video pages answer a fetch with a consent wall or a bot check rather than the video. Every deployment keeps only the link.
+    attributes:
+      hosts: [youtube.com, youtu.be, instagram.com, facebook.com, fb.watch, x.com, twitter.com, tiktok.com]
+      route: link-only
+      max_bytes: 0
+      source_kind: video
+      deployments: {personal: link-only, hosted: link-only, business: link-only}
+      reason: Links from this site are saved as links. For a video, save it with the app's own save or download, then upload the file.

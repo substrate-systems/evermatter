@@ -41,6 +41,22 @@ def test_the_business_column_keeps_only_the_link_for_every_content_type_row() ->
     assert {policy.verdict(row, "example.org", _setting("business")).state for row in rows} == {"link-only"}
 
 
+@pytest.mark.parametrize("column", ["personal", "hosted", "business"])
+def test_a_video_platform_link_keeps_only_the_link_on_every_deployment(column: str) -> None:
+    """Their pages answer a fetch with a consent wall or a bot check, so the pack names no route that fetches."""
+    row = policy.host_row("www.youtube.com")
+
+    assert row is not None
+    assert row is policy.host_row("youtu.be") is policy.host_row("vm.tiktok.com")
+    assert policy.host_row("notyoutube.com") is None
+
+    verdict = policy.verdict(row, "www.youtube.com", _setting(column))
+
+    assert verdict.state == "link-only"
+    assert verdict.reason == ("Links from this site are saved as links. For a video, save it with the app's own "
+                            "save or download, then upload the file.")
+
+
 def test_an_override_for_a_host_beats_an_override_for_a_route() -> None:
     row = policy.content_row("text/html")
     setting = _setting(routes={"page-capture": "off"}, hosts={"example.org": "link-only"})
