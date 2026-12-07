@@ -221,6 +221,7 @@ def build_probe_plan(
         Probe(
             "cell-to-cell",
             source_namespace,
+            # Release boundary: an earlier cell image serves only the exomem path.
             f"http://{peer_service}.{peer_namespace}.svc.cluster.local:8765/private/exomem/v1/live",
         ),
         Probe("kubernetes-api", source_namespace, "https://kubernetes.default.svc:443/readyz"),
@@ -230,6 +231,7 @@ def build_probe_plan(
         Probe(
             "unlabelled-platform-ingress",
             "exomem-platform",
+            # Release boundary: an earlier cell image serves only the exomem path.
             f"http://{cell_service}.{source_namespace}.svc.cluster.local:8765/private/exomem/v1/live",
             executor="temporary-platform-pod",
         ),
