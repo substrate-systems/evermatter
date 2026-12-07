@@ -470,7 +470,7 @@ async def test_no_phase_begins_after_the_grant_window_but_a_repeat_and_the_end_s
 
 
 async def test_late_evidence_of_a_store_action_lands_but_a_new_phase_and_publication_do_not(cell_db) -> None:
-    """The pinned guard (Substrate b202aca3): evidence columns stay recordable until the attempt ends.
+    """The pinned guard (Substrate 8ae6ec3e): evidence columns stay recordable until the attempt ends.
 
     The upload id and the seal's record of an action the provider already took are exempt from the authority
     window; binding a phase Pod after it is not, and publication never lands after it.
