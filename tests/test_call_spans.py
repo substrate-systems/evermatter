@@ -309,10 +309,14 @@ def test_a_call_generating_names_is_truncated_not_unbounded(token) -> None:
     assert spans[call_spans.OVERFLOW_SPAN]["ms"] == float(generated - named)
 
 
-@pytest.mark.parametrize("leaf_first", [False, True], ids=["leaf after the names", "leaf before the names"])
-def test_the_leaf_and_the_post_filter_keep_their_names_when_every_other_is_used(token, leaf_first: bool) -> None:
-    """A call that generated its way to the name bound had its leaf time summed into `spans.overflow`, so the
-    ledger row could no longer say how long the command itself ran."""
+@pytest.mark.parametrize(
+    "leaf_first", [False, True], ids=["leaf after the names", "leaf before the names"]
+)
+def test_the_leaf_and_post_filter_keep_their_names_when_every_other_is_used(
+    token, leaf_first: bool
+) -> None:
+    """A call that generated its way to the name bound had its leaf time summed into
+    `spans.overflow`, so the ledger row could no longer say how long the command itself ran."""
     if leaf_first:
         call_spans.record_span("command.leaf", 2500.0)
     for index in range(call_spans.MAX_NAMES_PER_CALL + 6):
