@@ -637,6 +637,22 @@ def test_a_memory_ref_that_names_no_page_now_reads_as_absent_beside_the_rest(sta
     assert states["example.md#unit"] == "resolved"
 
 
+def test_a_failed_identity_census_leaves_every_ref_unavailable_and_the_readout_whole(stance_vault, monkeypatch):
+    from exomem import memory_refs
+
+    identifier = served_context.append(stance_vault, _packet())
+
+    def refused(*_args, **_kwargs):
+        raise RuntimeError("the store refused a backlog")
+
+    monkeypatch.setattr(memory_refs, "identifier_resolver_read_only", refused)
+    record = served_context.read(stance_vault, served_context_id=identifier)
+
+    assert record["state"] == "ready"
+    assert record["record"]["stance_refs"] == ["example.md#unit"]
+    assert {item["state"] for item in record["current_resolution"]} == {"unavailable"}
+
+
 def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch, capsys):
     import asyncio
 

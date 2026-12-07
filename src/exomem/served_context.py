@@ -273,25 +273,13 @@ def _unknown_usage() -> dict[str, Any]:
 
 
 def _current(root: Path, references: list[str]) -> list[dict[str, Any]]:
-    """Where each reference points now; its memory refs share one identity census instead of one lookup each."""
-    try:
-        resolve = memory_refs.identifier_resolver_read_only(root, (ref.split("#", 1)[0] for ref in references))
-    except (OSError, ValueError, memory_refs.ReferenceError):
-        return [{"ref": reference, "state": "unavailable"} for reference in references]
-
-    def one(reference: str) -> dict[str, Any]:
-        try:
-            path = resolve(reference.split("#", 1)[0])
-        except memory_refs.ReferenceError as error:
-            # A ref that names no page now is absent, like a moved path; an ambiguous or malformed one is unavailable.
-            return {"ref": reference, "state": "absent" if error.code == "REFERENCE_NOT_FOUND" else "unavailable"}
-        except (OSError, ValueError):
-            return {"ref": reference, "state": "unavailable"}
-        if (root / path).is_file():
-            return {"ref": reference, "state": "resolved", "path": path}
-        return {"ref": reference, "state": "absent"}
-
-    return [one(reference) for reference in references]
+    """Where each reference points now, in order, duplicates kept."""
+    pages = memory_refs.current_pages_read_only(root, references)
+    current = []
+    for reference in references:
+        state, path = pages.get(reference, ("unavailable", None))
+        current.append({"ref": reference, "state": state, **({"path": path} if path else {})})
+    return current
 
 
 def read(root: Path, *, served_context_id: str | None = None) -> dict[str, Any]:
