@@ -437,6 +437,41 @@ def left_out_next_action(page: str, edges: Sequence[LeftOutEdge]) -> str:
     return " ".join([lead, *_edge_steps(labelled, targets, "left-out edges")])
 
 
+def affiliation_text_outcome(*, preview: bool, relations: bool = False) -> str:
+    """The clause the person hears when an entity's `affiliation` is saved as text: no page, no link.
+
+    With `relations`, the page also keeps typed relations, and only those link to pages.
+    """
+    verb = "would be saved" if preview else "is saved"
+    if relations:
+        return f"Its affiliation {verb} as text; only its relations link to pages"
+    return f"Its affiliation {verb} as text and not as a link to a page"
+
+
+def affiliation_text_next_action(page: str, *, relations: bool = False) -> str:
+    """The agent's next step for an `affiliation` saved as text: the edit that adds its relation.
+
+    The text names no page, so the step leaves the relation key and the target page to the agent,
+    and sends it to the registry's own list of relations for the key. With `relations`, a relation
+    the call saved may already link that page, so the step applies only when none does.
+    """
+    edit = capabilities.active_tools_text("edit_memory")
+    relations = capabilities.active_call_text(
+        "schema_memory", {"operation": "inspect", "subject": "relations"}
+    )
+    condition = (
+        f"If no relation under `## Relations` already links the page the text names, call {edit} on {page} "
+        if relations
+        else f"To link it, call {edit} on {page} "
+    )
+    return (
+        f"The `affiliation` on {page} is text and links to no page. {condition}"
+        "and add `- <key> [[<target>]]` under `## Relations`, where <target> is the page of what the "
+        "text names (create it first when the vault holds none) and <key> is the registered "
+        f"relation that the evidence states; {relations} lists them."
+    )
+
+
 def _one_per_target(edges: Sequence[LeftOutEdge]) -> list[LeftOutEdge]:
     """The edges with one entry per target, each target's replacement relations listed once."""
     merged: dict[str, LeftOutEdge] = {}

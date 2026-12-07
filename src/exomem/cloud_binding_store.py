@@ -8,8 +8,9 @@ to a successor only when the platform replaced the volume, and then the old bind
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 import asyncpg
@@ -18,10 +19,12 @@ from .cloud_executor_db import bounded_connection, bounded_transaction
 
 _WRITE_TIMEOUT = 2.0
 _READ_TIMEOUT = 0.5
-_COLUMNS = (
-    "storage_binding_id, cell_id, superseded_at, provider, csi_volume_handle, physical_uuid, lineage, "
-    "namespace_uid, claim_uid, volume_uid"
+# A joined query selects these by name and hands them to `StorageBinding.from_row`.
+BINDING_COLUMNS = (
+    "storage_binding_id", "cell_id", "superseded_at", "provider", "csi_volume_handle", "physical_uuid", "lineage",
+    "namespace_uid", "claim_uid", "volume_uid",
 )
+_COLUMNS = ", ".join(BINDING_COLUMNS)
 _INSERT_COLUMNS = (
     "storage_binding_id, cell_id, previous_binding_id, provider, csi_volume_handle, physical_uuid, lineage, "
     "namespace_uid, claim_uid, volume_uid"
@@ -61,7 +64,7 @@ class StorageBinding:
     volume_uid: UUID
 
     @classmethod
-    def from_row(cls, row: asyncpg.Record) -> StorageBinding:
+    def from_row(cls, row: Mapping[str, Any]) -> StorageBinding:
         values = dict(row)
         values["superseded"] = values.pop("superseded_at") is not None
         values["lineage"] = tuple(values["lineage"])

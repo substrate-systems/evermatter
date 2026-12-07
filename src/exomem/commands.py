@@ -5212,7 +5212,10 @@ def op_edit(
         KIND_CHANGE_NEEDS_MOVE (a frontmatter patch of `type` or `entity_type`
         that changes the page's kind, which changes its folder: preview and
         commit refuse alike, and the message gives the `files.move` call with
-        `fields` for this page);
+        `fields` for this page); KIND_UNKNOWN (a patch of `type` on an entity page to a value that
+        is no note type, as an entity type's name is: the message gives the edit that sets `entity_type`);
+        ENTITY_TYPE_UNKNOWN (a patch of `entity_type` that no entity type owns: the
+        message lists the active ids);
         UNREADABLE.
     """
     path = page_names_module.resolve_page(
@@ -5706,7 +5709,10 @@ def op_link(
             follows `connections` conventions. A generic, plain or weak kind is left out.
             The entity is saved without each left-out edge; the reply's `next_action`
             names the `edit_note` call that adds it with the listed relations.
-        (per-type fields): see the bullet list above.
+        affiliation: Free text kept on the page as typed; it is not a link and adds no
+            relation. To link the entity to the page that the text names, give that page in
+            `relations`, or add the relation with `edit_note` after saving.
+        (other per-type fields): see the bullet list above.
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` when
             the name already denotes other active entities and this is a
             different identity; the fingerprint comes from the preparation
@@ -13088,6 +13094,9 @@ def op_connect_memory(
         entity_family: Registry family: resolve-entity matches its leaf types;
             context and graph-context keep only its entity neighbours.
         registry_scope: create-entity instance selector; public or a canonical private Scope ID.
+        affiliation: create-entity only. Free text kept on the page as typed; it is not a link and
+            adds no relation. To link the entity to the page that the text names, give that page
+            in `relations`, or add the relation with edit_note after saving.
         relations: create-entity only. {kind, target} edges; a specific relation key.
         item_id: accept-relation only. The id the relation queue gives one suggestion; replaces `ref`,
             `expected_hash` and `expected_fingerprint`, and a stale id refuses with the current one.

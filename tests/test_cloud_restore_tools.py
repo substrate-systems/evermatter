@@ -442,6 +442,39 @@ def test_an_in_place_restore_reaches_the_store_its_cell_backs_up_to(stored_key_i
     assert env["AWS_ACCESS_KEY_ID"]["valueFrom"]["secretKeyRef"]["name"] == key_secret
 
 
+def _cellctl_deployment(**env: str) -> dict:
+    base = {
+        "CELLCTL_B2_BUCKET_NAME": "founder-backups", "CELLCTL_B2_ENDPOINT": "https://s3.founder.example",
+        "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "cell-data-backups",
+        "CELLCTL_CELL_DATA_ENDPOINT": "https://s3.cell-data.example", "CELLCTL_JOB_EGRESS_EXCEPT": "10.0.0.0/8",
+    }
+    container = {"env": [{"name": name, "value": value} for name, value in {**base, **env}.items()]}
+    return {"spec": {"template": {"spec": {"containers": [container]}}}}
+
+
+@pytest.mark.parametrize(("env", "closed"), [({"CELLCTL_ENFORCE_POD_TEMPLATES": "true"}, True), ({}, False)])
+def test_the_restore_jobs_render_as_the_live_cellctl_renders_its_own(env, closed) -> None:
+    # The hourly retention floor admits a credential-holding Job only with cellctl's closed command. A restore Job that
+    # keeps the shell fallback is refused, and the operator's restore stops. The live cellctl's setting decides.
+    manifests = _manifests()
+    settings = manifests.platform_settings(_cellctl_deployment(**env))
+    statefulset = {"spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "exomem", "image": IMAGE}]}}}}
+    scratch = manifests.scratch_documents(
+        cell_id=CELL_ID, scratch=f"exo-scratch-{CELL_ID}-0123abcd", snapshot=SNAPSHOT, image=IMAGE, storage_gib=10,
+        credential={"backup-password": "p", "b2-key-id": "i", "b2-key-secret": "s"}, settings=settings,
+        started_at="2026-10-09T10:00:00+00:00", storage_class="exomem-cloud-encrypted",
+    )[-1]
+    in_place = manifests.in_place_job(
+        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT, settings=settings,
+        started_at="2026-10-09T10:00:00+00:00",
+    )
+
+    assert settings.enforce_pod_templates is closed
+    for job in (scratch, in_place):
+        script = job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+        assert ("python3 -c" not in script) is closed
+
+
 def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
     manifests = _manifests()
     placement = {
@@ -754,7 +787,7 @@ def test_a_file_the_backup_excludes_is_reported_and_never_judged(tmp_path: Path)
     (restored / "custody.db").write_bytes(b"committed custody")
 
     result, out = _judge(
-        tmp_path, restored, reference, root="/data/host", excludes=_manifests().CATALOGUE_BACKUP_EXCLUDES
+        tmp_path, restored, reference, root="/data/host", excludes=_manifests().STATE_BACKUP_EXCLUDES
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -781,7 +814,7 @@ def test_an_exclude_pattern_shields_only_what_restic_would_skip(tmp_path: Path, 
     restored.mkdir()
     (restored / "kept.md").write_bytes(b"kept")
 
-    result, _ = _judge(tmp_path, restored, reference, root=root, excludes=_manifests().CATALOGUE_BACKUP_EXCLUDES)
+    result, _ = _judge(tmp_path, restored, reference, root=root, excludes=_manifests().STATE_BACKUP_EXCLUDES)
 
     assert result.returncode == 3, result.stdout + result.stderr
     assert "missing=1" in result.stdout and "excluded=0" in result.stdout
@@ -911,11 +944,11 @@ def test_hash_ctime_records_each_entrys_own_change_time(tmp_path: Path) -> None:
 def test_exclude_patterns_print_cellctls_own_list(capsys) -> None:
     # Loading the script puts cellctl on the path; the import must come after it.
     manifests = _manifests()
-    from cellctl.manifests import CATALOGUE_BACKUP_EXCLUDES
+    from cellctl.manifests import STATE_BACKUP_EXCLUDES
 
     assert manifests.main(["exclude-patterns"]) == 0
 
-    assert capsys.readouterr().out.splitlines() == list(CATALOGUE_BACKUP_EXCLUDES)
+    assert capsys.readouterr().out.splitlines() == list(STATE_BACKUP_EXCLUDES)
 
 
 RESTORE_LOG = (

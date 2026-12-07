@@ -1381,6 +1381,48 @@ def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
     return None
 
 
+def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
+    """Warn when a store-mode vault holds paths that differ only by case; None when it holds none.
+
+    The twins stay readable and editable, and a volume that folds case would merge each pair into one
+    entry, so the check names the fix. It counts at the call, from the stored case keys as of their last
+    refresh, and says so. A store that no build with the keys has opened is not counted yet, which is no failure.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .vault_store import mode
+
+    in_store_mode, unreadable = mode.store_mode_or_unreadable(vault_root)
+    if unreadable is not None or not in_store_mode:
+        # The vault store checks name an unreadable record; a file-mode vault has no stored paths to pair.
+        return None
+    try:
+        figure = mode.case_twins_now(vault_root)
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        return _check(
+            "vault_store_case_twins", "warn",
+            f"The store's case twins could not be counted ({getattr(error, 'code', type(error).__name__)}).",
+            "Fix the store failure that the vault store checks in this report name.",
+        )
+    if figure == mode.UNKNOWN:
+        return _check(
+            "vault_store_case_twins", "warn",
+            "The store's case twins are not counted yet: its case keys are added when the service starts on this build.",
+            "Restart the service; this check then counts them.",
+        )
+    if not figure["count"]:
+        return None
+    shown = "; ".join(" and ".join(f"`{name}`" for name in pair) for pair in figure["shown"])
+    more = figure["count"] - len(figure["shown"])
+    return _check(
+        "vault_store_case_twins", "warn",
+        f"The store holds {figure['count']} pair(s) of paths that differ only by case, as of {figure['as_of']}: {shown}"
+        + (f", and {more} more." if more > 0 else "."),
+        figure["fix"],
+        details=figure,
+    )
+
+
 def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
     """graph_sync epoch health: whether the derived graph is servable.
 
@@ -3175,7 +3217,7 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
-        "artifact": "The reader fetches the served Cyrillic artifact itself when it is published and reachable; until then name only the scripts that run.",
+        "artifact": "Run `evermatter warm` to fetch the served Cyrillic artifact now; otherwise the reader fetches it for the first picture that needs it.",
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
     }
@@ -4900,6 +4942,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)
+    store_case_twins = _check_store_case_twins(vault_root)
+    if store_case_twins is not None:
+        checks.append(store_case_twins)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

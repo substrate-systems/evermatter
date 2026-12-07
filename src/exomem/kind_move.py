@@ -13,6 +13,7 @@ the added keys restores the page.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -141,27 +142,39 @@ def refuse_kind_change(
     lay = layout.of(vault_root)
     basis = note_types.Basis(vault_root)
     current = basis.resolve(front.get(vault.TYPE_FIELD)).note_type
+    # Only an entity reading needs the page's entity types, so a plain note edit never loads them.
+    registry = functools.cache(lambda: page_entity_types(vault_root, rel_path, front))
     named = None
     if field == vault.TYPE_FIELD:
         kind = basis.resolve(value).note_type
         if kind is None:
-            named = entity_type_named(vault_root, value)
+            named = entity_type_named(vault_root, value, registry=registry())
             kind = entity_kind() if named is not None else None
     else:
         kind = entity_kind()
     if kind is None:
+        # A `type` that is no note type and names no entity type would leave an entity page with no kind.
+        if field == vault.TYPE_FIELD and current is not None and note_types.entity_role(current):
+            raise KindMoveError("KIND_UNKNOWN", _type_names_no_kind(registry(), rel_path, front, value, current))
         return
     entity = note_types.entity_role(kind)
-    definitions = entity_types.load_entity_types(vault_root) if entity else None
+    definitions = registry() if entity else None
     held = value if field == _ENTITY_TYPE_FIELD or named is not None else front.get(_ENTITY_TYPE_FIELD)
     definition = definitions.resolve(held) if definitions is not None and isinstance(held, str) else None
     is_entity = current is not None and note_types.entity_role(current)
     if entity and is_entity:
-        # An entity page changes kind only by changing its entity type. A value no entity type owns
-        # is left to the edit's own checks, which do not refuse it today.
+        # An entity page changes kind only by changing its entity type, which `entity_type` holds and
+        # `type` never does. A `type` that is no note type but names an entity type is refused with
+        # the edit that sets it, and an `entity_type` that no entity type owns, as `create_entity` does.
         was = front.get(_ENTITY_TYPE_FIELD)
         was = definitions.resolve(was) if definitions is not None and isinstance(was, str) else None
-        if definition is None or (was is not None and was.id == definition.id):
+        if definition is None:
+            if field == _ENTITY_TYPE_FIELD:
+                _refuse_unregistered_entity_type(registry(), value)
+            return
+        if named is not None and _folder_holds(vault_root, rel_path, kind, definition):
+            raise KindMoveError("KIND_UNKNOWN", _type_names_entity_type(rel_path, value, kind, definition, was))
+        if named is None and was is not None and was.id == definition.id:
             return
     if _folder_holds(vault_root, rel_path, kind, definition):
         return
@@ -190,18 +203,93 @@ def refuse_kind_change(
     raise KindMoveError("KIND_CHANGE_NEEDS_MOVE", reason)
 
 
+def _refuse_unregistered_entity_type(registry: Any, value: object) -> None:
+    """Refuse an `entity_type` no active entity type owns, with the active ids, as `create_entity` does."""
+    from . import link
+
+    try:
+        link.entity_definition(registry, value)
+    except link.LinkError as error:
+        raise KindMoveError(error.code, error.reason) from error
+
+
+def _type_names_entity_type(
+    rel_path: str, value: object, kind: note_types.NoteType, definition: Any, was: Any
+) -> str:
+    """Why `type` cannot name an entity type on an entity page, and the edit that sets its `entity_type`."""
+    from . import capabilities
+
+    reason = (
+        f"`{vault.TYPE_FIELD}: {value}` is not a registered note type: {value!r} names the entity type "
+        f"`{definition.id}`, which an entity page keeps in `{_ENTITY_TYPE_FIELD}` while its "
+        f"`{vault.TYPE_FIELD}` stays `{kind.key}`."
+    )
+    if was is not None and was.id == definition.id:
+        return f"{reason} This page already holds `{_ENTITY_TYPE_FIELD}: {definition.id}`, so it needs no change."
+    call = capabilities.active_call_text(
+        "edit_memory",
+        {
+            "path": rel_path,
+            "why": "<why>",
+            "operation": {"kind": "patch_frontmatter", "field": _ENTITY_TYPE_FIELD, "value": definition.id},
+        },
+    )
+    return f"{reason} To set the entity type, call {call}."
+
+
+def _type_names_no_kind(
+    registry: Any, rel_path: str, front: Mapping[str, Any], value: object, kind: note_types.NoteType
+) -> str:
+    """Why `type` cannot be an unregistered value on an entity page, and the edit that sets its entity type."""
+    from . import capabilities
+
+    reason = (
+        f"`{vault.TYPE_FIELD}: {value}` is not a registered note type, and {value!r} names no entity type "
+        f"either. An entity page keeps `{vault.TYPE_FIELD}: {kind.key}` and its kind in `{_ENTITY_TYPE_FIELD}`."
+    )
+    held = front.get(_ENTITY_TYPE_FIELD)
+    definition = registry.resolve(held) if isinstance(held, str) else None
+    if definition is not None:
+        return f"{reason} This page's entity type is `{definition.id}`; leave `{vault.TYPE_FIELD}` as it is."
+    call = capabilities.active_call_text(
+        "edit_memory",
+        {
+            "path": rel_path,
+            "why": "<why>",
+            "operation": {"kind": "patch_frontmatter", "field": _ENTITY_TYPE_FIELD, "value": "<entity type>"},
+        },
+    )
+    listed = registry.active_ids
+    shown = ", ".join(f"`{item}`" for item in listed[:_MOST_LISTED_ENTITY_TYPES])
+    more = len(listed) - _MOST_LISTED_ENTITY_TYPES
+    shown += f" and {more} more" if more > 0 else ""
+    return f"{reason} The active entity types are {shown}. To set the entity type, call {call}."
+
+
+def page_entity_types(vault_root: Path, rel_path: str, front: Mapping[str, Any]) -> Any:
+    """The entity types the page at `rel_path` reads: those of the registry instance it belongs to."""
+    from . import entity_types
+    from .vocabulary import instances
+
+    scope = instances.page_scope(vault_root, rel_path, dict(front))
+    return entity_types.load_entity_types(vault_root, registry_scope=scope)
+
+
 def entity_kind() -> note_types.NoteType | None:
     """The shipped note type that holds entity pages."""
     return next(iter(note_types.shipped(note_types.entity_role)), None)
 
 
-def entity_type_named(vault_root: Path, value: object) -> Any:
-    """The registered entity type that `value` names, as `create_entity` resolves it, aliases included."""
+def entity_type_named(vault_root: Path, value: object, *, registry: Any = None) -> Any:
+    """The registered entity type that `value` names, as `create_entity` resolves it, aliases included.
+
+    `registry` is the page's own entity types; without it, the public ones.
+    """
     from . import entity_types
 
     if not isinstance(value, str) or not value.strip():
         return None
-    return entity_types.load_entity_types(vault_root).resolve(value)
+    return (registry if registry is not None else entity_types.load_entity_types(vault_root)).resolve(value)
 
 
 def _names_entity_type(value: object, kind: note_types.NoteType, definition: Any) -> str:

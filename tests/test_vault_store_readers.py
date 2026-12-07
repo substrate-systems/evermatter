@@ -1141,13 +1141,25 @@ def test_a_spelling_that_two_pages_share_once_case_is_folded_is_released_only_wh
     # the other letter case, so no listing order can pick the released page for both.
     created = ("secret", "Secret", "vault", "Vault")
     page = b"---\ntitle: Ledger\ntype: note\n---\n# Ledger\n\nFigures.\n"
-    for folder in created:
-        (vault / notes / folder).mkdir(parents=True, exist_ok=True)
-        (vault / notes / folder / "Ledger.md").write_bytes(page)
+
+    def place(folders):
+        for folder in folders:
+            (vault / notes / folder).mkdir(parents=True, exist_ok=True)
+            (vault / notes / folder / "Ledger.md").write_bytes(page)
+
+    # The store-mode migration refuses a vault with case twins, so in the store the second spelling
+    # of each pair arrives after the switch as an outside edit, which the importer keeps as spelled.
+    place(created[::2] if store else created)
     restrict_external(vault, f'paths: ["{notes}/secret/**", "{notes}/Vault/**"]')
     if store:
         build_indexes(vault)
         assert migrate_apply(vault) == 0
+        place(created[1::2])
+        twins = tuple(write.PagePut(f"{notes}/{folder}/Ledger.md", page) for folder in created[1::2])
+        with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+            write.commit(CollectionWriter(vault, handle), write.StoreChange(
+                write.Origin.OUTSIDE_EDITOR, "test", puts=twins,
+            ))
     exact = {folder: f"{notes}/{folder}/Ledger.md" for folder in created}
     folded = (f"{notes}/SECRET/LEDGER.MD", f"{notes}/vault/ledger.md".upper())
 
