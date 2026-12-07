@@ -170,7 +170,7 @@ def _pid_alive(pid: int) -> bool:
     stayed locked forever -- and for a *live* pid it would have killed the
     process it was asking about.
 
-    Mirrors `exomem.media_jobs.pid_alive`, deliberately rather than by
+    Mirrors `evermatter.media_jobs.pid_alive`, deliberately rather than by
     import: this harness carries no dependency on the package under
     measurement.
     """

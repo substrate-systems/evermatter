@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph, freshness
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.epistemic_graph import EpistemicGraphIndex
+from evermatter import epistemic_graph, freshness
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.epistemic_graph import EpistemicGraphIndex
 
 NOTES = "Knowledge Base/Notes/Insights"
 SOURCE = f"{NOTES}/source.md"

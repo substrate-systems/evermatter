@@ -23,7 +23,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from exomem import graph_sync
+from evermatter import graph_sync
 
 
 @contextmanager

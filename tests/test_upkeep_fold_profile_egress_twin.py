@@ -29,9 +29,9 @@ from test_upkeep_vocabulary_egress_twin import (
     _reset_caches,
 )
 
-from exomem import dreamer, dreamer_families, dreamer_store, freshness, upkeep
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
-from exomem.writer_lease import invoke_command
+from evermatter import dreamer, dreamer_families, dreamer_store, freshness, upkeep
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
 
 REFS = {
     kind: upkeep.upkeep_ref(dreamer_store.candidate_id(kind, fx.ENTITY, ""))

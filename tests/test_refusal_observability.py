@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
+from evermatter import find as find_module
 
 SOURCE = Path(find_module.__file__)
 
@@ -72,7 +72,7 @@ def test_the_envelope_projects_the_site_and_wait() -> None:
 
 def test_a_refusal_logs_one_content_free_line(caplog: pytest.LogCaptureFixture) -> None:
     """One INFO line per refusal, naming the site and nothing about content."""
-    with caplog.at_level("INFO", logger="exomem.find"):
+    with caplog.at_level("INFO", logger="evermatter.find"):
         find_module.RetrievalIndexWarming(site="catalog_proof_incomplete")
 
     lines = [r for r in caplog.records if "catalog_proof_incomplete" in r.getMessage()]
@@ -88,13 +88,13 @@ def test_refusal_logs_leave_unbound_or_invalid_request_ids_unknown(
     """A direct caller or malformed context must not fabricate correlation or log text."""
     from contextlib import nullcontext
 
-    from exomem import command_surface
+    from evermatter import command_surface
 
     context = (
         command_surface.mcp_request_context(request_id)
         if request_id is not None else nullcontext()
     )
-    with caplog.at_level("INFO", logger="exomem.find"), context:
+    with caplog.at_level("INFO", logger="evermatter.find"), context:
         find_module.RetrievalIndexWarming(site="catalog_outcome")
 
     line = next(r.getMessage() for r in caplog.records if "retrieval refusal:" in r.getMessage())
@@ -108,7 +108,7 @@ def test_concurrent_refusal_logs_bind_the_active_request_id(
     """Concurrent refusals must bind each validated site to its own request."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import command_surface
+    from evermatter import command_surface
 
     barrier = threading.Barrier(2)
     requests = [(str(uuid.uuid4()), "catalog_outcome"), (str(uuid.uuid4()), "reference_sidecar")]
@@ -119,7 +119,7 @@ def test_concurrent_refusal_logs_bind_the_active_request_id(
             barrier.wait(timeout=5)
             find_module.RetrievalIndexWarming(site=site)
 
-    with caplog.at_level("INFO", logger="exomem.find"), ThreadPoolExecutor(max_workers=2) as pool:
+    with caplog.at_level("INFO", logger="evermatter.find"), ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(refuse, requests))
 
     lines = [r.getMessage() for r in caplog.records if "retrieval refusal:" in r.getMessage()]
@@ -155,7 +155,7 @@ def test_a_managed_follower_refuses_quickly_instead_of_hanging(
     single-flight event) while a managed request arrives on a warm vault. The
     request must decline rather than wait out the leader's whole-vault walk.
     """
-    from exomem import file_watcher, freshness
+    from evermatter import file_watcher, freshness
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
     checkpoint = freshness.live_recall_checkpoint(vault, "vault")
@@ -202,7 +202,7 @@ def test_a_fallback_caller_still_waits_out_the_leader(
     building its own. So pin the SELECTION at the call site, with a
     non-vacuity guard — a spy that was never called proves nothing.
     """
-    from exomem import file_watcher
+    from evermatter import file_watcher
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
 
@@ -238,7 +238,7 @@ def test_a_managed_caller_selects_its_wait_through_the_same_seam(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The managed side of the same selection, so neither branch drifts."""
-    from exomem import file_watcher, freshness
+    from evermatter import file_watcher, freshness
 
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
     checkpoint = freshness.live_recall_checkpoint(vault, "vault")
@@ -374,10 +374,10 @@ def test_every_declared_site_remains_constructible() -> None:
 @pytest.fixture
 def current_catalogue(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A seeded live registry and a lexical catalogue published at it."""
-    from exomem import file_watcher, freshness, lexstore, readiness
+    from evermatter import file_watcher, freshness, lexstore, readiness
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "auto")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     freshness.clear()
     lexstore.clear_stores()
     file_watcher.FileWatcher(vault)._reconcile_once(seed=True)
@@ -399,7 +399,7 @@ def test_a_build_wait_refusal_asks_for_no_catalogue_repair(
     The refusal used to request a full repair, so a busy resolver build could
     queue a whole-catalogue rebuild of a catalogue that was current.
     """
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     root = current_catalogue
     checkpoint = freshness.live_recall_checkpoint(root, "vault")
@@ -429,7 +429,7 @@ def test_a_stale_checkpoint_refusal_catches_the_catalogue_up_without_a_rebuild(
     The refusal used to request a full repair, which cancels the lag-only
     catch-up that one page needs.
     """
-    from exomem import freshness, lexstore
+    from evermatter import freshness, lexstore
 
     root = current_catalogue
     admitted_at = freshness.live_recall_checkpoint(root, "vault")

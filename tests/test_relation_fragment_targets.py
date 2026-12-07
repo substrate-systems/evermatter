@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     audit,
     commands,
     context_refs,
@@ -22,9 +22,9 @@ from exomem import (
     sensed_model,
     vocabulary_projection,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
 
 KB = "Knowledge Base/Notes/Insights"
 TARGET = f"{KB}/frag-target.md"
@@ -195,7 +195,7 @@ def test_a_rich_unit_relation_keeps_its_fact_identity_when_the_emitted_scheme_ch
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A rich unit's relation keeps one identity across the writer switch (design D0)."""
-    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
 
     def identities(directory: Path, scheme: str) -> list[str]:
         """The relation identities of a vault built and read while the writer emits ``scheme``."""

@@ -179,7 +179,7 @@ jobs:
       - name: The service and its compiled dependencies import in the protected executor image
         run: |
           docker run --rm --network=none --read-only --entrypoint python exomem-protected-executor:smoke \
-            -c "import asyncpg, prometheus_client, cryptography.hazmat.bindings._rust, exomem.cloud_executor_service"
+            -c "import asyncpg, prometheus_client, cryptography.hazmat.bindings._rust, evermatter.cloud_executor_service"
       - name: The cell runtime's ML stack is absent from the protected executor image
         run: |
           docker run --rm --network=none --read-only --entrypoint python exomem-protected-executor:smoke \

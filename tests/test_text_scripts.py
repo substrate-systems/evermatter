@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem import find_policy, text_scripts
+from evermatter import find_policy, text_scripts
 
 
 def _japanese_or_not(text: str, kana_share: float) -> dict[str, int]:

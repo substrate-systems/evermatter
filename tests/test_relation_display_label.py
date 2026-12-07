@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, epistemic_graph, find, relation_registry
-from exomem.governance.principal import library_scope
+from evermatter import commands, epistemic_graph, find, relation_registry
+from evermatter.governance.principal import library_scope
 
 
 def _registry(**extensions: dict) -> relation_registry.RelationRegistry:

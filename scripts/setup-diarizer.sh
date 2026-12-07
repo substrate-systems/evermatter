@@ -1,8 +1,9 @@
 #!/usr/bin/env sh
+# Release boundary: every module name here stays `exomem`; `uv run --no-sync` uses the project environment, which can predate this checkout; the D5 removal review flips it.
 # Build the speaker-diarization sidecar venv from a source checkout.
 #
 # The venv lives under the machine-local state root, keyed by the sidecar's lock
-# (see src/exomem/diarizer_sidecar.py). A managed service builds it with
+# (see src/evermatter/diarizer_sidecar.py). A managed service builds it with
 # `<release python> -m exomem.diarizer_sidecar`; scripts/upgrade.sh does that
 # after each switch while EVERMATTER_DIARIZE is on.
 #

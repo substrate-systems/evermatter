@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import state_migration
+from evermatter import state_migration
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_VAULT = ROOT / "tests" / "fixtures"
@@ -26,7 +26,7 @@ def _run_cli_with_module_probe(tmp_path: Path, *args: str) -> tuple[subprocess.C
     modules_path = tmp_path / "modules.json"
     state_root = (tmp_path / "external-state").resolve()
     with pytest.MonkeyPatch.context() as migration_env:
-        migration_env.setenv("EXOMEM_STATE_ROOT", str(state_root))
+        migration_env.setenv("EVERMATTER_STATE_ROOT", str(state_root))
         state_migration.migrate_vault_state_offline(
             vault,
             authority=state_migration.assert_offline_migration_authority(
@@ -42,7 +42,7 @@ import sys
 
 
 def dump_modules():
-    with open(os.environ["EXOMEM_MODULES_PATH"], "w", encoding="utf-8") as output:
+    with open(os.environ["EVERMATTER_MODULES_PATH"], "w", encoding="utf-8") as output:
         json.dump(sorted(sys.modules), output)
 
 
@@ -53,17 +53,17 @@ atexit.register(dump_modules)
     env = os.environ.copy()
     env.update(
         {
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_MODULES_PATH": str(modules_path),
-            "EXOMEM_STATE_ROOT": str(state_root),
-            "EXOMEM_VAULT_PATH": str(vault),
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_MODULES_PATH": str(modules_path),
+            "EVERMATTER_STATE_ROOT": str(state_root),
+            "EVERMATTER_VAULT_PATH": str(vault),
             "PYTHONPATH": os.pathsep.join(
                 part for part in (str(tmp_path), str(ROOT / "src"), env.get("PYTHONPATH")) if part
             ),
         }
     )
     result = subprocess.run(
-        [sys.executable, "-m", "exomem", *args],
+        [sys.executable, "-m", "evermatter", *args],
         cwd=ROOT,
         env=env,
         text=True,
@@ -77,7 +77,7 @@ def _assert_no_heavy_modules(modules: set[str]) -> None:
     for module in HEAVY_MODULES:
         assert module not in modules
         assert not any(name.startswith(f"{module}.") for name in modules)
-    assert "exomem.server" not in modules
+    assert "evermatter.server" not in modules
 
 
 def test_help_discovers_product_commands_without_importing_heavy_stacks(tmp_path: Path) -> None:
@@ -130,6 +130,6 @@ def test_a_media_leafs_return_type_still_resolves_to_fastmcp_tool_result() -> No
 
     from fastmcp.tools import ToolResult
 
-    from exomem import commands
+    from evermatter import commands
 
     assert typing.get_type_hints(commands.op_get_video_frames)["return"] is ToolResult

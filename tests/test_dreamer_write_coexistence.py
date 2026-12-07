@@ -31,7 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     call_spans,
     commands,
     deferred_index,
@@ -43,9 +43,9 @@ from exomem import (
     freshness,
     graph_drain,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.kbdir import kb_dirname
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.kbdir import kb_dirname
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from synth_vault import gen_dense_vault  # noqa: E402
@@ -66,7 +66,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     freshness.clear()
     dreamer.reset_for_tests()
     dreamer_store.clear_reader_memo()
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_DRAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
     # The test seam: short gates so the dreamer is eligible around the burst.
     monkeypatch.setattr(dreamer_policy, "IDLE_SECONDS", GATE_SECONDS)
     monkeypatch.setattr(dreamer_policy, "SETTLE_FLOOR_SECONDS", GATE_SECONDS)
@@ -115,7 +115,7 @@ class _Burst:
         self.lock = threading.Lock()
 
     def _write(self, index: int, stop: threading.Event) -> None:
-        from exomem.writer_lease import get_manager, mark_active_mutation_committed
+        from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
         rng = random.Random(self.seed * 10 + index)
         revision = 0
@@ -280,7 +280,7 @@ def test_the_dreamer_yields_to_a_write_burst_and_changes_nothing_for_readers(
     counts["drain"].clear()
 
     # The dreamer on, and mid-reseed when the burst starts.
-    monkeypatch.setenv("EXOMEM_DREAMER", "on")
+    monkeypatch.setenv("EVERMATTER_DREAMER", "on")
     assert dreamer.start(root) is not None
     deadline = time.monotonic() + 8.0
     while not ticks and time.monotonic() < deadline:

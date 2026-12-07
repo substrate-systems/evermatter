@@ -32,7 +32,7 @@ from types import SimpleNamespace
 import pytest
 import sensing_fixture as sf
 
-from exomem import (
+from evermatter import (
     commands,
     dreamer,
     epistemic_graph,
@@ -42,9 +42,9 @@ from exomem import (
     sensed_model,
     sensor_worker,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.kbdir import kb_dirname
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.kbdir import kb_dirname
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from synth_vault import gen_dense_vault, gen_entity_overlay  # noqa: E402
@@ -63,7 +63,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     dreamer.reset_for_tests()
     sensor_worker.reset_for_tests()
     sensed_model._VECTORS.clear()
-    monkeypatch.delenv("EXOMEM_DISABLE_GRAPH_DRAIN", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
     yield
     graph_drain.stop(timeout=5.0)
     dreamer.reset_for_tests()
@@ -130,7 +130,7 @@ class _Burst:
         self.lock = threading.Lock()
 
     def _write(self, index: int, stop: threading.Event) -> None:
-        from exomem.writer_lease import get_manager, mark_active_mutation_committed
+        from evermatter.writer_lease import get_manager, mark_active_mutation_committed
 
         rng = random.Random(self.seed * 10 + index)
         revision = 0
@@ -234,7 +234,7 @@ def test_sensing_does_not_regress_reads_under_a_write_burst(
     assert _settle(root)
     arms: dict[str, list[_Burst]] = {"off": [], "on": []}
     for round_, setting in enumerate(("off", "on", "off", "on")):
-        monkeypatch.setenv("EXOMEM_SENSING", setting)
+        monkeypatch.setenv("EVERMATTER_SENSING", setting)
         burst = _Burst(root, notes, entities, seed=round_)
         burst.run()
         assert _settle(root)

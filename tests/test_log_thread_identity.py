@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.log_events import JsonLinesFormatter, log_event
+from evermatter.log_events import JsonLinesFormatter, log_event
 
 # The tool-surface miner is a script, not a package module; reuse its REAL
 # regex rather than a copy, or this test would keep passing after the script's
@@ -137,9 +137,9 @@ def test_obs_cli_trace_still_joins_records_carrying_a_thread_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`exomem trace` is the only cross-file joiner; unknown keys pass through."""
-    from exomem import mutation_journal, obs_cli
+    from evermatter import mutation_journal, obs_cli
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
     request_id = "req-thread-identity"
 
     log_event(
@@ -176,12 +176,12 @@ def test_lexical_repair_thread_name_carries_no_vault_token(
 
     `thread` survives hosted-cell redaction: `privacy_log` blanks records in
     place rather than rebuilding them from an allowlist. In a hosted cell the
-    vault root is `EXOMEM_VAULT_PATH`, whose basename is a tenant path
+    vault root is `EVERMATTER_VAULT_PATH`, whose basename is a tenant path
     component, so a thread name is a content-free surface and must not be
     derived from the vault at all. Every other exomem thread name is already a
     static literal.
     """
-    from exomem import lexstore
+    from evermatter import lexstore
 
     vault = tmp_path / "tenant-acme-42-vault"
     vault.mkdir()
@@ -212,12 +212,12 @@ def test_jsonl_journals_do_not_gain_a_thread_key(
     `queries/writes/reads/mutations.jsonl`. Those never pass through
     `JsonLinesFormatter`, so the new key cannot reach them — this pins that.
     """
-    from exomem import mutation_journal, query_log
+    from evermatter import mutation_journal, query_log
 
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
     # `query_log._disabled()` is gated on both of these.
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
 
     mutation_journal.record_mutation(
         request_id="req-journal",

@@ -1,7 +1,7 @@
 """``membench outcome vault {select,run,report,trace,seed}``: the vault suite's commands.
 
 Also runs as ``python -m membench.outcome.vault`` from the repository root with ``PYTHONPATH=benchmarks:src``.
-``EXOMEM_OUTCOME_VAULT_CONFIG`` names the private configuration (``suite.py``) and ``EXOMEM_OUTCOME_ROOT`` the
+``EVERMATTER_OUTCOME_VAULT_CONFIG`` names the private configuration (``suite.py``) and ``EVERMATTER_OUTCOME_ROOT`` the
 run root, which must lie outside every repository and every directory that holds ``CLAUDE.md`` or ``.claude``.
 """
 
@@ -114,9 +114,9 @@ def cmd_seed(args: argparse.Namespace) -> int:
     the_suite = suite.load()
     if args.inputs not in the_suite.inputs:
         raise SystemExit(f"the configuration has no inputs {args.inputs!r}")
-    arm_env = {"EXOMEM_DISABLE_EMBEDDINGS": ""}
+    arm_env = {"EVERMATTER_DISABLE_EMBEDDINGS": ""}
     if args.threads:
-        arm_env["EXOMEM_CPU_THREADS"] = str(args.threads)
+        arm_env["EVERMATTER_CPU_THREADS"] = str(args.threads)
     built = seed.build(
         args.root,
         the_suite.inputs[args.inputs],

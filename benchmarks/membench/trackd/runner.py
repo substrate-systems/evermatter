@@ -2,7 +2,7 @@
 
 Mirrors scripts/product_flow_benchmark.py's run/report shape (per-flow dicts +
 summary) for the two workflow journeys. Vaults are per-journey temp dirs under
-the provided root — never a real vault; ``EXOMEM_VAULT_PATH`` is always set by
+the provided root — never a real vault; ``EVERMATTER_VAULT_PATH`` is always set by
 ``journeys.journey_env``.
 """
 

@@ -1,7 +1,7 @@
 """Real-byte admission gate for the frozen multilingual stance verifier.
 
 The lean suite collects this file but skips the model load. Dedicated CI sets
-``EXOMEM_RUN_REAL_NLI=1`` after downloading the pin's exact declared files.
+``EVERMATTER_RUN_REAL_NLI=1`` after downloading the pin's exact declared files.
 """
 
 from __future__ import annotations
@@ -10,14 +10,14 @@ import os
 
 import pytest
 
-from exomem import claims
+from evermatter import claims
 
 
 pytestmark = [
     pytest.mark.nli,
     pytest.mark.skipif(
-        os.environ.get("EXOMEM_RUN_REAL_NLI") != "1",
-        reason="real frozen-verifier gate requires EXOMEM_RUN_REAL_NLI=1",
+        os.environ.get("EVERMATTER_RUN_REAL_NLI") != "1",
+        reason="real frozen-verifier gate requires EVERMATTER_RUN_REAL_NLI=1",
     ),
 ]
 
@@ -29,7 +29,7 @@ def test_exact_pinned_multilingual_bytes_admit_every_fixture(monkeypatch) -> Non
     assert digest == pin.weights_sha256
     assert snapshot.endswith(f"/snapshots/{pin.model_revision}")
 
-    monkeypatch.setenv("EXOMEM_CLAIM_POLARITY_NLI", "1")
+    monkeypatch.setenv("EVERMATTER_CLAIM_POLARITY_NLI", "1")
     claims.reset_verifier_cache()
     admission = claims.verifier_admission()
 
