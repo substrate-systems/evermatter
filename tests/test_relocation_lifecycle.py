@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from exomem import curation, memory_refs, relation_review, semantic_contract, semantic_writes
-from exomem import edit as edit_module
-from exomem import note as note_module
-from exomem.cli_ops import OpError
-from exomem.vault import content_hash, parse_frontmatter
+from evermatter import curation, memory_refs, relation_review, semantic_contract, semantic_writes
+from evermatter import edit as edit_module
+from evermatter import note as note_module
+from evermatter.cli_ops import OpError
+from evermatter.vault import content_hash, parse_frontmatter
 
 FOLDER = "Knowledge Base/Notes/Insights"
 HOME = "Knowledge Base/Notes/Insights/rehomed"
@@ -304,7 +304,7 @@ def test_a_moved_page_keeps_a_decision_an_edit_made_in_force_for_its_next_edit(
     page's lifecycle record points to it. Without that pointer the move refuses the page as
     unreviewed, and so would the page's first edit after it.
     """
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
     # The first page takes the bootstrap review; the second page makes that review stale, so the
     # first page's next edit records a decision of its own.
     first, first_id = _note(tmp_path, "First page", "Retries stay bounded under load.")

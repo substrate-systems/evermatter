@@ -17,9 +17,9 @@ from test_collection_store_service import service as service
 from test_collection_store_writer import CID, KEY, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 
-from exomem import get_page
-from exomem import structured_collections as collections
-from exomem.collection_store import capability, edit_back
+from evermatter import get_page
+from evermatter import structured_collections as collections
+from evermatter.collection_store import capability, edit_back
 
 SETTLED = edit_back.SETTLE_SECONDS
 HELD = edit_back.INVALID_SECONDS
@@ -82,8 +82,8 @@ def test_a_settled_valid_edit_is_one_view_edit_and_a_replay_commits_nothing(stor
 
 def test_a_view_edit_whose_basis_moved_is_retried_by_a_later_pass_instead_of_ending_the_sweep(store, monkeypatch):
     """Defect: the retryable basis refusal is an OpError, so the sweep's store-refusal handler let it out and the pass died."""
-    from exomem.collection_store import connection
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
 
     receipt, path = appended(store, count=1)
     path.write_bytes(path.read_bytes().replace(b"count: 1", b"count: 2"))
@@ -106,7 +106,7 @@ def test_a_view_edit_whose_basis_moved_is_retried_by_a_later_pass_instead_of_end
 
 def test_an_item_save_without_its_stamp_is_held_without_changing_the_record(store):
     """Removing generated metadata must not authorize an edit against an unknown base."""
-    from exomem import vault
+    from evermatter import vault
 
     _, path = appended(store, count=1)
     frontmatter, body, _ = vault.parse_frontmatter(path.read_text(), strict=True)
@@ -156,7 +156,7 @@ def test_an_offline_cross_directory_move_keeps_the_filename_and_payload_version(
 
 def test_a_move_event_remains_verifiable_after_its_formatting_correction_is_discarded(store):
     """Discarded file formatting must not remove an input needed to verify immutable move history."""
-    from exomem import records
+    from evermatter import records
 
     _, source = appended(store)
     destination = source.with_name("Manual.md")
@@ -262,11 +262,11 @@ def test_a_copied_stamp_cannot_release_different_detached_bytes_after_path_adopt
     store.connection.commit()
     from test_governance_egress import _external
 
-    from exomem import commands, held_fs
-    from exomem.collection_store import governance, views
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance import raw_protection
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, held_fs
+    from evermatter.collection_store import governance, views
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance import raw_protection
+    from evermatter.governance.principal import owner_principal, request_scope
 
     original = views.PublicationBatch._install
     with monkeypatch.context() as blocked:
@@ -304,9 +304,9 @@ def test_a_copied_stamp_cannot_release_different_detached_bytes_after_path_adopt
 
 def test_discard_and_restart_do_not_release_an_unconfirmed_adopted_path(store, monkeypatch):
     """Discard cannot erase unresolved adoption; canonical confirmation must allow later ordinary saves again."""
-    from exomem import held_fs
-    from exomem.collection_store import connection, views
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import held_fs
+    from evermatter.collection_store import connection, views
+    from evermatter.collection_store.writer import CollectionWriter
 
     _, old = appended(store)
     canonical = old.read_bytes()
@@ -378,7 +378,7 @@ def test_an_unbound_resume_adopts_its_observed_filename_and_refuses_a_later_edit
 
 def test_an_interrupted_census_cannot_confirm_absence_or_recreate_an_old_path(store, monkeypatch):
     """A directory read failure after seeing a candidate leaves its old path absent and reports incomplete work."""
-    from exomem import held_fs
+    from evermatter import held_fs
 
     _, old = appended(store)
     store.reconcile_views()
@@ -401,7 +401,7 @@ def test_an_interrupted_census_cannot_confirm_absence_or_recreate_an_old_path(st
 
 def test_an_oversized_candidate_keeps_all_bytes_and_prevents_an_absence_claim(store):
     """The existing parser byte bound must not truncate a correction or make a partial sweep look complete."""
-    from exomem import record_formats
+    from evermatter import record_formats
 
     _, old = appended(store)
     store.reconcile_views()
@@ -418,7 +418,7 @@ def test_an_oversized_candidate_keeps_all_bytes_and_prevents_an_absence_claim(st
 
 def test_a_duplicate_arriving_after_the_sweep_preserves_both_files_and_is_corrected_next_pass(store, monkeypatch):
     """A completed sweep is observational: an unseen late copy cannot make publication destroy either file."""
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     _, old = appended(store)
     canonical = old.read_bytes()
@@ -442,8 +442,8 @@ def test_a_duplicate_arriving_after_the_sweep_preserves_both_files_and_is_correc
 
 def test_a_directory_rename_with_a_pending_install_and_changed_cleanup_input_preserves_all_bytes(store, monkeypatch):
     """A pending installation must preserve its moved edit, unseen aside and a stage changed during cleanup."""
-    from exomem import held_fs
-    from exomem.collection_store import views
+    from evermatter import held_fs
+    from evermatter.collection_store import views
 
     receipt, old = appended(store)
     nested = old.parent / "Nested" / "Manual.md"
@@ -501,8 +501,8 @@ def test_a_directory_rename_with_a_pending_install_and_changed_cleanup_input_pre
 @pytest.mark.skipif(os.name == "nt", reason="POSIX redundant stage alias crash seam")
 def test_a_refused_move_commit_keeps_unknown_stage_aliases_until_the_hold_is_durable(store, monkeypatch):
     """A refused COMMIT must not retire journal bytes before their quarantine commits."""
-    from exomem import held_fs
-    from exomem.collection_store import views
+    from evermatter import held_fs
+    from evermatter.collection_store import views
 
     _, old = appended(store)
     source = old.parent / "Nested" / "Manual.md"
@@ -543,7 +543,7 @@ def test_a_refused_move_commit_keeps_unknown_stage_aliases_until_the_hold_is_dur
         store.connection.set_authorizer(None)
     assert alias.read_bytes() == destination.read_bytes() == unknown
     assert store.connection.execute("SELECT 1 FROM held_candidates WHERE held_bytes=?", (unknown,)).fetchone() is None
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store.writer import CollectionWriter
 
     advance = CollectionWriter._advance
     newer = unknown.replace(b"title: Unknown", b"title: Newer")
@@ -583,8 +583,8 @@ def test_a_large_summary_census_reads_actual_files_without_generating_or_visitin
     """A summary's canonical row count must not determine its census or filesystem work."""
     from test_collection_store_summary import _seed, summary_text
 
-    from exomem import held_fs
-    from exomem.collection_store import summary
+    from evermatter import held_fs
+    from evermatter.collection_store import summary
 
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     store.create_collection(manifest_path(), summary_text(), why="create", scaffold=False)
@@ -642,8 +642,8 @@ def test_an_invalid_save_is_held_once_and_stays_in_place(store):
     store.reconcile_views()
     assert [(code, raw) for _, code, raw in holds(store)] == [("VIEW_INVALID", invalid)]
     assert path.read_bytes() == invalid  # PROVISIONAL O2: kept in place until discarded
-    from exomem import audit
-    from exomem.collection_store.preview import preview_store
+    from evermatter import audit
+    from evermatter.collection_store.preview import preview_store
 
     with preview_store(store.root, store.handle):
         report = audit.audit(store.root, categories=["collection_view_corrections"])
@@ -688,7 +688,7 @@ def test_discard_resolves_a_view_correction_and_renders_over_its_bytes(store):
 
 def test_a_planning_hierarchy_violation_is_held_not_applied(store):
     """Defect: an edit that breaks the Planning hierarchy is classified without the graph and never held."""
-    from exomem import vault
+    from evermatter import vault
 
     create(store, "planning")
     receipt = store.append_record(CID, item={"title": "Child"}, item_key=KEY, why="capture")
@@ -706,8 +706,8 @@ def test_a_planning_hierarchy_violation_is_held_not_applied(store):
     diagnostics = json.loads(store.connection.execute("SELECT diagnostics_json FROM held_candidates").fetchone()[0])
     assert diagnostics[0]["issues"][0]["code"] == "INVALID_PLAN_RELATION"
     # Planning inspection names the correction while keeping its exact key set (design §8 C4).
-    from exomem.collection_store.preview import preview_store
-    from exomem.plan_memory import plan_memory
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.plan_memory import plan_memory
 
     with preview_store(store.root, store.handle):
         inspected = plan_memory(store.root, "inspect", collection=CID)
@@ -718,7 +718,7 @@ def test_a_planning_hierarchy_violation_is_held_not_applied(store):
 def test_without_the_edit_back_release_a_hierarchy_violation_waits_on_disk(store, monkeypatch):
     """Defect: with edit-back unreleased, a Planning edit that breaks the hierarchy is held and its
     view rendered again, where a store before edit-back left it waiting on disk."""
-    from exomem import vault
+    from evermatter import vault
 
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED - {VIEWS})
     create(store, "planning")
@@ -752,7 +752,7 @@ def test_a_manifest_view_edit_becomes_a_revise(store):
 
 def test_a_formatting_only_edit_is_rendered_again_without_a_transaction(store):
     """Defect: re-quoting a value or reordering properties commits a transition or leaves the edit."""
-    from exomem import vault
+    from evermatter import vault
 
     _, path = appended(store, count=1)
     rendered = path.read_bytes()
@@ -813,8 +813,8 @@ class Served:
 def served(env, capsys, monkeypatch):
     from test_collection_store_migration import migrate, stop_writer
 
-    from exomem import records
-    from exomem.init import init_vault
+    from evermatter import records
+    from evermatter.init import init_vault
 
     # A full pass every few tenths of a second, so a case need not wait the production 60 s.
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 0.3)
@@ -836,8 +836,8 @@ def served(env, capsys, monkeypatch):
 
 
 def call_as(principal, root, tool, **arguments):
-    from exomem import commands, writer_lease
-    from exomem.governance.principal import request_scope
+    from evermatter import commands, writer_lease
+    from evermatter.governance.principal import request_scope
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
     with request_scope(principal):
@@ -845,7 +845,7 @@ def call_as(principal, root, tool, **arguments):
 
 
 def owner(root, tool, **arguments):
-    from exomem.governance.principal import owner_principal
+    from evermatter.governance.principal import owner_principal
 
     return call_as(owner_principal(surface="mcp"), root, tool, **arguments)
 
@@ -853,7 +853,7 @@ def owner(root, tool, **arguments):
 def store_rows(root, sql, parameters=()):
     from contextlib import closing
 
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     with closing(connection.open_reader(connection.store_path(root))) as reader:
         return reader.execute(sql, parameters).fetchall()
@@ -881,7 +881,7 @@ def counted(root, title):
 
 def test_a_watcher_notification_never_opens_an_unserved_store(tmp_path, monkeypatch):
     """Defect: an ordinary vault event starts a store thread or opens a SQLite database."""
-    from exomem.collection_store import connection, runtime
+    from evermatter.collection_store import connection, runtime
 
     def unexpected(*args, **kwargs):
         pytest.fail("a watcher notification opened a store")
@@ -897,8 +897,8 @@ def test_a_watcher_notification_never_opens_an_unserved_store(tmp_path, monkeypa
 def test_foreign_view_fences_writes_while_pending_views_wait_for_catalogue_warm(served, monkeypatch, with_detached):
     from test_collection_store_s1_gate import refused
 
-    from exomem import reserved_paths, vault
-    from exomem.collection_store import census, runtime, views
+    from evermatter import reserved_paths, vault
+    from evermatter.collection_store import census, runtime, views
 
     root = served.root
     relative, path = published_view(root, "Watched", count=1)
@@ -961,7 +961,7 @@ def test_foreign_view_fences_writes_while_pending_views_wait_for_catalogue_warm(
 
 def test_view_notification_overflow_keeps_bounded_move_hints_and_requests_a_census(service):
     """Defect: a sync burst grows retained event metadata or loses its overflow recovery signal."""
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     server = runtime._server(service.root)
 
@@ -979,8 +979,8 @@ def test_view_notification_overflow_keeps_bounded_move_hints_and_requests_a_cens
 
 def test_directory_dirtiness_lost_in_an_overflow_still_finds_a_moved_item_before_the_periodic_pass(served, monkeypatch):
     """A directory hint that overflows the watcher mailbox must still discover the moved file through enumeration."""
-    from exomem import file_watcher
-    from exomem.collection_store import runtime
+    from evermatter import file_watcher
+    from evermatter.collection_store import runtime
 
     root = served.root
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 60.0)
@@ -1005,8 +1005,8 @@ def test_directory_dirtiness_lost_in_an_overflow_still_finds_a_moved_item_before
 
 def test_a_watcher_save_burst_with_restored_stat_applies_before_the_full_pass(served, monkeypatch):
     """Defect: a view created after the initial scan waits 60 s, or suppression hides changed bytes."""
-    from exomem import file_watcher
-    from exomem.collection_store import runtime
+    from evermatter import file_watcher
+    from evermatter.collection_store import runtime
 
     root = served.root
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 60.0)
@@ -1036,8 +1036,8 @@ def test_pending_view_publication_serves_the_query_before_the_next_view(served, 
     where the next item publication yields to it."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import runtime
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import runtime
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = served.root
     server = runtime._server(root)
@@ -1097,8 +1097,8 @@ def test_a_views_tick_publishes_under_the_policy_it_finds_at_the_write(served, m
     the collection, or keeps its start-of-tick policy for the next tick."""
     from test_governance_egress import write_broken_policy
 
-    from exomem.collection_store import history, runtime
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import history, runtime
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = served.root
     published_view(root, "Settled", count=1)
@@ -1156,8 +1156,8 @@ def test_back_to_back_reads_never_wait_behind_due_maintenance(served, monkeypatc
     starts once the reads stop."""
     from types import SimpleNamespace
 
-    from exomem import foreground_priority
-    from exomem.collection_store import runtime
+    from evermatter import foreground_priority
+    from evermatter.collection_store import runtime
 
     server = runtime._server(served.root)
     ticks, running = [], threading.Event()
@@ -1207,9 +1207,9 @@ def test_back_to_back_reads_never_wait_behind_due_maintenance(served, monkeypatc
 @pytest.mark.parametrize("demand", ["queued_requests", "foreground_mark"])
 def test_continuous_demand_does_not_starve_a_notified_view_edit(served, monkeypatch, demand):
     """Defect: a busy service never opens its maintenance gate and so never applies a settled saved view."""
-    from exomem import file_watcher, foreground_priority
-    from exomem.collection_store import runtime
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import file_watcher, foreground_priority
+    from evermatter.collection_store import runtime
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = served.root
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 60.0)
@@ -1270,9 +1270,9 @@ def test_continuous_demand_does_not_starve_a_notified_view_edit(served, monkeypa
 def test_a_view_edit_committed_beside_a_queued_request_re_renders_under_continuous_demand(served, monkeypatch):
     """Defect: a views tick that yields to a request before publishing leaves the edit's re-render
     unowed, so under continuous demand it waits for the next census."""
-    from exomem import file_watcher
-    from exomem.collection_store import runtime
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import file_watcher
+    from evermatter.collection_store import runtime
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = served.root
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 60.0)
@@ -1321,8 +1321,8 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
     """Defect: the tick's publication window kept the store thread for its whole run of rows while
     a request queued, so the request waited out the window. The window ends between rows now, the
     rest stays pending and owed, and a later tick finishes the publication."""
-    from exomem.collection_store import runtime
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter.collection_store import runtime
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = served.root
     server = runtime._server(root)
@@ -1385,8 +1385,8 @@ def test_a_views_tick_store_write_holds_the_boundary_as_background(served, monke
     "background"; a request's write still counts."""
     import contextlib
 
-    from exomem import mutation_lock
-    from exomem.collection_store.writer import CollectionWriter
+    from evermatter import mutation_lock
+    from evermatter.collection_store.writer import CollectionWriter
 
     root = served.root
     entries = []  # every hold's (operation, holder_kind) at entry, re-entrant holds included
@@ -1479,9 +1479,9 @@ def test_attention_for_a_withheld_view_correction_equals_attention_without_it(se
     """Defect: the attention queue names a held correction of a row the caller cannot see."""
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem import audit
-    from exomem.collection_store import authority
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import audit
+    from evermatter.collection_store import authority
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root = served.root
     published_view(root, "Public", count=1)
@@ -1568,7 +1568,7 @@ def test_an_edit_inside_the_managed_presentation_block_is_not_adopted(store):
 
 def test_the_stores_own_render_is_left_alone_and_then_skipped_by_its_stat(store, monkeypatch):
     """Defect: the store's own render is taken for an edit, or every pass reads every view again."""
-    from exomem import held_fs
+    from evermatter import held_fs
 
     _, path = appended(store, count=1)
     store.reconcile_views()
@@ -1592,7 +1592,7 @@ def test_the_stores_own_render_is_left_alone_and_then_skipped_by_its_stat(store,
 def test_views_render_no_file_mode_audit_marker_or_head(store):
     """Defect: a store view carries a file-mode audit marker or a migrated manifest's audit head,
     which no store write keeps current and an edit of the view would carry back."""
-    from exomem import record_formats
+    from evermatter import record_formats
 
     legacy = record_formats.render_manifest_audit_head(manifest_text(), f"{7:024x}", semantic_profile="records",
                                                        reader_version=1)
@@ -1607,7 +1607,7 @@ def test_views_render_no_file_mode_audit_marker_or_head(store):
 
 def vault_bytes(root):
     """Every vault file but the store replica, which publishes after earlier commits on its own schedule."""
-    from exomem.collection_store import replica
+    from evermatter.collection_store import replica
 
     skipped = replica.replica_path(root)
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*"))
@@ -1629,7 +1629,7 @@ def test_an_unreleased_route_takes_no_view_edit(quick_service, monkeypatch, rele
     release keeps edit-back off, or while it keeps every route on that collection refused."""
     import time
 
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     root, view = quick_service.root, quick_service.root / manifest_path()
     until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state!='current'") == [(0,)])
@@ -1678,7 +1678,7 @@ def test_edit_back_waits_for_its_release_on_a_migrated_collection(served, monkey
     collections but keeps edit-back off."""
     import time
 
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     root = served.root
     _, path = published_view(root, "Waiting", count=1)
@@ -1700,7 +1700,7 @@ def test_an_edited_summary_page_is_held_by_the_served_publication_pass(store):
     from test_collection_store_summary import bulk, pages
     from test_collection_store_summary import create as create_summary
 
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal()):
         create_summary(store)
@@ -1720,7 +1720,7 @@ def test_an_edited_summary_page_is_held_by_the_served_publication_pass(store):
 def test_reordering_a_manifest_views_properties_commits_nothing(store):
     """Defect: a formatting-only manifest edit commits a revise, which also refuses an in-flight
     revise that carried the earlier manifest hash."""
-    from exomem import vault
+    from evermatter import vault
 
     create(store)
     store.reconcile_views()
@@ -1869,8 +1869,8 @@ def test_an_empty_eof_log_keeps_authored_prose_and_a_template_around_its_invisib
     """An invisible marker must not add a newline or turn below-heading template insertion into a whole hold."""
     from test_collection_store_views import SESSION, X3_ID, imported_log
 
-    from exomem import record_formats
-    from exomem.collection_store import export, log_view
+    from evermatter import record_formats
+    from evermatter.collection_store import export, log_view
 
     def empty_eof(data):
         section = next(heading for heading in record_formats._headings_outside_fences(data) if heading.level == 2)
@@ -2039,7 +2039,7 @@ def test_a_log_blocks_foreign_or_tampered_stamp_is_held(store, stamped):
     payload, is applied as the owner's edit of the current row."""
     from test_collection_store_writer import log_manifest_text
 
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     store.create_collection(manifest_path(), log_manifest_text(), why="create")
     receipt = store.append_record(CID, item={"title": "One", "details": [{"field": "reps", "value": "10"}]},
@@ -2080,8 +2080,8 @@ def test_a_refused_log_save_preserves_records_and_the_complete_rejected_input(st
     """An invalid whole log or block must preserve its bytes without changing either stored row."""
     from test_collection_store_writer import OTHER, log_manifest_text
 
-    from exomem import record_formats
-    from exomem.collection_store import log_view
+    from evermatter import record_formats
+    from evermatter.collection_store import log_view
 
     store.create_collection(manifest_path(), log_manifest_text(), why="create")
     store.append_record(CID, item={"title": "One", "details": []}, item_key=KEY, why="capture")
@@ -2271,9 +2271,9 @@ def test_a_held_whole_log_view_is_withheld_from_a_caller_who_cannot_read_every_r
     from test_collection_store_writer import OTHER, log_manifest_text
     from test_governance_egress import _external, write_rule, write_scope
 
-    from exomem.collection_store import authority, governance
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.collection_store import authority, governance
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
 
     store.create_collection(manifest_path(), log_manifest_text(), why="create")
     store.append_record(CID, item={"title": "Open", "details": []}, item_key=KEY, why="capture")
@@ -2281,7 +2281,7 @@ def test_a_held_whole_log_view_is_withheld_from_a_caller_who_cannot_read_every_r
     store.reconcile_views()
     log = receipt["affected_paths"][0]
     path = store.root / log
-    from exomem.collection_store import log_view
+    from evermatter.collection_store import log_view
 
     _, manifest, _ = store._collection(CID)
     unstamped, _ = log_view.split_frame_stamp(manifest, path.read_bytes())
@@ -2331,7 +2331,7 @@ def served_log(env, capsys, monkeypatch):
     from record_fixtures import copy_x3_fixture
     from test_collection_store_migration import migrate, stop_writer
 
-    from exomem.init import init_vault
+    from evermatter.init import init_vault
 
     monkeypatch.setattr(edit_back, "FULL_PASS_SECONDS", 0.3)
     root = env
@@ -2364,8 +2364,8 @@ def test_a_served_log_view_is_exports_render_and_takes_one_edited_block_as_one_u
 
     from test_collection_store_views import SESSION, SESSION_HEADING
 
-    from exomem import record_formats
-    from exomem.collection_store import connection, export, log_view
+    from evermatter import record_formats
+    from evermatter.collection_store import connection, export, log_view
 
     root = served_log.root
     owner(root, "record_memory", action="append", collection=X3, item=SESSION, why="a store-mode session")
@@ -2398,7 +2398,7 @@ def test_stopping_the_service_installs_its_pending_log_view(served_log, monkeypa
     file stays behind the store until another holder starts."""
     from test_collection_store_views import SESSION, SESSION_HEADING
 
-    from exomem.collection_store import runtime
+    from evermatter.collection_store import runtime
 
     root = served_log.root
     monkeypatch.setattr(runtime.StoreServer, "_views_tick", lambda self: 3600.0)  # the projector stays idle
@@ -2441,9 +2441,9 @@ def adopted(store):
 
 def owner_reads(store, view):
     """Whether the owner's governed read of ``view`` returns it, rather than withholding it as not found."""
-    from exomem import commands
-    from exomem.collection_store.preview import preview_store
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter.collection_store.preview import preview_store
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with preview_store(store.root, store.handle), request_scope(owner_principal()):
         try:

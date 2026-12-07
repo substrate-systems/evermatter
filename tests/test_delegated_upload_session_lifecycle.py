@@ -14,14 +14,14 @@ import httpx
 import pytest
 from test_upload_sessions import _listening
 
-from exomem import server, upload_sessions
+from evermatter import server, upload_sessions
 
 _APPEND = """
 import os
 import sys
 from pathlib import Path
 
-from exomem import upload_sessions
+from evermatter import upload_sessions
 
 session = upload_sessions.open_session(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
 data = Path(sys.argv[4]).read_bytes()

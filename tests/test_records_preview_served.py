@@ -14,7 +14,7 @@ import pytest
 from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 
-from exomem.collection_store import import_draft, importer
+from evermatter.collection_store import import_draft, importer
 
 EXPORT = "id,name,fee\n" + "".join(f"{n},Member {n},{n % 3}\n" for n in range(101, 113))
 
@@ -42,7 +42,7 @@ def test_a_preview_without_a_collection_drafts_the_create_on_a_served_store_vaul
 
 def send(root: Path, route: dict) -> dict:
     """Send one drafted call as the preview spelled it, through the served route."""
-    from exomem.operation_entries import unspell_call
+    from evermatter.operation_entries import unspell_call
 
     tool, arguments = route["tool"], route["args"]
     if tool != "record_memory":

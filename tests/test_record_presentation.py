@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import record_formats, records
-from exomem import structured_collections as collections
+from evermatter import record_formats, records
+from evermatter import structured_collections as collections
 
 
 def _manifest_text() -> str:
@@ -283,7 +283,7 @@ def test_required_presentation_table_omission_remains_a_schema_failure(tmp_path:
 def test_record_queries_project_nested_values_and_expand_the_selected_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
     manifest = _setup(tmp_path)
     result = records.append_record(
         tmp_path,
@@ -362,7 +362,7 @@ def test_presentation_escapes_table_cells_and_keeps_authored_leading_blanks(tmp_
 def test_selected_child_cap_precedes_nested_link_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "state"))
     manifest = _setup(tmp_path)
     records.append_record(
         tmp_path,

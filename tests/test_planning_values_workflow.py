@@ -23,11 +23,11 @@ from lifecycle_fixtures import (
 )
 from test_vocabulary_registries import _govern, _reset_governance, _served
 
-from exomem import audit as audit_module
-from exomem import commands
-from exomem import due_state as due_state_module
-from exomem import structured_collections as collections
-from exomem.cli_ops import OpError
+from evermatter import audit as audit_module
+from evermatter import commands
+from evermatter import due_state as due_state_module
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
 
 FAMILY = "unreflected_outcomes"
 
@@ -240,8 +240,8 @@ def _update(call, title: str, changes: dict) -> dict:
 def test_registry_parents_bind_only_the_writes_that_depend_on_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import RequestPrincipal, request_scope
-    from exomem.plan_memory import plan_memory
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+    from evermatter.plan_memory import plan_memory
 
     vault, call = _served(tmp_path, monkeypatch)
     seed_vault(vault)
@@ -296,7 +296,7 @@ def test_registry_parents_bind_only_the_writes_that_depend_on_them(
 def test_a_restricted_reconcile_does_not_reopen_an_item_a_vault_status_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     vault, call = _served(tmp_path, monkeypatch)
     seed_vault(vault)

@@ -57,7 +57,7 @@ def test_store_diagnostic_uses_scoped_lease_and_full_public_inspect(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("env_prefix", ["EXOMEM_", "KB_MCP_"])
+@pytest.mark.parametrize("env_prefix", ["EVERMATTER_", "KB_MCP_"])
 def test_store_diagnostic_cannot_use_an_ambient_coordinator(monkeypatch, env_prefix, tmp_path):
     """A developer's lease configuration must not send the invented vault to a live coordinator."""
     monkeypatch.setenv(env_prefix + "WRITER_LEASE_URL", "http://127.0.0.1:1")

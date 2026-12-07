@@ -82,14 +82,14 @@ def _drive_guard(inner_tmp_path: Path):
     own failure is to run its generator by hand. `inner_tmp_path` stands in
     for the `tmp_path` pytest would normally inject; it must be a distinct
     directory from the *outer* test's own `tmp_path` (used to control
-    `XDG_STATE_HOME` below) so this inner run's injected `EXOMEM_STATE_ROOT`
+    `XDG_STATE_HOME` below) so this inner run's injected `EVERMATTER_STATE_ROOT`
     never collides with the outer autouse guard already wrapping this very
     test.
 
     `contextlib.closing` matters here: if a test raised between getting this
     generator and calling `_finish` on it (its own manipulation of the fake
     real root failing, say), the generator would otherwise sit suspended,
-    holding the fixture's private `EXOMEM_STATE_ROOT` monkeypatch open until
+    holding the fixture's private `EVERMATTER_STATE_ROOT` monkeypatch open until
     the GC eventually collects it. `with _drive_guard(...) as gen:` calls
     `gen.close()` deterministically at block exit instead, which resumes the
     fixture at its `yield` with `GeneratorExit` and runs its own

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from exomem import __main__ as cli
+from evermatter import __main__ as cli
 
 
 def test_studio_prints_url_without_opening_browser(

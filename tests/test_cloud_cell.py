@@ -1,6 +1,6 @@
 """Evermatter Cloud cell mode (design D1): auth, surface, read-only, logging.
 
-`EXOMEM_CLOUD_CELL=1` selects a thin seam over the standalone server: only
+`EVERMATTER_CLOUD_CELL=1` selects a thin seam over the standalone server: only
 authentication, logging, tool surface and read-only enforcement change.
 Everything else (`LocalRuntimeActivation`, `AuthorizationSessionMiddleware`,
 the local writer lease) is the standalone path, unmodified.
@@ -14,11 +14,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from exomem import cloud_cell, privacy_log, server
-from exomem import commands as commands_module
-from exomem.access_log import AccessLogMiddleware
-from exomem.governance import principal as principal_module
-from exomem.governance.tool import GovernanceError, _require_owner
+from evermatter import cloud_cell, privacy_log, server
+from evermatter import commands as commands_module
+from evermatter.access_log import AccessLogMiddleware
+from evermatter.governance import principal as principal_module
+from evermatter.governance.tool import GovernanceError, _require_owner
 
 CELL_ID = "cell-abc123"
 # A real C4 bearer is always 43 base64url characters; both fixtures below stay
@@ -42,17 +42,17 @@ def _cloud_env(
     previous_token: str | None = None,
     read_only: bool = False,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", cell_id)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", token)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell_id)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", token)
     if previous_token is not None:
-        monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", previous_token)
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN_PREVIOUS", previous_token)
     else:
-        monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
+        monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
     if read_only:
-        monkeypatch.setenv("EXOMEM_CLOUD_READ_ONLY", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY", "1")
     else:
-        monkeypatch.delenv("EXOMEM_CLOUD_READ_ONLY", raising=False)
+        monkeypatch.delenv("EVERMATTER_CLOUD_READ_ONLY", raising=False)
 
 
 def _build_cloud_server(monkeypatch: pytest.MonkeyPatch, **cloud_kwargs):
@@ -142,16 +142,16 @@ def _teardown_activation(mcp) -> None:
 def test_store_identity_tells_the_three_deployment_modes_apart() -> None:
     """Two connectors can present one display name; this is what names the store behind each."""
     assert cloud_cell.store_identity({}) == {"kind": "personal", "name": "personal Evermatter"}
-    assert cloud_cell.store_identity({"EXOMEM_HOSTED_CELL": "true"}) == {
+    assert cloud_cell.store_identity({"EVERMATTER_HOSTED_CELL": "true"}) == {
         "kind": "hosted",
         "name": "Evermatter Hosted",
     }
-    assert cloud_cell.store_identity({"EXOMEM_CLOUD_CELL": "1"}) == {
+    assert cloud_cell.store_identity({"EVERMATTER_CLOUD_CELL": "1"}) == {
         "kind": "cloud",
         "name": "Evermatter Cloud",
     }
     # A cloud cell is the more specific deployment when both flags are set.
-    both = {"EXOMEM_CLOUD_CELL": "1", "EXOMEM_HOSTED_CELL": "1"}
+    both = {"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_HOSTED_CELL": "1"}
     assert cloud_cell.store_identity(both)["kind"] == "cloud"
 
 
@@ -161,7 +161,7 @@ def test_store_identity_tells_the_three_deployment_modes_apart() -> None:
 
 
 def test_cloud_verifier_accepts_current_and_previous_bearer() -> None:
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     verifier = CloudCellTokenVerifier(
         cell_id=CELL_ID, token=TOKEN, previous_token=PREVIOUS_TOKEN
@@ -175,7 +175,7 @@ def test_cloud_verifier_accepts_current_and_previous_bearer() -> None:
 
 
 def test_cloud_verifier_rejects_unknown_and_empty_bearer() -> None:
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     verifier = CloudCellTokenVerifier(
         cell_id=CELL_ID, token=TOKEN, previous_token=PREVIOUS_TOKEN
@@ -185,14 +185,14 @@ def test_cloud_verifier_rejects_unknown_and_empty_bearer() -> None:
 
 
 def test_cloud_verifier_without_rotation_rejects_previous() -> None:
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     verifier = CloudCellTokenVerifier(cell_id=CELL_ID, token=TOKEN)
     assert asyncio.run(verifier.verify_token(PREVIOUS_TOKEN)) is None
 
 
 def test_cloud_verifier_claims_never_carry_the_bearer() -> None:
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     verifier = CloudCellTokenVerifier(cell_id=CELL_ID, token=TOKEN)
     result = asyncio.run(verifier.verify_token(TOKEN))
@@ -210,13 +210,13 @@ def test_cloud_verifier_claims_never_carry_the_bearer() -> None:
 def test_short_current_token_fails_startup_without_echoing_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import cloud_cell
+    from evermatter import cloud_cell
 
     short = "too-short-1234"  # noqa: S105 - test fixture, not a real secret
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL_ID)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", short)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", short)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
 
     with pytest.raises(cloud_cell.CloudConfigError) as excinfo:
         cloud_cell.CloudCellCredentials.from_env()
@@ -228,13 +228,13 @@ def test_short_current_token_fails_startup_without_echoing_it(
 def test_short_previous_token_fails_startup_too(monkeypatch: pytest.MonkeyPatch) -> None:
     """The floor applies to the previous token during rotation as well as the
     current one (design D1.1): a rotation Secret can be just as mis-rendered."""
-    from exomem import cloud_cell
+    from evermatter import cloud_cell
 
     short_previous = "also-too-short"  # noqa: S105
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL_ID)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", TOKEN)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", short_previous)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", TOKEN)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN_PREVIOUS", short_previous)
 
     with pytest.raises(cloud_cell.CloudConfigError) as excinfo:
         cloud_cell.CloudCellCredentials.from_env()
@@ -246,20 +246,20 @@ def test_short_previous_token_fails_startup_too(monkeypatch: pytest.MonkeyPatch)
 def test_cloud_server_refuses_to_build_on_a_short_configured_token(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import cloud_cell
+    from evermatter import cloud_cell
 
     with pytest.raises(cloud_cell.CloudConfigError, match="CLOUD_CELL_CONFIG_INVALID"):
         _build_cloud_server(monkeypatch, token="short-token-12")
 
 
 def test_token_at_exactly_the_floor_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import cloud_cell
+    from evermatter import cloud_cell
 
     exactly_32 = "a" * cloud_cell.MIN_TOKEN_LENGTH
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL_ID)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", exactly_32)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", exactly_32)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL_TOKEN_PREVIOUS", raising=False)
 
     credentials = cloud_cell.CloudCellCredentials.from_env()
 
@@ -274,7 +274,7 @@ def test_token_at_exactly_the_floor_is_accepted(monkeypatch: pytest.MonkeyPatch)
 def test_cloud_principal_from_verifier_claims_is_non_owner_and_resolved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     verifier = CloudCellTokenVerifier(cell_id=CELL_ID, token=TOKEN)
     access_token = asyncio.run(verifier.verify_token(TOKEN))
@@ -294,7 +294,7 @@ def test_cloud_principal_from_verifier_claims_is_non_owner_and_resolved(
 def test_cloud_non_owner_principal_fails_owner_only_governance_check(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
     verifier = CloudCellTokenVerifier(cell_id=CELL_ID, token=TOKEN)
     access_token = asyncio.run(verifier.verify_token(TOKEN))
@@ -315,9 +315,9 @@ def test_cloud_governed_write_commits_then_owner_only_op_refuses(
 ) -> None:
     from test_govern_memory_tool import PATTERN_GLOB, _proposal_documents
 
-    from exomem import reserved_paths
-    from exomem.server_auth import CloudCellTokenVerifier
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter import reserved_paths
+    from evermatter.server_auth import CloudCellTokenVerifier
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     verifier = CloudCellTokenVerifier(cell_id=CELL_ID, token=TOKEN)
     access_token = asyncio.run(verifier.verify_token(TOKEN))
@@ -377,9 +377,9 @@ def test_cloud_governed_write_commits_then_owner_only_op_refuses(
 def test_cloud_server_exposes_mcp_health_ready_and_content_free_identity(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import recall_space
-    from exomem.cell_identity import DISCOVERY_PATH
-    from exomem.embedding_index import EmbeddingIndex
+    from evermatter import recall_space
+    from evermatter.cell_identity import DISCOVERY_PATH
+    from evermatter.embedding_index import EmbeddingIndex
 
     index = EmbeddingIndex(vault)
     space = recall_space.SpaceIdentity("/private/model/location", "first-weights", 2)
@@ -445,7 +445,7 @@ def test_cloud_health_port_answers_readiness_and_nothing_else(
 
     from cellctl_cell_readiness import cell_readiness
 
-    from exomem import readiness
+    from evermatter import readiness
 
     monkeypatch.setattr(
         readiness, "retrieval_admission", lambda _vault_root=None: {"state": "ready", "admitted": True}
@@ -511,7 +511,7 @@ def test_cloud_cell_counts_mcp_requests_and_serves_the_history_on_the_health_por
 
     from cellctl_cell_readiness import cell_readiness
 
-    from exomem import cell_traffic, readiness, state_paths
+    from evermatter import cell_traffic, readiness, state_paths
 
     monkeypatch.setattr(
         readiness, "retrieval_admission", lambda _vault_root=None: {"state": "ready", "admitted": True}
@@ -601,7 +601,7 @@ def test_cloud_ready_route_gates_on_retrieval_admission(
     `CELL_NOT_READY` instead of routing live traffic into refusals — and 2xx,
     content-free, once retrieval is admitted (redone task 2.8's readiness
     check)."""
-    from exomem import readiness
+    from evermatter import readiness
 
     admitted = {"value": False}
     monkeypatch.setattr(
@@ -787,7 +787,7 @@ def test_only_a_cloud_cell_lists_the_control_plane_transfer_tools(
     ]
     assert transfer.parameters["required"] == ["action"]
 
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     local = server.build_server(require_auth=False)
     try:
         assert not transfer_tools & {tool.name for tool in asyncio.run(local.list_tools())}
@@ -802,7 +802,7 @@ def test_a_transfer_call_that_reaches_a_cell_is_refused_before_the_writer_lease(
     """The write tool must answer CLOUD_GATEWAY_REQUIRED even on a read-only cell, which
     would otherwise answer CLOUD_CELL_READ_ONLY. Tripping `invoke_command` proves the
     refusal comes before the dispatcher that takes the lease and writes receipts."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     def dispatcher_must_not_run(*args, **kwargs):
         raise AssertionError("a control-plane command reached the writer-lease dispatcher")
@@ -845,8 +845,8 @@ def test_a_transfer_call_that_reaches_a_cell_is_refused_before_the_writer_lease(
 
 
 def test_content_private_logging_enabled_true_in_cloud_mode() -> None:
-    assert privacy_log.content_private_logging_enabled({"EXOMEM_CLOUD_CELL": "1"}) is True
-    assert privacy_log.content_private_logging_enabled({"EXOMEM_CLOUD_CELL": "0"}) is False
+    assert privacy_log.content_private_logging_enabled({"EVERMATTER_CLOUD_CELL": "1"}) is True
+    assert privacy_log.content_private_logging_enabled({"EVERMATTER_CLOUD_CELL": "0"}) is False
     assert privacy_log.content_private_logging_enabled({}) is False
 
 
@@ -954,10 +954,10 @@ def test_cloud_not_read_only_allows_writes(
 
 
 def test_cloud_read_only_env_helper() -> None:
-    from exomem import cloud_cell
+    from evermatter import cloud_cell
 
-    assert cloud_cell.cloud_read_only_enabled({"EXOMEM_CLOUD_READ_ONLY": "1"}) is True
-    assert cloud_cell.cloud_read_only_enabled({"EXOMEM_CLOUD_READ_ONLY": "0"}) is False
+    assert cloud_cell.cloud_read_only_enabled({"EVERMATTER_CLOUD_READ_ONLY": "1"}) is True
+    assert cloud_cell.cloud_read_only_enabled({"EVERMATTER_CLOUD_READ_ONLY": "0"}) is False
     assert cloud_cell.cloud_read_only_enabled({}) is False
 
 
@@ -970,7 +970,7 @@ def test_standalone_server_unaffected_by_cloud_module(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     mcp = server.build_server(require_auth=False)
     try:
         tools = asyncio.run(mcp.list_tools())
@@ -991,14 +991,14 @@ def test_standalone_server_unaffected_by_cloud_module(
 def _rendered_logs(caplog: pytest.LogCaptureFixture) -> str:
     """Records as `exomem.log` renders them. `caplog.text` shows only the
     message, never the structured `fields` a log line also carries."""
-    from exomem.log_events import JsonLinesFormatter
+    from evermatter.log_events import JsonLinesFormatter
 
     formatter = JsonLinesFormatter()
     return "\n".join([caplog.text, *(formatter.format(record) for record in caplog.records)])
 
 
 def test_client_label_is_a_fixed_family_in_content_private_mode() -> None:
-    cloud = {"EXOMEM_CLOUD_CELL": "1"}
+    cloud = {"EVERMATTER_CLOUD_CELL": "1"}
     assert privacy_log.log_client_label("claude-ai", env=cloud) == "claude-ai"
     assert privacy_log.log_client_label("Codex CLI/1.2.3 (linux)", env=cloud) == "codex"
     assert privacy_log.log_client_label("openai-mcp", env=cloud) == "chatgpt"
@@ -1011,14 +1011,14 @@ def test_client_label_is_a_fixed_family_in_content_private_mode() -> None:
 
 
 def test_client_version_keeps_only_a_dotted_number_in_content_private_mode() -> None:
-    cloud = {"EXOMEM_CLOUD_CELL": "1"}
+    cloud = {"EVERMATTER_CLOUD_CELL": "1"}
     assert privacy_log.log_client_version("1.2.3", env=cloud) == "1.2.3"
     assert privacy_log.log_client_version("1.2.3-beta secret", env=cloud) is None
     assert privacy_log.log_client_version("1.2.3-beta", env={}) == "1.2.3-beta"
 
 
 def test_session_reference_is_a_digest_in_content_private_mode() -> None:
-    cloud = {"EXOMEM_CLOUD_CELL": "1"}
+    cloud = {"EVERMATTER_CLOUD_CELL": "1"}
     raw = "zz-caller-chosen-session-text"
     ref = privacy_log.log_session_ref(raw, env=cloud)
     assert ref is not None and raw not in ref
@@ -1035,7 +1035,7 @@ def test_cloud_logs_and_ledger_never_carry_caller_header_text(
     tmp_path: Path,
 ) -> None:
     ledger_dir = tmp_path / "ledger"
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(ledger_dir))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(ledger_dir))
     mcp, _ = _build_cloud_server(monkeypatch)
     agent_phrase = "zz-user-agent-phrase-never-logged"
     session_phrase = "zz-session-header-phrase-never-logged"
@@ -1083,7 +1083,7 @@ def test_cloud_logs_and_ledger_never_carry_caller_header_text(
 
 
 def test_http_method_is_a_standard_verb_or_other_in_content_private_mode() -> None:
-    cloud = {"EXOMEM_CLOUD_CELL": "1"}
+    cloud = {"EVERMATTER_CLOUD_CELL": "1"}
     assert privacy_log.log_http_method("POST", env=cloud) == "POST"
     assert privacy_log.log_http_method("HDR-VIOLET-QUOKKA", env=cloud) == "OTHER"
     assert privacy_log.log_http_method("HDR-VIOLET-QUOKKA", env={}) == "HDR-VIOLET-QUOKKA"
@@ -1129,15 +1129,15 @@ def test_cloud_mode_ignores_an_empty_log_dir_and_stays_off_the_volume(
 ) -> None:
     import tempfile
 
-    from exomem import logging_config
+    from evermatter import logging_config
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_LOG_DIR", "")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", "")
     monkeypatch.setenv("HOME", str(tmp_path / "volume-home"))
     resolved = logging_config.resolve_log_dir()
     assert resolved == Path(tempfile.gettempdir()) / "exomem-logs"
     # An explicit directory is still honoured.
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(tmp_path / "explicit"))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "explicit"))
     assert logging_config.resolve_log_dir() == tmp_path / "explicit"
 
 
@@ -1145,18 +1145,18 @@ def test_cloud_mode_ignores_an_empty_log_dir_and_stays_off_the_volume(
 # No CLI entry point reads `.env` in cloud mode (design D1.6)
 # ---------------------------------------------------------------------------
 
-_DOTENV_SENTINEL = "EXOMEM_TEST_DOTENV_SENTINEL"
+_DOTENV_SENTINEL = "EVERMATTER_TEST_DOTENV_SENTINEL"
 
 
 def _cwd_with_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        f"{_DOTENV_SENTINEL}=from-dotenv\nEXOMEM_BASE_URL=https://from-dotenv.invalid\n",
+        f"{_DOTENV_SENTINEL}=from-dotenv\nEVERMATTER_BASE_URL=https://from-dotenv.invalid\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
     # setenv first so monkeypatch restores (deletes) them even if a red run
     # lets `.env` write them into the process environment.
-    for name in (_DOTENV_SENTINEL, "EXOMEM_BASE_URL"):
+    for name in (_DOTENV_SENTINEL, "EVERMATTER_BASE_URL"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
 
@@ -1166,11 +1166,11 @@ def test_auth_sessions_cli_never_reads_dotenv_in_cloud_mode(
 ) -> None:
     import os
 
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     _cwd_with_dotenv(monkeypatch, tmp_path)
     _cloud_env(monkeypatch)
-    with pytest.raises(ValueError, match="EXOMEM_BASE_URL is required"):
+    with pytest.raises(ValueError, match="EVERMATTER_BASE_URL is required"):
         cli._build_auth_session_authority()
     assert _DOTENV_SENTINEL not in os.environ
 
@@ -1180,8 +1180,8 @@ def test_doctor_cli_never_reads_dotenv_in_cloud_mode(
 ) -> None:
     import os
 
-    from exomem import __main__ as cli
-    from exomem import doctor as doctor_module
+    from evermatter import __main__ as cli
+    from evermatter import doctor as doctor_module
 
     class _Stop(Exception):
         pass
@@ -1205,10 +1205,10 @@ def test_cli_dotenv_loaders_still_read_dotenv_outside_cloud_mode(
 ) -> None:
     import os
 
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     _cwd_with_dotenv(monkeypatch, tmp_path)
-    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
     cli._load_cwd_dotenv()
     assert os.environ.get(_DOTENV_SENTINEL) == "from-dotenv"
 
@@ -1217,11 +1217,11 @@ def test_cli_dotenv_loaders_still_read_dotenv_outside_cloud_mode(
 def test_verified_cloud_owner_requires_current_configured_cell(vault: Path, monkeypatch, presented):
     from fastmcp.server.auth.auth import AccessToken
 
-    from exomem.server_auth import CloudCellTokenVerifier
+    from evermatter.server_auth import CloudCellTokenVerifier
 
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL_ID)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_TOKEN", TOKEN)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", TOKEN)
     token = asyncio.run(CloudCellTokenVerifier(
         cell_id=CELL_ID, token=TOKEN, previous_token="previous-token-" * 4
     ).verify_token(presented))
@@ -1237,10 +1237,10 @@ def test_verified_cloud_owner_requires_current_configured_cell(vault: Path, monk
     monkeypatch.setattr(principal_module, "_verified_access_token", lambda: copied)
     assert principal_module.resolve_mcp_principal().audience_id != "owner"
     monkeypatch.setattr(principal_module, "_verified_access_token", lambda: token)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", "another-cell")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", "another-cell")
     assert principal_module.resolve_mcp_principal().audience_id != "owner"
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL_ID)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "0")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL_ID)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "0")
     assert principal_module.resolve_mcp_principal().audience_id != "owner"
 
 
@@ -1248,10 +1248,10 @@ def test_cloud_capture_reconciles_across_rotation_restart_and_replay_expiry(vaul
     import socket
     import time
 
-    from exomem import command_surface, page_names, writer_lease
+    from evermatter import command_surface, page_names, writer_lease
 
     monkeypatch.setattr(socket.socket, "connect", lambda *_a, **_k: pytest.fail("outbound network access"))
-    for name in ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_MEDIA_EXTRACTION", "EXOMEM_DISABLE_CLIP"):
+    for name in ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_MEDIA_EXTRACTION", "EVERMATTER_DISABLE_CLIP"):
         monkeypatch.setenv(name, "1")
     inputs = {
         "title": "Service record", "content": "An immutable source body", "source_kind": "session",
@@ -1323,7 +1323,7 @@ def test_cloud_cell_handshake_names_its_release_and_source_repository(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The source offer: the operator's service names the release it runs and where its source is."""
-    from exomem import __version__
+    from evermatter import __version__
 
     cloud, _ = _build_cloud_server(monkeypatch)
     assert cloud.version == __version__

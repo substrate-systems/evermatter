@@ -5,7 +5,7 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     context_refs,
     markdown_relations,
     memory_refs,
@@ -13,8 +13,8 @@ from exomem import (
     semantic_language_registry,
     semantic_units,
 )
-from exomem.semantic_blocks import parse_semantic_blocks
-from exomem.semantic_units import canonicalize_category, parse_semantic_units
+from evermatter.semantic_blocks import parse_semantic_blocks
+from evermatter.semantic_units import canonicalize_category, parse_semantic_units
 
 # The parser names units in the emitted spelling, whichever spelling its parent ref arrives in.
 STABLE_PARENT_REF = memory_refs.memory_ref("12345678-1234-5678-1234-567812345678")
@@ -96,7 +96,7 @@ def test_neutral_units_keep_compact_fallback_before_private_heading_recognition(
 
 @pytest.mark.parametrize("project", ["alpha", "beta"])
 def test_structural_summary_matches_selected_parser_and_activation_without_body(project) -> None:
-    from exomem import activation
+    from evermatter import activation
 
     source = (
         "## Background\n### Private procedure\n- category: invalid!\n"

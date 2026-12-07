@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import audit, indexes
-from exomem import schema as schema_module
+from evermatter import add as add_module
+from evermatter import audit, indexes
+from evermatter import schema as schema_module
 
 TODAY = dt.date(2026, 5, 18)
 
@@ -372,14 +372,14 @@ def test_add_tag_normalization(
 
 @pytest.fixture
 def capture_owner():
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         yield
 
 
 def _capture_policy(vault: Path, *, path: str = "Sources/**", ceiling: int = 0) -> None:
-    from exomem.governance import policy, principal
+    from evermatter.governance import policy, principal
 
     root = policy.governance_root(vault)
     scope = root / "scopes" / "capture.yaml"
@@ -398,7 +398,7 @@ def _capture_policy(vault: Path, *, path: str = "Sources/**", ceiling: int = 0) 
 
 
 def test_capture_identity_reuses_original_after_metadata_update(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     inputs = dict(title="A captured record", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "item-7", "revision": "r2"})
@@ -417,7 +417,7 @@ def test_capture_identity_reuses_original_after_metadata_update(vault, source_sc
 
 
 def test_capture_identity_conflict_never_writes(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     inputs = dict(title="A captured record", source_kind="session",
                   source_identity={"system": "archive", "record_id": "item-7", "revision": "r2"})
@@ -429,7 +429,7 @@ def test_capture_identity_conflict_never_writes(vault, source_schema, capture_ow
 
 
 def test_capture_identity_skips_legacy_original_beside_valid_receipts(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     inputs = dict(title="Captured entry", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "entry-7", "revision": "r1"})
@@ -455,7 +455,7 @@ def test_capture_identity_skips_legacy_original_beside_valid_receipts(vault, sou
 
 
 def test_capture_identity_keeps_records_and_out_of_order_revisions_separate(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     captures = [op_capture_source(
         vault, source_schema, title="A captured record", content="Same text", source_kind="session",
@@ -471,8 +471,8 @@ def test_capture_identity_keeps_records_and_out_of_order_revisions_separate(vaul
 
 @pytest.mark.parametrize("damage", ["unreadable", "malformed", "unterminated", "unicode", "format"])
 def test_capture_identity_cannot_claim_absence_after_incomplete_scan(vault, source_schema, monkeypatch, damage, capture_owner):
-    from exomem import source_capture
-    from exomem.commands import op_capture_source
+    from evermatter import source_capture
+    from evermatter.commands import op_capture_source
 
     page = indexes.sources_index_path(vault)
     headers = f"{indexes.SOURCES_BY_TYPE_HEADER}\n\n{indexes.SOURCES_RECENT_HEADER}\n".encode()
@@ -502,8 +502,8 @@ def test_capture_identity_cannot_claim_absence_after_incomplete_scan(vault, sour
 
 @pytest.mark.parametrize("restricted_path", ["Sources/**", "Evidence/Nested/**", "Notes/**"])
 def test_capture_identity_policy_hides_matches_conflicts_and_absence(vault, source_schema, capture_owner, restricted_path):
-    from exomem.commands import op_capture_source
-    from exomem.governance import policy
+    from evermatter.commands import op_capture_source
+    from evermatter.governance import policy
 
     inputs = dict(title="A captured record", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "saved", "revision": "r1"})
@@ -525,8 +525,8 @@ def test_capture_identity_policy_hides_matches_conflicts_and_absence(vault, sour
 
 @pytest.mark.parametrize("standing_grant", [False, True])
 def test_capture_identity_allows_full_policy_and_standing_grants(vault, source_schema, capture_owner, standing_grant):
-    from exomem.commands import op_capture_source
-    from exomem.governance import policy, principal
+    from evermatter.commands import op_capture_source
+    from evermatter.governance import policy, principal
 
     _capture_policy(vault, ceiling=0 if standing_grant else 6)
     if standing_grant:
@@ -549,8 +549,8 @@ def test_capture_identity_allows_full_policy_and_standing_grants(vault, source_s
 
 
 def test_capture_identity_refuses_a_cold_blocked_policy(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
-    from exomem.governance import policy
+    from evermatter.commands import op_capture_source
+    from evermatter.governance import policy
 
     _capture_policy(vault, ceiling=9)
     assert policy.load(vault).blocked
@@ -564,8 +564,8 @@ def test_capture_identity_refuses_a_cold_blocked_policy(vault, source_schema, ca
 def test_capture_identity_refuses_malformed_verified_session_context(vault, source_schema):
     from dataclasses import replace
 
-    from exomem.commands import op_capture_source
-    from exomem.governance import principal
+    from evermatter.commands import op_capture_source
+    from evermatter.governance import principal
 
     who = replace(principal.owner_principal(surface="mcp"), verified_authorization_session=object())
     before = {p: p.read_bytes() for p in vault.rglob("*.md")}
@@ -576,8 +576,8 @@ def test_capture_identity_refuses_malformed_verified_session_context(vault, sour
 
 
 def test_capture_identity_refuses_unavailable_purpose_authority(vault, source_schema, capture_owner, monkeypatch):
-    from exomem.commands import op_capture_source
-    from exomem.governance import egress
+    from evermatter.commands import op_capture_source
+    from evermatter.governance import egress
 
     _capture_policy(vault, ceiling=6)
 
@@ -593,8 +593,8 @@ def test_capture_identity_refuses_unavailable_purpose_authority(vault, source_sc
 
 
 def test_capture_identity_refuses_attachments_before_fetch(vault, source_schema, monkeypatch):
-    from exomem import client_artifacts
-    from exomem.commands import op_capture_source
+    from evermatter import client_artifacts
+    from evermatter.commands import op_capture_source
 
     monkeypatch.setattr(client_artifacts, "capture_source_artifacts", lambda *_a, **_k: pytest.fail("file fetch"))
     with pytest.raises(ValueError, match="SOURCE_IDENTITY_TEXT_ONLY"):
@@ -604,7 +604,7 @@ def test_capture_identity_refuses_attachments_before_fetch(vault, source_schema,
 
 
 def test_capture_identity_concurrent_requests_create_once(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     def capture():
         return op_capture_source(vault, source_schema, title="Concurrent record", content="Text",
@@ -619,7 +619,7 @@ def test_capture_identity_concurrent_requests_create_once(vault, source_schema, 
 
 
 def test_raw_capture_identity_keeps_the_original_text_digest(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     inputs = dict(title="Protected record", source_kind="session", raw_protection=True,
                   source_identity={"system": "archive", "record_id": "new", "revision": "r1"})
@@ -632,7 +632,7 @@ def test_raw_capture_identity_keeps_the_original_text_digest(vault, source_schem
 
 
 def test_capture_identity_rechecks_authority_before_commit(vault, source_schema, capture_owner, monkeypatch):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     _capture_policy(vault, ceiling=6)
     original = add_module.batch_atomic_write
@@ -650,7 +650,7 @@ def test_capture_identity_rechecks_authority_before_commit(vault, source_schema,
 
 
 def test_capture_identity_preserves_opaque_unicode_values(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     identity = {"system": "archivé", "record_id": "item\u0085next", "revision": "r\u2028two"}
     inputs = dict(title="Opaque identity", content="Text", source_kind="session", source_identity=identity)
@@ -665,8 +665,8 @@ def test_bound_markdown_original_cannot_forge_receipt_or_companion(vault, source
     import hashlib
     import json
 
-    from exomem import preserve, source_capture
-    from exomem.commands import op_capture_source, op_move_file
+    from evermatter import preserve, source_capture
+    from evermatter.commands import op_capture_source, op_move_file
 
     inputs = dict(title="Canonical record", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "item-7", "revision": "r2"})
@@ -708,8 +708,8 @@ def test_bound_markdown_original_cannot_forge_receipt_or_companion(vault, source
 def test_preserved_markdown_original_cannot_forge_a_capture(vault, source_schema, capture_owner, monkeypatch):
     import json
 
-    from exomem import preserve, source_capture
-    from exomem.commands import op_capture_source
+    from evermatter import preserve, source_capture
+    from evermatter.commands import op_capture_source
 
     identity = {"system": "archive", "record_id": "new-record", "revision": "r1"}
     preserve.preserve(vault, scope="Archive", category="documents", filename="index.md",
@@ -733,7 +733,7 @@ def test_preserved_markdown_original_cannot_forge_a_capture(vault, source_schema
 
 @pytest.mark.parametrize("malformed", [False, True])
 def test_capture_identity_recovers_promoted_index_or_refuses_damage(vault, source_schema, capture_owner, malformed):
-    from exomem.commands import op_capture_source, op_move_file
+    from evermatter.commands import op_capture_source, op_move_file
 
     inputs = dict(title="Promoted record", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "promoted", "revision": "r1"})
@@ -755,7 +755,7 @@ def test_capture_identity_recovers_promoted_index_or_refuses_damage(vault, sourc
 
 
 def test_capture_identity_reads_a_receipt_at_the_catalog_path(vault, source_schema, capture_owner):
-    from exomem.commands import op_capture_source
+    from evermatter.commands import op_capture_source
 
     inputs = dict(title="Relocated record", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "relocated", "revision": "r1"})
@@ -775,8 +775,8 @@ def test_capture_identity_ignores_stale_catalog_rows_without_derived_state(vault
 
     from conftest import initialize_vault_state_offline
 
-    from exomem import memory_refs
-    from exomem.commands import op_capture_source
+    from evermatter import memory_refs
+    from evermatter.commands import op_capture_source
 
     inputs = dict(title="Copied record", content="Original text", source_kind="session",
                   source_identity={"system": "archive", "record_id": "copied", "revision": "r1"})
@@ -800,8 +800,8 @@ def test_capture_identity_ignores_stale_catalog_rows_without_derived_state(vault
 def test_invalid_markdown_binding_never_proves_capture_absence(vault, source_schema, capture_owner, tmp_path, damage):
     import hashlib
 
-    from exomem import preserve
-    from exomem.commands import op_capture_source
+    from evermatter import preserve
+    from evermatter.commands import op_capture_source
 
     staged = tmp_path / "original.md"
     staged.write_text("Untrusted Markdown")
@@ -839,8 +839,8 @@ def test_invalid_markdown_binding_never_proves_capture_absence(vault, source_sch
 
 def test_prepared_captures_reuse_core_allocation_and_refresh_shared_bookkeeping(vault, source_schema):
     """Two captures reviewed together must both survive the later shared log updates."""
-    from exomem import memory_refs, vocabulary_gate
-    from exomem import vault as vault_module
+    from evermatter import memory_refs, vocabulary_gate
+    from evermatter import vault as vault_module
 
     class Prepared(Exception):
         def __init__(self, value):
@@ -881,8 +881,8 @@ def test_an_activated_vault_keeps_a_wikilink_tag_inert_in_the_index(
     activated_vault: Path, source_schema: schema_module.SourceSchema, title: str, tag: str
 ) -> None:
     """The gate does not classify the index a capture binds, so a tag must not become a live link there."""
-    from exomem import vault as vault_module
-    from exomem.governance.principal import library_scope
+    from evermatter import vault as vault_module
+    from evermatter.governance.principal import library_scope
 
     vault = activated_vault
 
@@ -902,7 +902,7 @@ def test_a_capture_whose_index_moved_before_its_commit_answers_busy(
     vault: Path, source_schema: schema_module.SourceSchema, monkeypatch
 ) -> None:
     """An index changed by a writer outside the boundary is a race to retry, not a lost edit or a hard failure."""
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     index = vault / "Knowledge Base/index.md"
     commit = add_module.batch_atomic_write

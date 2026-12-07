@@ -14,9 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from exomem import commands, epistemic_graph, lexstore, public_artifact_privacy
-from exomem import find as find_module
-from exomem.entity_types import ENTITY_TYPES_BY_ID
+from evermatter import commands, epistemic_graph, lexstore, public_artifact_privacy
+from evermatter import find as find_module
+from evermatter.entity_types import ENTITY_TYPES_BY_ID
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = REPO_ROOT / "tests" / "fixtures" / "referent_resolution" / "manifest.json"
@@ -587,7 +587,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    env_names = ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_CLIP")
+    env_names = ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP")
     previous_env = {name: os.environ.get(name) for name in env_names}
     try:
         for name in env_names:

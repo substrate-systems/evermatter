@@ -7,9 +7,9 @@ import sqlite3
 
 import pytest
 
-from exomem import state_migration, state_paths
-from exomem.collection_store import connection, schema
-from exomem.vault_store.mode import store_mode_active
+from evermatter import state_migration, state_paths
+from evermatter.collection_store import connection, schema
+from evermatter.vault_store.mode import store_mode_active
 
 AT = "2026-11-08T00:00:00Z"
 

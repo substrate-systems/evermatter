@@ -36,8 +36,8 @@ def enrol_records(vault: Path) -> list[str]:
     for a vault replica that the frozen snapshot does not hold. The owner's adopt-local then admits the store at
     the arm's coordinator (``state.prepare``). Returns the store IDs that the manifest records.
     """
-    from exomem import state_migration
-    from exomem.collection_store import ownership
+    from evermatter import state_migration
+    from evermatter.collection_store import ownership
 
     def alone() -> bool:
         # The copy's state root has no other writer, so the record needs no lease (as ``reach.copy_records_store``).
@@ -49,8 +49,8 @@ def enrol_records(vault: Path) -> list[str]:
 
 
 def lay_index(vault: Path, seed: Path) -> dict:
-    from exomem import embeddings
-    from exomem import find as find_module
+    from evermatter import embeddings
+    from evermatter import find as find_module
 
     copied = reach.copy_embedding_index(seed, vault)
     find_module.clear_cache()
@@ -59,7 +59,7 @@ def lay_index(vault: Path, seed: Path) -> dict:
 
 
 def seed(vault: Path, records: Path, seed_dir: Path) -> dict:
-    from exomem import state_migration
+    from evermatter import state_migration
 
     # Start-up writes the first state manifest only while the state is empty; a copied semantic index
     # would make it refuse as unmigrated state, so the manifest comes first.
@@ -81,7 +81,7 @@ def warm(vault: Path) -> dict:
     coordinator, so this builds it here, once (as ``reach.capture_arm`` does). The activation index and
     the context catalogue are built as ``incidents.arm_side.build_indexes`` builds them.
     """
-    from exomem import (
+    from evermatter import (
         context_catalogue,
         epistemic_graph,
         reserved_paths,
@@ -122,7 +122,7 @@ def warm(vault: Path) -> dict:
 
 def write_seed(vault: Path, out: Path) -> dict:
     """Copy the copy's serving semantic index and its active pointer into ``out/state/<dir>/``, as a seed reads it."""
-    from exomem import index_paths, state_paths
+    from evermatter import index_paths, state_paths
 
     source_dir = state_paths.vault_state_dir(vault)
     pointer = source_dir / index_paths.ACTIVE_SIDECAR_POINTER
@@ -151,7 +151,7 @@ def build_seed(vault: Path, earlier: Path | None, out: Path) -> dict:
     Stale passages are purged and embedded again, then the indexer embeds every new or changed page and
     prunes the pages that left the vault. The result passes the same check that ``prepare`` runs on a seed.
     """
-    from exomem import embeddings, state_migration
+    from evermatter import embeddings, state_migration
 
     state_migration.bootstrap_fresh_state(vault)
     laid = lay_index(vault, earlier) if earlier is not None else None
