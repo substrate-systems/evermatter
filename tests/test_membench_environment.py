@@ -31,7 +31,7 @@ RUNS_ROOT = Path(__file__).resolve().parents[1] / "benchmarks" / "runs"
 #: `benchmarks/runs/20260801T115138Z-exomem-local-postfix-lexical-v2-30586b/
 #: environment.json` — the run that recorded 452 retrieval hits.
 AUG1_ENVIRONMENT: dict[str, object] = {
-    "env_knobs": {"EXOMEM_DISABLE_EMBEDDINGS": "1"},
+    "env_knobs": {"EVERMATTER_DISABLE_EMBEDDINGS": "1"},
     "exomem_version": "0.36.0",
     "generator_version": "membench-gen/0.1.0",
     "machine": "x86_64",
@@ -49,7 +49,7 @@ AUG1_ENVIRONMENT: dict[str, object] = {
 #: `benchmarks/runs/20260805T082324Z-exomem-local-zerohit-s1-probe-f5dc4f/
 #: environment.json` — the replay that recorded 0 hits on the same 236 queries.
 AUG5_ENVIRONMENT: dict[str, object] = {
-    "env_knobs": {"EXOMEM_DISABLE_EMBEDDINGS": "1"},
+    "env_knobs": {"EVERMATTER_DISABLE_EMBEDDINGS": "1"},
     "exomem_version": "0.36.0",
     "generator_version": "membench-gen/0.1.0",
     "machine": "x86_64",
@@ -80,7 +80,7 @@ def _synthetic(**overrides: object) -> dict[str, object]:
         "machine": "x86_64",
         "exomem_version": "0.36.0",
         "repos": {"exomem": {"path": "/repo", "head": "a" * 40, "dirty": False}},
-        "env_knobs": {"EXOMEM_DISABLE_EMBEDDINGS": "1"},
+        "env_knobs": {"EVERMATTER_DISABLE_EMBEDDINGS": "1"},
         "distributions": {"exomem": "0.36.0", "rank-bm25": "0.2.2", "pytest": "8.0.0"},
         "runtime_closure": ["exomem", "rank-bm25"],
     }
@@ -226,7 +226,7 @@ def test_dirty_tree_is_blocking_even_when_both_sides_are_dirty() -> None:
 
 def test_knob_difference_is_blocking() -> None:
     comparison = compare_environments(_synthetic(), _synthetic(env_knobs={}))
-    assert _fields(comparison, BLOCKING) == {"env_knobs.EXOMEM_DISABLE_EMBEDDINGS"}
+    assert _fields(comparison, BLOCKING) == {"env_knobs.EVERMATTER_DISABLE_EMBEDDINGS"}
 
 
 def test_runtime_closure_distribution_bump_is_blocking() -> None:

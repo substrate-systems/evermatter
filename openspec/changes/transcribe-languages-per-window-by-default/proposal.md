@@ -44,7 +44,7 @@ None.
 
 ## Impact
 
-- `src/exomem/extract.py`, `src/exomem/onnx_asr_runtime.py`, `src/exomem/asr_facts.py`, `src/exomem/preserve.py`, `src/exomem/media_worker.py`, `src/exomem/prior_extraction.py`, `src/exomem/source_coverage.py`, the audit and review-queue modules, and `src/exomem/media_models.json` (new policy revisions).
+- `src/evermatter/extract.py`, `src/evermatter/onnx_asr_runtime.py`, `src/evermatter/asr_facts.py`, `src/evermatter/preserve.py`, `src/evermatter/media_worker.py`, `src/evermatter/prior_extraction.py`, `src/evermatter/source_coverage.py`, the audit and review-queue modules, and `src/evermatter/media_models.json` (new policy revisions).
 - The skill scaffold (`evermatter-media`, `references/writing.md`) and its generated plugin copies; the tool description of `process_media`, with its schema fixtures and hosted pins.
 - `benchmarks/speech_languages/`: a real-model evaluation on public multilingual speech. A bilingual public fixture joins the real-model media gate in the Cloud image.
 - Existing transcripts keep their text until an owner or agent reprocesses them through the checked path.

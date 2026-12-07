@@ -19,8 +19,8 @@ from test_write_intake_redeem import _kept_remember
 from test_write_intake_settle import _prepare, _row, _unknown_remember
 from test_write_no_loss import _command
 
-from exomem import write_intake, write_intake_settle, write_intake_sweep
-from exomem.cli_ops import OpError
+from evermatter import write_intake, write_intake_settle, write_intake_sweep
+from evermatter.cli_ops import OpError
 
 BASE_URL = "https://memory.example"
 CONFIRM_PATH = write_intake_settle.CONFIRM_PATH
@@ -41,9 +41,9 @@ class _Form(HTMLParser):
 
 @pytest.fixture()
 def browser(vault, monkeypatch):
-    monkeypatch.setenv("EXOMEM_BASE_URL", BASE_URL)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "123456")
-    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:123456")
+    monkeypatch.setenv("EVERMATTER_BASE_URL", BASE_URL)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", "123456")
+    monkeypatch.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "github:123456")
     proxy = _proxy(
         cleanup_transport=httpx.MockTransport(lambda request: httpx.Response(204)),
         review_vault_root=vault,
@@ -147,7 +147,7 @@ def test_an_oauth_login_without_an_active_owner_binding_cannot_preview_the_save(
 ):
     prepared = _prepare(vault, _kept_remember(vault, 84), "dismiss")
     state = _begin(browser, prepared)
-    monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+    monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
 
     assert _preview(browser, state).status_code >= 400
     assert _row(vault)[2] == 1

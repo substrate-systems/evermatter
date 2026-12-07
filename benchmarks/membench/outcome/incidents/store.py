@@ -38,7 +38,7 @@ ENROL_SECONDS = 300
 #: A copied store's first apply finds its last published replica gone and records the divergence, the second adopts
 #: past it and the third confirms the store admitted; a fourth round would only repeat a refusal.
 ADOPT_ROUNDS = 3
-OPERATOR_ENV = "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"
+OPERATOR_ENV = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 #: The unit's first store collection. The arm's store exists from its first collection on, and the arm creates
 #: that one only offline. It is a plain collection of a kind no case is about, as the personal service's others
 #: are, and never counts as a collection the session made (``seed_unit`` reads the collections after it).
@@ -168,7 +168,7 @@ class StoreUnit:
     ) -> dict:
         """One owner's offline ``exomem <group> <command>`` under the operator credential; returns its JSON."""
         done = subprocess.run(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
-            [sys.executable, "-m", "exomem", group, command, "--vault", str(vault), *args],
+            [sys.executable, "-m", "evermatter", group, command, "--vault", str(vault), *args],
             env={
                 **child_env(self.root, self.arm, self.environment(arm_env)),
                 OPERATOR_ENV: self.operator,
@@ -214,14 +214,14 @@ def store_unit(
     writer, operator = secrets.token_hex(16), secrets.token_hex(16)
     env = child_env(root, arm, arm_env)
     # The database the pins name lives under the state root, which the vault's first command makes later.
-    Path(env["EXOMEM_LEASE_COORDINATOR_DB"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(env["EVERMATTER_LEASE_COORDINATOR_DB"]).parent.mkdir(parents=True, exist_ok=True)
     log = root / "coordinator.log"
     with log.open("w") as sink:
         coordinator = subprocess.Popen(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
             [
                 sys.executable,
                 "-m",
-                "exomem.lease_coordinator",
+                "evermatter.lease_coordinator",
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -229,7 +229,7 @@ def store_unit(
             ],
             env={
                 **env,
-                "EXOMEM_LEASE_COORDINATOR_TOKEN": writer,
+                "EVERMATTER_LEASE_COORDINATOR_TOKEN": writer,
                 OPERATOR_ENV: operator,
             },
             # The unit root holds no `.env`; the caller's directory may, and the coordinator loads it over `env`.
@@ -244,14 +244,14 @@ def store_unit(
                 root=root,
                 arm=arm,
                 settings={
-                    "EXOMEM_WRITER_LEASE_URL": f"http://127.0.0.1:{port}",
+                    "EVERMATTER_WRITER_LEASE_URL": f"http://127.0.0.1:{port}",
                     # A coordinator on this host's loopback that only this unit uses: no other replica exists.
-                    "EXOMEM_WRITER_LEASE_TOPOLOGY": "single-host",
-                    "EXOMEM_WRITER_LEASE_VAULT_ID": "incident",
-                    "EXOMEM_WRITER_LEASE_REPLICA_ID": "incident-1",
-                    "EXOMEM_WRITER_LEASE_TOKEN": writer,
+                    "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+                    "EVERMATTER_WRITER_LEASE_VAULT_ID": "incident",
+                    "EVERMATTER_WRITER_LEASE_REPLICA_ID": "incident-1",
+                    "EVERMATTER_WRITER_LEASE_TOKEN": writer,
                     # The unit's server takes the lease at its start, as the personal service does.
-                    "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+                    "EVERMATTER_WRITER_LEASE_PREFERRED": "1",
                 },
                 operator=operator,
             )

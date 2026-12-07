@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit as audit_module
-from exomem import (
+from evermatter import audit as audit_module
+from evermatter import (
     commands,
     extract,
     media_models,
@@ -26,18 +26,18 @@ from exomem import (
     prior_extraction,
     speech_tracks,
 )
-from exomem import note as note_module
-from exomem.asr_facts import AsrFacts
-from exomem.cli_ops import OpError
-from exomem.vault import parse_frontmatter
+from evermatter import note as note_module
+from evermatter.asr_facts import AsrFacts
+from evermatter.cli_ops import OpError
+from evermatter.vault import parse_frontmatter
 
 MINIMUM = 5.0
 
 
 @pytest.fixture(autouse=True)
 def _isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
 
@@ -638,7 +638,7 @@ def test_a_declared_or_multilingual_transcript_is_never_listed(vault: Path) -> N
 
 
 def test_describe_carries_the_speech_facts_and_the_warning(vault: Path) -> None:
-    from exomem import find, source_coverage
+    from evermatter import find, source_coverage
 
     _speech_source(vault, SOURCE_REL)
     source = find._CACHE.get(vault / SOURCE_REL, vault)

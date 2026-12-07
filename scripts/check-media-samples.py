@@ -26,9 +26,9 @@ import json
 import sys
 from pathlib import Path
 
-from exomem import extract, find_results, media_engines, media_types, semantic_segments
-from exomem.asr_facts import ENGINE_ONNX
-from exomem.find_types import ParsedPage
+from evermatter import extract, find_results, media_engines, media_types, semantic_segments
+from evermatter.asr_facts import ENGINE_ONNX
+from evermatter.find_types import ParsedPage
 
 #: A failing speech sample prints at most this many characters of its transcript and of each language fact;
 #: the multilingual fixture is short, so its whole transcript fits under this bound.
@@ -55,7 +55,7 @@ def _onnx_switches(result: extract.ExtractResult) -> tuple[bool, bool] | None:
     """
     if not result.engine.startswith(ENGINE_ONNX):
         return None
-    from exomem import media_models, onnx_asr_runtime
+    from evermatter import media_models, onnx_asr_runtime
 
     decoding = media_models.model_spec("speech")["decoding"]
     return onnx_asr_runtime.per_window_enabled(decoding), onnx_asr_runtime.continuation_enabled(decoding)

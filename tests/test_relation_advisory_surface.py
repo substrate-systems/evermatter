@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from exomem import commands, mutation_terminal, writer_lease
+from evermatter import commands, mutation_terminal, writer_lease
 
 _TARGET = (
     "Knowledge Base/Notes/Insights/"
@@ -109,8 +109,8 @@ def test_legacy_validation_and_failed_results_never_gain_an_advisory() -> None:
 def test_advisory_projection_never_calls_corpus_or_embedding_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import exomem.epistemic_graph as graph
-    import exomem.memory_schema as schema
+    import evermatter.epistemic_graph as graph
+    import evermatter.memory_schema as schema
 
     def forbidden(*_args, **_kwargs):  # noqa: ANN002, ANN003
         raise AssertionError("terminal advisory attempted unbounded work")
@@ -124,7 +124,7 @@ def test_advisory_projection_never_calls_corpus_or_embedding_helpers(
 def test_advisory_projects_bounded_indexed_recurrence_and_hides_lookup_context(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import exomem.memory_schema as schema
+    import evermatter.memory_schema as schema
 
     calls: list[tuple[object, object]] = []
 
@@ -187,7 +187,7 @@ def test_recurrence_lookup_runs_wherever_the_write_nests_its_context(
     container: str | None, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A creation nests its lookup context one level down; it still earns the recurrence."""
-    import exomem.memory_schema as schema
+    import evermatter.memory_schema as schema
 
     calls: list[object] = []
 
@@ -211,7 +211,7 @@ def test_recurrence_lookup_runs_wherever_the_write_nests_its_context(
 def test_advisory_normalizes_and_aggregates_indexed_spelling_variants(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import exomem.memory_schema as schema
+    import evermatter.memory_schema as schema
 
     def indexed(*_args, **_kwargs):  # noqa: ANN002, ANN003
         return {
@@ -272,7 +272,7 @@ def test_advisory_normalizes_and_aggregates_indexed_spelling_variants(
 def test_advisory_falls_back_when_current_graph_recurrence_is_unavailable(
     tmp_path, monkeypatch: pytest.MonkeyPatch, outcome: object
 ) -> None:
-    import exomem.memory_schema as schema
+    import evermatter.memory_schema as schema
 
     def indexed(*_args, **_kwargs):  # noqa: ANN002, ANN003
         if isinstance(outcome, Exception):
@@ -366,7 +366,7 @@ def test_real_remember_public_terminal_projects_committed_unknown_relation(
 def test_advisory_can_read_point_recurrence_from_one_current_graph_snapshot(
     vault,
 ) -> None:
-    from exomem import epistemic_graph, memory_schema
+    from evermatter import epistemic_graph, memory_schema
 
     _invoke_public(
         vault,
@@ -406,7 +406,7 @@ def test_advisory_can_read_point_recurrence_from_one_current_graph_snapshot(
 
 
 def test_real_graph_spelling_variants_form_one_advisory_occurrence(vault) -> None:
-    from exomem import epistemic_graph, memory_schema
+    from evermatter import epistemic_graph, memory_schema
 
     source_relative = "Knowledge Base/Notes/indexed-relation-spelling-variants.md"
     source = vault / source_relative

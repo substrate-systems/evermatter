@@ -200,11 +200,11 @@ def test_native_cell_scrubs_caller_environment_and_denies_external_ingest(
     outside.mkdir()
     hostile_vault = outside / "personal-vault"
     (outside / ".env").write_text(
-        f"EXOMEM_VAULT_PATH={hostile_vault}\nEXOMEM_CONFIG_PATH={outside / 'config.json'}\n",
+        f"EVERMATTER_VAULT_PATH={hostile_vault}\nEVERMATTER_CONFIG_PATH={outside / 'config.json'}\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(outside)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(hostile_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(hostile_vault))
     monkeypatch.setenv("NATIVE_CELL_SECRET_SENTINEL", "must-not-enter-child")
     monkeypatch.setenv("HF_TOKEN", "must-not-enter-child")
     cell_root = tmp_path / "isolated"
@@ -444,7 +444,7 @@ def test_native_cell_refuses_semantic_without_model_or_escaped_blob(
         clip_model_cache=tmp_path / "declared-clip-model",
     )
     assert _profile_settings("semantic") == lme_profile().settings
-    assert "EXOMEM_DISABLE_CLIP" not in declared._environment()
+    assert "EVERMATTER_DISABLE_CLIP" not in declared._environment()
 
     model_cache = tmp_path / "bad-model"
     revision = "a" * 40

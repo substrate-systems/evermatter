@@ -10,7 +10,7 @@ import pytest
 import test_adoption_consume as consume
 from test_cloud_import_discard import _file_all_but
 
-from exomem import adoption_run, cloud_import_job, import_stage, state_paths
+from evermatter import adoption_run, cloud_import_job, import_stage, state_paths
 
 LABEL = "Field Notes"
 SERIES = ["Recordings/a.md", "Recordings/b.md", "Notes/c.md"]

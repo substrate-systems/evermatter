@@ -15,9 +15,9 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from exomem.media_edge import EdgeConfig, MediaEdge
-from exomem.media_edge_b2 import B2
-from exomem.media_edge_protocol import (
+from evermatter.media_edge import EdgeConfig, MediaEdge
+from evermatter.media_edge_b2 import B2
+from evermatter.media_edge_protocol import (
     AUDIENCE,
     COLLECTOR_AUDIENCE,
     GENERATION_PATH,

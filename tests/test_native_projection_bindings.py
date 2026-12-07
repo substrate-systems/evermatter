@@ -9,10 +9,10 @@ from test_collection_store_typed_storage import create
 from test_collection_store_writer import CID
 from test_collection_store_writer import store as store
 
-from exomem.collection_store import index_migrations, native_layout, typed_storage
-from exomem.collection_store.query_indexes import build_projection_plan
-from exomem.query_engine.indexes import IndexKey, IndexSpec
-from exomem.structured_collections import FieldSpec
+from evermatter.collection_store import index_migrations, native_layout, typed_storage
+from evermatter.collection_store.query_indexes import build_projection_plan
+from evermatter.query_engine.indexes import IndexKey, IndexSpec
+from evermatter.structured_collections import FieldSpec
 
 
 def test_native_descriptor_binds_payload_generation_and_refuses_an_unpublished_payload(store):

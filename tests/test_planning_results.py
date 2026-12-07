@@ -25,7 +25,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import (
+from evermatter import (
     context_refs,
     memory_refs,
     page_citations,
@@ -34,14 +34,14 @@ from exomem import (
     record_history,
     record_memory,
 )
-from exomem import structured_collections as collections
-from exomem.collection_store import connection, link_values
-from exomem.collection_store.governance import OperationAuthorization
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.types import CollectionTypeError
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import route
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, link_values
+from evermatter.collection_store.governance import OperationAuthorization
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.types import CollectionTypeError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import route
 
 ALPHA_REF = memory_refs.memory_ref(ALPHA)
 ROW_REF = collections.record_ref(LOG, K1)

@@ -324,7 +324,7 @@ A reprocess that replaces a Source's extracted text SHALL add a machine-generate
 
 ### Requirement: Speech Language Follows A Fixed Precedence
 
-The speech stage SHALL choose a transcript's language in this order: a language or mode requested on the call, a language or mode pinned on the sidecar by an earlier request, the configured language (`EXOMEM_ASR_LANGUAGE`; unset means none), then detection on the recording's speech. A requested, pinned or configured language SHALL replace detection. The stage SHALL accept only a code that the loaded model publishes; another code SHALL fail the job with the supported codes, and the stage MUST NOT fall back to detection.
+The speech stage SHALL choose a transcript's language in this order: a language or mode requested on the call, a language or mode pinned on the sidecar by an earlier request, the configured language (`EVERMATTER_ASR_LANGUAGE`; unset means none), then detection on the recording's speech. A requested, pinned or configured language SHALL replace detection. The stage SHALL accept only a code that the loaded model publishes; another code SHALL fail the job with the supported codes, and the stage MUST NOT fall back to detection.
 
 #### Scenario: A request beats a pin and the configured language
 

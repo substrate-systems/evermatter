@@ -64,7 +64,7 @@ and A1 labels the two stretches with different languages.
 `run --audio <file>` transcribes one arbitrary file (A0 or A1, from a stand-in copy) and prints its segments with their languages.
 `run --resume` appends to an interrupted run file. `run --label A0-r2` names a repeat of an arm, so
 `score` can take it beside the first run: a decode that falls back to sampling is not deterministic,
-so repeat the arms that matter. `--model` and `--batch-size` default to `large-v3` and the policy's `batch_size`. `EXOMEM_ASR_COMPUTE_TYPE` passes through to the product's loader.
+so repeat the arms that matter. `--model` and `--batch-size` default to `large-v3` and the policy's `batch_size`. `EVERMATTER_ASR_COMPUTE_TYPE` passes through to the product's loader.
 `run --chunk-seconds N` (1 to 30) passes N to the batched pipeline as `chunk_length`, the longest VAD chunk.
 Without it the library's 30 s applies. The run record keeps it as `chunk_seconds`. Only the batched path
 honours it, and `media_models.json` is not touched. A chunk is padded to Whisper's 30 s window whatever N is.

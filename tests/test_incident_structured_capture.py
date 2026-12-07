@@ -725,8 +725,8 @@ def test_several_turns_are_one_session_and_the_follow_up_is_a_new_one(
     assert session and option(second, "--resume") == session and "--session-id" not in second
     assert session not in later and "--resume" not in later and "--no-session-persistence" in later
     # The follow-up starts from the hook's initial state, not the main session's cooldowns.
-    assert fake.runs[2]["env"]["EXOMEM_HOOK_HOME"] != fake.runs[0]["env"]["EXOMEM_HOOK_HOME"]
-    assert fake.runs[1]["env"]["EXOMEM_HOOK_HOME"] == fake.runs[0]["env"]["EXOMEM_HOOK_HOME"]
+    assert fake.runs[2]["env"]["EVERMATTER_HOOK_HOME"] != fake.runs[0]["env"]["EVERMATTER_HOOK_HOME"]
+    assert fake.runs[1]["env"]["EVERMATTER_HOOK_HOME"] == fake.runs[0]["env"]["EVERMATTER_HOOK_HOME"]
     assert played["answers"] == ["a1", "a2"] and played["answer"] == "a2"
     assert [c["name"] for c in played["calls"]] == ["recall_context"]
     assert played["follow_up"]["answer"] == "a3" and played["follow_up"]["tools"] == [
@@ -976,7 +976,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import arm_side
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter.governance.principal import owner_principal, request_scope
 vault, path, text, names = Path(sys.argv[2]), sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
 with arm_side.served_store(), request_scope(owner_principal(surface="mcp")):
     arm_side.record_memory(vault, action="create", manifest_path=path, manifest_text=text, why="test")

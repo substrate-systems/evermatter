@@ -22,14 +22,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import vault as vault_module
+from evermatter import find as find_module
+from evermatter import vault as vault_module
 
 
 @pytest.fixture(autouse=True)
 def _enable_resolver_warm(monkeypatch: pytest.MonkeyPatch):
     """This suite exists to exercise the warm thread; the suite defaults it off."""
-    monkeypatch.delenv("EXOMEM_DISABLE_RESOLVER_WARM", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_RESOLVER_WARM", raising=False)
     yield
     # Never leave a daemon thread walking this test's tmp vault.
     assert find_module.await_recall_resolver_warm(timeout=30.0)
@@ -92,7 +92,7 @@ def test_background_resolver_warm_yields_to_an_active_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A resolver warm must not parse the vault beside an active reader."""
-    from exomem import foreground_priority
+    from evermatter import foreground_priority
 
     root = _seed(tmp_path)
     checkpoint = threading.Event()
@@ -168,12 +168,12 @@ def test_the_warm_thread_can_be_switched_off(
 ) -> None:
     """A background walk of the operator's vault has to be refusable.
 
-    Same shape as every other EXOMEM_DISABLE_* switch: off restores the previous
+    Same shape as every other EVERMATTER_DISABLE_* switch: off restores the previous
     behaviour exactly -- the cache stays cold and the next caller builds it.
     """
     root = _seed(tmp_path)
     find_module.recall_resolver_snapshot(root)
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     builds = _count_builds(monkeypatch)
 
     with find_module._RESOLVER_LOCK:

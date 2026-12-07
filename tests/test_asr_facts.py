@@ -7,8 +7,8 @@ arbitrary codes, never a list of languages.
 
 import pytest
 
-from exomem import preserve
-from exomem.asr_facts import (
+from evermatter import preserve
+from evermatter.asr_facts import (
     AsrFacts,
     derive_language_facts,
     language_flags,
@@ -315,7 +315,7 @@ def test_a_default_run_pins_nothing() -> None:
 
 
 def _rendered(**facts) -> dict:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
     before = _sidecar("type: source\nmedia_type: audio\nprocessing_state: pending")
     after = preserve.render_sidecar_extraction(before, text="[0:01] words", engine="test", asr=AsrFacts(**facts))

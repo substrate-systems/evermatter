@@ -9,13 +9,13 @@ from test_context_catalogue import _built, _page
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from exomem import lexstore
+from evermatter import lexstore
 
 
 def test_a_discovery_gap_survives_a_later_truncation(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A client told that one source could not be released must not lose that after another is cut for room."""
-    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     # The excerpt-only page cannot be released whole, so discovery reports it as a failed lane.
     excerpt = _page(vault, "measurement-reference", body="- [technique] Inspect optical alignment ^excerpt\n\n" + "Neutral observation. " * 60)
     for index, name in enumerate(("alignment-method-a", "alignment-method-b", "alignment-method-c")):

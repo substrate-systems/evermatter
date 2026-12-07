@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, lexstore, query_log
-from exomem import find as find_module
-from exomem.find_types import Hit
-from exomem.governance import egress
+from evermatter import commands, lexstore, query_log
+from evermatter import find as find_module
+from evermatter.find_types import Hit
+from evermatter.governance import egress
 
 
 def test_default_find_shape_unchanged(vault: Path) -> None:

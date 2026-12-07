@@ -15,7 +15,7 @@ pytest.importorskip("faster_whisper")
 np = pytest.importorskip("numpy")
 pytest.importorskip("av")
 
-from exomem import extract, onnx_asr_runtime  # noqa: E402
+from evermatter import extract, onnx_asr_runtime  # noqa: E402
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "media-samples" / "speech-languages.ogg"
 _RATE = 16000
@@ -24,7 +24,7 @@ _PAUSE_SECONDS = 0.5
 
 @pytest.fixture(autouse=True)
 def _real_base_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_ASR_BACKEND", "faster-whisper")
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "faster-whisper")
     monkeypatch.setattr(extract, "WHISPER_MODEL", "base")
     monkeypatch.setattr(extract, "_WHISPER", None)  # the module's cached model belongs to another test
 

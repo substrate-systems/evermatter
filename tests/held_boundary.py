@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import mutation_lock, writer_lease
+from evermatter import mutation_lock, writer_lease
 
 
 @dataclass
@@ -38,7 +38,7 @@ def held_boundary(
     from the environment when it is built. With `expect_refusal` false the code under test must
     never meet the boundary, as for work that needs no boundary, and the holder keeps it to the end.
     """
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "0.1")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.1")
     held = HeldBoundary()
     holding = threading.Event()
     real = mutation_lock.VaultMutationCoordinator._refused

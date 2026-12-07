@@ -2,7 +2,7 @@
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     commands,
     semantic_authoring,

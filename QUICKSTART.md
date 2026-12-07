@@ -1,4 +1,4 @@
-# Evermatter (formerly Exomem) — local setup (Claude Code, no cloud)
+# Evermatter — local setup (Claude Code, no cloud)
 
 `evermatter setup --vault "/path/to/your/Obsidian"` does steps 1–6 below for you in
 one command — see [Set it up in 5 minutes](README.md#set-it-up-in-5-minutes) in

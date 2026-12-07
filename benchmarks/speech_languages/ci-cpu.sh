@@ -91,7 +91,7 @@ case "$CASE_SET" in
 esac
 
 # half of the policy's frozen cpu_batch_size (amendment 15, task 1.1c), from data not code
-CPU_BATCH=$(python3 -c "import json; print(json.load(open('$WORKTREE/src/exomem/media_models.json'))['speech']['faster_whisper']['batched']['cpu_batch_size'])")
+CPU_BATCH=$(python3 -c "import json; print(json.load(open('$WORKTREE/src/evermatter/media_models.json'))['speech']['faster_whisper']['batched']['cpu_batch_size'])")
 HALF_BATCH=$(( CPU_BATCH / 2 ))
 [ "$HALF_BATCH" -ge 1 ] || die "cpu_batch_size $CPU_BATCH has no half"
 

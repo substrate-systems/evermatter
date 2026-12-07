@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: cc230de140c29657260895a7ba71fc84033678e2860dcb3e319d48e49908f1de
+  skill_contract: 6e2c4280f3e3d7bc7838d441470c33dae00eb77677381dd6bc0eebc924bf3084
   version: "0.2.0"
 ---
 
@@ -31,15 +31,13 @@ The user asks about, views or shares a PDF, image, audio recording or video.
 7. For a set of recordings and documents to compile, follow the multi-source steps of the source compilation pass in [writing](references/writing.md).
 
 ## Declaring the language
-Evermatter detects each window's language by default, so a recording in several languages needs no declaration and a recording in one language reads in it. Do not ask the user which languages a recording holds; read `asr_languages` after processing. Give `language` only when the user names the one language of a recording: `manage_memory(operation="media.process", arguments={"path": ..., "language": <code>})`. `"multilingual": false` forces one detected language for the whole recording.
+When a recording's languages are unknown at ingest, ask the user once: "One language or several?" Several is slower, because the engine detects the language in every window. Declare it on the first processing with `manage_memory(operation="media.process", arguments={"path": ..., "language": <code>})`, or `"multilingual": true` for several.
 
 ## Separate microphones
 When each audio stream or channel of a recording holds one microphone, as in many interviews and podcasts, declare them once: `manage_memory(operation="media.process", arguments={"path": ..., "tracks": [{"name": "Host", "stream": 0}, {"name": "Guest", "stream": 1}]})`. Give `"channel"` for one channel of a stream, and `"single_voice": true` for a microphone that one person uses. Each transcript line then names its track. A transcribed recording takes the declaration with `media.reprocess`, which keeps the old transcript on a prior page. Reprocess with `"tracks": []` to read the recording as one mix again and clear the declaration. A file handle for `save_source` or `save_evidence` takes the same `tracks`. A repeat on `media.process` writes nothing.
 
 ## Faulty transcripts
-Read the sidecar's `asr_languages` (each detected language's share of the speech), `asr_language_spans` (where each language was heard) and `asr_flags` (passages to doubt: a repeated line, an uncertain language, a window that mixes two) before trusting a transcript. `asr_language_spans_truncated` and `asr_flags_truncated` say a list was cut. A transcript in the wrong language, or one that repeats a line, is a processing fault, not content: fix it with `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})` when the user names the one language, or without `language` to detect each window. The old extraction stays on a linked prior page.
-
-A transcript made under the one-language rule, which detects one language for the whole recording, may hold silent translation. `inspect_memory(operation="maintenance.audit", arguments={"categories": ["single_language_transcript"]})` lists these transcripts; the default audit leaves the family out, so name it. Fix one with `manage_memory(operation="media.reprocess", arguments={"path": ..., "check_languages": true})`. The check detects each window's language, keeps the transcript and records the check when no other language holds enough speech, and otherwise decodes each window in its own language. Notes compiled from a replaced transcript show up as outdated on the Source's `unprocessed_source` finding: revise each in place with a governed edit, and never write a new note for it.
+Check the sidecar's `asr_language`, `asr_language_probability`, `asr_language_source`, `asr_language_mode` and `asr_speech_seconds` before trusting a transcript. A transcript in the wrong language, or one that repeats a line, is a processing fault, not content: fix it with `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})`, or `"multilingual": true`. The old extraction stays on a linked prior page.
 ## Speech results from the owner's machine
 An owner's agent that transcribed or diarised a recording on its own machine attaches the result with `manage_memory(operation="media.attach_speech", arguments={"path": ..., "binary_sha256": ..., "binary_size": ..., "segments": [...], "turns": [...], "engine": ...})`. The call binds to the original by SHA-256 and size, fills a pending or failed Source, and replaces an unlabelled result while it keeps the old one on a linked prior page. A labelled or named result is replaced only with `"replace_labelled": true`, which the person asks for. A repeat writes nothing. Rename the labels afterwards with `manage_memory(operation="media.rename_speakers", arguments={"path": ..., "renames": {"Speaker A": ...}})`; it enrols no voice, which is the owner's `enroll-speaker` action. Process a page whose turns are merged, with no timestamps, again with speaker labels before an attach, because names carry only by timed lines.
 

@@ -18,7 +18,7 @@ import test_adoption_consume as consume
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from test_adoption_series import _window
 
-from exomem import (
+from evermatter import (
     adoption_run,
     cloud_import_job,
     commands,
@@ -37,8 +37,8 @@ from exomem import (
     write_intake,
     writer_lease,
 )
-from exomem.governance import principal as principal_module
-from exomem.vault import parse_frontmatter
+from evermatter.governance import principal as principal_module
+from evermatter.vault import parse_frontmatter
 
 TODAY = dt.date(2026, 11, 26)
 STAGE = "_Imports/6619ea22-235a-40fb-9664-46cde7cde292"
@@ -76,7 +76,7 @@ def _transcribed(
     """A recording with a finished transcript, as the media worker writes it; returns the original and its page."""
     stub = preserve.preserve_bytes(owner, scope="Rental", category=media, filename=name, data=payload or f"bytes of {name}".encode())
     binary, page = owner / stub.path, owner / stub.sidecar_path
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     media_processing.reconcile_media(owner, binary, explicit=False)  # the pending page that records the original's identity
     turns = _transcript(lines)
     monkeypatch.setattr(
@@ -425,7 +425,7 @@ def test_a_video_that_keeps_its_transcript_in_a_later_window_keeps_its_frame_vec
     duplicate_index: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = duplicate_index
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     binary, old_page = _transcribed(owner, monkeypatch, "clip.mp4", media="video")
     source = _window_one(vault, binary, old_page)
     stored = vault / source.with_suffix("").relative_to(vault)
@@ -497,7 +497,7 @@ def test_a_page_is_held_not_filed_as_text_while_the_duplicate_index_cannot_answe
 def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_kept_video_is_indexed_by_frame(
     vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     audio, audio_page = _transcribed(owner, monkeypatch, "interview.m4a")
     video, video_page = _transcribed(owner, monkeypatch, "clip.mp4", media="video")
@@ -533,7 +533,7 @@ def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_k
 def test_a_kept_video_whose_page_settles_in_a_later_chunk_still_gets_its_frame_vector_job(
     vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     video, video_page = _transcribed(owner, monkeypatch, "clip.mp4", media="video")
     _stage(vault, video, video_page)
@@ -694,7 +694,7 @@ def test_a_page_is_not_held_when_the_configuration_turns_the_duplicate_index_off
     audio, audio_page = _transcribed(owner, monkeypatch, "interview.m4a", lines=40)
     page_window = _series_window(vault, audio_page, series=(audio_page,))
     pages = _stored_pages(vault)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")  # no index will ever answer: waiting cannot change that
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")  # no index will ever answer: waiting cannot change that
 
     run_id, plan_id = consume._plan(vault, f"_Imports/{page_window}")
     plan = adoption_run.AdoptionRunStore(vault).load(run_id)["plan"]

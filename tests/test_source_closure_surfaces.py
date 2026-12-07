@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import capabilities, commands, schema, server, source_closure, write_intake
-from exomem.__main__ import main as cli_main
-from exomem.governance import principal as principal_module
+from evermatter import capabilities, commands, schema, server, source_closure, write_intake
+from evermatter.__main__ import main as cli_main
+from evermatter.governance import principal as principal_module
 
 MISSING = "Knowledge Base/Sources/Articles/uncaptured-original"
 BODY = {
@@ -82,8 +82,8 @@ def _rest_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *_args, **_kwargs: None)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "source-closure-test")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "source-closure-test")
     return TestClient(server.build_server(require_auth=False).http_app())
 
 

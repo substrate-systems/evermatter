@@ -6,7 +6,7 @@ import wave
 import numpy as np
 import pytest
 
-from exomem.onnx_asr_runtime import audio_chunks
+from evermatter.onnx_asr_runtime import audio_chunks
 
 
 def test_streamed_audio_keeps_the_tail_after_the_thirty_second_window(tmp_path):
@@ -54,7 +54,7 @@ def _scripted(choices):
 
 
 def _decode(step, temperature=0.0, **overrides):
-    from exomem.onnx_asr_runtime import decode_window
+    from evermatter.onnx_asr_runtime import decode_window
 
     options = dict(
         policy=POLICY, suppressed=np.array([], dtype=np.int64), begin_suppressed=np.array([], dtype=np.int64),
@@ -74,7 +74,7 @@ def test_a_repetition_loop_stops_before_the_token_cap():
 
 
 def test_fallback_keeps_the_first_attempt_that_is_neither_repetitive_nor_improbable():
-    from exomem.onnx_asr_runtime import decode_with_fallback
+    from evermatter.onnx_asr_runtime import decode_with_fallback
 
     attempts = {0.0: _decode(_scripted([TS, 1, 2, *[3] * 60])), 0.2: _decode(_scripted([TS, 1, 2, 4, 5, END]))}
 
@@ -118,7 +118,7 @@ STEP = int(RATE * 0.02)
 
 
 def test_a_closed_final_segment_advances_to_the_next_window():
-    from exomem.onnx_asr_runtime import split_window
+    from evermatter.onnx_asr_runtime import split_window
 
     # [0.0] words [10.0]: the closing timestamp ends the window, as Whisper specifies.
     plan = split_window([TS, 1, 2, TS + 500], timestamp_begin=TS, window_samples=WINDOW, rate=RATE)
@@ -129,7 +129,7 @@ def test_a_closed_final_segment_advances_to_the_next_window():
 
 
 def test_a_decode_that_ends_on_text_never_re_decodes_what_it_emitted():
-    from exomem.onnx_asr_runtime import split_window
+    from evermatter.onnx_asr_runtime import split_window
 
     plan = split_window([TS + 50, 1, 2, 3], timestamp_begin=TS, window_samples=WINDOW, rate=RATE)
 
@@ -137,7 +137,7 @@ def test_a_decode_that_ends_on_text_never_re_decodes_what_it_emitted():
 
 
 def test_an_unfinished_segment_is_dropped_and_the_seek_stops_at_the_last_complete_timestamp():
-    from exomem.onnx_asr_runtime import split_window
+    from evermatter.onnx_asr_runtime import split_window
 
     # (0.0 a 5.0)(5.0 b ...) the second segment never closes.
     plan = split_window([TS, 1, TS + 250, TS + 250, 2, 3], timestamp_begin=TS, window_samples=WINDOW, rate=RATE)
@@ -151,7 +151,7 @@ class _Stopped(Exception):
 
 
 def _resumable_backend(monkeypatch, recognized, stop_after=None, vad_segments=None):
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     window = onnx_asr_runtime.media_models.model_spec("speech")["sample_rate"] * 30
     monkeypatch.setattr(onnx_asr_runtime, "audio_chunks", lambda *_args: iter([np.full(window, 0.5, dtype=np.float32)] * 3))
@@ -193,7 +193,7 @@ def _recording(vault):
 
 
 def test_a_stopped_transcript_resumes_after_its_last_finished_window(monkeypatch, vault):
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     audio = _recording(vault)
     first = []
@@ -213,7 +213,7 @@ def test_a_stopped_transcript_resumes_after_its_last_finished_window(monkeypatch
 
 
 def test_progress_from_another_engine_revision_is_not_resumed(monkeypatch, vault):
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     audio = _recording(vault)
     backend, window = _resumable_backend(monkeypatch, [], stop_after=1)
@@ -271,7 +271,7 @@ def _knows_languages(backend):
 
 
 def test_a_requested_language_replaces_detection_in_every_window_and_is_reported(monkeypatch, vault):
-    from exomem.asr_facts import AsrFacts
+    from evermatter.asr_facts import AsrFacts
 
     audio = _recording(vault)
     backend, _window = _resumable_backend(monkeypatch, [])
@@ -293,7 +293,7 @@ def test_a_requested_language_replaces_detection_in_every_window_and_is_reported
 
 
 def test_the_detected_language_and_its_probability_are_reported(monkeypatch, vault):
-    from exomem.asr_facts import AsrFacts
+    from evermatter.asr_facts import AsrFacts
 
     audio = _recording(vault)
     backend, _window = _resumable_backend(monkeypatch, [])
@@ -319,7 +319,7 @@ def test_the_detected_language_and_its_probability_are_reported(monkeypatch, vau
 
 
 def test_a_language_the_model_does_not_publish_is_refused(monkeypatch, vault):
-    from exomem.extract import UnsupportedLanguage
+    from evermatter.extract import UnsupportedLanguage
 
     audio = _recording(vault)
     backend, _window = _resumable_backend(monkeypatch, [])
@@ -348,8 +348,8 @@ def test_progress_made_under_another_language_request_is_not_resumed(monkeypatch
 
 
 def test_a_stop_resumes_the_track_it_stopped_and_never_transcribes_a_finished_track_again(monkeypatch, vault):
-    from exomem import onnx_asr_runtime
-    from exomem.speech_tracks import Track
+    from evermatter import onnx_asr_runtime
+    from evermatter.speech_tracks import Track
 
     host, guest = Track("Host", stream=0), Track("Guest", stream=1)
     audio = _recording(vault)
@@ -373,7 +373,7 @@ def test_a_stop_resumes_the_track_it_stopped_and_never_transcribes_a_finished_tr
 
 
 def test_a_crash_after_every_track_is_transcribed_keeps_each_tracks_progress_until_publication(monkeypatch, vault, tmp_path):
-    from exomem import extract, onnx_asr_runtime, speech_tracks
+    from evermatter import extract, onnx_asr_runtime, speech_tracks
 
     class Killed(BaseException):
         """The worker process dies between the last track and publication, as a hard memory limit kills it."""
@@ -406,7 +406,7 @@ def test_a_crash_after_every_track_is_transcribed_keeps_each_tracks_progress_unt
 
 
 def test_the_language_probability_is_a_softmax_over_the_models_language_tokens(monkeypatch):
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     backend = onnx_asr_runtime.OnnxWhisperBackend()
     backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
@@ -422,7 +422,7 @@ def test_the_language_probability_is_a_softmax_over_the_models_language_tokens(m
 
 
 def test_removing_a_recording_discards_its_partial_transcript(monkeypatch, vault):
-    from exomem import index_sync, onnx_asr_runtime
+    from evermatter import index_sync, onnx_asr_runtime
 
     audio = _recording(vault)
     backend, window = _resumable_backend(monkeypatch, [], stop_after=1)
@@ -439,7 +439,7 @@ def test_removing_a_recording_discards_its_partial_transcript(monkeypatch, vault
 
 @pytest.mark.parametrize("content", ["{not json", "[]", '{"format": 1}', '{"next_offset": "48000"}'])
 def test_an_unreadable_progress_record_counts_as_no_progress(vault, content):
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     path = onnx_asr_runtime._progress_path(vault, RECORDING)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -449,7 +449,7 @@ def test_an_unreadable_progress_record_counts_as_no_progress(vault, content):
 
 
 def test_a_decode_that_ends_on_a_lone_timestamp_continues_from_it():
-    from exomem.onnx_asr_runtime import split_window
+    from evermatter.onnx_asr_runtime import split_window
 
     # (0.0 a 5.0)(5.0 b <lone 10.0>): the cut segment resumes at its own timestamp.
     plan = split_window(
@@ -464,7 +464,7 @@ def test_a_decode_that_ends_on_a_lone_timestamp_continues_from_it():
 
 
 def test_a_lone_timestamp_at_the_window_start_advances_the_whole_window():
-    from exomem.onnx_asr_runtime import split_window
+    from evermatter.onnx_asr_runtime import split_window
 
     plan = split_window([TS, 1, TS], timestamp_begin=TS, window_samples=WINDOW, rate=RATE)
 
@@ -475,7 +475,7 @@ def _policy(monkeypatch, *, per_window, continue_single_timestamp):
     """The ONNX decoding switches set as given, through the loader every backend built after this reads."""
     import copy
 
-    from exomem import media_models
+    from evermatter import media_models
 
     real = media_models.model_spec
 
@@ -531,7 +531,7 @@ def test_per_window_detection_never_forces_the_previous_window_language(monkeypa
 
 
 def test_per_window_segments_carry_their_windows_detection(monkeypatch, vault):
-    from exomem.asr_facts import AsrFacts
+    from evermatter.asr_facts import AsrFacts
 
     audio = _recording(vault)
     backend, _window, _calls = _multilingual_backend(monkeypatch, [(50259, 0.95), (ESTONIAN, 0.99)])
@@ -549,7 +549,7 @@ def test_per_window_segments_carry_their_windows_detection(monkeypatch, vault):
 def test_window_slices_detect_each_slice_and_a_refused_decoder_stays_refused(monkeypatch):
     """`language_mixed` reads per-slice detections; a decoder that needs the whole
     window refuses once, and no slice probe runs again."""
-    from exomem.onnx_asr_runtime import OnnxWhisperBackend
+    from evermatter.onnx_asr_runtime import OnnxWhisperBackend
 
     backend = OnnxWhisperBackend()
     backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
@@ -586,7 +586,7 @@ def test_window_slices_read_an_ortvalue_encoding_through_its_methods(monkeypatch
     sliceable — indexing `shape` crashed every ONNX window before the fix.
     """
     pytest.importorskip("onnxruntime")  # a slice goes back to the decoder as an OrtValue
-    from exomem.onnx_asr_runtime import OnnxWhisperBackend
+    from evermatter.onnx_asr_runtime import OnnxWhisperBackend
 
     backend = OnnxWhisperBackend()
     backend._languages = {50259: "<|en|>", ESTONIAN: "<|et|>"}
@@ -617,7 +617,7 @@ def test_window_slices_read_an_ortvalue_encoding_through_its_methods(monkeypatch
 def test_a_record_made_in_the_other_mode_is_not_resumed(monkeypatch, vault):
     import json as _json
 
-    from exomem import onnx_asr_runtime
+    from evermatter import onnx_asr_runtime
 
     audio = _recording(vault)
     backend, window = _resumable_backend(monkeypatch, [], stop_after=1)
@@ -637,7 +637,7 @@ def test_a_record_made_in_the_other_mode_is_not_resumed(monkeypatch, vault):
 
 
 def test_the_speech_policy_ships_both_onnx_mechanisms_off_until_the_held_out_gate_turns_them_on() -> None:
-    from exomem import media_models
+    from evermatter import media_models
 
     decoding = media_models.model_spec("speech")["decoding"]
 
@@ -648,8 +648,8 @@ def test_the_speech_policy_ships_both_onnx_mechanisms_off_until_the_held_out_gat
 
 def test_by_default_the_engine_detects_once_per_file_and_refuses_the_per_window_mode(monkeypatch, vault):
     """The shipped policy is the engine before per-window detection: the first spoken window's language serves the whole file."""
-    from exomem.asr_facts import AsrFacts
-    from exomem.extract import MultilingualUnsupported
+    from evermatter.asr_facts import AsrFacts
+    from evermatter.extract import MultilingualUnsupported
 
     audio = _recording(vault)
     backend, _window, calls = _multilingual_backend(
@@ -681,7 +681,7 @@ def test_with_per_window_on_the_engine_detects_each_window(monkeypatch, vault):
 
 
 def test_with_the_continuation_off_a_lone_timestamp_skips_the_window_as_before():
-    from exomem.onnx_asr_runtime import split_window
+    from evermatter.onnx_asr_runtime import split_window
 
     tokens = [TS, 1, TS + 250, TS + 250, 2, TS + 500]
     options = dict(timestamp_begin=TS, window_samples=WINDOW, rate=RATE)

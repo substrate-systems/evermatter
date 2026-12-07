@@ -11,8 +11,8 @@ import hashlib
 
 import pytest
 
-from exomem import episode_capture as capture
-from exomem.episode_model import EpisodeError
+from evermatter import episode_capture as capture
+from evermatter.episode_model import EpisodeError
 
 WHEN = dt.datetime(2026, 5, 18, 9, 12, 33, tzinfo=dt.UTC)
 KEY = "ep-" + "a1" * 16
@@ -88,7 +88,7 @@ def test_the_filename_group_is_scoped_by_audience() -> None:
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_retirement_candidate_preserves_raw_yaml_and_nested_fields(newline: str) -> None:
     """Retirement removal must not add a blank line or remove nested namesakes."""
-    from exomem.replace import _mark_superseded
+    from evermatter.replace import _mark_superseded
 
     original = (
         "---\n# Preserve this comment and quoted scalar.\nsummary: 'A # literal'\n"

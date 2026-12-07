@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import epistemic_graph, graph_sync
-from exomem.cli_ops import OpError
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import epistemic_graph, graph_sync
+from evermatter.cli_ops import OpError
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 
 def _checkpoint(generation: int = 1) -> graph_sync.GraphSyncCheckpoint:
@@ -26,7 +26,7 @@ def _checkpoint(generation: int = 1) -> graph_sync.GraphSyncCheckpoint:
 
 
 def _claim_in_child(vault_root: str, temporary: str, claimed) -> None:  # noqa: ANN001
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     result = graph_sync_module.claim_rebuild_owner(Path(vault_root), Path(temporary))
     claimed.put(result)
@@ -37,7 +37,7 @@ def _claim_in_child(vault_root: str, temporary: str, claimed) -> None:  # noqa: 
 def _claim_in_child_at_root(
     vault_root: str, temporary: str, state_root: str, claimed  # noqa: ANN001
 ) -> None:
-    from exomem import graph_sync as graph_sync_module
+    from evermatter import graph_sync as graph_sync_module
 
     root = Path(state_root)
     result = graph_sync_module.claim_rebuild_owner(
@@ -55,7 +55,7 @@ def test_rebuild_lock_requires_a_trusted_runtime_root(tmp_path: Path, monkeypatc
     state_root = tmp_path / "runtime-state"
     state_root.mkdir(mode=0o777)
     state_root.chmod(0o777)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
 
     with pytest.raises(graph_sync.GraphRebuildLockUnavailable):
         graph_sync.claim_rebuild_owner(tmp_path / "vault", tmp_path / "temporary.sqlite")
@@ -64,7 +64,7 @@ def test_rebuild_lock_requires_a_trusted_runtime_root(tmp_path: Path, monkeypatc
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and mode contract")
 def test_rebuild_lock_lives_directly_beneath_trusted_runtime_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state_root = tmp_path / "runtime-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     vault_root = tmp_path / "vault"
     temporary = tmp_path / "temporary.sqlite"
 
@@ -86,7 +86,7 @@ def test_rebuild_lock_rejects_an_existing_non_owner_only_file(
 ) -> None:
     state_root = tmp_path / "runtime-state"
     state_root.mkdir(mode=0o700)
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     vault_root = tmp_path / "vault"
     lock = graph_sync._rebuild_lock_path(vault_root)
     lock.write_bytes(b"\0")
@@ -100,7 +100,7 @@ def test_legacy_lock_child_has_no_authority_over_the_direct_runtime_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state_root = tmp_path / "runtime-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_root))
     vault_root = tmp_path / "vault"
     first = tmp_path / "first.sqlite"
     second = tmp_path / "second.sqlite"
@@ -129,7 +129,7 @@ def test_explicit_rebuild_runtime_root_overrides_ambient_environment_and_coalesc
 ) -> None:
     ambient_root = tmp_path / "ambient-state"
     manager_root = tmp_path / "manager-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(ambient_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(ambient_root))
     vault_root = tmp_path / "vault"
     first = tmp_path / "first.sqlite"
     second = tmp_path / "second.sqlite"
@@ -157,11 +157,11 @@ def test_explicit_rebuild_runtime_root_overrides_ambient_environment_and_coalesc
 def test_index_full_rebuild_claim_uses_its_bound_manager_runtime_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     ambient_root = tmp_path / "ambient-state"
     manager_root = tmp_path / "manager-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(ambient_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(ambient_root))
     vault_root = tmp_path / "vault"
     note = vault_root / "Knowledge Base/Notes/bound-rebuild.md"
     note.parent.mkdir(parents=True)
@@ -186,7 +186,7 @@ def test_explicit_temp_sweep_uses_the_bound_runtime_root(
 ) -> None:
     ambient_root = tmp_path / "ambient-state"
     manager_root = tmp_path / "manager-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(ambient_root))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(ambient_root))
     vault_root = tmp_path / "vault"
     live = epistemic_graph.sidecar_path(vault_root)
     live.parent.mkdir(parents=True)
@@ -235,7 +235,7 @@ def test_overlapping_custom_manager_registrations_do_not_cross_coalesce(tmp_path
 def test_joined_builder_reports_verified_live_owner_without_waiting_or_false_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault_root = tmp_path / "vault"
     note = vault_root / "Knowledge Base/Notes/join-proof.md"
@@ -276,7 +276,7 @@ def test_joined_builder_reports_verified_live_owner_without_waiting_or_false_fai
 def test_legacy_builder_contention_also_returns_without_the_legacy_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base").mkdir(parents=True)
@@ -292,7 +292,7 @@ def test_legacy_builder_contention_also_returns_without_the_legacy_wait(
 def test_background_rebuild_treats_verified_external_owner_as_coalescing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault_root = tmp_path / "vault"
     finished = threading.Event()
@@ -354,7 +354,7 @@ def test_registered_external_owner_is_warming_and_the_next_registration_retries(
 
 
 def test_joined_builder_accepts_a_reader_valid_higher_generation_sidecar(tmp_path: Path) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault_root = tmp_path / "vault"
     note = vault_root / "Knowledge Base/Notes/superseded.md"
@@ -438,7 +438,7 @@ def test_join_releases_waiter_capacity_after_timeout(tmp_path: Path) -> None:
 def test_full_rebuild_constructor_failure_releases_owned_resources(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     index = epistemic_graph.EpistemicGraphIndex(tmp_path)
 
@@ -471,7 +471,7 @@ def test_temp_sweep_never_removes_an_in_process_registered_temp(tmp_path: Path) 
 def test_final_graph_publish_uses_the_lease_manager_mutation_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, writer_lease
+    from evermatter import epistemic_graph, writer_lease
 
     state_root = tmp_path / "configured-state"
     vault_root = tmp_path / "vault"
@@ -506,7 +506,7 @@ def test_final_graph_publish_uses_the_lease_manager_mutation_boundary(
 def test_registered_builder_retains_the_originating_custom_lease_boundary(
     tmp_path: Path,
 ) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     state_root = tmp_path / "custom-state"
     vault_root = tmp_path / "vault"
@@ -568,7 +568,7 @@ _JOIN_TIMEOUT_SECONDS = 0.01
 def test_graph_swap_waits_for_a_real_lease_manager_writer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, writer_lease
+    from evermatter import epistemic_graph, writer_lease
 
     state_root = tmp_path / "configured-state"
     vault_root = tmp_path / "vault"
@@ -646,7 +646,7 @@ def test_rebuild_demand_during_one_flight_coalesces_into_one_follow_up(
     another rebuild of its own, which is how a busy vault produced a rebuild per
     write (`seamless-managed-worker-handoff` D5).
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base").mkdir(parents=True)
@@ -693,7 +693,7 @@ def test_rebuild_demand_before_a_flight_starts_needs_no_follow_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Coalescing adds a pass only when demand could not be served by the one running."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     vault_root = tmp_path / "vault"
     (vault_root / "Knowledge Base").mkdir(parents=True)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance import (
+from evermatter.governance import (
     authorization_custody,
     authorization_serving_membership,
     authorization_session_lifecycle,
@@ -102,7 +102,7 @@ def _resume_in_fresh_process(
         from dataclasses import asdict
         from pathlib import Path
 
-        from exomem.governance import (
+        from evermatter.governance import (
             authorization_custody,
             authorization_session_lifecycle,
             authorization_serving_membership,

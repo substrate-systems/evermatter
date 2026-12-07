@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import artifact_lifecycle, held_fs, original_pool, reserved_paths, state_migration
+from evermatter import artifact_lifecycle, held_fs, original_pool, reserved_paths, state_migration
 
 
 def test_staged_original_releases_coordination_and_never_exposes_a_generic_alias(tmp_path: Path) -> None:
@@ -186,8 +186,8 @@ def test_interrupted_marker_publication_retains_compatibility_and_resumes(vault,
 
 def test_independent_dataset_filings_resolve_one_object_for_queries_and_range_reads(vault, monkeypatch) -> None:
     """Retiring logical binaries must preserve each exact companion, dataset answer and retained download."""
-    from exomem import artifact_recovery, commands, media_store, originals, preserve, writer_lease
-    from exomem.governance.principal import library_scope, local_owner_principal
+    from evermatter import artifact_recovery, commands, media_store, originals, preserve, writer_lease
+    from evermatter.governance.principal import library_scope, local_owner_principal
 
     content = b"item,value\nsample,7\n"
     with library_scope():
@@ -220,7 +220,7 @@ def test_independent_dataset_filings_resolve_one_object_for_queries_and_range_re
             assert media_store.read_original_bytes(vault, item.path).data == content
             assert (vault / item.sidecar_path).read_bytes() == sidecars[item.path]
     assert len(list((original_pool.pool_root(vault) / "sha256").rglob("*.blob"))) == 1
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     fields, body, _marker = parse_frontmatter(sidecars[protected.path].decode(), custody=True)
     fields["binary_sha256"] = "0" * 64
@@ -235,8 +235,8 @@ def test_frame_sampling_reads_the_pooled_stream_and_keeps_the_logical_video_path
     """A frame decoder must receive retained original bytes after the filing's binary path is retired."""
     from test_video_frames import _img, _patch_decode
 
-    from exomem import embeddings, preserve, video_frames
-    from exomem.governance.principal import library_scope
+    from evermatter import embeddings, preserve, video_frames
+    from evermatter.governance.principal import library_scope
 
     content = b"synthetic video container"
     with library_scope():
@@ -267,8 +267,8 @@ def test_identical_captures_in_a_pooled_archive_share_one_original_and_keep_thei
     """Two Sources of the same bytes keep separate pages and paths; one verified object holds the bytes."""
     import datetime as dt
 
-    from exomem import add as add_module
-    from exomem import media_store, originals, schema
+    from evermatter import add as add_module
+    from evermatter import media_store, originals, schema
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -297,9 +297,9 @@ def test_a_refused_capture_publishes_no_original(vault, tmp_path, monkeypatch) -
     """Bytes publish only at the commit point; a write refused before it leaves the pool untouched."""
     import datetime as dt
 
-    from exomem import add as add_module
-    from exomem import schema
-    from exomem import vault as vault_module
+    from evermatter import add as add_module
+    from evermatter import schema
+    from evermatter import vault as vault_module
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -321,8 +321,8 @@ def test_a_refused_capture_publishes_no_original(vault, tmp_path, monkeypatch) -
 def _pooled_capture(vault, tmp_path, monkeypatch, name: str, data: bytes):
     import datetime as dt
 
-    from exomem import add as add_module
-    from exomem import schema
+    from evermatter import add as add_module
+    from evermatter import schema
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     if not original_pool.enabled(vault):
@@ -337,7 +337,7 @@ def _pooled_capture(vault, tmp_path, monkeypatch, name: str, data: bytes):
 
 def test_a_pooled_original_is_available_although_its_logical_path_holds_no_file(vault, tmp_path, monkeypatch) -> None:
     """Sweeps that ask whether an original is gone must not read a pooled filing as deleted."""
-    from exomem import originals
+    from evermatter import originals
 
     added = _pooled_capture(vault, tmp_path, monkeypatch, "minutes.txt", b"minutes of the meeting")
     assert not (vault / added.artifact_path).exists()
@@ -349,7 +349,7 @@ def test_a_pooled_original_is_available_although_its_logical_path_holds_no_file(
 def test_a_direct_read_of_a_pooled_text_original_returns_its_text(vault, tmp_path, monkeypatch) -> None:
     """Catches a direct read of a pooled filing's path that answers NOT_FOUND because no file sits there, where the
     same original kept as an ordinary file returns its text; an agent then reports the filing as gone."""
-    from exomem import get_page
+    from evermatter import get_page
 
     data = b"Speaker A: the minutes, kept once.\n"
     added = _pooled_capture(vault, tmp_path, monkeypatch, "minutes.txt", data)
@@ -363,7 +363,7 @@ def test_a_direct_read_of_a_pooled_text_original_returns_its_text(vault, tmp_pat
 
 def test_a_decoder_view_keeps_the_logical_filename_and_disappears_after_use(vault, tmp_path, monkeypatch) -> None:
     """Decoders dispatch on the filename; a pooled object's digest name would select no decoder."""
-    from exomem import media_store
+    from evermatter import media_store
 
     data = b"WEBVTT\n\n00:00.000 --> 00:01.000\nhello"
     added = _pooled_capture(vault, tmp_path, monkeypatch, "talk.vtt", data)
@@ -379,7 +379,7 @@ def test_preserved_evidence_pools_its_binary_but_keeps_a_dataset_resident(vault,
     """Evidence uploads share bytes like Sources; a dataset stays a file its queries open in place."""
     import datetime as dt
 
-    from exomem import originals, preserve
+    from evermatter import originals, preserve
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -404,8 +404,8 @@ def test_a_suffixless_original_keeps_an_ordinary_file_in_a_pooled_archive(vault,
     `LICENSE` and `.blob` have none, so they file like datasets while a `.pdf` still pools."""
     import datetime as dt
 
-    from exomem import add as add_module
-    from exomem import originals, preserve, schema
+    from evermatter import add as add_module
+    from evermatter import originals, preserve, schema
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
@@ -433,9 +433,9 @@ def test_derived_state_cleanup_and_rebuilds_leave_pooled_originals_intact(vault,
 
     A cleanup that sorted the pool with machine-local state would delete bytes that no index can rebuild.
     """
-    from exomem import commands, lexstore, media_store, state_migration
-    from exomem import reconcile as reconcile_module
-    from exomem.kbdir import kb_dirname
+    from evermatter import commands, lexstore, media_store, state_migration
+    from evermatter import reconcile as reconcile_module
+    from evermatter.kbdir import kb_dirname
 
     data = b"Speaker A: the only copy of this recording."
     added = _pooled_capture(vault, tmp_path, monkeypatch, "briefing.txt", data)
@@ -454,7 +454,7 @@ def test_derived_state_cleanup_and_rebuilds_leave_pooled_originals_intact(vault,
         vault, authority=state_migration.assert_offline_migration_authority(source="pool cleanup test"),
         adopt="external")
     assert not stray.exists()  # the cleanup really ran over this vault
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     assert lexstore.get_store(vault).rebuild_atomic() is True
     reconcile_module.reconcile(vault, dry_run=False, rebuild_graph=True)
     commands.op_maintain_memory(vault, mode="reconcile")
