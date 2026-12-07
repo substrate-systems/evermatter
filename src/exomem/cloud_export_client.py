@@ -10,7 +10,6 @@ import shlex
 import stat
 import string
 import subprocess
-import sys
 import time
 import uuid
 from contextlib import ExitStack, aclosing, contextmanager
@@ -258,20 +257,17 @@ def _export_command(out_dir: Path, endpoint: list[str], *args: str) -> str:
     return " ".join(shlex.quote(token) for token in tokens)
 
 
-def _given_endpoint_args(argv: list[str]) -> list[str]:
-    """The endpoint flags the owner typed on the command line, as tokens for suggested retries."""
+def _given_endpoint_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> list[str]:
+    """The endpoint options that differ from their defaults, as tokens for suggested retries.
+
+    The defaults already read the environment, so only values typed on this command line differ.
+    """
     endpoint_args: list[str] = []
-    index = 0
-    while index < len(argv):
-        flag, equals, _ = argv[index].partition("=")
-        # This command's own endpoint flag names, fixed by its parser.
-        if flag in ("--mcp-url", "--api-base-url", "--oauth-client-id"):  # nosemgrep: ep-word-set -- endpoint flags fixed by this command's own parser
-            if equals:
-                endpoint_args.append(argv[index])
-            elif index + 1 < len(argv):
-                endpoint_args += [argv[index], argv[index + 1]]
-                index += 1
-        index += 1
+    # The shared endpoint options that add_endpoint_arguments defines.
+    for dest in ("mcp_url", "api_base_url", "oauth_client_id"):  # nosemgrep: ep-word-set -- option names fixed by add_endpoint_arguments
+        value = getattr(args, dest)
+        if value != parser.get_default(dest):
+            endpoint_args += ["--" + dest.replace("_", "-"), value]
     return endpoint_args
 
 
@@ -725,7 +721,7 @@ def main(argv=None) -> int:
     export_id = args.export_id or (str(uuid.uuid4()) if args.request or args.replace else None)
     ids = {**({"export_id": export_id} if args.request or args.replace else {}),
            **({"replaces_export_id": args.replace} if args.replace else {})}
-    endpoint = _given_endpoint_args(list(argv) if argv is not None else sys.argv[1:])
+    endpoint = _given_endpoint_args(parser, args)
     if args.replace is not None and export_id == args.replace:
         error = _same_id_refusal()
         print(json.dumps({"ok": False, "error": error.code, "message": error.message, **ids}))
