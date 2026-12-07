@@ -1,4 +1,4 @@
-# Evermatter (formerly Exomem)
+# Evermatter
 
 <!-- mcp-name: io.github.substrate-systems/evermatter -->
 
@@ -15,7 +15,7 @@ call MCP tools. Your files stay plain, local, portable, and editable outside the
 server.
 
 ```text
-agent -> MCP tools -> exomem -> your Markdown / Obsidian vault
+agent -> MCP tools -> evermatter -> your Markdown / Obsidian vault
 ```
 
 ## Prove it in 30 seconds
@@ -356,7 +356,7 @@ idle; opt into GPU residency with `EVERMATTER_MODE=performance` when you want it
 The image also runs as an always-on remote server via `docker compose` with a
 tunnel sidecar — see [docs/docker.md](docs/docker.md). Windows users with a live
 vault should usually prefer the native install (WSL2 bind mounts miss live
-file-watch events). macOS cannot serve a vault today: exomem's held-filesystem
+file-watch events). macOS cannot serve a vault today: Evermatter's held-filesystem
 substrate, which every governed write acquires a reserved-path root through, has
 a Linux backend and a Windows backend and no darwin implementation, so `exomem`
 refuses there and `evermatter doctor` says why.
@@ -399,7 +399,7 @@ These settings do not require a Windows reboot; existing driver state may remain
 
 ## What it does
 
-- **Searches the vault you already own.** Markdown stays in place; exomem does
+- **Searches the vault you already own.** Markdown stays in place; Evermatter does
   not import copies into a proprietary note store.
 - **Adopts messy vaults safely.** `adopt` starts with a read-only report and
   explicit copy and compile-planning options, so originals remain archival until you choose.
@@ -416,13 +416,13 @@ These settings do not require a Windows reboot; existing driver state may remain
 ## Why use it
 
 Most AI note tools make you move into their app or ingest your files into their
-store. exomem works the other way around: agents come to your vault.
+store. Evermatter works the other way around: agents come to your vault.
 
 | Compared with | Difference |
 | --- | --- |
-| Doc-chat / RAG apps | exomem works over live files instead of imported copies. |
-| Basic MCP note servers | exomem adds typed knowledge operations, multimodal extraction, audit queues, and CLI/REST parity. |
-| Memory hidden inside one assistant | exomem is client-agnostic: use the same vault from Claude Code, Codex, Cursor, scripts, or a custom chatbot. |
+| Doc-chat / RAG apps | Evermatter works over live files instead of imported copies. |
+| Basic MCP note servers | Evermatter adds typed knowledge operations, multimodal extraction, audit queues, and CLI/REST parity. |
+| Memory hidden inside one assistant | Evermatter is client-agnostic: use the same vault from Claude Code, Codex, Cursor, scripts, or a custom chatbot. |
 
 For a deeper point-in-time comparison, see
 [docs/comparison-engraph.md](docs/comparison-engraph.md). The reproducible
@@ -457,7 +457,7 @@ Agents should route normal user requests through simple actions first, then use 
 
 ## Core tools
 
-exomem exposes typed MCP tools for common knowledge-base work:
+Evermatter exposes typed MCP tools for common knowledge-base work:
 
 | Tool | Purpose |
 | --- | --- |

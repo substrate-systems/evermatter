@@ -33,7 +33,8 @@ from .vocabulary import instances
 # v9 rejects metadata-only rich bodies after the reserved-row migration release.
 # v11 reads a fence behind repeated byte-order marks as ambiguous metadata, so a store that kept the
 # empty metadata of the earlier reading derives its page rows again.
-PARSER_VERSION = 11
+# v12 counts a rich body of unreserved `Label: text` rows as content, so such units index again.
+PARSER_VERSION = 12
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(

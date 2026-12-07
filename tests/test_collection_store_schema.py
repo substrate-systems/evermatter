@@ -68,6 +68,7 @@ EXPECTED_TABLES = {
     "store_mode_objects",
     "store_pages",
     "store_binaries",
+    "store_path_keys",
     "store_manifest",
     "store_projection_queue",
     "store_derivation_queue",

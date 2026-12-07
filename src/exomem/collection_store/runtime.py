@@ -1453,6 +1453,29 @@ def read_served(vault_root, work, *, queue=False):
     return server.read_beside(work, initial=proof, progress=False, queue=queue)
 
 
+def read_slice(vault_root, work):
+    """Run read-only ``work`` as one short slice of a pass that no request binds (the due-state full pass).
+
+    The caller reads one collection per slice, copies what it needs and works on it after the read: a
+    read beside counts as a store borrower for as long as it lasts. Where no writer is open, the slice
+    queues one admission unit on the store thread, and that queue's own wait is the retry budget. A store that still cannot
+    serve it raises ``CollectionError(STORE_UNAVAILABLE)``, which the pass's callers already report as a
+    collection they could not read, never as an empty one.
+    """
+    from ..cli_ops import OpError, _AuditBudgetExhausted
+    from ..structured_collections import STORE_UNAVAILABLE, CollectionError
+
+    try:
+        return read_served(vault_root, work, queue=True)
+    except _AuditBudgetExhausted:
+        raise  # the request's own budget, not a store that could not answer
+    except (connection.CollectionStoreError, OpError) as error:
+        raise CollectionError(
+            STORE_UNAVAILABLE, "the collection store could not be read now",
+            {"cause": getattr(error, "code", type(error).__name__)},
+        ) from error
+
+
 def _store_mode_server(root):
     """The store thread that a store-mode write runs on; without a service, the refusal."""
     from ..cli_ops import OpError
@@ -2352,7 +2375,9 @@ class StoreServer:
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
         admitted writer is open it is refused as busy instead, so it never runs on the store thread,
-        takes back a lease the store released or reads a takeover's writer that is not admitted.
+        takes back a lease the store released or reads a takeover's writer that is not admitted. A pass that
+        must answer on an idle service passes ``queue`` True (``read_slice``), which runs one short slice
+        through the admission unit above.
 
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
@@ -4078,7 +4103,7 @@ class StoreServer:
                     unseeded = reference_index.unseeded(reader)
                 if unseeded:
                     with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                        _mutate(self.root, writer.seed_references)
+                        _mutate(self.root, writer.seed_references, _holder_kind="background")
                         handle = writer.handle
                 self._references_seeded = handle
             except Exception:  # noqa: BLE001 - a store that cannot seed now is retried next tick
@@ -4088,7 +4113,7 @@ class StoreServer:
             # A timeline query asked for a field's index; its state row makes the field due below.
             try:
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                    _mutate(self.root, writer.seed_timeline_indexes)
+                    _mutate(self.root, writer.seed_timeline_indexes, _holder_kind="background")
             except Exception:  # noqa: BLE001 - the asking query asks again when it is retried
                 self._retrying("timeline index seeding could not run")
         now = time.monotonic()
@@ -4106,7 +4131,8 @@ class StoreServer:
                     with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                         for collection_id in folded:
                             try:
-                                _mutate(self.root, writer.begin_folded_build, collection_id)
+                                _mutate(self.root, writer.begin_folded_build, collection_id,
+                                        _holder_kind="background")
                                 self._fold_refused.pop(collection_id, None)
                             except (ValueError, KeyError, TypeError, TypedStorageError):
                                 # This collection's own data refused the build. It is retried after the delay
@@ -4140,7 +4166,8 @@ class StoreServer:
             with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                 try:
                     _mutate(self.root, writer.backfill_derived, collection_id, limit=BACKFILL_BATCH_ROWS,
-                            projection=projection, rollup=rollup, references=references, timeline=timelines)
+                            projection=projection, rollup=rollup, references=references,
+                            timeline=timelines, _holder_kind="background")
                 except Exception:  # noqa: BLE001 - one refused collection leaves the others to advance
                     logger.warning("derived backfill of %s could not advance; retrying later",
                                    collection_id, exc_info=True)
@@ -4427,7 +4454,9 @@ class StoreServer:
         from .preview import _mutate
 
         with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-            return _mutate(self.root, method, *args, **kwargs)
+            # The store thread's own writes hold as "background", the kind this process's bookkeeping
+            # holds use: no interactive waiter and no governed write feeds on them.
+            return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
     def _views_tick(self):
         """Apply settled view edits, then publish pending views; returns the seconds until the next tick,
@@ -4457,9 +4486,10 @@ class StoreServer:
         undo the release. Otherwise it does nothing. A request or a watcher hint takes it as before.
 
         A tick that starts after a quiet gap (``_tick_may_start``) works as above, but returns
-        before its first publication path when a request waits. The pass then stays owed and the
-        tick keeps its age, so the starvation bound still counts from when it fell due. A starved
-        tick (``_starved``) runs a single bounded window and publishes a single path, even beside
+        before its first publication path when a request waits, and a window a request reaches
+        mid-pass ends between its rows the same way. The pass then stays owed and the tick keeps
+        its age, so the starvation bound still counts from when it fell due. A starved tick
+        (``_starved``) runs a single bounded window and publishes a single path, even beside
         a waiting request, so each pass still moves under continuous demand.
         """
         from ..governance import policy
@@ -4588,6 +4618,9 @@ class StoreServer:
                 for _ in range(VIEW_BATCH_PATHS):
                     result = self._write(writer.reconcile_views, limit=1,
                                          after=self._views_after, pending_only=True,
+                                         # A window ends between its rows when the store is wanted, as the
+                                         # handoff drain's windows do; a starved tick still finishes a path.
+                                         stop=None if starved else self._aside,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
                     if self._views_after is None or self._aside() or self._stopping():
@@ -4596,6 +4629,11 @@ class StoreServer:
             self._retrying("pending collection views could not publish")
             self._views_after = None
             return min(wait, IMPORT_RETRY_SECONDS)
+        if not starved and self._views_after is not None and self._aside():
+            # A request that arrived mid-window stopped it between rows: the rest stays pending and
+            # owed, and the tick keeps its age, exactly as when `_aside()` fired before the pass.
+            self._views_owed = True
+            return self._ticks["views"] - time.monotonic()
         if self._views_after is None:
             self._views_passes += 1
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)

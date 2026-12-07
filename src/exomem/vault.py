@@ -1126,9 +1126,9 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
         reserved = prior_claims.reserved_names(
             vault_root, directory.relative_to(vault_root).as_posix()
         )
-        stored = _stored_folder_keys(vault_root, directory, name)
+        stored = _stored_folder_names(vault_root, directory, name)
         if stored is not None:
-            held = stored | reserved
+            held = {vault_name_key(held_name) for held_name in stored} | reserved
             return lambda candidate: vault_name_key(candidate) in held
     try:
         taken = {vault_name_key(entry.name) for entry in directory.iterdir()} | reserved
@@ -1217,22 +1217,33 @@ def _first_free_name(
     return f"{candidate}{suffix}"
 
 
-def _stored_folder_keys(vault_root: Path, directory: Path, name: str) -> set[str] | None:
-    """The name keys of the folder's entries in the store, or None when ``name`` is no stored page.
+def _stored_folder_names(vault_root: Path, directory: Path, name: str) -> frozenset[str] | None:
+    """The names of the folder's entries in the store, or None when the store owns no file named ``name``.
 
-    A stored page may have no file yet, so the disk listing would call its name free. The store
-    lists the pages and the folders that hold pages; a file that the store does not hold as a page
-    takes the disk listing, which has it.
+    A stored page may have no file yet, so the disk listing would call its name free. The store lists
+    the pages, the binaries and the folders that hold either, under every spelling of the folder: its
+    commit refuses a name that matches another spelling's by key. A binary's bytes land on disk before
+    the importer records them, so a binary's name also takes the disk listing's names, as
+    ``targets.holds`` does. A file that the store does not own takes the disk listing alone. The names come
+    back unkeyed: the caller keys them with its own function, which must be at least as coarse as the
+    store's (``held_fs.vault_name_key``).
     """
-    from .vault_store import read
+    from .vault_store import mode, ownership, read
 
     root = Path(vault_root)
     folder = relative_posix(directory, root)
     folder = "" if folder == "." else folder
-    if not read.serves(root, f"{folder}/{name}" if folder else name):
+    owned = ownership.classify(f"{folder}/{name}" if folder else name)
+    if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(root):
         return None
     with read.snapshot(root) as view:
-        return {vault_name_key(child.name) for child in view.children(folder)}
+        names = view.child_names(folder)
+    if owned is ownership.Ownership.PAGE:
+        return names
+    try:
+        return names | {entry.name for entry in directory.iterdir()}
+    except OSError:
+        return names
 
 
 @dataclass

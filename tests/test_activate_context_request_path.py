@@ -1478,6 +1478,37 @@ def test_a_first_turn_waits_for_a_short_identity_warm_instead_of_abstaining(
     assert reserved_paths.identity_catalogue_ready(activation_vault) is True
 
 
+@pytest.mark.usefixtures("anchors_packet")  # the test vault builds no context catalogue for maps
+def test_a_cold_start_warm_builds_the_identity_inventory_before_the_first_recall(
+    activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
+) -> None:
+    """A managed process built its private-identity inventory only when a request first asked for it, so
+    the first recall after every restart answered `index_warming` on `identity_inventory` while the walk
+    ran. The cold-start warm now starts the walk itself: a recall that waits for nothing serves once
+    the warm has run, with no earlier recall to have started the build."""
+    from exomem import reserved_paths, semantic_contract, warmup
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # Only the walk under test runs for real; each other stage has its own tests.
+    monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda _root: True)
+    monkeypatch.setattr(warmup, "warm_graph_handoff", lambda _root: {})
+    monkeypatch.setattr(warmup, "warm_caches", lambda *_a, **_k: {})
+    monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda _root: None)
+    _seed_live_recall(activation_vault)
+    _drop_identity_inventory(activation_vault)
+    try:
+        warmup.warm_all(activation_vault)
+        # `await_identity_catalogue_warm` follows a scheduled build and never starts one.
+        assert reserved_paths.await_identity_catalogue_warm(activation_vault, 10), (
+            "the cold-start warm scheduled no inventory build"
+        )
+        packet = commands._op_activate_context_body(activation_vault, turn=TURN)
+    finally:
+        readiness.reset()
+
+    assert packet["abstained"] is False, packet.get("abstention")
+
+
 def test_a_first_turn_still_abstains_when_the_identity_warm_outlasts_its_wait(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch, bind_budget
 ) -> None:

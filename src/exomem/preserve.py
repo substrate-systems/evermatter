@@ -558,6 +558,19 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
+def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
+    """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
+
+    The store refuses such a name when its commit runs, so every door that checks that a name is free asks
+    this too, and refuses before any bytes land. The text is the commit's own: a file twin says to choose
+    another name, and a folder twin names the folder spelling that the vault holds.
+    """
+    from .vault_store import read
+
+    refusal = read.case_refusal(vault_root, artifact_path.relative_to(vault_root).as_posix())
+    return None if refusal is None else refusal.message
+
+
 def too_large(limit: int) -> PreserveError:
     """The refusal for bytes past `limit`, raised while they are copied in and again when an upload door stages them."""
     return PreserveError(code="TOO_LARGE", missing=["file"], reason=f"upload exceeds the {limit:,}-byte limit")
@@ -723,6 +736,13 @@ def preserve(
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
     except originals.RetirementUnconfirmed:
         taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
+    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
+    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
+    collision = None if taken else case_collision(vault_root, artifact_path)
+    if collision is not None:
+        if _allocation is not None:
+            raise DefiniteNoEffect.destination_exists(_allocation["destination"])
+        return _raise("ARTIFACT_EXISTS", ["filename"], collision)
     if taken:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])

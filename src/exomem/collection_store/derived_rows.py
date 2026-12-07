@@ -1329,7 +1329,7 @@ def _finish(root: Path, writer, store: Store, goal: Target) -> str:
                 writer._execute("UPDATE rollup_definitions SET state='ready' WHERE rollup_id=?",
                                 [(rollup_id,) for rollup_id in building], many=True)
 
-        _mutate(root, publish)
+        _mutate(root, publish, _holder_kind="background")
     with store.transaction():
         store.conn.execute("DELETE FROM derived_touched WHERE collection_id=?", (cid,))
         store.conn.execute("UPDATE derived_collections SET state='ready',cursor_json=NULL,stop_json=NULL "

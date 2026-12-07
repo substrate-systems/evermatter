@@ -229,19 +229,37 @@ def uses_local_configuration() -> bool:
     return CONFIG_ENV not in os.environ and store_identity()["kind"] == "personal"
 
 
+#: The parsed media-store configuration by file path, invalidated by the file's own stat: the offload
+#: scan calls `configuration` per candidate, and a read and a parse per call cost the request threads
+#: the interpreter lock. One entry per config file; each write is a single atomic dict assignment.
+_CONFIG_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
+
+
 def _document(vault: Path) -> object | None:
     """The parsed media store configuration that applies to this install, or None when it has none."""
     configured = os.environ.get(CONFIG_ENV)
     if configured:
-        raw = Path(configured).read_text(encoding="utf-8")
+        path = Path(configured)
     elif uses_local_configuration():
-        try:
-            raw = local_configuration_path(vault).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
+        path = local_configuration_path(vault)
     else:
         return None
-    return json.loads(raw)
+    try:
+        stat = path.stat()
+        identity = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        cached = _CONFIG_CACHE.get(str(path))
+        if cached is not None and cached[0] == identity:
+            return cached[1]
+        # A changed file re-reads; a read or parse error propagates and is never cached.
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if len(_CONFIG_CACHE) >= 16:
+            _CONFIG_CACHE.clear()
+        _CONFIG_CACHE[str(path)] = (identity, value)
+        return value
+    except FileNotFoundError:
+        if configured:
+            raise  # A missing explicit configuration errors, as its read did.
+        return None
 
 
 def configuration(vault: Path) -> dict[str, object] | None:
@@ -275,6 +293,8 @@ STORELESS_POLICY = frozenset({"small_save_floor_bytes"})
 def _vault_entry(vault: Path, value: object) -> object | None:
     if not isinstance(value, dict) or not isinstance(value.get("vaults"), dict):
         raise ValueError("media store configuration requires vaults")
+    # Resolved on every call: a moved vault or a re-pointed link must select its own entry, and a lost
+    # store identity would make every evicted original look deleted.
     return value["vaults"].get(str(Path(vault).resolve()))
 
 
