@@ -1225,6 +1225,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
                 details={"held": {"since": hold["since"], "entries": entries,
                                   "source": "the last publication attempt"}},
             )
+    no_folder = False
     try:
         with os.scandir(parent) as found:
             workspaces = sorted(
@@ -1232,7 +1233,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
                 if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
             )
     except FileNotFoundError:
-        workspaces = []
+        workspaces, no_folder = [], True
     except OSError as error:
         return _check(
             "collection_replica_workspaces", "warn",
@@ -1242,6 +1243,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         )
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
+        if not _has_entries(workspace):
+            continue  # Publication removes an empty folder at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1
@@ -1256,6 +1259,8 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     if unknown is not None:
         details["hold"] = "unknown"
         notes.append(f"Whether publication is held is unknown: the collection store cannot be read ({unknown}).")
+    if no_folder and not notes:
+        return None  # A vault without collections has no staging folders to report on.
     if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
@@ -1271,12 +1276,23 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     return _check(
         "collection_replica_workspaces", "warn",
         " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-                  f"{_bytes_text(kept)}. No process removes them, and publication holds while "
+                  f"{_bytes_text(kept)}. Publication removes only empty folders, and it holds while "
                   f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
+
+
+def _has_entries(folder: Path) -> bool:
+    """Whether ``folder`` still holds a name; an unreadable folder counts as holding, so doctor lists it."""
+    try:
+        with os.scandir(folder) as found:
+            return next(found, None) is not None
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _entry_bytes(path: Path) -> int | None:
@@ -1363,6 +1379,48 @@ def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
             "forces one yet. Until then, keep services on other state roots stopped.",
             details={"vault_marker": found.state})
     return None
+
+
+def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
+    """Warn when a store-mode vault holds paths that differ only by case; None when it holds none.
+
+    The twins stay readable and editable, and a volume that folds case would merge each pair into one
+    entry, so the check names the fix. It counts at the call, from the stored case keys as of their last
+    refresh, and says so. A store that no build with the keys has opened is not counted yet, which is no failure.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .vault_store import mode
+
+    in_store_mode, unreadable = mode.store_mode_or_unreadable(vault_root)
+    if unreadable is not None or not in_store_mode:
+        # The vault store checks name an unreadable record; a file-mode vault has no stored paths to pair.
+        return None
+    try:
+        figure = mode.case_twins_now(vault_root)
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        return _check(
+            "vault_store_case_twins", "warn",
+            f"The store's case twins could not be counted ({getattr(error, 'code', type(error).__name__)}).",
+            "Fix the store failure that the vault store checks in this report name.",
+        )
+    if figure == mode.UNKNOWN:
+        return _check(
+            "vault_store_case_twins", "warn",
+            "The store's case twins are not counted yet: its case keys are added when the service starts on this build.",
+            "Restart the service; this check then counts them.",
+        )
+    if not figure["count"]:
+        return None
+    shown = "; ".join(" and ".join(f"`{name}`" for name in pair) for pair in figure["shown"])
+    more = figure["count"] - len(figure["shown"])
+    return _check(
+        "vault_store_case_twins", "warn",
+        f"The store holds {figure['count']} pair(s) of paths that differ only by case, as of {figure['as_of']}: {shown}"
+        + (f", and {more} more." if more > 0 else "."),
+        figure["fix"],
+        details=figure,
+    )
 
 
 def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
@@ -3159,7 +3217,7 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
-        "artifact": "The reader fetches the served Cyrillic artifact itself when it is published and reachable; until then name only the scripts that run.",
+        "artifact": "Run `evermatter warm` to fetch the served Cyrillic artifact now; otherwise the reader fetches it for the first picture that needs it.",
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
     }
@@ -4796,7 +4854,9 @@ def _check_recall_canary() -> DoctorCheck:
         if state in ("failed", "old-success-after-failed-execution", "invalid-cases")
         else "warn"
     )
-    message = f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor."
+    # The adapter names what refused when it cannot read its configuration, without private values.
+    refusal = f" ({observed['refusal']})" if observed.get("refusal") else ""
+    message = f"Read-only MCP canary: {state}{refusal}. Delivery reaches the local unit, journal and doctor."
     remedy = "Inspect the independent observer with python -m exomem.canary_systemd status."
     if state == "invalid-cases":
         from .recall_canary import CASE_TOOLS
@@ -4882,6 +4942,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)
+    store_case_twins = _check_store_case_twins(vault_root)
+    if store_case_twins is not None:
+        checks.append(store_case_twins)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

@@ -1807,8 +1807,15 @@ class CollectionWriter:
             visited_parents = set()
             history_pages = {}
             refused = {}
-            sweep = self.handle.release_cache.queued_history_sweep()
+            # Every write below is of a window path's collection, or of the history sweep's: its projection state
+            # (in-place hold marks included) and the history pages that it queues; a hold record that it stores takes
+            # `touch` (`_store_view_correction`). Naming the whole window, skipped rows too, is safe.
+            cache = self.handle.release_cache
+            for cid in {row["collection_id"] for row in rows}:
+                cache.wrote_views(cid)
+            sweep = cache.queued_history_sweep()
             if sweep is not None:
+                cache.wrote_views(sweep.key[0])
                 refused[sweep.key[0]] = self._publication_refused(sweep.key[0])
                 if refused[sweep.key[0]]:
                     # One sweep serves the whole store: a collection that cannot publish must not hold it from the others.
@@ -2016,6 +2023,10 @@ class CollectionWriter:
         # Read before the pages are marked: an input that moves later differs from this value at the next tick.
         inputs = history.release_inputs(self.root)
         with self._mutation(reconcile=True):
+            for (cid,) in self.connection.execute(
+                    "SELECT DISTINCT collection_id FROM projection_state WHERE kind='history' AND state!='pending'"
+            ).fetchall():
+                self.handle.release_cache.wrote_views(cid)
             self._execute("UPDATE projection_state SET state='pending' WHERE kind='history' AND state!='pending'")
             return inputs
 
@@ -2093,6 +2104,7 @@ class CollectionWriter:
             for observation in observations:
                 from .legacy_originals import view_basis
 
+                self.handle.release_cache.wrote_views(observation.projection["collection_id"])
                 row = self.connection.execute(
                     "SELECT published_sha256,state FROM projection_state WHERE path=?", (observation.path,)
                 ).fetchone()

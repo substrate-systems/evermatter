@@ -1141,13 +1141,13 @@ def compiled_intent(page: SemanticPageState) -> bool:
 # Turning a compiled note into a non-compiled kind fails both ways: the new type
 # is refused in the old folder, and the old type is refused in the new folder.
 def _retype_across_folders() -> str:
-    """The move that changes a page's kind, spelled for the surface serving this call."""
-    move = kind_move.move_call("<from>", kind_move.NEW_KIND_PATH, {"type": "entity", "entity_type": "<type>"})
-    return (
-        "To change the page's kind, change its folder and its fields in one move: "
-        f"{move}, where `fields` sets the new kind, as `type: entity` and `entity_type` do for an "
-        "entity."
-    )
+    """The move that changes a page's kind, spelled for the surface serving this call.
+
+    A writer reads a remediation through a bounded string (`semantic_writes._FEEDBACK_STRING_BYTE_LIMIT`),
+    which cuts everything past it. The call is long, so each remediation ends with it and keeps the
+    text before it short, so that the call arrives whole.
+    """
+    return kind_move.move_call("<from>", kind_move.NEW_KIND_PATH, {"type": "entity", "entity_type": "<type>"})
 
 
 def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | None:
@@ -1170,13 +1170,13 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
             span=None,
             detail=(
                 f"canonical {destination.folder} content requires a compiled "
-                f"frontmatter type, got {normalized_compiled_type(page.page_type) or 'none'!r}"
+                "frontmatter type (shipped: "
+                + ", ".join(item.key for item in note_types.shipped(note_types.compiled))
+                + f"), got {normalized_compiled_type(page.page_type) or 'none'!r}"
             ),
             remediation=(
-                "Set a compiled `type:` (shipped: "
-                + ", ".join(item.key for item in note_types.shipped(note_types.compiled))
-                + ") or move the document outside that canonical compiled destination. "
-                + _retype_across_folders()
+                "Use a listed compiled type, or change the page's kind in one move: "
+                f"{_retype_across_folders()}."
             ),
             governed_element_identity=("compiled_intent", "type"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),
@@ -1191,7 +1191,7 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
             else f"a {managed_join(f'{note_types.NOTES_FOLDER}/')}<Folder> destination"
         )
         move = (
-            "into the area of a compiled type or into a home"
+            "into a compiled area or a home"
             if in_root
             else f"under `{note_types.NOTES_FOLDER}/<Folder>`"
         )
@@ -1205,9 +1205,7 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
                 f"sits outside {place}"
             ),
             remediation=(
-                f"Move the document {move} or use "
-                "a non-compiled type appropriate to this destination. "
-                + _retype_across_folders()
+                f"Move it {move}, or change its kind in one move: {_retype_across_folders()}."
             ),
             governed_element_identity=("compiled_intent", "destination"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),
@@ -2740,6 +2738,14 @@ def _store_resident_entry(
         if bound_writer(root) is not None:
             share.proof = (root, entry)
     return entry
+
+
+def _bound_release_cache(root: Path):
+    """The bound store writer's release cache, or None where no store writer is bound."""
+    from .collection_store.preview import bound_writer
+
+    writer = bound_writer(root)
+    return None if writer is None else writer.handle.release_cache
 
 
 def borrow_published_corpus(vault_root: Path) -> PublishedCorpusSnapshot | None:
@@ -5301,7 +5307,15 @@ def build_corpus_context_with_census(
             if prospective is not None and not selection.applied_prospective:
                 return context, census
         # A filter decides every page: as one set, under one snapshot.
+        cache = None if visible is None else _bound_release_cache(root)
+        decided = None if cache is None else (cache.view_decisions, cache.view_hits)
         admitted = None if visible is None else egress.admitted(visible, context.pages, kept=True)
+        if cache is not None:
+            # Which saves still decide collection views again, and why, as the desktop reads it.
+            log.info(
+                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s kept_key=%s",
+                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
+            )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
         # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
         # test is whether this caller sees every page; any other caller re-parses its own.

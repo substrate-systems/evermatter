@@ -764,3 +764,28 @@ def test_raw_material_gives_way_to_an_editable_page_of_the_same_title(tmp_path: 
 
     edit = page_names.resolve_page(root, "Rollout plan", prefer=page_names.prefer_editable)
     assert edit == f"{NOTES}/plan.md"
+
+
+def test_a_title_shared_with_a_superseded_page_names_the_current_page(build) -> None:
+    # A superseded page keeps its title as history; a name that also fits a current page means that page.
+    async def run() -> None:
+        async with Client(build()) as client:
+            current = await _tool(client, "create_note", _new_note("Retry policy"))
+            old = await _tool(client, "create_note", _new_note("Retry policy"))
+            await _tool(
+                client,
+                "supersede_note",
+                {**_new_note("Retry policy v2"), "note": old["id"], "why": "revise"},
+            )
+
+            read = await _tool(client, "read_page", {"page": "Retry policy"})
+            assert read.get("error") is None
+            assert read["id"] == current["id"]
+
+            # Two current pages with one title still need the caller to choose.
+            await _tool(client, "create_note", _new_note("Retry policy"))
+            ambiguous = await _tool(client, "read_page", {"page": "Retry policy"})
+            assert ambiguous["error"]["code"] == "AMBIGUOUS_REFERENCE"
+            assert "2 pages are titled" in ambiguous["error"]["message"]
+
+    asyncio.run(run())

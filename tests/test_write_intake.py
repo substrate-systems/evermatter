@@ -51,6 +51,7 @@ from exomem import (
     write_intake,
     write_intake_access,
     write_intake_kept,
+    write_intake_notice,
     write_intake_settle,
     writer_lease,
 )
@@ -3412,7 +3413,7 @@ def test_a_busy_record_refusal_blocks_a_credential_in_the_declared_values_as_the
         return direct, busy
 
     direct, busy = asyncio.run(run())
-    assert "Your input is kept as exomem://queued-write/" in busy.structured_content["error"]["message"]
+    assert f"Your input is kept as {write_intake.REF_PREFIX}" in busy.structured_content["error"]["message"]
     for reply in (direct, busy):
         assert _CREDENTIAL not in _reply_text(reply)
         error = reply.structured_content["error"]
@@ -4550,7 +4551,13 @@ def test_two_busy_saves_from_one_login_can_both_be_admitted(vault, managers, dra
         assert all(write_intake.read(vault, ref=ref)["queued_write"]["state"] in ("queued", "applying") for ref in refs)
 
 
-def test_admission_reports_temporary_issuer_failure_before_and_after_custody(vault, managers, drainer, monkeypatch):
+def test_a_save_whose_login_check_cannot_finish_is_queued_and_applied_once_its_login_verifies(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect (2026-12-06): an issuer check that overran at admission refused the save before custody.
+
+    The connector never resends a refusal, so a save that its agent did not send again was lost.
+    """
     _, holder = managers
     sender = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
@@ -4559,21 +4566,219 @@ def test_admission_reports_temporary_issuer_failure_before_and_after_custody(vau
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
     remember = _command("remember")
     arguments = _remember_kwargs(vault, 963)
-    with _Hold(holder, vault):
-        with pytest.raises(OpError) as before:
+
+    def send_while_the_issuer_cannot_answer():
+        with write_intake.receipt_delivery() as delivery:
+            receipt = _send(remember, vault, arguments, principal=sender)
+        ref = receipt["queued_write"]["ref"]
+        assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "queued"
+        # The reply names this save alone, with no queue position, and an issuer that still cannot answer releases it.
+        assert receipt["queued_write"]["position"] is None
+        assert delivery.check_release(sender, has_unsettled=False) is False
+        with pytest.raises(OpError) as resent:
             _send(remember, vault, arguments, principal=sender)
-        assert before.value.details == {"status": "retryable", "committed": False}
+        assert resent.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert resent.value.details == {"status": "retryable", "committed": None}
+        return receipt
+
+    def login_verifies():
+        nonlocal authority
+        authority = auth_sessions.OriginLogin.VALID
+
+    (receipt,) = _hold_and_queue(holder, vault, send_while_the_issuer_cannot_answer,
+                                 monkeypatch=monkeypatch, then=login_verifies)
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 963")) == 1
+
+
+def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+
+    def login_ends():
+        nonlocal authority
+        authority = auth_sessions.OriginLogin.NOT_VALID
+
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 964), principal=sender),
+        monkeypatch=monkeypatch, then=login_ends,
+    )
+    ref = receipt["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == write_intake.LOGIN_REVOKED
+    # The owner can tell a login never verified from a verified login that ended later.
+    assert failed["error"]["message"].startswith("the service could not verify the login that sent this save")
+    assert failed["arguments"]["slug"] == "queued-save-964"
+    assert _pages_titled(vault, "Queued save 964") == []
+    # The owner's list and the owner's next reply name the failed save.
+    assert [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]] == [(ref, "failed")]
+    owner_reply = _send(remember, vault, _remember_kwargs(vault, 965))
+    assert owner_reply["unsettled_writes"]["other_logins_failed"] == 1
+    assert owner_reply["unsettled_writes"]["next_step"] == "evermatter intake list"
+    # A reply that accepts a save before its login is verified counts none of that login's other saves.
+    with _Hold(holder, vault):
+        authority = auth_sessions.OriginLogin.UNREADABLE
+        with write_intake.receipt_delivery():
+            _send(remember, vault, _remember_kwargs(vault, 966), principal=sender)
+            assert write_intake_notice.save_notice(vault, sender) is None
+        authority = auth_sessions.OriginLogin.VALID
+        with write_intake.receipt_delivery():
+            _send(remember, vault, _remember_kwargs(vault, 967), principal=sender)
+            assert write_intake_notice.save_notice(vault, sender) is not None
+
+
+def test_admission_refuses_an_ended_login_and_rechecks_a_verified_receipt_at_release(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.NOT_VALID
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+    with _Hold(holder, vault):
+        with pytest.raises(OpError) as ended:
+            _send(remember, vault, _remember_kwargs(vault, 966), principal=sender)
+        assert ended.value.code == "QUEUED_WRITE_NOT_FOUND"
         assert write_intake.read(vault)["items"] == []
 
         authority = auth_sessions.OriginLogin.VALID
         with write_intake.receipt_delivery() as delivery:
-            receipt = _send(remember, vault, arguments, principal=sender)
+            receipt = _send(remember, vault, _remember_kwargs(vault, 967), principal=sender)
         authority = auth_sessions.OriginLogin.UNREADABLE
         with pytest.raises(OpError) as after:
             delivery.check_release(sender, has_unsettled=False)
-        assert after.value.code == before.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert after.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert after.value.details == {"status": "retryable", "committed": None}
         assert [row["ref"] for row in write_intake.read(vault)["items"]] == [receipt["queued_write"]["ref"]]
+
+
+def test_mcp_reply_carries_the_receipt_of_a_save_whose_login_check_cannot_finish(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Defect: the reply of a save stored without its login check ran the unbounded session-store check, so a slow
+    or failing store withheld the receipt, or answered that the login was unavailable, of a save it had stored."""
+    from exomem import derived_drain
+
+    _writer, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    stored = threading.Event()
+    accept = write_intake.Admission._accept
+
+    def accept_and_note(self, **options):
+        receipt = accept(self, **options)
+        stored.set()
+        return receipt
+
+    async def session_store(_who) -> bool:
+        # The session store answers the entry check, then fails once the intake has stored the save.
+        return not stored.is_set()
+
+    monkeypatch.setattr(write_intake.Admission, "_accept", accept_and_note)
+    monkeypatch.setattr(auth_sessions, "origin_session_active", session_store)
+    monkeypatch.setattr(principal_module, "resolve_mcp_principal", lambda: sender)
+    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setattr(derived_drain, "start", lambda _root: None)
+    server = _mcp_server(monkeypatch, tmp_path)
+    edit = {"note": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+            "action": "replace_text", "old_text": "1%, 5%, 25%, 100%", "new_text": "1%, 10%, 50%, 100%",
+            "why": "A source corrected the cohort steps."}
+
+    async def send():
+        nonlocal authority
+        async with Client(server) as client:
+            with _Hold(holder, vault):
+                result = await client.call_tool(*public_call("edit_note", edit), raise_on_error=False)
+            assert not result.is_error, _reply_text(result)
+            receipt = result.structured_content
+            assert receipt["state"] == "queued" and receipt["queued_write"]["position"] is None, receipt
+            authority = auth_sessions.OriginLogin.VALID
+            # Wait inside the session: the server's shutdown stops the vault's drainer.
+            _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+
+    asyncio.run(send())
+
+
+def test_one_login_holds_a_bounded_number_of_unverified_saves(vault, managers, drainer, monkeypatch):
+    """A save stored before its login is verified counts against that login alone, and the refusal over the bound
+    keeps no copy, which would spend the kept capacity that every login shares."""
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_MAX_UNVERIFIED_PER_LOGIN", "2")
+    _, holder = managers
+    signed = replace(local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "client-one"))
+    unchecked = replace(signed, origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    other = replace(signed, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_options: auth_sessions.OriginLogin.UNREADABLE)
+    remember = _command("remember")
+    with _Hold(holder, vault):
+        held = [_send(remember, vault, _remember_kwargs(vault, number), principal=unchecked) for number in (970, 971)]
+        over_arguments = _remember_kwargs(vault, 972)
+        with pytest.raises(OpError) as over:
+            _send(remember, vault, over_arguments, principal=unchecked)
+        assert over.value.code == "WRITE_INTAKE_BUSY"
+        assert over.value.details == {"status": "retryable", "committed": False, "cause": "write_intake_unverified_full"}
+        with request_scope(unchecked):
+            write_intake_kept.keep_exit(vault, remember, over_arguments, over.value)
+        assert not hasattr(over.value, "kept")
+        accepted = _send(remember, vault, _remember_kwargs(vault, 973), principal=other)
+        assert sorted(item["ref"] for item in write_intake.read(vault)["items"]) == sorted(
+            receipt["queued_write"]["ref"] for receipt in (*held, accepted))
+
+
+@pytest.mark.parametrize("verified_by", ["a verified save", "the release check"])
+def test_a_login_the_issuer_answers_for_leaves_the_unverified_bound(vault, managers, drainer, monkeypatch, verified_by):
+    """The bound holds only while the issuer has never answered for a login. Defect: a login verified once kept its
+    earlier saves counted, so one slow check later refused its next save, which nothing kept."""
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+    with _Hold(holder, vault):
+        for number in range(980, 987):
+            _send(remember, vault, _remember_kwargs(vault, number), principal=sender)
+        with write_intake.receipt_delivery() as delivery:
+            _send(remember, vault, _remember_kwargs(vault, 987), principal=sender)
+        with pytest.raises(OpError) as over:
+            _send(remember, vault, _remember_kwargs(vault, 988), principal=sender)
+        assert over.value.details["cause"] == "write_intake_unverified_full"
+        authority = auth_sessions.OriginLogin.VALID
+        if verified_by == "the release check":
+            assert delivery.check_release(sender, has_unsettled=False) is True
+        else:
+            _send(remember, vault, _remember_kwargs(vault, 989), principal=sender)
+        authority = auth_sessions.OriginLogin.UNREADABLE
+        accepted = _send(remember, vault, _remember_kwargs(vault, 988), principal=sender)
+        assert accepted["state"] == "queued"
+
+
+def test_a_fetched_source_is_refused_while_its_login_check_cannot_finish(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No link is fetched for a login that the issuer has not verified; the receipt keeps no signed link to fetch later."""
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    fetched = _fetch_figures(monkeypatch, tmp_path)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_options: auth_sessions.OriginLogin.UNREADABLE)
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"), \
+            pytest.raises(OpError) as refused:
+        _send(_command("capture_source"), vault, _FIGURES_CAPTURE, principal=caller, scope=retry,
+              injected=(schema_module.load_source_schema(vault),))
+    assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert refused.value.details == {"status": "retryable", "committed": False}
+    assert fetched == [] and write_intake.read(vault)["items"] == []
 
 
 def test_personal_receipt_release_uses_the_original_verified_login(
@@ -4723,7 +4928,7 @@ def test_a_busy_hosts_slow_login_check_queues_the_save_instead_of_refusing_it(
         answer = _send(_command("remember"), vault, _remember_kwargs(vault, 961), principal=sender)
     assert checks, "the save never checked its login"
     assert answer["queued_write"]["status"] == "accepted"
-    assert answer["queued_write"]["ref"].startswith("exomem://queued-write/")
+    assert answer["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
 
 
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:

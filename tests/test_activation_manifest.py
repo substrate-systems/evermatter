@@ -282,7 +282,7 @@ def test_stable_id_survives_move_but_legacy_membership_requires_original_path_an
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_stamping_an_exomem_id_keeps_a_legacy_page_grandfathered(
+def test_stamping_an_id_keeps_a_legacy_page_grandfathered(
     tmp_path: Path, newline: str
 ) -> None:
     # The id backfill is a system write, not an owner edit. It must not end the page's baseline.
@@ -299,7 +299,7 @@ def test_stamping_an_exomem_id_keeps_a_legacy_page_grandfathered(
 
     memory_refs.backfill_ids(tmp_path, dry_run=False)
 
-    assert b"exomem_id:" in legacy.read_bytes()
+    assert b"evermatter_id:" in legacy.read_bytes()
     census = activation_manifest.build_census(tmp_path)
     assert activation_manifest.is_grandfathered(tmp_path, legacy, manifest=manifest)
     assert activation_manifest.is_grandfathered(

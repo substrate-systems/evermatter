@@ -32,8 +32,8 @@ env:
   # The earlier release that full runs qualify as the rollback application on a migrated store,
   # with its published wheel's SHA-256: any published release that reads the current store schema. A store schema bump empties both, because no earlier
   # release reads the new schema; the next release that ships that schema sets them again.
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: ""
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: ""
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: "0.227.0"
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: "8a57122b1ef77d6f8a6ca3ca113611a791f0563a01a6bb2d291129ef43d32371"
   # The dedicated TUI job owns this subtree; its optional conftest must not shadow lean-tier helpers.
   EXOMEM_TUI_TEST_DIRECTORY: tests/tui
 
@@ -547,6 +547,9 @@ jobs:
           tests/test_writer_lease.py::test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable
           tests/test_writer_lease.py::test_concurrent_legacy_idempotency_initialization_preserves_completed_results
           tests/test_windows_path_alias_guard.py
+          tests/test_vault_store_case_fold.py::test_a_projected_case_only_move_leaves_one_file_and_no_hold
+          tests/test_vault_store_case_fold.py::test_an_outside_case_only_rename_imports_as_a_move_on_a_volume_that_folds_case
+          tests/test_vault_store_case_fold.py::test_an_outside_case_only_folder_rename_imports_every_page_as_a_move_on_a_volume_that_folds_case
           tests/test_artifact_recovery.py::test_retained_copy_rechecks_bytes_even_with_unchanged_mtime
           tests/test_artifact_recovery.py::test_in_place_rewrite_during_final_origin_check_releases_no_stale_original
           "tests/test_collection_store_service.py::test_projection_admission_accepts_the_served_vault_through_a_root_alias[junction]"
@@ -703,7 +706,7 @@ jobs:
           -o faulthandler_timeout=100
           tests/test_cloud_video_frames.py tests/test_image_view.py tests/test_media_previews.py tests/test_camera_raw.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
-          tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py
+          tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py
           tests/test_takeout_sidecars.py tests/test_transcript_links.py tests/test_transcript_match.py
           tests/test_vault_store_media.py

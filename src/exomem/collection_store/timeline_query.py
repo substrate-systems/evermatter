@@ -15,7 +15,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .. import collection_profiles, collection_refs, query_data, record_formats, state_paths
+from .. import (
+    collection_profiles,
+    collection_refs,
+    context_refs,
+    query_data,
+    record_formats,
+    state_paths,
+)
 from .. import structured_collections as collections
 from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
@@ -241,13 +248,15 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     """
     if request.op is None:
         return lambda tag, key: True
-    test = {"column": "value", "op": request.op, "value": request.literal}
+    # A link value reads in the current scheme, so a literal in either scheme names the same page.
+    literal = request.literal if shown.links is None else context_refs.emitted_values(request.literal)
+    test = {"column": "value", "op": request.op, "value": literal}
     as_string = request.field in _string_fields(readable)
     decided: dict[tuple[int, str], bool] = {}
 
     def decide(tag: int, key: str) -> bool:
         if (tag, key) not in decided:
-            value = timeline_index.value(*shown.key(tag, key))
+            value = shown.value(timeline_index.value(*shown.key(tag, key)))
             decided[(tag, key)] = match({} if value is timeline.MISSING else {"value": value}, test,
                                         as_string=as_string)
         return decided[(tag, key)]
@@ -302,10 +311,12 @@ class _Shown:
         return self.keys[(tag, key)]
 
     def value(self, value: Any) -> Any:
+        """`value` as the caller reads it: a ref in the current scheme, as a row shows it, or MISSING."""
         if self.links is None or type(value) is not str:
             return value
         _within(self.deadline)
-        return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
+        shown = self.links({self.field: value}).get(self.field)
+        return timeline.MISSING if shown is None else shown
 
 
 def _prime_links(shown: _Shown, pairs: list[tuple[int, str]]) -> None:
@@ -470,6 +481,9 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     if not filters:
         rows, current = readable("collection_id=?", manifest.collection_id)
         return rows, len(rows) == current
+    if links is not None:
+        # The rows' link values read in the current scheme, so a filter in either scheme names the same page.
+        filters = record_formats._emitted_link_filters(manifest, filters)
     strings = _string_fields(manifest)
     scanned, remediation = _scanned(writer, manifest, filters, strings)
     if scanned is not None:

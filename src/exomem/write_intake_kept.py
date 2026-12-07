@@ -26,6 +26,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from . import context_refs
+
 if TYPE_CHECKING:
     from .write_intake_pins import Pinning
 
@@ -155,8 +157,13 @@ def _count_miss(cause: str) -> None:
 
 
 def digest(arguments: Any) -> str:
-    """The digest that identical refusals share: the stored arguments' canonical JSON."""
-    text = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    """The digest that identical refusals share: the stored arguments' canonical JSON.
+
+    A reference in the arguments hashes in its stored spelling, so a save sent again with the same
+    reference in the other scheme finds the row that its first refusal kept.
+    """
+    stored = context_refs.stored_values(arguments)
+    text = json.dumps(stored, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

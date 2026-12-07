@@ -432,7 +432,7 @@ After setup, an idle drainer SHALL preserve vault identities and check for saves
 
 ### Requirement: The originating login owns connector receipt disclosure
 
-A signed personal receipt SHALL be available only to its originating owner account, client, and login, or to local administrative recovery. The issuer SHALL verify the login before connector release. Lookup SHALL give identical results for missing and out-of-scope receipts. Lists, counts, and `unsettled_writes` SHALL apply the same authority, except that every verified owner login receives the count of failed saves that other logins sent, with no detail of those saves.
+A signed personal receipt SHALL be available only to its originating owner account, client, and login, or to local administrative recovery. The issuer SHALL verify the login before connector release, except for a new save's own reference in the reply that accepts it. Lookup SHALL give identical results for missing and out-of-scope receipts. Lists, counts, and `unsettled_writes` SHALL apply the same authority, except that every verified owner login receives the count of failed saves that other logins sent, with no detail of those saves.
 
 #### Scenario: Another owner client checks a receipt
 
@@ -457,7 +457,8 @@ A signed personal receipt SHALL be available only to its originating owner accou
 #### Scenario: The issuer cannot confirm a previously valid login
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
-- **THEN** the connector receives no receipt reference, arguments, outcome, counts, or unsettled saves, except that the refusal of a save it has just sent names that save's own receipt (`name-every-failed-save`)
+- **THEN** the connector receives no reference, arguments, outcome, counts, or unsettled saves of an earlier save
+- **AND** a new save is accepted within its login's bound, except a fetched Source, as "A new save whose login check cannot finish is accepted and verified before the replay" specifies, and its reply, or the refusal of a save it has just sent, names only that save's own reference (`name-every-failed-save`)
 - **AND** a lookup that the service could not verify before reading a receipt, after it repeated the lookup for the time that `name-every-failed-save` allows, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
 - **AND** a status reply marks only its intake counts unknown
 - **AND** the next reply that confirms the login names the unsettled saves that this reply could not disclose

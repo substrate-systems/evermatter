@@ -544,7 +544,8 @@ def test_backfill_is_dry_run_by_default_and_preserves_content(tmp_path: Path) ->
     applied = memory_refs.backfill_ids(vault, dry_run=False)
     updated = path.read_text(encoding="utf-8")
     fm, body, _ = vault_module.parse_frontmatter(updated)
-    assert memory_refs.normalize_id(fm["exomem_id"])
+    assert "evermatter_id:" in updated and "exomem_id" not in updated
+    assert memory_refs.read_identity(fm).id
     assert body == "# Legacy\n\nExact body.\n"
     assert applied["updated"] == ["Knowledge Base/Notes/legacy.md"]
 

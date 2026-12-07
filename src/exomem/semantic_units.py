@@ -1579,7 +1579,7 @@ def _effective_parent_ref(parent_ref: str | None, path: str) -> str | None:
         return legacy_ref if context_refs.parse_ref(legacy_ref, context_refs.VAULT) else None
     parsed = memory_refs.parse_memory_ref(str(parent_ref))
     if parsed is None:
-        raise ValueError("parent_ref must be a canonical exomem://memory/<uuid> reference")
+        raise ValueError("parent_ref must be a canonical evermatter://memory/<uuid> reference")
     return memory_refs.memory_ref(parsed)
 
 

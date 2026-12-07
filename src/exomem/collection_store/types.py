@@ -313,6 +313,21 @@ def type_for_manifest(manifest: collections.CollectionManifest) -> CollectionTyp
     return type_for_profile(manifest.semantic_profile)
 
 
+def reference_fields(manifest: collections.CollectionManifest) -> frozenset[str]:
+    """The fields of `manifest` that hold a reference to another item: those its type's named validators follow.
+
+    Such a field holds the reference as text, in the scheme it was written in, so a write stores it in the stored
+    scheme and a read shows it in the current one (`context_refs`), as a link field's refs are. A manifest of no
+    registered type follows none.
+    """
+    try:
+        declared = type_for_manifest(manifest)
+    except CollectionTypeError:
+        return frozenset()
+    return frozenset(reference.field for name in declared.validators
+                     for reference in named_validator(name).references() if reference.field in manifest.schema.fields)
+
+
 def register_builtins(conn: sqlite3.Connection, *, txn_id: int) -> None:
     """Install shipped declarations inside the caller's mutation transaction.
 

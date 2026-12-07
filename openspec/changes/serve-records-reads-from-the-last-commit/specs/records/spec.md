@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation routed to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for a writer while none is admitted, for its connection's save, or for a takeover's settlement, an adoption's installation included. Routing SHALL use only the read classification.
+A read-only invocation routed to a collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for an admitted writer, its connection's save, a takeover's settlement or installation, the coordinator slot or a governance-store lock. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -63,7 +63,8 @@ A read-only invocation routed to a vault's collection store, such as a Records, 
 
 - **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
 - **THEN** settlement waits up to 1 s for the borrows and release steps of those reads to end, and holds new ones until then
-- **AND** an adoption then waits, within what is left of that 1 s, for the reads that hold a slot of the reader gate, and holds new snapshots at the gate until its installation ends
+- **AND** an adoption first waits, within the same 1 s, for the reads that hold a slot of the reader gate, and holds new snapshots at the gate until its installation ends
+- **AND** an adoption whose slot holders outlast that 1 s keeps the writer open for the next read
 - **AND** when they end within that 1 s, the next write settles the takeover and commits
 - **AND** a read waits for the settlement, the installation included, only within its own deadline, then answers `COLLECTION_STORE_BUSY` that names the settlement, or the missing writer once its units ran, never `QUERY_TIMEOUT`
 - **AND** a read never waits for it while it holds the vault's receipt lock
@@ -95,6 +96,13 @@ A read-only invocation routed to a vault's collection store, such as a Records, 
 - **WHEN** the store released its writer while idle
 - **AND** the next save takes the writer back, then holds the store thread
 - **THEN** a read that arrives while the save runs answers from the last commit before the save ends
+
+#### Scenario: A queued read meets the held coordinator slot
+
+- **WHEN** an interim exit queues a read that asks the coordinator about its lease
+- **AND** another read holds the coordinator's sole passive slot
+- **THEN** the queued read answers `WRITER_COORDINATOR_UNAVAILABLE` at once
+- **AND** the store thread takes its next request
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
@@ -152,7 +160,7 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A read the snapshot route serves SHALL answer `COLLECTION_STORE_BUSY` only for a create still publishing, no writer when it never queues, or past its deadline a lease move, a held lease lock, no writer after its units or a takeover's settlement. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's late save `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for an unpublished create, no writer if never queued, or past its deadline a lease move or lock, no writer after its units or a takeover settling. Changing releases, rules or collections answer `QUERY_RELEASE_CHANGED`; no free reader, its caller's late save or a release or governance lock `QUERY_BUSY`; a silent coordinator `WRITER_COORDINATOR_UNAVAILABLE`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
 
 #### Scenario: An interim exit queues a read
 
@@ -182,6 +190,18 @@ A read the snapshot route serves SHALL answer `COLLECTION_STORE_BUSY` only for a
 
 - **WHEN** an idle release or a shutdown is still running at the read's deadline
 - **THEN** the read answers `COLLECTION_STORE_BUSY` with a message that names the move of the lease
+
+#### Scenario: The coordinator does not answer within the read's deadline
+
+- **WHEN** a read on its own thread asks the coordinator about its lease
+- **AND** neither the coordinator's answer nor its sole passive slot comes before the read's deadline or the coordinator's timeout
+- **THEN** the read answers `WRITER_COORDINATOR_UNAVAILABLE` with a message that names the coordinator
+
+#### Scenario: A lock on the governance store outlasts the read
+
+- **WHEN** a write holds the governance store's lock past a read's deadline
+- **THEN** the read stops waiting at its deadline
+- **AND** it answers `QUERY_BUSY` with a message that names the governance store
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
@@ -279,7 +299,7 @@ A Records or Planning read reply SHALL carry the caller's `unsettled_writes` blo
 
 ### Requirement: The Records Load Target Holds While The Store Thread Is Occupied
 
-The filtered-page bounds of "Records records its load target" SHALL hold at the vault save target while a maintenance job runs units, some longer than the mutation timeout. The drill SHALL target 2.4 saves per second per collection and report achieved commit rates for the vault and each collection by cell and policy window. It SHALL report `COLLECTION_STORE_BUSY` refusals, store-thread read exit reasons, reader-gate wait, and save latency with and without readers.
+The filtered-page bounds of "Records records its load target" SHALL hold at the vault save target while a maintenance job runs units, some longer than the mutation timeout. The drill's saver SHALL target 2.4 saves per second into the linked collection. The drill SHALL report achieved commit rates for the vault and each collection by cell and policy window, `COLLECTION_STORE_BUSY` refusals, store-thread read exit reasons, reader-gate wait, and save latency with and without readers.
 
 #### Scenario: The contended Records cell
 

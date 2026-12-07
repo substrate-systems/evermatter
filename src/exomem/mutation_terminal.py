@@ -1217,15 +1217,13 @@ def _review_identity(value: Mapping[str, Any]) -> tuple[str, str] | None:
     """The validated `(ref, fingerprint)` of the review item a suggestion names, or None."""
     from . import review_state
 
-    given = str(value.get("ref") or "").strip()
+    # The ref is emitted in the new scheme, also when a result replayed from before the writer
+    # switch names it in the old one: the suggestion is the service's text, not the caller's. The
+    # item's id hashes the stored spelling, so it is the same either way.
     try:
-        ref = review_state.review_ref(review_state.parse_review_ref(given))
+        ref = review_state.review_ref(review_state.parse_review_ref(str(value.get("ref") or "").strip()))
     except ValueError:
         return None
-    # A suggestion that names its review item in the stored spelling keeps it; the writer
-    # switch moves this replay to the emitter (rename-stored-identifiers task 4.1).
-    if context_refs.stored(given) == given:
-        ref = context_refs.stored(ref)
     fingerprint = value.get("fingerprint")
     if (
         not isinstance(fingerprint, str)
@@ -2786,14 +2784,16 @@ def project_terminal(
             f"({cloud_cell.store_identity()['name']})"
         )
         # An update that dropped relations, a compact observation whose source link went to the
-        # page, a dated observation, an entity saved without a refused edge, a kind-changing move that
-        # kept fields or left links in debt, or an observation whose text ends like tags reports its
+        # page, a dated observation, an entity saved without a refused edge or with an affiliation
+        # kept as text, a kind-changing move that kept fields or left links in debt, or an observation
+        # whose text ends like tags reports its
         # effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
             and (
                 leaf.get("relations_dropped")
                 or leaf.get("relations_left_out")
+                or leaf.get("affiliation_as_text")
                 or leaf.get("undeclared_fields")
                 or leaf.get("inbound_debt")
                 or leaf.get("relations_cited")

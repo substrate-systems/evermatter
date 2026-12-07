@@ -1,8 +1,10 @@
 """Canonicalise the link values of a write: a title the writer may read becomes the page's stable ref.
 
 A ``link`` field holds a page by title, path or ref, and only the ref survives a rename. A write stores
-``exomem://memory/<id>`` when the value names exactly one page the writer may read and that page has an
-identity, and the reply reports each such value as supplied and as stored. A value that names no such
+the page's memory ref when the value names exactly one page the writer may read and that page has an
+identity, and the reply reports each such value as supplied and as stored. Every ref, resolved or supplied,
+is stored in the stored scheme (`context_refs.stored`), so a link that an earlier release stored and the same
+link written now compare equal; a read emits it in the current scheme. A value that names no such
 page, or several, or a heading or a block of a page, is stored as written and the write warns, so a write
 never fails on a link. A page the writer may not read answers exactly as a missing one.
 
@@ -19,9 +21,10 @@ from collections.abc import Mapping
 from itertools import islice
 from typing import Any
 
-from .. import memory_refs, vault
+from .. import context_refs, memory_refs, vault
 from .. import structured_collections as collections
 from ..record_governance import _LinkProjector
+from .types import reference_fields
 
 #: The warning codes: a value that names no readable page with a stable ref, one that names several, and one
 #: that names a heading or a block of a page.
@@ -42,11 +45,13 @@ _WARNED = 20
 class LinkValues:
     """One write request's link canonicaliser, shared by every row of a bulk request."""
 
-    def __init__(self, writer, manifest, fields: tuple[str, ...]):
+    def __init__(self, writer, manifest, fields: tuple[str, ...], spelled: tuple[str, ...] = ()):
         self._root = writer.root
         self._manifest = manifest
         self._operation = writer._operation
         self._fields = fields
+        # The natural key's link fields and the reference fields: their refs take the stored spelling only.
+        self._spelled = spelled
         self._projector: _LinkProjector | None = None
         # value -> (what is stored, the warning's code or None, the candidate pages a warning names, why it is unresolved)
         self._memo: dict[str, tuple[str, str | None, tuple[str, ...], str | None]] = {}
@@ -62,6 +67,9 @@ class LinkValues:
         for name in self._fields:
             if name in stored and (written is None or name in written):
                 stored[name] = self._convert(name, stored[name])
+        for name in self._spelled:
+            if name in stored and (written is None or name in written):
+                stored[name] = context_refs.stored_values(stored[name])
         return stored
 
     def warnings(self) -> list[str]:
@@ -81,7 +89,7 @@ class LinkValues:
             # Such a value is stored as text and links once a page with that name exists; a reply's lead says so.
             notes["links_without_page"] = self._unresolved[:_WARNED]
         if self._changed:
-            shown = [{"field": field, "supplied": supplied, "stored": stored}
+            shown = [{"field": field, "supplied": supplied, "stored": context_refs.emitted(stored)}
                      for (field, supplied), stored in islice(self._changed.items(), _WARNED)]
             notes["canonical_links"] = {"count": len(self._changed), "items": shown}
         return notes
@@ -93,14 +101,17 @@ class LinkValues:
             return value
         if value not in self._memo:
             self._memo[value] = self._resolve(value)
-        stored, problem, candidates, why = self._memo[value]
+        resolved, problem, candidates, why = self._memo[value]
+        # A ref is kept in its stored spelling, whichever scheme the caller or the resolution spelled it in.
+        stored = context_refs.stored(resolved)
         if problem is not None and (name, value) not in self._warned:
             self._warned[(name, value)] = _warning(name, value, problem, candidates, why)
             # Only a value that names no page is listed: the reply's lead says it names none, and a value nothing
             # could check, or one naming a page without a usable id, is not known to.
             if problem == UNRESOLVED and why is None:
                 self._unresolved.append(name)
-        if stored != value:
+        # A ref the caller supplied in either scheme is no canonicalisation to report, only its stored spelling.
+        if stored != context_refs.stored(value):
             self._changed.setdefault((name, value), stored)
         return stored
 
@@ -144,11 +155,16 @@ class LinkValues:
 def for_write(writer, manifest) -> LinkValues | None:
     """The canonicaliser for a write into ``manifest``, or None when it has no link field to canonicalise.
 
-    A link field of the natural key stays as written, because the key derives the row's identity from it.
+    A link field of the natural key resolves no title, because the key derives the row's identity from it; a ref in
+    it takes only the stored spelling, which the key hashes whichever scheme the caller wrote. So does a field that
+    holds a reference to another item (`types.reference_fields`), such as a Planning item's parent, whose value
+    is a ref and never a title.
     """
-    fields = tuple(declaration.path[0] for declaration in collections.declared_links(manifest.schema)
-                   if declaration.path[0] not in manifest.schema.natural_key)
-    return LinkValues(writer, manifest, fields) if fields and not manifest.derived else None
+    declared = tuple(declaration.path[0] for declaration in collections.declared_links(manifest.schema))
+    fields = tuple(name for name in declared if name not in manifest.schema.natural_key)
+    spelled = (*(name for name in declared if name in manifest.schema.natural_key),
+               *sorted(reference_fields(manifest) - set(declared)))
+    return LinkValues(writer, manifest, fields, spelled) if (fields or spelled) and not manifest.derived else None
 
 
 def with_notes(result: dict[str, Any], *requests: Mapping[str, Any]) -> dict[str, Any]:

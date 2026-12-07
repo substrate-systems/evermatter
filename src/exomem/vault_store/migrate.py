@@ -14,7 +14,7 @@ import sqlite3
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -49,6 +49,7 @@ from . import (
     mode,
     name_mention_pass,
     ownership,
+    path_keys,
     read,
     rederive,
     referrer_review,
@@ -202,6 +203,10 @@ def stage(
         vault.create_inbound_schema, page_admission.create_schema, scope_sets.create_schema
     )
     _load_files(vault_root, conn, staged, revision)
+    # The files may have changed since the preflight walked them; the staged rows are what installs.
+    refuse_case_twins(
+        path for (path,) in conn.execute("SELECT path FROM store_pages UNION ALL SELECT path FROM store_binaries")
+    )
     staged.timings["load_files_s"] = time.perf_counter() - started
     started = time.perf_counter()
     verify.derive_expected(vault_root, expected)
@@ -480,10 +485,14 @@ def preflight(vault_root: Path) -> dict:
         raise OpError("VAULT_STORE_ALREADY_ACTIVE", "this vault is already in store mode")
     # Its replica says another state root holds the store: a second migration would fork the pages.
     availability.require_no_store_elsewhere(vault_root)
+    availability.require_no_governance_catalog(vault_root)
     _require_sidecars(vault_root)
     skipped: list[ownership.Skipped] = []
-    owned = Counter(
-        file.ownership for file in ownership.iter_owned(vault_root, on_skip=skipped.append)
+    listed = list(ownership.iter_owned(vault_root, on_skip=skipped.append))
+    owned = Counter(file.ownership for file in listed)
+    refuse_case_twins(
+        file.rel for file in listed
+        if file.ownership in (ownership.Ownership.PAGE, ownership.Ownership.BINARY)
     )
     report = {
         "pages": owned[ownership.Ownership.PAGE],
@@ -509,6 +518,35 @@ def preflight(vault_root: Path) -> dict:
             "and goes on if it stops early",
         }
     return report
+
+
+def refuse_case_twins(paths: Iterable[str]) -> None:
+    """Refuse with ``CASE_COLLISION`` a vault whose paths hold a case twin: the first pairs, a count of the rest, the fix.
+
+    The store keeps one spelling for each case key on every platform, so a vault that holds two
+    spellings of one key cannot enter store mode. The names that two spellings share are the whole
+    reason: ``Straße.md`` and ``STRASSE.md`` fold to one key although they are two names, and the
+    store refuses them as it would ``a.md`` and ``A.md``. A pair in the trash counts too: the store
+    holds trashed pages as pages, projects them, and recovers them to their old paths.
+    """
+    from ..vault_portability import case_twins
+
+    twins = case_twins(paths)
+    if not twins:
+        return
+    shown = "; ".join(
+        f"{'folders' if twin.is_folder else 'files'} {' and '.join(repr(name) for name in twin.spellings)}"
+        for twin in twins[:mode.CASE_TWINS_SHOWN]
+    )
+    more = f", and {len(twins) - mode.CASE_TWINS_SHOWN} more" if len(twins) > mode.CASE_TWINS_SHOWN else ""
+    raise OpError(
+        "CASE_COLLISION",
+        f"this vault holds {len(twins)} case twins that store mode cannot keep apart ({shown}{more})",
+        "Merge each pair of folders with the path-variants preview and apply, and rename each pair of "
+        "files by hand, since path-variants merges folders only. A pair under `_trash/` counts too: "
+        "recover the entry you still need and rename it, or remove by hand the trash entry you no longer "
+        "need. Then run the migration again. The vault stays in file mode.",
+    )
 
 
 def queued_graph_work(vault_root: Path) -> dict | None:
@@ -960,6 +998,8 @@ def _install_rows(
             _copy_table(conn, source, table)
 
     _copy_rows_without_triggers(conn, staged, copy)
+    # The staged store has no keys of its own: the install keys the copied paths in the same transaction.
+    path_keys.fill(conn)
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pages = _recheck_files(root, source, staged)
     conn.executemany(
