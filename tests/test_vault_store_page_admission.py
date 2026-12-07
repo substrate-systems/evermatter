@@ -13,12 +13,12 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import settle_to_the_end
 
-from exomem import epistemic_graph, find, find_corpus, published_admission
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.governance import egress
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import ownership, projector, read, rederive, verify, write
+from evermatter import epistemic_graph, find, find_corpus, published_admission
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection
+from evermatter.governance import egress
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import ownership, projector, read, rederive, verify, write
 
 
 def participants(root, principal=EXTERNAL):
@@ -248,7 +248,7 @@ def test_small_anchor_decides_name_groups_independently_of_unrelated_corpus(stor
         counts.append(len(called))
     import os
 
-    if report := os.environ.get("EXOMEM_ADMISSION_GROWTH_REPORT"):
+    if report := os.environ.get("EVERMATTER_ADMISSION_GROWTH_REPORT"):
         from pathlib import Path
 
         Path(report).write_text(json.dumps({"pages": [2000, 8000], "links": 5, "scalar_decisions": counts}))
@@ -325,10 +325,10 @@ def test_an_armed_binding_prepares_its_storage_once_per_store_request(stored, mo
     grows by seconds. The answers must not depend on whether a store request prepared them."""
     from types import SimpleNamespace
 
-    from exomem import registry_history
-    from exomem.governance import connector_boundary
-    from exomem.vocabulary import instances, registry_specs
-    from exomem.vocabulary.registry import RegistryError
+    from evermatter import registry_history
+    from evermatter.governance import connector_boundary
+    from evermatter.vocabulary import instances, registry_specs
+    from evermatter.vocabulary.registry import RegistryError
 
     private = {"namespace": "Knowledge Base/_Schema/private", "history": "private"}
     requirement = {"version": 2, "vocabulary": {
@@ -369,8 +369,8 @@ def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
     """Changing facts without changing their version must not let old stores supply a new kernel's inputs."""
     from dataclasses import asdict
 
-    from exomem.find_types import ParsedPage
-    from exomem.governance import membership, page_admission
+    from evermatter.find_types import ParsedPage
+    from evermatter.governance import membership, page_admission
 
     page = ParsedPage(
         path=tmp_path / "Example.md", rel_path="Knowledge Base/Notes/Example.md", body="", title="", mtime=0,
@@ -390,7 +390,7 @@ def test_bridges_tombstones_and_unnameable_callers_keep_scalar_answers(stored, w
     """Neither a bridge-shaped page, an erased path nor a live authorization session can borrow simple-page authority."""
     from dataclasses import replace
 
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     restrict_external(stored, 'tags: ["secret"]')
     bridge = "Knowledge Base/Notes/Bridge.md"
@@ -458,7 +458,7 @@ def test_one_batch_does_not_query_each_ordinary_page(stored, writer, monkeypatch
 def test_a_restricted_graph_read_answers_alike_while_the_owner_pass_backfills_admission(stored, writer):  # noqa: F811
     """Defect: after an upgrade, the owner pass backfills the admission rows that the governed views join, and a
     restricted caller's graph context or inbound list fails with an SQL error in that window."""
-    from exomem import commands
+    from evermatter import commands
 
     restrict_external(stored, 'tags: ["secret"]')
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "ready links", puts=(
@@ -484,7 +484,7 @@ def test_a_facts_only_upgrade_keeps_complete_inbound_rows_available(stored, writ
     """Backfilling a new owner must not disable ready link reads or the inbound checks of moves and deletes."""
     from test_vault_store_graph_readers import inbound
 
-    from exomem.vault_store import targets
+    from evermatter.vault_store import targets
 
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "ready links", puts=(
         write.PagePut(CLAIM, PAGES[CLAIM].encode()), write.PagePut(EVIDENCE, PAGES[EVIDENCE].encode()),

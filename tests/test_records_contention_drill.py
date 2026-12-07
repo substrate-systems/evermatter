@@ -34,19 +34,19 @@ from test_collection_store_service import service as service  # noqa: F401  (the
 from test_records_read_routes_agree import LINKED, a_collection_with_a_link
 from test_records_reads_last_commit import a_collection_with_title_lookup
 
-from exomem import access, call_spans
-from exomem.cli_ops import OpError
-from exomem.collection_store.connection import CollectionStoreError
-from exomem.governance.principal import ClientBinding, RequestPrincipal, request_scope
+from evermatter import access, call_spans
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import ClientBinding, RequestPrincipal, request_scope
 
-pytestmark = pytest.mark.skipif(not os.environ.get("EXOMEM_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
+pytestmark = pytest.mark.skipif(not os.environ.get("EVERMATTER_RECORDS_DRILL_REPORT"), reason="Explicit load drill")
 
 RESTRICTED = RequestPrincipal(audience_id="drill-restricted-caller", surface="mcp")
 NOT_MEASURED = {"status": "not_measured"}
 
 
 def setting(name, default):
-    return type(default)(os.environ.get(f"EXOMEM_RECORDS_DRILL_{name}", default))
+    return type(default)(os.environ.get(f"EVERMATTER_RECORDS_DRILL_{name}", default))
 
 
 def load_rows(root, have, want):
@@ -212,7 +212,7 @@ class Cell:
 
     def timed_coordinator_reads(self):
         """Time each passive GET to the coordinator: it holds the sole slot that every read's samples share."""
-        from exomem import writer_lease
+        from evermatter import writer_lease
 
         read_json = writer_lease.LeaseCoordinatorClient._read_json
         cell = self
@@ -356,7 +356,7 @@ class Cell:
 
 
 def call_as(root, principal, arguments):
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     with request_scope(principal):
@@ -381,8 +381,8 @@ def serialised_coordinator(monkeypatch):
 
 def test_records_contention_drill(service, monkeypatch):  # noqa: F811
     serialised_coordinator(monkeypatch)
-    report_path = Path(os.environ["EXOMEM_RECORDS_DRILL_REPORT"])
-    sizes = [int(size) for size in os.environ.get("EXOMEM_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
+    report_path = Path(os.environ["EVERMATTER_RECORDS_DRILL_REPORT"])
+    sizes = [int(size) for size in os.environ.get("EVERMATTER_RECORDS_DRILL_ROWS", "5000,100000").split(",")]
     options = dict(seconds=setting("SECONDS", 60.0), clients=setting("CLIENTS", 8),
                    saves_per_second=setting("SAVES_PER_SECOND", 2.4))
     repeats = setting("REPEATS", 3)

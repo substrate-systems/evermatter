@@ -175,9 +175,9 @@ from epistemic.journeys.f27_replay import (
 from epistemic.journeys.f33_referent_replay import tool_calls
 from import_guidance.session_close import GENERATED_PAGES
 
-from exomem import envelope as product_envelope
-from exomem import prominence as product_prominence
-from exomem.kbdir import kb_dirname
+from evermatter import envelope as product_envelope
+from evermatter import prominence as product_prominence
+from evermatter.kbdir import kb_dirname
 from membench import skills_client
 from membench.trackc.witness_join import parse_stream_json_transcript
 
@@ -1778,7 +1778,7 @@ def play_claude(
     env = {
         **claude_env()[0],
         **hook_env(root),
-        "EXOMEM_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
@@ -2199,7 +2199,7 @@ def run_unit(
     if case.get("embeddings"):
         # The unit serves semantic search: the empty string is the only way to spell "enabled"
         # through the env seam that the runner's isolation pins (it is a truthiness check).
-        arm_env = {**(arm_env or {}), "EXOMEM_DISABLE_EMBEDDINGS": ""}
+        arm_env = {**(arm_env or {}), "EVERMATTER_DISABLE_EMBEDDINGS": ""}
     with store_unit(root, arm, arm_env) if case.get("store") else nullcontext() as store:
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, **session
@@ -2506,9 +2506,9 @@ def parse_arm_env(items: list[str], arms: dict[str, Path]) -> dict[str, dict[str
         key, equals, value = setting.partition("=")
         if name not in arms:
             raise SystemExit(f"--arm-env {item}: no arm {name!r}; the arms are {sorted(arms)}")
-        if not equals or not key.startswith("EXOMEM_"):
+        if not equals or not key.startswith("EVERMATTER_"):
             raise SystemExit(
-                f"--arm-env {item}: write NAME=KEY=VALUE, with a KEY that starts with EXOMEM_"
+                f"--arm-env {item}: write NAME=KEY=VALUE, with a KEY that starts with EVERMATTER_"
             )
         if key in pinned:
             raise SystemExit(
@@ -2567,10 +2567,10 @@ def main(argv: list[str] | None = None) -> None:
     arms = {name: Path(path).resolve() for name, path in (item.split("=", 1) for item in args.arm)}
     for name, path in arms.items():
         if (
-            not (path / "src" / "exomem").is_dir()
+            not (path / "src" / "evermatter").is_dir()
             or not (path / "plugins" / "claude-code").is_dir()
         ):
-            raise SystemExit(f"--arm {name}: {path} holds no src/exomem and plugins/claude-code")
+            raise SystemExit(f"--arm {name}: {path} holds no src/evermatter and plugins/claude-code")
     arm_envs = parse_arm_env(args.arm_env, arms)
     cases = load_cases(args.case)
     case_ids = {case["id"] for case in cases}

@@ -12,9 +12,9 @@ from starlette.testclient import TestClient
 from test_connector_boundary import ISSUER, PRIVATE, PUBLIC
 from test_connector_boundary import configured_boundary as configured_boundary
 
-from exomem import preserve, server, server_auth, state_migration
-from exomem.auth_sessions import SessionIdentity
-from exomem.governance import principal
+from evermatter import preserve, server, server_auth, state_migration
+from evermatter.auth_sessions import SessionIdentity
+from evermatter.governance import principal
 
 
 def test_oauth_owner_twins_keep_read_search_and_browse_independent_of_hidden_content(
@@ -26,9 +26,9 @@ def test_oauth_owner_twins_keep_read_search_and_browse_independent_of_hidden_con
     for name, value in {
         "GITHUB_CLIENT_ID": "fixture-client",
         "GITHUB_CLIENT_SECRET": "fixture-secret",
-        "EXOMEM_GITHUB_USERNAME": "fixture-owner",
-        "EXOMEM_JWT_SIGNING_KEY": "temporary-boundary-signing-root",
-        "EXOMEM_UPLOAD_TOKEN": "temporary-boundary-transfer-secret",
+        "EVERMATTER_GITHUB_USERNAME": "fixture-owner",
+        "EVERMATTER_JWT_SIGNING_KEY": "temporary-boundary-signing-root",
+        "EVERMATTER_UPLOAD_TOKEN": "temporary-boundary-transfer-secret",
     }.items():
         monkeypatch.setenv(name, value)
     authority = server_auth.build_session_authority(base_url=ISSUER)
@@ -60,7 +60,7 @@ def test_oauth_owner_twins_keep_read_search_and_browse_independent_of_hidden_con
     )
     observations = []
     for index, root in enumerate((vault, twin)):
-        monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
         stop = state_migration.assert_offline_migration_authority(source="isolated authenticated twin setup")
         state_migration.arm_connector_boundary_offline(root, authority=stop)
         app = server.build_server(require_auth=True).http_app(stateless_http=True, json_response=True)

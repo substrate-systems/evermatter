@@ -21,7 +21,7 @@ import pytest
 import test_write_intake
 from test_write_no_loss import _mcp, _mcp_call
 
-from exomem import (
+from evermatter import (
     auth_sessions,
     capabilities,
     commands,
@@ -31,10 +31,10 @@ from exomem import (
     write_intake_redeem,
     write_intake_settle,
 )
-from exomem import write_intake_kept as kept
-from exomem.cli_ops import OpError
-from exomem.governance import authorization_transport, connector_boundary
-from exomem.governance.principal import (
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance import authorization_transport, connector_boundary
+from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     local_owner_principal,
@@ -139,7 +139,7 @@ def test_a_kept_row_joins_the_notice_when_its_grace_ends_with_no_store_change(
 def test_a_full_kept_cap_shows_its_line_alone(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: a scope at its kept cap lost every later input with no word to the person until a
     save of theirs was refused."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
 
@@ -671,7 +671,7 @@ def test_a_queued_save_whose_outcome_is_not_known_offers_no_settle_and_its_dismi
 ) -> None:
     """Defect: the line for an outcome-unknown queued save said that the person settles it in review, and a queued
     save takes no settlement, so the agent could not follow it; the dismissal also said the save did not save."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     sender = _login("login-a")
     _, holder = managers
     failed = _queue_a_save_that_fails_because_its_page_went_missing(
@@ -915,7 +915,7 @@ def test_a_queued_save_that_failed_in_the_replay_can_be_dismissed_by_the_sign_in
 ) -> None:
     """Defect: the notice told the agent to prepare the dismissal of a queued save that its replay refused, and the
     review answered that no such save existed, because it took only saves that it kept with their input."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     sender = _login("login-a")
     _, holder = managers
     _queue_a_save_that_fails_in_the_replay(
@@ -938,7 +938,7 @@ def test_a_later_sign_in_of_the_same_client_reads_and_prepares_the_dismissal_of_
     """Defect: the notice named a save of the client's earlier sign-in to the later one and offered its dismissal, and
     both the read and the prepare refused it, because each took only the caller's own login; another client has no
     such reach."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref = _keep_as(vault, _login("login-a"), "Field notes")
     _end_every_grace(vault)
     later = _login("login-b")
@@ -996,7 +996,7 @@ def test_a_sign_in_that_may_not_read_stored_details_neither_reads_nor_prepares_a
 ) -> None:
     """Defect: a registration with a connector restriction is told only the count of an earlier sign-in's failure, so
     it must not read the save, or dismiss it, by its reference."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref = _keep_as(vault, _login("login-a"), "Field notes")
     monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
         revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),

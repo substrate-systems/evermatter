@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     delete_directory,
     delete_file,
     graph_sync,
@@ -19,8 +19,8 @@ from exomem import (
     state_paths,
     writer_lease,
 )
-from exomem.governance import lifecycle
-from exomem.governance.principal import library_scope
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import library_scope
 
 
 def _note(vault: Path, name: str = "transition.md") -> tuple[str, Path]:
@@ -43,10 +43,10 @@ def _isolated_graph_state(
     """Give graph artifacts and receipts separate machine-local test roots."""
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "external-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "external-state"))
     lease_state = tmp_path / "writer-lease-state"
     lease_state.mkdir()
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(lease_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(lease_state))
     writer_lease.reset_managers_for_tests()
     yield vault
     writer_lease.reset_managers_for_tests()
@@ -145,8 +145,8 @@ def test_lifecycle_epoch_staging_never_marks_an_active_mutation_committed(
 def test_lifecycle_checkpoints_bind_active_lease_claims_for_delete_and_recovery(
     tmp_path: Path,
 ) -> None:
-    from exomem.epistemic_graph import EpistemicGraphIndex
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.epistemic_graph import EpistemicGraphIndex
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     relative, source = _note(tmp_path, "lease-claim.md")
     source.write_text(
@@ -523,7 +523,7 @@ def _govern(vault: Path, relative: str) -> None:
         "audience: external\nceiling: 4\n",
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()

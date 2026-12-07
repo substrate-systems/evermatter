@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     graph_sync,
     memory_refs,
@@ -680,7 +680,7 @@ def test_resumed_prepared_creation_keeps_extra_vocabulary_guards(
         relation_review_reason="No honest typed relation yet",
     )
     guard = vault.PathGuard.capture(tmp_path, "concurrency-sentinel", leaf_policy="absent")
-    from exomem import vocabulary_auxiliaries
+    from evermatter import vocabulary_auxiliaries
 
     original_seal = vocabulary_auxiliaries.seal
 
@@ -948,7 +948,7 @@ def test_exact_v2_primary_rejects_otherwise_valid_wrong_kind_receipt(
 
 
 def test_draft_token_hash_accepts_semantic_token_and_enforces_shared_bound() -> None:
-    from exomem import semantic_writes
+    from evermatter import semantic_writes
 
     encoded = semantic_writes.DraftToken(
         "note",
@@ -1063,7 +1063,7 @@ def test_commit_creation_draft_falls_through_to_full_attempt_on_census_mismatch(
         # Simulate a concurrent governed writer committing after the
         # pre-boundary validation: every mutation-guard exit bumps the
         # boundary commit-generation, which must disable stamp reuse.
-        from exomem import writer_lease
+        from evermatter import writer_lease
 
         writer_lease._bump_commit_generation(
             writer_lease.active_manager().config.state_dir, tmp_path
@@ -1136,7 +1136,7 @@ def test_commit_creation_draft_records_revalidated_outcome_on_census_mismatch(
         # Simulate a concurrent governed writer committing after the
         # pre-boundary validation: every mutation-guard exit bumps the
         # boundary commit-generation, which must disable stamp reuse.
-        from exomem import writer_lease
+        from evermatter import writer_lease
 
         writer_lease._bump_commit_generation(
             writer_lease.active_manager().config.state_dir, tmp_path

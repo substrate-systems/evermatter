@@ -15,10 +15,10 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from exomem import cloud_export_client, cloud_import_client, cloud_import_windows, extraction_parts
-from exomem.cli_progress import Progress
-from exomem.cloud_import import DEFAULT_RESERVE_BYTES
-from exomem.cloud_import_client import (
+from evermatter import cloud_export_client, cloud_import_client, cloud_import_windows, extraction_parts
+from evermatter.cli_progress import Progress
+from evermatter.cloud_import import DEFAULT_RESERVE_BYTES
+from evermatter.cloud_import_client import (
     PRODUCTION_API_BASE_URL,
     PRODUCTION_MCP_URL,
     CloudImportClientConfig,
@@ -638,8 +638,8 @@ def test_a_folder_resume_connects_mcp_only_when_it_calls_a_cell_tool(tmp_path, m
 
 
 def test_cloud_import_needs_no_endpoint_setup(tmp_path, monkeypatch):
-    monkeypatch.delenv("EXOMEM_CLOUD_MCP_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_API_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_MCP_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_API_BASE_URL", raising=False)
 
     config = _endpoints_used(monkeypatch, tmp_path)
 
@@ -647,8 +647,8 @@ def test_cloud_import_needs_no_endpoint_setup(tmp_path, monkeypatch):
 
 
 def test_environment_overrides_the_default_endpoints_and_a_flag_overrides_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_CLOUD_MCP_URL", "https://staging.example/mcp")
-    monkeypatch.setenv("EXOMEM_CLOUD_API_BASE_URL", "https://staging.example")
+    monkeypatch.setenv("EVERMATTER_CLOUD_MCP_URL", "https://staging.example/mcp")
+    monkeypatch.setenv("EVERMATTER_CLOUD_API_BASE_URL", "https://staging.example")
 
     from_environment = _endpoints_used(monkeypatch, tmp_path)
     from_flag = _endpoints_used(monkeypatch, tmp_path, "--mcp-url", "https://flag.example/mcp")
@@ -658,8 +658,8 @@ def test_environment_overrides_the_default_endpoints_and_a_flag_overrides_the_en
 
 
 def test_cloud_export_also_defaults_to_production(tmp_path, monkeypatch):
-    monkeypatch.delenv("EXOMEM_CLOUD_MCP_URL", raising=False)
-    monkeypatch.delenv("EXOMEM_CLOUD_API_BASE_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_MCP_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLOUD_API_BASE_URL", raising=False)
     seen = []
 
     async def capture(config, out_dir, **kwargs):

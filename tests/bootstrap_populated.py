@@ -27,7 +27,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from exomem import (
+from evermatter import (
     due_state,
     entity_types,
     latency_watch,
@@ -36,9 +36,9 @@ from exomem import (
     relation_registry,
     semantic_language_registry,
 )
-from exomem.governance.principal import library_scope
-from exomem.vocabulary import registry, registry_specs
-from exomem.vocabulary.bootstrap import NEW_KEYS
+from evermatter.governance.principal import library_scope
+from evermatter.vocabulary import registry, registry_specs
+from evermatter.vocabulary.bootstrap import NEW_KEYS
 
 CUSTOM_ENTITY_TYPES = 32
 LONG_REF = "Knowledge Base/Predictions/" + "a-long-prediction-title-that-is-realistic-" * 2 + "2026-09-30"
@@ -136,7 +136,7 @@ def maximal_latency(*, full: bool = False) -> list[dict]:
 @contextmanager
 def populated_blocks() -> Iterator[None]:
     """Serve the maximal `due_state` and `latency` blocks to `op_bootstrap`."""
-    from exomem import commands
+    from evermatter import commands
 
     block = maximal_due_state()
     with pytest.MonkeyPatch.context() as patch:

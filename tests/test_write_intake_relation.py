@@ -14,8 +14,8 @@ from test_write_intake import managers as managers  # noqa: F401 - the fixture, 
 from test_write_intake_redeem import _redeem
 from test_write_no_loss import _command, _mcp, _mcp_call
 
-from exomem import commands, epistemic_graph, find, relation_queue, request_budget, write_intake
-from exomem.cli_ops import OpError
+from evermatter import commands, epistemic_graph, find, relation_queue, request_budget, write_intake
+from evermatter.cli_ops import OpError
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def relation_vault(tmp_path, monkeypatch):
     schema = "Knowledge Base/_Schema"
     shutil.copytree(FIXTURE_VAULT / schema, root / schema)
     initialize_vault_state_offline(root, source="relation proof fixture")
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     _seed(root)
     return root
 

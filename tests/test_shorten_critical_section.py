@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands as commands_module
-from exomem import (
+from evermatter import commands as commands_module
+from evermatter import (
     curation,
     metrics,
     mutation_lock,
@@ -23,10 +23,10 @@ from exomem import (
     temporal,
     writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError, error_dict
-from exomem.commands import op_remember, product_commands_for
-from exomem.vault import content_hash
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError, error_dict
+from evermatter.commands import op_remember, product_commands_for
+from evermatter.vault import content_hash
 
 TODAY_KWARGS = {
     "content": (
@@ -154,9 +154,9 @@ def test_pre_boundary_validation_failure_never_acquires_the_boundary(
 def test_embedding_prewarm_observes_a_free_boundary(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings, readiness
+    from evermatter import embeddings, readiness
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(readiness, "should_defer", lambda component: False)
     observed_states: list[str] = []
 
@@ -188,7 +188,7 @@ def test_mutation_busy_shape_is_unchanged_under_a_narrow_hold(
     # (`test_capture_contention_absorbed.py`); the refusal it still raises for an
     # overdue holder or an exhausted wait keeps this shape, so pin the shape
     # with the wait switched off.
-    monkeypatch.setenv("EXOMEM_CAPTURE_CONTENTION_ABSORB", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_CONTENTION_ABSORB", "0")
     kwargs = _validated_kwargs(vault)
     state_dir = vault.parent / "state"
     manager = _standalone_manager(state_dir, mutation_timeout_seconds=0.2)
@@ -266,7 +266,7 @@ _HOSTS_OVERLAY = (
 
 
 def _relation_overlay(vault: Path) -> Path:
-    from exomem import relation_registry
+    from evermatter import relation_registry
 
     return relation_registry.extension_registry_path(vault)
 
@@ -288,7 +288,7 @@ def test_remember_reuses_its_preflight_relation_review_while_the_stamp_is_curren
     """Nothing changed between preflight and commit, so the commit takes the
     preflight's relation verdict instead of judging the draft a second time,
     and the span an operator reads says so."""
-    from exomem import call_spans
+    from evermatter import call_spans
 
     manager = _standalone_manager(vault.parent / "state")
     handle = call_spans.MCP_CALL_TOKEN.set("reuse-observed")
@@ -494,7 +494,7 @@ def test_a_write_whose_navigation_changed_while_it_waited_commits_once_without_a
     """
     import io
 
-    from exomem import preserve
+    from evermatter import preserve
 
     manager = _standalone_manager(vault.parent / "state")
     rel = "Knowledge Base/Notes/Insights/navigation-race.md"
@@ -597,7 +597,7 @@ def test_a_refusal_with_no_moved_guard_is_not_absorbed_as_busy(
     That is no race: re-running cannot help, and absorbing it holds a request worker for the
     whole wait. The write must end at once with its old error and one attempt.
     """
-    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "3")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "3")
     manager = _standalone_manager(vault.parent / "state")
     rel = "Knowledge Base/Notes/Insights/unwritable.md"
     _write_existing_page(vault, rel, page_id="00000000-0000-4000-8000-0000000000f1")
@@ -698,9 +698,9 @@ def test_a_stamp_that_went_stale_before_the_boundary_is_revalidated_with_the_bou
 def test_wide_boundary_kill_switch_observes_validation_inside_the_hold(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """EXOMEM_WIDE_MUTATION_BOUNDARY=1 must restore the wide boundary: the
+    """EVERMATTER_WIDE_MUTATION_BOUNDARY=1 must restore the wide boundary: the
     full-leaf guard wraps validation again."""
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
     kwargs = _validated_kwargs(vault)
 
     real_evaluate = relation_review._evaluate
@@ -1098,7 +1098,7 @@ def test_a_note_save_commits_while_a_curation_step_prepares_its_leaf(
     curation_holds = [hold for hold in holds if hold[0] == "curation-apply" and not hold[1].startswith("semantic_")]
     assert curation_holds and all(hold[3] < 1000.0 for hold in curation_holds), holds
 
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
     wide = _standalone_manager(twin.parent / "twin-state", mutation_timeout_seconds=0.5)
     twin_proposed = _curation(wide, twin, curation_action="propose", plan=_approved_edit_plan(twin, rel))
     wide.invoke(_remember_command(), (twin,), _validated_kwargs(twin), idempotency_key="save-during-curation")
@@ -1111,7 +1111,7 @@ def _two_step_run_with_its_first_step_committed(
     vault: Path, manager: writer_lease.LeaseManager, monkeypatch: pytest.MonkeyPatch
 ) -> dict:
     # A budget too short for a second step, so apply commits the first step and leaves the second.
-    monkeypatch.setenv("EXOMEM_MCP_REQUEST_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("EVERMATTER_MCP_REQUEST_BUDGET_SECONDS", "1")
     rels = ("Knowledge Base/Notes/Insights/resume-edit-a.md", "Knowledge Base/Notes/Insights/resume-edit-b.md")
     for index, rel in enumerate(rels):
         _write_existing_page(vault, rel, page_id=f"00000000-0000-4000-8000-0000000000b{index}")
@@ -1159,7 +1159,7 @@ def test_a_leaf_refused_by_a_busy_vault_commits_on_the_next_resume(
     """A self-guarded leaf now meets other writers at its own commit. A vault held past the
     timeout refuses it as retryable and uncommitted, and the next resume commits it once.
     Absorption is off, so the refusal reaches the caller as it does when the wait runs out."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_CONTENTION_ABSORB", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_CONTENTION_ABSORB", "0")
     manager = _standalone_manager(vault.parent / "state", mutation_timeout_seconds=0.5)
     proposed = _two_step_run_with_its_first_step_committed(vault, manager, monkeypatch)
     parked, release = _park_the_next_leaf_preflight(monkeypatch)
@@ -1204,7 +1204,7 @@ def test_a_busy_vault_after_a_committed_step_stops_the_call_beside_its_progress(
     """One apply runs both steps. When the second leaf meets a busy vault, the first step is already
     durable, so the call must answer with that step and the refusal instead of raising, say the
     refused step did not commit, and leave it for the next resume to commit once."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_CONTENTION_ABSORB", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_CONTENTION_ABSORB", "0")
     manager = _standalone_manager(vault.parent / "state", mutation_timeout_seconds=0.5)
     rels = ("Knowledge Base/Notes/Insights/resume-edit-a.md", "Knowledge Base/Notes/Insights/resume-edit-b.md")
     for index, rel in enumerate(rels):
@@ -1405,7 +1405,7 @@ def test_a_step_refused_elsewhere_whose_leaf_committed_is_recorded_by_the_next_r
 ) -> None:
     """The call whose leaf committed after another process refused the step can stop before its
     settle hold. Every resume then stopped on that refusal, and the status read the run as failed."""
-    monkeypatch.setenv("EXOMEM_CAPTURE_CONTENTION_ABSORB", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_CONTENTION_ABSORB", "0")
     rel = "Knowledge Base/Notes/Insights/refused-unsettled-edit-a.md"
     _write_existing_page(vault, rel, page_id="00000000-0000-4000-8000-0000000000c7")
     manager = _standalone_manager(vault.parent / "state", mutation_timeout_seconds=0.5)

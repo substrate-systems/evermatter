@@ -9,9 +9,9 @@ from pathlib import Path
 
 from test_relocation_lifecycle import _edit, _note, _slot_state
 
-from exomem import edit as edit_module
-from exomem import relation_review
-from exomem.vault import content_hash
+from evermatter import edit as edit_module
+from evermatter import relation_review
+from evermatter.vault import content_hash
 
 
 def test_an_edit_of_a_live_page_replaces_a_slot_that_matches_neither_side(vault: Path) -> None:

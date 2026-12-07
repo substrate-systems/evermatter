@@ -17,10 +17,10 @@ import pytest
 import test_collection_store_service
 from test_collection_store_service import CID, LATER, OWNER, call, titles
 
-from exomem import auth_sessions, commands, request_budget, write_intake, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance.principal import ClientBinding, OriginSessionBinding, request_scope
+from evermatter import auth_sessions, commands, request_budget, write_intake, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance.principal import ClientBinding, OriginSessionBinding, request_scope
 
 service = test_collection_store_service.service
 
@@ -32,9 +32,9 @@ _SUMMARY = f"Not confirmed yet: Evermatter is still finishing {CID} and will tel
 @pytest.fixture(autouse=True)
 def _ceiling(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     request.getfixturevalue("service")  # the store's own setup saves run before the ceiling applies
-    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "300")
-    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1000")
+    monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "300")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "1000")
 
 
 def _rows(root: Path) -> list[dict]:

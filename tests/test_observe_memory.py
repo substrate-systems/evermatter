@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     capabilities,
     commands,
@@ -22,7 +22,7 @@ from exomem import (
     semantic_language_registry,
     vault,
 )
-from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 PAGE_ID = "00000000-0000-4000-8000-000000000081"
 PAGE = "Knowledge Base/Notes/Insights/observe.md"
@@ -991,7 +991,7 @@ def test_the_hosted_add_summary_says_which_source_the_page_now_cites(tmp_path: P
 
     The agent's reply must carry it too.
     """
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _write_source_page(tmp_path)
     _write_page(tmp_path)
@@ -1257,7 +1257,7 @@ def test_content_ending_like_tags_or_context_saves_as_written_and_the_reply_name
 
 def test_the_summary_the_agent_reads_names_the_tags_read_from_the_text(tmp_path: Path) -> None:
     """Catches the sentence living in the raw result while the surface the agent reads omits it."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _write_page(tmp_path)
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "observe_memory")
@@ -2046,7 +2046,7 @@ def test_a_compact_update_names_the_relations_it_loses_without_asking_to_send_th
 
 def test_the_hosted_update_summary_carries_the_dropped_relation(tmp_path: Path) -> None:
     """Catches the sentence living in the raw result while the surface the agent reads omits it."""
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     _write_belief_page(tmp_path)
     page = _write_page(tmp_path, source=_page_source(

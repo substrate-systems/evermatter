@@ -45,13 +45,13 @@ try:
     elif (_boot_args.package_mode or ("installed" if _boot_args.mcp_url else "source")) == "source" and str(SRC) not in sys.path:
         sys.path.insert(0, str(SRC))
 
-    from exomem.request_latency_contract import load_contract
+    from evermatter.request_latency_contract import load_contract
 
     CONTRACT = load_contract()
     if _boot_args.worker_source:
         # Both arms read head's canonical bars.
         CONTRACT = type(CONTRACT).model_validate_json(
-            (SRC / "exomem" / "request_latency_contract.json").read_text()
+            (SRC / "evermatter" / "request_latency_contract.json").read_text()
         )
 except Exception as error:  # noqa: BLE001 - bootstrap errors can contain local paths.
     if not _boot_args.worker_source:
@@ -648,7 +648,7 @@ class ServedTransport:
     """The live cell, over the REST facade.
 
     `/api/ask_memory` authenticates with `Authorization: Bearer
-    $EXOMEM_REST_API_KEY` (`server_rest.py::_rest_principal`). The
+    $EVERMATTER_REST_API_KEY` (`server_rest.py::_rest_principal`). The
     streamable-HTTP MCP endpoint on the same port is behind the GitHub OAuth
     proxy and rejects that key with a 401, which is correct and is not a bug to
     work around: this facade is the read surface.
@@ -706,7 +706,7 @@ class ServedTransport:
         """Ask THE MEASURED CELL how many governed pages it holds.
 
         This used to count `.md` files under the gate process's own
-        `EXOMEM_VAULT_PATH` while the series were timed against a cell over
+        `EVERMATTER_VAULT_PATH` while the series were timed against a cell over
         HTTP. Nothing tied the two together, so the contract's 8,000-page
         premise could be certified from vault A while every latency came from
         cell B — and the artifact printed the number as if it had been
@@ -769,7 +769,7 @@ class VaultTransport:
     name = "vault"
 
     def __init__(self, vault_root: Path) -> None:
-        from exomem import vault as vault_module
+        from evermatter import vault as vault_module
 
         self._root = vault_root
         # Counted locally, and here that IS the cell being measured: this
@@ -786,21 +786,21 @@ class VaultTransport:
         whose warm-up defect (opening the warm window without publishing the
         catalogue proof) this deliberately does not repeat.
         """
-        from exomem import lexstore, readiness, warmup
+        from evermatter import lexstore, readiness, warmup
 
         lexstore.ensure_fresh(self._root)
         readiness.manage_runtime()
-        previous = os.environ.get("EXOMEM_EAGER_BOOT")
-        os.environ["EXOMEM_EAGER_BOOT"] = "1"
+        previous = os.environ.get("EVERMATTER_EAGER_BOOT")
+        os.environ["EVERMATTER_EAGER_BOOT"] = "1"
         readiness.begin_warm()
         try:
             warmup.warm_retrieval_catalog(self._root)
         finally:
             readiness.finish_warm()
             if previous is None:
-                os.environ.pop("EXOMEM_EAGER_BOOT", None)
+                os.environ.pop("EVERMATTER_EAGER_BOOT", None)
             else:
-                os.environ["EXOMEM_EAGER_BOOT"] = previous
+                os.environ["EVERMATTER_EAGER_BOOT"] = previous
 
         admission = readiness.retrieval_admission(self._root)
         if not admission.get("admitted"):
@@ -812,7 +812,7 @@ class VaultTransport:
     def ask(
         self, *, shape: str, query: str, mode: str, projects: tuple[str, ...], limit: int
     ) -> Sample:
-        from exomem import commands
+        from evermatter import commands
 
         kwargs: dict[str, Any] = {
             "query": query,
@@ -1214,9 +1214,9 @@ def _stored_corpus(vault_root: Path, index: Any, rels: list[str], profile: dict)
     import numpy as np
     from synth_vault import reference_source
 
-    from exomem import find_results, lexstore, vault
-    from exomem.vault_store import mode as store_mode
-    from exomem.vault_store import read as store_read
+    from evermatter import find_results, lexstore, vault
+    from evermatter.vault_store import mode as store_mode
+    from evermatter.vault_store import read as store_read
 
     borrowed = store_read.lend(vault_root) if store_mode.store_mode_for_reads(vault_root) else None
     with closing(borrowed if borrowed is not None else sqlite3.connect(lexstore.lexical_path(vault_root))) as conn:
@@ -1299,8 +1299,8 @@ def _prepare_worker(vault_root: Path, startup: dict, *, prepare_vault: Callable[
     from managed_recall import enter_managed_recall
     from synth_vault import gen_reference_vault, reference_source
 
-    from exomem import due_state, embeddings, freshness, recall_space
-    from exomem.governance import principal
+    from evermatter import due_state, embeddings, freshness, recall_space
+    from evermatter.governance import principal
 
     profile = startup["profile"]
     words, _digest = reference_source(profile, BENCHMARK)
@@ -1348,7 +1348,7 @@ def _prepare_worker(vault_root: Path, startup: dict, *, prepare_vault: Callable[
                 embeddings.embed_texts = original
             if index.identity != identity:
                 raise MeasurementRefused("seeded-index-identity-mismatch")
-        from exomem import lexstore, memory_refs
+        from evermatter import lexstore, memory_refs
 
         lexstore.ensure_fresh(vault_root)
         # Managed serialization requires its maintained reference sidecar before sampling.
@@ -1398,7 +1398,7 @@ def _failed_stage(result: Any, collectors=()) -> bool:
 def _worker_sample(ask_memory: Callable[..., Any], request: dict, *, sql_observer=None) -> dict:
     from recall_latency_adapter import clear_results, instrument
 
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     clear_results()
     caller = (principal.owner_principal(surface="library") if request["principal"] == "owner"
@@ -1442,7 +1442,7 @@ def worker_main(vault_root: Path) -> int:
         preparation_started = True
         with redirect_stdout(sys.stderr):
             environment = _prepare_worker(vault_root, startup)
-            from exomem import command_surface, commands
+            from evermatter import command_surface, commands
 
             command = command_surface.resolve_command("ask_memory", commands.PRODUCT_COMMANDS)
             ask_memory = command_surface.bind_vault(command.leaf, vault_root, command=command)
@@ -1472,7 +1472,7 @@ def worker_main(vault_root: Path) -> int:
         return 1
     finally:
         if preparation_started:
-            from exomem import readiness
+            from evermatter import readiness
 
             readiness.unmanage_runtime()
     return 0
@@ -1492,16 +1492,16 @@ class _Worker:
                    "runtime_policy": runtime_policy}
         # Only declared cache and resource settings cross into disposable workers.
         environment = {key: os.environ[key] for key in profile["worker_environment"] if key in os.environ}
-        environment.update(EXOMEM_STATE_ROOT=str(state), EXOMEM_VAULT_PATH=str(vault),
+        environment.update(EVERMATTER_STATE_ROOT=str(state), EVERMATTER_VAULT_PATH=str(vault),
                            # A paused peer must not retain this arm's policy or mutation locks.
-                           EXOMEM_WRITER_LEASE_STATE_DIR=str(state / "writer-lease"),
-                           EXOMEM_EMBED_BACKEND="onnx", EXOMEM_DISABLE_RANKING="1",
-                           EXOMEM_DISABLE_CLIP="1", EXOMEM_DISABLE_MEDIA_EXTRACTION="1")
-        environment.pop("EXOMEM_DISABLE_EMBEDDINGS", None)
+                           EVERMATTER_WRITER_LEASE_STATE_DIR=str(state / "writer-lease"),
+                           EVERMATTER_EMBED_BACKEND="onnx", EVERMATTER_DISABLE_RANKING="1",
+                           EVERMATTER_DISABLE_CLIP="1", EVERMATTER_DISABLE_MEDIA_EXTRACTION="1")
+        environment.pop("EVERMATTER_DISABLE_EMBEDDINGS", None)
         environment.pop("KB_MCP_DISABLE_EMBEDDINGS", None)
         if calibration == "sql":
             startup["calibration"] = calibration
-            environment["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
+            environment["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
         if generate_only:
             startup["generate_only"] = True
         try:
@@ -1800,7 +1800,7 @@ def corpus_snapshot(vault_root: Path) -> dict:
     """Read actual served-state row counts without loading an encoder or matrix."""
     import sqlite3
 
-    from exomem import index_paths, lexstore
+    from evermatter import index_paths, lexstore
 
     with sqlite3.connect(lexstore.lexical_path(vault_root).as_uri() + "?mode=ro", uri=True) as conn:
         pages = conn.execute("SELECT count(*) FROM pages WHERE in_kb=1 AND is_nav=0").fetchone()[0]
@@ -1997,7 +1997,7 @@ def main(argv: list[str] | None = None) -> int:
         "--served-url", help="base URL of a served cell, e.g. http://127.0.0.1:8765"
     )
     source.add_argument("--vault", type=Path, help="vault root, for an in-process run")
-    from exomem.recall_canary import add_arguments, run_cli
+    from evermatter.recall_canary import add_arguments, run_cli
 
     add_arguments(parser, source_group=source, selectable_check=False)
     parser.add_argument(
@@ -2035,7 +2035,7 @@ def main(argv: list[str] | None = None) -> int:
         validate_document(json.loads(args.validate_summary.read_text()), "summary.schema.json")
         return 0
     if args.encoder_cache_key:
-        from exomem import embedding_backend, embeddings
+        from evermatter import embedding_backend, embeddings
 
         print("digest=" + embedding_backend.served_artifact(embeddings.MODEL_NAME).digest)
         return 0
@@ -2056,10 +2056,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_cli(args)
 
     if args.served_url:
-        key = os.environ.get("EXOMEM_REST_API_KEY", "").strip()
+        key = os.environ.get("EVERMATTER_REST_API_KEY", "").strip()
         if not key:
             raise SystemExit(
-                "recall latency gate failed: EXOMEM_REST_API_KEY is required for "
+                "recall latency gate failed: EVERMATTER_REST_API_KEY is required for "
                 "--served-url; export it rather than passing it on the command line"
             )
         transport: Any = ServedTransport(args.served_url, key)

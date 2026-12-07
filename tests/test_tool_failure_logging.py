@@ -16,10 +16,10 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import command_surface, metrics, runtime_resources, server
-from exomem import server as server_module
-from exomem.cli_ops import OpError
-from exomem.governance import principal as principal_module
+from evermatter import command_surface, metrics, runtime_resources, server
+from evermatter import server as server_module
+from evermatter.cli_ops import OpError
+from evermatter.governance import principal as principal_module
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +66,7 @@ def _counters(snap):
 
 def test_successful_call_bumps_success_counter_exactly_once(monkeypatch: pytest.MonkeyPatch) -> None:
     bound = _bound(monkeypatch)
-    monkeypatch.setattr("exomem.writer_lease.invoke_command", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr("evermatter.writer_lease.invoke_command", lambda *a, **k: {"ok": True})
 
     result = bound()
 
@@ -82,7 +82,7 @@ def test_op_error_logs_tool_failure_and_bumps_metrics(
     bound = _bound(monkeypatch)
     public_error = OpError("MUTATION_BUSY", "vault mutation boundary is busy")
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *a, **k: (_ for _ in ()).throw(public_error),
     )
 
@@ -113,7 +113,7 @@ def test_op_error_message_truncated_to_300_chars(
     bound = _bound(monkeypatch)
     long_message = "x" * 5000
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *a, **k: (_ for _ in ()).throw(OpError("OP_ERROR", long_message)),
     )
     caplog.set_level(logging.WARNING)
@@ -125,7 +125,7 @@ def test_op_error_message_truncated_to_300_chars(
 def test_op_error_records_signal_for_middleware(monkeypatch: pytest.MonkeyPatch) -> None:
     bound = _bound(monkeypatch)
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *a, **k: (_ for _ in ()).throw(OpError("MUTATION_BUSY", "busy")),
     )
     bound()
@@ -141,7 +141,7 @@ def test_unexpected_exception_does_not_log_tool_failure_or_record_signal(
 ) -> None:
     bound = _bound(monkeypatch)
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("unexpected boom")),
     )
     caplog.set_level(logging.WARNING)
@@ -171,7 +171,7 @@ def test_calls_sharing_request_id_attribute_failures_to_the_right_tool(
     shared_request_id = "44444444-4444-4444-8444-444444444444"
     middleware = server_module.CallTraceMiddleware()
 
-    import exomem.command_surface as cs_module
+    import evermatter.command_surface as cs_module
 
     original = cs_module.mcp_request_id
     cs_module.mcp_request_id = lambda: shared_request_id
@@ -214,7 +214,7 @@ def test_success_sharing_request_id_never_pops_a_failing_calls_marker(
     shared_request_id = "55555555-5555-4555-8555-555555555555"
     middleware = server_module.CallTraceMiddleware()
 
-    import exomem.command_surface as cs_module
+    import evermatter.command_surface as cs_module
 
     original = cs_module.mcp_request_id
     cs_module.mcp_request_id = lambda: shared_request_id
@@ -276,7 +276,7 @@ def test_middleware_logs_tool_failure_when_wrapper_recorded_one(
         )
         return {"success": False, "error": {"code": "MUTATION_BUSY"}}
 
-    import exomem.command_surface as cs_module
+    import evermatter.command_surface as cs_module
 
     original = cs_module.mcp_request_id
     cs_module.mcp_request_id = lambda: request_id
@@ -320,7 +320,7 @@ def test_middleware_preserves_hosted_call_prefix_for_failure(
         )
         return {"success": False, "error": {"code": "MUTATION_BUSY"}}
 
-    import exomem.command_surface as cs_module
+    import evermatter.command_surface as cs_module
 
     original = cs_module.mcp_request_id
     cs_module.mcp_request_id = lambda: request_id
@@ -339,15 +339,15 @@ def test_middleware_preserves_hosted_call_prefix_for_failure(
 def _rest_client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD",
+        "EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD",
     ):
         monkeypatch.delenv(leaky, raising=False)
     # Isolate metrics state: no snapshotter thread, and any restore reads a
     # private state dir instead of a shared one another test polluted.
-    monkeypatch.setenv("EXOMEM_METRICS_SNAPSHOT_SECONDS", "0")
+    monkeypatch.setenv("EVERMATTER_METRICS_SNAPSHOT_SECONDS", "0")
     monkeypatch.setenv(
-        "EXOMEM_WRITER_LEASE_STATE_DIR", str(Path(str(vault)) / ".metrics-test-state")
+        "EVERMATTER_WRITER_LEASE_STATE_DIR", str(Path(str(vault)) / ".metrics-test-state")
     )
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -358,7 +358,7 @@ def _rest_client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClie
 def test_rest_op_error_logs_rest_failure_and_bumps_metrics(
     vault, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    client = _rest_client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     caplog.set_level(logging.WARNING)
     response = client.post(
@@ -385,7 +385,7 @@ def test_rest_op_error_logs_rest_failure_and_bumps_metrics(
 def test_rest_success_bumps_success_counter_exactly_once(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _rest_client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
 
     response = client.post(
         "/api/ask_memory",
@@ -407,9 +407,9 @@ def test_rest_success_bumps_success_counter_exactly_once(
 def test_rest_ask_memory_model_busy_uses_retryable_shared_error_envelope(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _rest_client(vault, monkeypatch, EXOMEM_REST_API_KEY="sekret")
+    client = _rest_client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
     monkeypatch.setattr(
-        "exomem.writer_lease.invoke_command",
+        "evermatter.writer_lease.invoke_command",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             runtime_resources.ModelBusyError("model compute is busy; retry shortly")
         ),

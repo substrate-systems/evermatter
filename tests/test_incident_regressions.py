@@ -27,8 +27,8 @@ pytestmark = pytest.mark.timeout(180)
 SUPERSEDE = """
 import sys
 from pathlib import Path
-from exomem import commands
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands
+from evermatter.governance.principal import owner_principal, request_scope
 vault, old, content = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 with request_scope(owner_principal(surface="mcp")):
     commands.op_replace(vault, old, content=content, note_type="insight", title="Replacement")
@@ -58,9 +58,9 @@ def seeded_vault(
 
 def arm_checkout(tmp_path: Path, learning_instruction: str) -> Path:
     """A checkout of this product whose own guidance text is ``learning_instruction`` (a Python expression)."""
-    package = tmp_path / "arm" / "src" / "exomem"
+    package = tmp_path / "arm" / "src" / "evermatter"
     package.mkdir(parents=True)
-    source = REPO_ROOT / "src" / "exomem"
+    source = REPO_ROOT / "src" / "evermatter"
     for entry in source.iterdir():
         if entry.name not in {"prominence.py", "__pycache__"}:
             (package / entry.name).symlink_to(entry)
@@ -155,18 +155,18 @@ def test_a_seeded_unit_has_its_graph_before_the_session(tmp_path):
 
 def test_an_arm_env_setting_reaches_its_own_arm_and_no_other(tmp_path, monkeypatch):
     """Two arms may share a checkout. The setting belongs to one of them, whatever the runner itself inherited."""
-    arm = arm_checkout(tmp_path, 'os.environ.get("EXOMEM_DISABLE_GRAPH_INDEX", "unset")')
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    arm = arm_checkout(tmp_path, 'os.environ.get("EVERMATTER_DISABLE_GRAPH_INDEX", "unset")')
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     arm_env = incidents.parse_arm_env(
-        ["graph_off=EXOMEM_DISABLE_GRAPH_INDEX=1"], {"changed": arm, "graph_off": arm}
+        ["graph_off=EVERMATTER_DISABLE_GRAPH_INDEX=1"], {"changed": arm, "graph_off": arm}
     )
     seen = {}
     for name in ("changed", "graph_off"):
         _, work = seeded_vault(tmp_path / name, arm, arm_env[name])
         seen[name] = (work / "CLAUDE.md").read_text(encoding="utf-8")
         server = mcp_server(tmp_path / name, arm, arm_env[name])["env"]
-        assert server.get("EXOMEM_DISABLE_GRAPH_INDEX") == arm_env[name].get(
-            "EXOMEM_DISABLE_GRAPH_INDEX"
+        assert server.get("EVERMATTER_DISABLE_GRAPH_INDEX") == arm_env[name].get(
+            "EVERMATTER_DISABLE_GRAPH_INDEX"
         )
     assert "unset" in seen["changed"]
     assert "unset" not in seen["graph_off"]
@@ -175,10 +175,10 @@ def test_an_arm_env_setting_reaches_its_own_arm_and_no_other(tmp_path, monkeypat
 @pytest.mark.parametrize(
     "item",
     [
-        "graph_of=EXOMEM_DISABLE_GRAPH_INDEX=1",
+        "graph_of=EVERMATTER_DISABLE_GRAPH_INDEX=1",
         "graph_off=PATH=/tmp",
-        "graph_off=EXOMEM_DISABLE_GRAPH_INDEX",
-        "graph_off=EXOMEM_STATE_ROOT=/elsewhere",
+        "graph_off=EVERMATTER_DISABLE_GRAPH_INDEX",
+        "graph_off=EVERMATTER_STATE_ROOT=/elsewhere",
     ],
 )
 def test_an_arm_env_that_would_leave_an_arm_unswitched_or_unisolated_is_refused(item):
