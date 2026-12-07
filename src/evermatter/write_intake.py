@@ -3605,7 +3605,11 @@ def _journal_queued(admission: Admission, intake_id: str, reason: str, started: 
 
 
 def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Scopes) -> int | None:
-    """The open saves the reader can see that arrived up to `seq`. Logins take turns, so it bounds the wait."""
+    """The open saves the reader can see that arrived up to `seq`, counted in arrival order.
+
+    Logins take turns, so other logins' later saves can run first: the count says how many arrived ahead, not when
+    this save runs.
+    """
     if scopes is None:
         return conn.execute(
             "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
