@@ -526,7 +526,7 @@ def test_corpus_cache_disabled_alone_warns(
     check = doctor_module._check_write_path_env_flags(vault)
 
     assert check.status == "warn"
-    assert "EVERMATTER_DISABLE_CORPUS_CACHE" in check.message
+    assert "EXOMEM_DISABLE_CORPUS_CACHE" in check.message
 
 
 def test_graph_scheduling_disabled_alone_warns(
@@ -539,7 +539,7 @@ def test_graph_scheduling_disabled_alone_warns(
     check = doctor_module._check_write_path_env_flags(vault)
 
     assert check.status == "warn"
-    assert "EVERMATTER_DISABLE_GRAPH_SCHEDULING" in check.message
+    assert "EXOMEM_DISABLE_GRAPH_SCHEDULING" in check.message
 
 
 def test_event_indexes_disabled_with_nonempty_queue_surfaces(
@@ -551,7 +551,7 @@ def test_event_indexes_disabled_with_nonempty_queue_surfaces(
     check = doctor_module._check_write_path_env_flags(vault)
 
     assert check.status in {"warn", "fail"}
-    assert "EVERMATTER_DISABLE_EVENT_INDEXES" in check.message
+    assert "EXOMEM_DISABLE_EVENT_INDEXES" in check.message
     assert check.details["full_upserts"] == 1
 
 

@@ -49,6 +49,42 @@ def test_doctor_lean_passes_with_fixture_vault(vault: Path) -> None:
     assert checks["command.registry"].status == "pass"
 
 
+def test_unset_remedies_name_the_spelling_actually_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from exomem import env_compat
+
+    canonical = "EXOMEM_DISABLE_EMBEDDINGS"
+    for name in env_compat.names_for(canonical):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(env_compat, "inherited_environment", dict)
+    # Nothing set: the remedy falls back to the name a writer persists.
+    assert doctor_module._setting_spelling(canonical) == "EVERMATTER_DISABLE_EMBEDDINGS"
+
+    monkeypatch.setenv(canonical, "1")
+    assert doctor_module._setting_spelling(canonical) == canonical
+    check = doctor_module._check_embeddings_disabled()
+    assert "Unset EXOMEM_DISABLE_EMBEDDINGS" in check.remediation
+
+    # An alias the process inherited (then promoted away) is the name the
+    # user's environment actually holds, so the remedy names it.
+    monkeypatch.setattr(
+        env_compat,
+        "inherited_environment",
+        lambda: {"EVERMATTER_DISABLE_EMBEDDINGS": "1"},
+    )
+    assert doctor_module._setting_spelling(canonical) == "EVERMATTER_DISABLE_EMBEDDINGS"
+    check = doctor_module._check_embeddings_disabled()
+    assert "Unset EVERMATTER_DISABLE_EMBEDDINGS" in check.remediation
+
+    monkeypatch.setattr(
+        env_compat,
+        "inherited_environment",
+        lambda: {"KB_MCP_DISABLE_EMBEDDINGS": "1"},
+    )
+    assert doctor_module._setting_spelling(canonical) == "KB_MCP_DISABLE_EMBEDDINGS"
+
+
 def test_doctor_includes_observability_check(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1163,7 +1199,7 @@ def test_sidecar_present_but_embeddings_disabled_skips_probe(
     check = doctor_module._check_embedding_sidecar(vault)
 
     assert check.status == "warn"
-    assert "EVERMATTER_DISABLE_EMBEDDINGS" in check.message
+    assert "EXOMEM_DISABLE_EMBEDDINGS" in check.message
 
 
 def test_sidecar_present_but_stack_missing_skips_probe(

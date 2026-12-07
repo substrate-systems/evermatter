@@ -183,6 +183,28 @@ def _check(
     )
 
 
+def _setting_spelling(canonical: str) -> str:
+    """The environment spelling user-facing text should name for `EXOMEM_X`.
+
+    Code reads only `EXOMEM_X`, but a deployment may set the `EVERMATTER_X` or
+    `KB_MCP_X` alias instead; promotion renames the aliases into `EXOMEM_X` at
+    import, so the spelling actually set survives only in the inherited view.
+    Name that spelling (highest precedence first), falling back to the name a
+    writer persists.
+    """
+    from . import env_compat
+
+    inherited = env_compat.inherited_environment()
+    names = env_compat.names_for(canonical)
+    for name in names:
+        if name in inherited:
+            return name
+    for name in names:
+        if name in os.environ:
+            return name
+    return env_compat.emitted_name(canonical)
+
+
 #: Graph kill switches. Either one, held while a durable recovery checkpoint
 #: exists, makes recovery provably impossible rather than merely slow.
 _GRAPH_KILL_SWITCHES = ("EXOMEM_DISABLE_GRAPH_INDEX", "EXOMEM_DISABLE_GRAPH_SCHEDULING")
@@ -895,12 +917,13 @@ def _check_lexical(vault_root: Path | None) -> DoctorCheck:
     from . import lexstore
 
     if lexstore.backend() == "python":
+        variable = _setting_spelling("EXOMEM_LEXICAL_BACKEND")
         return _check(
             "dep.fts5-lexical",
             "warn",
-            "EVERMATTER_LEXICAL_BACKEND=python: the indexed lexical backend is "
+            f"{variable}=python: the indexed lexical backend is "
             "switched off; bm25/keyword lanes scan in-process (O(N) per query).",
-            "Unset EVERMATTER_LEXICAL_BACKEND (or set it to `auto`) to re-enable.",
+            f"Unset {variable} (or set it to `auto`) to re-enable.",
         )
     if not lexstore.fts5_available():
         return _check(
@@ -1481,7 +1504,8 @@ def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
                 "graph_sync.state",
                 "warn",
                 "The graph is disabled, so the store serves no graph rows.",
-                "Unset EVERMATTER_DISABLE_GRAPH_INDEX and restart the service to serve the graph.",
+                f"Unset {_setting_spelling('EXOMEM_DISABLE_GRAPH_INDEX')} and restart the "
+                "service to serve the graph.",
                 details=details,
             )
         return _check(
@@ -2012,26 +2036,33 @@ def _check_write_path_env_flags(vault_root: Path | None) -> DoctorCheck:
         if total > 0:
             command = f'evermatter index --vault "{vault_root}" --scope vault'
             level: Status = "fail" if total >= _DEFERRED_BACKLOG_FAIL_TOTAL else "warn"
+            variable = _setting_spelling("EXOMEM_DISABLE_EVENT_INDEXES")
             return _check(
                 "write_path.env_flags",
                 level,
-                "EVERMATTER_DISABLE_EVENT_INDEXES is set: the service runs no periodic "
+                f"{variable} is set: the service runs no periodic "
                 f"drain, and {total} item(s) are already queued (semantic_upserts="
                 f"{semantic}, full_upserts={full}). This backlog will not shrink on "
                 "its own.",
-                f"Unset EVERMATTER_DISABLE_EVENT_INDEXES, or run `{command}` manually.",
+                f"Unset {variable}, or run `{command}` manually.",
                 details=details,
             )
 
     notes = []
     if not corpus_cache:
-        notes.append("EVERMATTER_DISABLE_CORPUS_CACHE is set (corpus-context cache off).")
+        notes.append(
+            f"{_setting_spelling('EXOMEM_DISABLE_CORPUS_CACHE')} is set (corpus-context cache off)."
+        )
     if not event_indexes:
-        notes.append("EVERMATTER_DISABLE_EVENT_INDEXES is set (no periodic drain).")
+        notes.append(
+            f"{_setting_spelling('EXOMEM_DISABLE_EVENT_INDEXES')} is set (no periodic drain)."
+        )
     if unreadable is not None:
         notes.append(f"The queued index work was not inspected: the vault's mode could not be read ({unreadable}).")
     if not graph_scheduling:
-        notes.append("EVERMATTER_DISABLE_GRAPH_SCHEDULING is set (no new graph work).")
+        notes.append(
+            f"{_setting_spelling('EXOMEM_DISABLE_GRAPH_SCHEDULING')} is set (no new graph work)."
+        )
     if notes:
         return _check(
             "write_path.env_flags",
@@ -2112,7 +2143,7 @@ def _check_frozen_verifier() -> DoctorCheck:
         ),
         ignored_fix
         or (
-            "Either unset EVERMATTER_CLAIM_POLARITY_NLI, or install `uv sync --extra nli` "
+            f"Either unset {_setting_spelling('EXOMEM_CLAIM_POLARITY_NLI')}, or install `uv sync --extra nli` "
             "and make the resident weights match a pin in the repository registry. "
             "A pin is only ever added in a reviewed diff."
         ),
@@ -2160,11 +2191,12 @@ def _check_sqlite_vec() -> DoctorCheck:
 
 def _check_embeddings_disabled() -> DoctorCheck:
     if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
+        variable = _setting_spelling("EXOMEM_DISABLE_EMBEDDINGS")
         return _check(
             "embeddings.enabled",
             "fail",
-            "EVERMATTER_DISABLE_EMBEDDINGS is set, so hybrid/vector search is disabled.",
-            "Unset EVERMATTER_DISABLE_EMBEDDINGS for hybrid search after installing "
+            f"{variable} is set, so hybrid/vector search is disabled.",
+            f"Unset {variable} for hybrid search after installing "
             "`uv sync --extra embeddings`.",
         )
     return _check("embeddings.enabled", "pass", "EVERMATTER_DISABLE_EMBEDDINGS is not set.")
@@ -2789,12 +2821,13 @@ def _check_embedding_sidecar(vault_root: Path | None) -> DoctorCheck | None:
             f"After installing embeddings, run `{_REBUILD_VECTORS_CMD}`.",
         )
     if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
+        variable = _setting_spelling("EXOMEM_DISABLE_EMBEDDINGS")
         return _check(
             "embeddings.sidecar",
             "warn",
-            "Embedding sidecar exists but EVERMATTER_DISABLE_EMBEDDINGS is set, so the live "
+            f"Embedding sidecar exists but {variable} is set, so the live "
             "probe was skipped.",
-            "Unset EVERMATTER_DISABLE_EMBEDDINGS to run the embed+search probe against it.",
+            f"Unset {variable} to run the embed+search probe against it.",
         )
     backend = _resolved_embedding_backend()
     if not _vector_stack_available(backend):
@@ -2938,8 +2971,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
                 "embeddings.reembed",
                 "warn",
                 f"This cell encodes with {recall} and refuses its {serving['model']} sidecar; "
-                "dense recall is off and EVERMATTER_RECALL_REEMBED=off keeps it off.",
-                "Unset EVERMATTER_RECALL_REEMBED to let the cell re-embed and cut over.",
+                f"dense recall is off and {_setting_spelling('EXOMEM_RECALL_REEMBED')}=off keeps it off.",
+                f"Unset {_setting_spelling('EXOMEM_RECALL_REEMBED')} to let the cell re-embed and cut over.",
                 details=state,
             )
         return _check(
@@ -2966,8 +2999,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
             "warn",
             f"Recall serves {serving['model']} vectors while a sidecar for {building['model']} "
             f"is partly built ({building['paths_done']}/{state['paths_total']} pages); "
-            "EVERMATTER_RECALL_REEMBED=off keeps it from finishing.",
-            "Unset EVERMATTER_RECALL_REEMBED to let the service finish and cut over.",
+            f"{_setting_spelling('EXOMEM_RECALL_REEMBED')}=off keeps it from finishing.",
+            f"Unset {_setting_spelling('EXOMEM_RECALL_REEMBED')} to let the service finish and cut over.",
             details=state,
         )
     return _check(
