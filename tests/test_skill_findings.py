@@ -12,6 +12,7 @@ from test_context_catalogue import _write
 from test_governance_egress import _external
 from test_skill_block import CHECK, MEETING, _skill_page
 from test_skills_context import KB, _activate, _names, _refresh, skills_vault
+from test_skills_extension import _cap_below_full
 
 from exomem import audit as audit_module
 from exomem import create_file, set_frontmatter_field, skill_files, skill_findings, vault_skills
@@ -107,6 +108,22 @@ def test_a_skill_folder_past_the_extension_limits_is_reported(skills_vault, monk
     (found,) = _of(skills_vault, skill_findings.LARGE_FOLDER)
 
     assert found.path == CHECK
+
+
+def test_a_folder_over_the_limit_only_by_files_the_owner_cannot_download_is_no_finding(skills_vault, monkeypatch):
+    """The audit counts what the extension serves: files capped below full disclosure are not offered, so they do
+    not fill the folder either."""
+    monkeypatch.setattr(skill_files, "SERVED_MAX_FILES", 3)
+    _skill_page(skills_vault, MEETING, "meeting")
+    for number in range(3):
+        _write(skills_vault, f"{KB}/Skills/meeting/references/extra-{number}.md", "# Extra\n")
+    _cap_below_full(
+        skills_vault, "meeting-files", "01ARZ3NDEKTSV4RRFFQ69G5FCV", "01ARZ3NDEKTSV4RRFFQ69G5FD0",
+        "Skills/meeting/references/**",
+    )
+    _refresh(skills_vault)
+
+    assert _of(skills_vault, skill_findings.LARGE_FOLDER) == []
 
 
 @pytest.mark.parametrize("name", ["a", "plan-a-trip", "v2-plan", "x" * 64])

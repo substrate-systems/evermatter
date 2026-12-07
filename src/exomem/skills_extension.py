@@ -319,7 +319,10 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
         skill.path: walks[skill.path] for skill in skills
         if held[skill.name] is None or held[skill.name].walk != stamps[skill.name]
     }
-    released = skill_files.release_folders(root, moved) if moved else {}
+    # One download consult serves the folder pass and the SKILL.md check; it reads the policy and the
+    # tombstones once for the whole pass (`egress.release_download_filter`).
+    downloadable = egress.release_download_filter(root)
+    released = skill_files.release_folders(root, moved, downloadable=downloadable) if moved else {}
     built: dict[str, _Served | None] = {}
     for skill in skills:
         prior = held[skill.name]
@@ -330,9 +333,7 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
             served = prior.served if reusable and prior.served.stamp == (skill.signature, offer.skillset) else _build(root, offer, skill, files)
             if served is not None:
                 # The manifest must not promise a page the read refuses; the listing consult leaves no receipt.
-                with egress.decide_without_receipt(root):
-                    allowed = egress.release_allows_download(root, skill.path, snapshot=served.skill_md)
-                if not allowed:
+                if not downloadable(skill.path, snapshot=served.skill_md):
                     served = None
         built[skill.name] = served
         with _LOCK:

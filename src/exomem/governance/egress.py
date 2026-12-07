@@ -10212,6 +10212,50 @@ def original_download_filter(
     return allowed
 
 
+def release_download_filter(
+    vault_root: Path,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+    policy: Policy | None = None,
+    tombstones: frozenset[str] | None = None,
+) -> Callable[..., bool]:
+    """`allowed(path)` deciding a download consult for every caller, quietly and once per path.
+
+    This is the same decision as `release_allows_download`, taken the way `original_download_filter` takes it
+    but without that filter's owner shortcut: an `audience: owner` rule still decides an owner. `snapshot`
+    stands in for the file's content in the content floors, as it does for a download. The consult asks what
+    the caller may see, hands over no bytes, so it leaves no receipt.
+
+    The policy and the tombstone set are read once for the whole pass — a caller that has them hands them in,
+    exactly as `release_level_for` already takes them, because the plane does not move while one pass runs.
+    """
+    vault_root = Path(vault_root)
+    who = principal if principal is not None else effective_principal()
+    if policy is None:
+        policy = policy_module.load(vault_root)
+    if tombstones is None:
+        tombstones = lifecycle.tombstoned_paths(vault_root)
+    decided: dict[tuple[str, bytes | None], bool] = {}
+
+    def allowed(path: str, *, snapshot: bytes | None = None) -> bool:
+        key = (path, snapshot)
+        verdict = decided.get(key)
+        if verdict is None:
+            level = (
+                release_level_for(
+                    vault_root, path, principal=who, purpose=purpose, record=False,
+                    policy=policy, tombstones=tombstones,
+                )
+                if content_permits(vault_root, path, who, snapshot=snapshot)
+                else None
+            )
+            verdict = decided[key] = level is not None and level >= LEVEL_FULL
+        return verdict
+
+    return allowed
+
+
 def withhold_position(
     vault_root: Path,
     page: dict[str, Any],

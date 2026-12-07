@@ -185,10 +185,13 @@ def _large_folders(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding
 
     What it prevents: an owner who sees a skill in recall and never in the client's skill list. It only reports.
     """
+    released = skill_files.release_folders(
+        root, skill_files.walk_folders(root, [path for path, _name in live]),
+    )
     found: list[AuditFinding] = []
     for path, _name in live:
         request_budget.checkpoint()
-        if skill_files.served_files(root, path) is not None:
+        if released[path] is not None:
             continue
         found.append(AuditFinding(
             category=CATEGORY, severity="warn", path=path,

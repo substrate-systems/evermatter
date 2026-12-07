@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import sqlite3
 import threading
@@ -19,7 +20,7 @@ from fastmcp import Client, FastMCP
 from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
 from test_context_catalogue import _write
-from test_governance_egress import _external
+from test_governance_egress import _external, _reset_caches
 from test_skills_context import (
     KB,
     _refresh,
@@ -28,6 +29,7 @@ from test_skills_context import (
 
 from exomem import served_context, server, skill_block, skill_files, skills_extension
 from exomem.governance import egress, lifecycle, principal
+from exomem.governance import policy as policy_module
 
 TRIP = f"{KB}/Skills/plan-a-trip"
 HOTEL = f"{KB}/Skills/book-a-hotel/SKILL.md"
@@ -136,7 +138,10 @@ def test_a_list_then_a_get_and_reads_walk_the_offered_folders_once_and_release_t
     batches: list[int] = []
     walk_folders, release_folders, classify_units = skill_files.walk_folders, skill_files.release_folders, egress.classify_units
     monkeypatch.setattr(skill_files, "walk_folders", lambda root, paths: walks.append(list(paths)) or walk_folders(root, paths))
-    monkeypatch.setattr(skill_files, "release_folders", lambda root, held: passes.append(sorted(held)) or release_folders(root, held))
+    monkeypatch.setattr(
+        skill_files, "release_folders",
+        lambda root, held, **kw: passes.append(sorted(held)) or release_folders(root, held, **kw),
+    )
     monkeypatch.setattr(egress, "classify_units", lambda root, units, **kw: batches.append(len(units)) or classify_units(root, units, **kw))
 
     listed = _list(trip_vault)["skills"]
@@ -154,7 +159,10 @@ def test_a_list_then_a_get_and_reads_walk_the_offered_folders_once_and_release_t
 def test_a_page_edit_releases_again_only_the_folders_whose_files_moved(trip_vault, monkeypatch):
     passes: list[list[str]] = []
     release_folders = skill_files.release_folders
-    monkeypatch.setattr(skill_files, "release_folders", lambda root, held: passes.append(sorted(held)) or release_folders(root, held))
+    monkeypatch.setattr(
+        skill_files, "release_folders",
+        lambda root, held, **kw: passes.append(sorted(held)) or release_folders(root, held, **kw),
+    )
     _list(trip_vault)
 
     _write(trip_vault, HOTEL, "---\nname: book-a-hotel\ndescription: Use when a room or a flat is needed.\n---\n\n# Book a hotel\n")
@@ -224,21 +232,27 @@ def test_a_caller_with_a_restricted_view_is_offered_no_skill_and_cannot_read_one
     assert refused.value.error.code == mcp_types.INVALID_PARAMS
 
 
-def test_a_file_released_below_full_disclosure_is_neither_listed_nor_read(trip_vault):
-    """An excerpt-level ceiling keeps a file in listings but cannot serve its bytes: a `skill://` read is a download."""
-    rules = trip_vault / KB / "_Governance"
+def _cap_below_full(root: Path, scope_name: str, scope_id: str, rule_id: str, *paths: str) -> None:
+    """A scope over `paths` and a rule capping it at excerpt level for the owner, as release YAML."""
+    rules = root / KB / "_Governance"
     (rules / "scopes").mkdir(parents=True, exist_ok=True)
     (rules / "rules").mkdir(parents=True, exist_ok=True)
-    (rules / "scopes" / "scripts.yaml").write_text(
-        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Scripts\n"
-        'paths: ["Skills/plan-a-trip/scripts/**"]\n',
+    listed = ", ".join(f'"{path}"' for path in paths)
+    (rules / "scopes" / f"{scope_name}.yaml").write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: {scope_name}\n"
+        f"paths: [{listed}]\n",
         encoding="utf-8",
     )
-    (rules / "rules" / "scripts.yaml").write_text(
-        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+    (rules / "rules" / f"{scope_name}.yaml").write_text(
+        f'governance_version: 1\nid: {rule_id}\nscope_ids: ["{scope_id}"]\n'
         f"audience: owner\nceiling: {egress.LEVEL_EXCERPT}\n",
         encoding="utf-8",
     )
+
+
+def test_a_file_released_below_full_disclosure_is_neither_listed_nor_read(trip_vault):
+    """An excerpt-level ceiling keeps a file in listings but cannot serve its bytes: a `skill://` read is a download."""
+    _cap_below_full(trip_vault, "scripts", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0", "Skills/plan-a-trip/scripts/**")
     _refresh(trip_vault)
 
     entry = _entry(trip_vault, "plan-a-trip")
@@ -247,6 +261,50 @@ def test_a_file_released_below_full_disclosure_is_neither_listed_nor_read(trip_v
     assert "skill://plan-a-trip/references/checklist.md" in uris
     with pytest.raises(Exception, match="not found"):
         _bytes(trip_vault, "skill://plan-a-trip/scripts/book.py")
+
+
+def test_a_file_a_later_release_rule_drops_below_full_is_refused_at_the_read(trip_vault, monkeypatch):
+    """The offer the caller holds still lists the file; the read's own gate, not a rebuilt manifest, refuses it."""
+    # A dormant pair keeps the vault's policy a real one: an absent policy fingerprints "missing", and pinning
+    # that fingerprint would read the capped policy as empty, where every file decides at the ceiling.
+    _cap_below_full(trip_vault, "dormant", "01ARZ3NDEKTSV4RRFFQ69G5FBW", "01ARZ3NDEKTSV4RRFFQ69G5FBX", "Skills/no-such-skill/**")
+    _refresh(trip_vault)
+    entry = _entry(trip_vault, "plan-a-trip")
+    assert "skill://plan-a-trip/scripts/book.py" in [resource["uri"] for resource in entry["resources"]]
+    passes: list[int] = []
+    release_folders = skill_files.release_folders
+    monkeypatch.setattr(
+        skill_files, "release_folders",
+        lambda root, held, **kw: passes.append(1) or release_folders(root, held, **kw),
+    )
+
+    # The rule lands after the caller's offer was listed. The offer tokenised the policy's fingerprint, so the
+    # held offer still advertises the file only while the tokenised fingerprint stands: pin it, as an offer
+    # inside its relist window would hold. The same fingerprint keys the decision memos, so flush them:
+    # the read must decide under the rule that just landed, not the verdict the list was built with.
+    fingerprint = policy_module.load(trip_vault).fingerprint
+    _cap_below_full(trip_vault, "scripts", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0", "Skills/plan-a-trip/scripts/**")
+    load = policy_module.load
+    monkeypatch.setattr(
+        policy_module, "load", lambda root: dataclasses.replace(load(root), fingerprint=fingerprint),
+    )
+    _reset_caches()
+
+    with pytest.raises(Exception, match="not found"):
+        _bytes(trip_vault, "skill://plan-a-trip/scripts/book.py")
+    assert passes == []
+
+
+def test_a_skill_page_released_below_full_disclosure_is_neither_listed_nor_read(trip_vault):
+    """The manifest must not promise a page the read refuses: a capped SKILL.md leaves no skill to offer."""
+    _cap_below_full(trip_vault, "page", "01ARZ3NDEKTSV4RRFFQ69G5FBV", "01ARZ3NDEKTSV4RRFFQ69G5FC0", "Skills/plan-a-trip/SKILL.md")
+    _refresh(trip_vault)
+
+    names = [entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]]
+    assert "plan-a-trip" not in names
+    assert "book-a-hotel" in names
+    with pytest.raises(Exception, match="not found"):
+        _bytes(trip_vault, "skill://plan-a-trip/SKILL.md")
 
 
 def test_the_owner_is_served_when_a_bound_store_gives_its_view_a_filter(trip_vault, monkeypatch):

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import codecs
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -81,9 +81,10 @@ def list_files(root: Path, skill_path: str, *, limit: int = BLOCK_FILES) -> Fold
 
 
 def served_files(root: Path, skill_path: str) -> FolderFiles | None:
-    """Every file of the skill's folder, or None when they pass the extension's limits; the page's own bytes are
-    counted by the caller that serves it."""
-    return _served(_files(_walk(root, skill_path, release_pass=True), SERVED_MAX_FILES - 1))
+    """Every file of the skill's folder the extension may serve, or None when they pass its limits; the page's
+    own bytes are counted by the caller that serves it. The files are the manifest's decision: a file the
+    caller's release does not reach FULL for is left out, as `release_folders` leaves it."""
+    return release_folders(root, walk_folders(root, [skill_path]))[skill_path]
 
 
 def walk_folders(root: Path, skill_paths: Iterable[str]) -> dict[str, Walk]:
@@ -95,28 +96,32 @@ def walk_folders(root: Path, skill_paths: Iterable[str]) -> dict[str, Walk]:
     return {path: _walk(root, path, release_pass=False) for path in dict.fromkeys(skill_paths)}
 
 
-def release_folders(root: Path, walks: dict[str, Walk]) -> dict[str, FolderFiles | None]:
+def release_folders(
+    root: Path, walks: dict[str, Walk], *, downloadable: Callable[..., bool] | None = None,
+) -> dict[str, FolderFiles | None]:
     """The served files of each walked folder, after one egress pass over all of them.
 
     The manifest's read hands over a file's complete bytes, so a file the caller's release does not
     reach FULL for is left out as well: the listing floor alone would advertise a file the read refuses.
+    `downloadable` is that consult; a caller deciding several surfaces in one pass builds it once
+    (`egress.release_download_filter`) and hands it in.
     """
     owed = [file.ref for walk in walks.values() if not walk.released for file in walk.files]
     kept: set[str] = set()
     if owed:
         payload = egress.filter_withheld_entries(root, {"entries": [{"path": ref} for ref in owed]})
         kept = {entry["path"] for entry in payload.get("entries") or ()}
-    # A listing consult hands no bytes over, so it is decided without a download receipt.
-    with egress.decide_without_receipt(root):
-        downloadable = {
-            file.ref
-            for walk in walks.values()
-            for file in walk.files
-            if (walk.released or file.ref in kept) and egress.release_allows_download(root, file.ref)
-        }
+    if downloadable is None:
+        downloadable = egress.release_download_filter(root)
+    disclosed = {
+        file.ref
+        for walk in walks.values()
+        for file in walk.files
+        if (walk.released or file.ref in kept) and downloadable(file.ref)
+    }
     return {
         path: _served(_files(
-            walk._replace(files=tuple(file for file in walk.files if file.ref in downloadable)),
+            walk._replace(files=tuple(file for file in walk.files if file.ref in disclosed)),
             SERVED_MAX_FILES - 1,
         ))
         for path, walk in walks.items()
