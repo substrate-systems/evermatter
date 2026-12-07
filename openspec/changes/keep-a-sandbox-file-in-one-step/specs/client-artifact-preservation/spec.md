@@ -39,7 +39,12 @@ A send with no `Content-Length` on a ticket that declares no size SHALL be refus
 
 ### Requirement: The served line measures the file and takes its ticket
 
-The served line SHALL measure the file itself. It SHALL exchange a save-bound claim plus the measured size for the send ticket through the same issue path a declared `size_bytes` takes. At or under the one-request cap the ticket takes one send, whose `Content-Length` the server SHALL admit before the ticket is spent. Over the cap on a personal server the ticket opens one resumable session, whose `Upload-Length` the server SHALL admit before the ticket is spent.
+The served line SHALL measure the file itself and carry the cap of the path it may use. It SHALL refuse an over-cap file before any byte moves, printing the plain refusal. On a personal server it SHALL exchange a claim plus the measured size for the ticket through the issue path a declared `size_bytes` takes. The ticket takes one send at or under the one-request cap, and one resumable session over it. Each length SHALL be admitted before the ticket is spent.
+
+#### Scenario: A file over the line's cap
+
+- **WHEN** the served line measures the file over the cap of the path it may use
+- **THEN** it refuses before any byte moves and prints the plain refusal
 
 #### Scenario: A file at or under the cap
 
@@ -54,7 +59,12 @@ The served line SHALL measure the file itself. It SHALL exchange a save-bound cl
 
 ### Requirement: A save-bound claim exchanges once for its ticket
 
-A save-bound claim SHALL carry no send rights, and no send route SHALL accept one. The exchange SHALL reuse the issue path a declared `size_bytes` takes and SHALL consume the claim, so one claim yields one ticket of one kind. Admission, the Evidence allowance and the owner check on a parts send SHALL run at the exchange, before any byte moves.
+A save-bound claim SHALL carry no send rights, and no send route SHALL accept one. It SHALL count against the same per-login live-ticket limit as a ticket. On a personal server the exchange SHALL reuse the issue path a declared `size_bytes` takes and SHALL consume the claim. One claim SHALL yield one ticket of one kind. Admission, the Evidence allowance and the owner check on a parts send SHALL run at the exchange, before any byte moves.
+
+#### Scenario: A claim takes a live-ticket slot
+
+- **WHEN** a login already holds its per-login live-ticket limit
+- **THEN** a call that would write a save-bound claim is refused, as a ticket-issuing call is
 
 #### Scenario: The claim exchanges once
 
@@ -80,6 +90,21 @@ A save-bound claim SHALL carry no send rights, and no send route SHALL accept on
 
 - **WHEN** a claim is exchanged for a ticket
 - **THEN** the session's admission and the Evidence allowance are checked before the ticket is written
+
+### Requirement: The claim exchange answers in response headers
+
+The claim exchange SHALL answer in response headers that carry the token, its kind and the send target. The served line SHALL read them with `curl -D` and SHALL parse no reply body. An exchange refusal SHALL lead with the plain sentence the line prints.
+
+#### Scenario: The exchange answers in headers
+
+- **WHEN** the served line exchanges a claim
+- **THEN** the token, its kind and the send target arrive in response headers
+- **AND** the line reads them with `curl -D` and parses no body
+
+#### Scenario: A refused exchange prints its sentence
+
+- **WHEN** the exchange refuses a claim
+- **THEN** the refusal leads with the plain sentence, and the line prints it
 
 ### Requirement: An over-cap upload sends in parts that resume
 
@@ -136,7 +161,7 @@ Each exit the served line takes without a server reply SHALL print one plain sen
 
 ### Requirement: A Cloud cell refuses an over-cap upload before a byte moves
 
-A Cloud cell serves no parts send. An `upload` over the cell's cap SHALL be refused before any byte moves. A declared `size_bytes` fails at issue; a measured one fails at the exchange. The refusal SHALL say plainly that nothing was kept and name the cap and the file's size. It SHALL say the file cannot be kept on Cloud yet.
+A Cloud cell serves no parts send, so a sizeless `upload` call SHALL issue the one-request ticket at once, capped at the cell's cap. A declared `size_bytes` over that cap SHALL fail at issue. The served line SHALL carry the cap and SHALL refuse an over-cap file before any byte moves, printing the plain refusal. The refusal SHALL say nothing was kept, name the cap and the file's size, and say the file cannot be kept on Cloud yet.
 
 #### Scenario: A file over the cell's cap on Cloud
 
@@ -144,10 +169,15 @@ A Cloud cell serves no parts send. An `upload` over the cell's cap SHALL be refu
 - **THEN** the call is refused at issue before any byte moves and no claim or ticket is written
 - **AND** the refusal says nothing was kept, names the cap and the file's size, and says the file cannot be kept on Cloud yet
 
+#### Scenario: A sizeless call on Cloud issues its ticket at once
+
+- **WHEN** an agent calls `save_evidence` with `upload` carrying only `filename` on a Cloud cell
+- **THEN** the reply issues the one-request ticket at once, capped at the cell's cap, and no claim is written
+
 #### Scenario: A measured file over the cell's cap on Cloud
 
-- **WHEN** a claim on a Cloud cell is exchanged for a file over the cell's cap
-- **THEN** the exchange is refused before any byte moves, and the line prints the plain refusal
+- **WHEN** the served line on a Cloud cell measures the file over the cell's cap
+- **THEN** the line refuses before any byte moves and prints the plain refusal
 
 ### Requirement: A Cloud cell refuses an over-cap send before the ticket is spent
 
@@ -156,4 +186,5 @@ On a Cloud cell the server SHALL refuse a send whose `Content-Length` exceeds th
 #### Scenario: An over-cap send on a Cloud ticket
 
 - **WHEN** a send arrives with a `Content-Length` over the cell's cap
-- **THEN** it is refused before the ticket is spent and the ticket loses no send
+- **THEN** it is refused before the ticket is spent and loses no send
+- **AND** the ticket still works for a send within its cap

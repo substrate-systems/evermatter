@@ -12,8 +12,14 @@
 
 #### Scenario: upload needs no declared size
 
-- **WHEN** an agent calls `save_source` with `upload` carrying only `filename`
+- **WHEN** an agent calls `save_source` with `upload` carrying only `filename` on a personal server
 - **THEN** the reply issues a save-bound claim, which carries no send rights
+
+#### Scenario: A sizeless call on Cloud takes its ticket at once
+
+- **WHEN** an agent calls `save_source` with `upload` carrying only `filename` on a Cloud cell
+- **THEN** the reply issues the one-request send ticket itself, capped at the cell's cap
+- **AND** no claim is written
 
 #### Scenario: The filename rule stays on upload_files
 
@@ -70,7 +76,7 @@ One list SHALL settle every field an `upload` call cannot take as sent: `passage
 
 ### Requirement: A save-bound call issues a claim or a ticket bound to the save
 
-The reply to an `upload` call SHALL be bound to the call's validated save arguments and the issuing session. A declared `size_bytes` SHALL issue the single-use ticket at once. Without one the reply SHALL issue a save-bound claim, which carries no send rights. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable and `<file>` for the path. The line SHALL compute a `sha256` field with `sha256sum` or `shasum -a 256`, omitting it when neither prints a digest.
+An `upload` reply SHALL bind the call's validated save arguments and the issuing session. A declared `size_bytes` SHALL issue the ticket at once. Without one, a personal server SHALL issue a save-bound claim; a Cloud cell SHALL issue its one-request ticket at once. Its `next` SHALL serve one send line: a multipart POST with the token in a shell variable and `<file>` for the path. The line SHALL compute a `sha256` field with `sha256sum` or `shasum -a 256`, omitting it when neither prints one.
 
 #### Scenario: One call and one send
 
@@ -115,7 +121,12 @@ When a Source-bound save on arrival is refused, the send's reply SHALL carry the
 
 ### Requirement: A save-bound reply's status is readable
 
-The reply to an `upload` call SHALL carry a `status` name that cannot redeem the claim or ticket. The name SHALL survive the exchange onto the minted ticket. `uploads.status` SHALL report its state with the same vocabulary a page ticket's read uses, on a personal server and on a Cloud cell.
+The reply to an `upload` call SHALL carry a `status` name that cannot redeem the claim or ticket. The name SHALL survive the exchange onto the minted ticket, which SHALL store it; every status writer SHALL use the stored name. `uploads.status` SHALL report its state with the same vocabulary a page ticket's read uses, on a personal server and on a Cloud cell.
+
+#### Scenario: A claim's status keeps updating after the exchange
+
+- **WHEN** a claim's exchange mints its ticket
+- **THEN** the ticket stores the claim's `status` name, and later status writes land on it
 
 #### Scenario: The send's outcome is readable after a break
 
