@@ -704,7 +704,7 @@
         "local": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "backupConcurrencyPerNode", "maxCellGib"],
+          "required": ["enabled", "backupConcurrencyPerNode"],
           "properties": {
             "enabled": {"type": "boolean"},
             "reservations": {"type": "boolean"},
