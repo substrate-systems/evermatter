@@ -202,6 +202,47 @@ def servings(run_dir: Path) -> dict[str, list[dict]]:
     return out
 
 
+def build_rows(run_dir: Path, outcome: dict) -> list[dict]:
+    """The subject-page build evidence of each built arm, from the build's own record."""
+    rows = []
+    for arm in outcome["arms"]:
+        name = arm.get("build")
+        if not name:
+            continue
+        directory = run_dir / "builds" / name
+        record_file = directory / "build.json"
+        refused = False
+        if not record_file.exists():
+            record_file = directory / "build-refused.json"
+            refused = True
+        if not record_file.exists():
+            continue
+        record = json.loads(record_file.read_text())
+        sessions = record.get("sessions") or []
+        cost = sum(
+            session.get("cost_usd")
+            if isinstance(session.get("cost_usd"), (int, float))
+            else session.get("budget_usd", 0)
+            for session in sessions
+        )
+        rows.append(
+            {
+                "arm": arm["code"],
+                "build": name,
+                "status": "refused" if refused else "finished",
+                "subjects": len(record.get("subjects") or []),
+                "pages": len(record.get("pages") or []),
+                "trimmed": len(record.get("trimmed") or []),
+                "refused": len(record.get("refusals") or []),
+                "existing_changed": len(record.get("existing_changed") or []),
+                "page_type": record.get("page_type"),
+                "sessions": len(sessions),
+                "cost_usd": round(cost, 4),
+            }
+        )
+    return rows
+
+
 def build(run_dir: Path, cases: dict[str, dict]) -> dict:
     outcome = json.loads((run_dir / "outcome.json").read_text())
     found = session_files.read(run_dir)
@@ -277,6 +318,8 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
     current = costs(sessions, found.interrupted, cap)
     replaced = costs(attempts, found.interrupted_earlier, cap)
     walls = [s["wall_seconds"] for s in sessions if s.get("wall_seconds") is not None]
+    builds = build_rows(run_dir, outcome)
+    build_cost = round(sum(row["cost_usd"] for row in builds), 4)
     return {
         "label": gate.LABEL,
         # No family is released for this suite, so no run of it is decision evidence.
@@ -304,12 +347,15 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "pairs": pairs,
         "mde": mde,
         "build_case_pairs": build_case_pairs,
+        "builds": builds,
         "servings": servings(run_dir),
         "cost": {
             **current,
             # Earlier attempts of replayed cases: paid for, so they count in the run's total.
             "replaced_attempts": replaced,
-            "total_cost_usd": round(current["cost_usd"] + replaced["cost_usd"], 4),
+            "build_sessions": sum(row["sessions"] for row in builds),
+            "build_cost_usd": build_cost,
+            "total_cost_usd": round(current["cost_usd"] + replaced["cost_usd"] + build_cost, 4),
             "total_partial": current["partial"] or replaced["partial"],
             "wall_seconds_per_case": round(statistics.mean(walls), 1) if walls else None,
         },
@@ -406,6 +452,14 @@ def markdown(report: dict) -> str:
             f"and {entry['draws_per_case_arm']} draws per case and arm (two-sided 5% test, 80% power, "
             "assuming per-arm score SD at its 0.5 bound and independent arms)."
         )
+    for row in report.get("builds", []):
+        lines.append(
+            f"Build for arm {row['arm']} ({row['build']}, {row['status']}): "
+            f"{row['subjects']} subjects chosen, {row['pages']} pages written, "
+            f"{row['trimmed']} trimmed, {row['refused']} refused, "
+            f"{row['existing_changed']} existing notes changed, page type {row['page_type']!r}; "
+            f"{row['sessions']} build sessions cost ${row['cost_usd']} as the CLI reported."
+        )
     lines += [
         "",
         "| arm | group | cases scored | mean share of key facts stated | 95% interval "
@@ -470,6 +524,11 @@ def markdown(report: dict) -> str:
         f"Replaced attempts: {replaced['sessions']} sessions, ${replaced['cost_usd']}"
         + _partial_note(replaced, cap)
         + f". Run total ${cost['total_cost_usd']}"
+        + (
+            f" (including ${cost['build_cost_usd']} from {cost['build_sessions']} build sessions)"
+            if cost.get("build_sessions")
+            else ""
+        )
         + (", partial." if cost["total_partial"] else "."),
         f"Wall time per case on a settled server: {cost['wall_seconds_per_case']} s on average.",
     ]

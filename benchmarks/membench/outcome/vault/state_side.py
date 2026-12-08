@@ -301,6 +301,13 @@ def page_type(vault: Path, key: str) -> dict:
     }
 
 
+def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
+    """The subject-page cap check, run with this copy's product code and pins."""
+    from membench.outcome.vault.pages import check_pages as measure_pages
+
+    return measure_pages(frozen_vault, built_vault)
+
+
 def main(argv: list[str]) -> dict:
     command, vault, *rest = argv
     vault_path = Path(vault)
@@ -317,6 +324,8 @@ def main(argv: list[str]) -> dict:
         return subject_signals(vault_path)
     if command == "page-type":
         return page_type(vault_path, rest[0])
+    if command == "check-pages":
+        return check_pages(vault_path, Path(rest[0]))
     raise SystemExit(f"unknown command {command!r}")
 
 

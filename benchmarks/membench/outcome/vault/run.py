@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -670,8 +671,6 @@ def prepare_from_build(arm_dir: Path, build_dir: Path) -> dict:
         _copy_prepared_tree(build_dir / "golden", target)
     record_file = build_dir / "build.json"
     record = json.loads(record_file.read_text())
-    import hashlib
-
     return {
         "build": str(build_dir),
         "build_record": hashlib.sha256(record_file.read_bytes()).hexdigest(),
@@ -836,18 +835,26 @@ def run(
     timeout: float = SESSION_TIMEOUT_SECONDS,
     keep_work: bool = False,
     decision_run: bool = False,
-    subjects: int = 40,
-    subjects_per_pass: int = 8,
-    build_budget_usd: float = 3.0,
+    subjects: int | None = None,
+    subjects_per_pass: int | None = None,
+    build_budget_usd: float | None = None,
 ) -> Path:
+    from . import pages
+
+    defaults = pages.BuildSettings()
+    subjects = defaults.subjects if subjects is None else subjects
+    subjects_per_pass = (
+        defaults.subjects_per_pass if subjects_per_pass is None else subjects_per_pass
+    )
+    build_budget_usd = (
+        defaults.budget_usd_per_pass if build_budget_usd is None else build_budget_usd
+    )
     check_run_id(run_id)
     check_usd("--budget-usd", budget_usd)
     check_usd("--total-budget-usd", total_budget_usd)
     check_usd("--build-budget-usd", build_budget_usd)
     if subjects < 1 or subjects_per_pass < 1:
         raise SystemExit("--subjects and --subjects-per-pass must be positive numbers")
-    from . import pages
-
     build_settings = pages.BuildSettings(subjects, subjects_per_pass, build_budget_usd)
     if limit is not None and limit < 1:
         raise SystemExit(f"--limit must be a positive number of cases, not {limit}")

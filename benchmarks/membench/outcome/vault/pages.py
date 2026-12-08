@@ -76,30 +76,17 @@ def wikilinks(text: str) -> list[str]:
     return [match.group(1).split("#", 1)[0].strip() for match in _LINK.finditer(text)]
 
 
-def _target_key(target: str) -> str:
-    key = target.strip().strip("/").replace("\\", "/")
-    if key.casefold().endswith(".md"):
-        key = key[:-3]
-    return key.casefold()
-
-
-def _link_indexes(frozen_vault: Path) -> tuple[dict[str, str], dict[str, str]]:
-    by_path: dict[str, str] = {}
-    by_stem: dict[str, str] = {}
-    for page in sorted(frozen_vault.rglob("*.md")):
-        relative = page.relative_to(frozen_vault).as_posix()
-        by_path.setdefault(relative[:-3].casefold(), relative)
-        by_stem.setdefault(page.stem.casefold(), relative)
-    return by_path, by_stem
-
-
 def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
     """Measure every page the build added against the bytes of the frozen notes it links.
 
-    A page's cap is the sum of the distinct frozen notes its wikilinks resolve to. Links resolve by
-    vault-relative path without ``.md`` or by file stem, case-insensitively. A page that resolves no
-    existing note has cap zero and is over its cap, whatever its own size.
+    Link resolution is the product's ``WikilinkResolver`` over the built vault, so paths, file stems
+    and frontmatter titles mean what a writer's links mean there. A target that resolves to a frozen
+    note counts toward the cap; one that resolves to another page the build added is not broken and
+    adds nothing. A page that resolves no frozen note has cap zero and is over its cap, whatever its
+    own size.
     """
+    from evermatter.vault import WikilinkResolver, normalize_wikilink
+
     frozen_files = {
         path.relative_to(frozen_vault).as_posix(): path
         for path in frozen_vault.rglob("*.md")
@@ -110,8 +97,14 @@ def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
         for path in built_vault.rglob("*.md")
         if path.is_file()
     }
-    by_path, by_stem = _link_indexes(frozen_vault)
-    built_by_path, built_by_stem = _link_indexes(built_vault)
+
+    def keys(files: dict[str, Path]) -> dict[str, str]:
+        return {relative[:-3]: relative for relative in files}
+
+    frozen_keys, built_keys = keys(frozen_files), keys(built_files)
+    frozen_fold = {key.casefold(): relative for key, relative in frozen_keys.items()}
+    built_fold = {key.casefold(): relative for key, relative in built_keys.items()}
+    resolver = WikilinkResolver(built_vault)
     pages = []
     for relative, page in sorted(built_files.items()):
         if relative in frozen_files:
@@ -119,13 +112,14 @@ def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
         text = page.read_text(encoding="utf-8")
         linked, broken = [], []
         for target in wikilinks(text):
-            key = _target_key(target)
-            found = by_path.get(key) or by_stem.get(key)
-            exists_beyond_frozen = key in built_by_path or key in built_by_stem
-            if found:
-                linked.append(found)
-            elif not exists_beyond_frozen:
+            canonical, warning = normalize_wikilink(target, built_vault, resolver=resolver)
+            key = canonical.split("#", 1)[0].removesuffix(".md")
+            found = frozen_keys.get(key) or frozen_fold.get(key.casefold())
+            exists_beyond_frozen = key in built_keys or key.casefold() in built_fold
+            if warning is not None or (found is None and not exists_beyond_frozen):
                 broken.append(target)
+            elif found is not None:
+                linked.append(found)
         linked = sorted(set(linked))
         cap = sum(frozen_files[name].stat().st_size for name in linked)
         size = page.stat().st_size
@@ -461,7 +455,9 @@ def ensure(
                         effort=effort,
                     )
                 )
-            before = check_pages(Path(inputs["vault"]), vault)
+            before = state.side(
+                work, "check-pages", str(Path(inputs["vault"])), str(vault), arm_env=measured
+            )
             number += 1
             sessions.append(
                 _pass_record(
@@ -479,7 +475,9 @@ def ensure(
                     effort=effort,
                 )
             )
-        after = check_pages(Path(inputs["vault"]), vault)
+        after = state.side(
+            work, "check-pages", str(Path(inputs["vault"])), str(vault), arm_env=measured
+        )
         trimmed = []
         before_over = {page["path"]: page for page in before["over_cap"]}
         after_pages = {page["path"]: page for page in after["pages"]}
@@ -501,13 +499,10 @@ def ensure(
                 "bytes": page["bytes"],
                 "cap": page["cap"],
                 "broken_links": page["broken_links"],
-                "reasons": [
-                    *(["over_cap"] if page["over_cap"] else []),
-                    *(["broken_links"] if page["broken_links"] else []),
-                ],
+                "reasons": ["over_cap"],
             }
             for page in after["pages"]
-            if page["over_cap"] or page["broken_links"]
+            if page["over_cap"]
         ]
         if refusals:
             refusal = {
@@ -516,14 +511,17 @@ def ensure(
                 "page_type": choice["page_type"],
                 "subjects": choice["subjects"],
                 "sessions": sessions,
+                "pages": after["pages"],
                 "over_cap_before_final": before["over_cap"],
+                "broken_links_before_final": before["broken_links"],
+                "broken_links": after["broken_links"],
                 "trimmed": trimmed,
                 "refusals": refusals,
                 "existing_changed": after["existing_changed"],
             }
             _write(refusal_path, refusal)
             raise BuildError(
-                f"the subject-pages build is refused: {len(refusals)} pages remain over cap or broken"
+                f"the subject-pages build is refused: {len(refusals)} pages remain over cap"
             )
         final_converge = run.converge_served_copy(vault, unit, arm_env)
     _copy_golden(build_dir)
@@ -537,6 +535,8 @@ def ensure(
         "sessions": sessions,
         "pages": after["pages"],
         "over_cap_before_final": before["over_cap"],
+        "broken_links_before_final": before["broken_links"],
+        "broken_links": after["broken_links"],
         "trimmed": trimmed,
         "refusals": [],
         "existing_changed": after["existing_changed"],

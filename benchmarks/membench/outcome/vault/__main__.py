@@ -15,7 +15,7 @@ from pathlib import Path
 from .. import billing
 from ..isolation import ACTOR_EFFORT, ACTOR_MODEL
 from ..judging import DEFAULT_MODELS, JudgeSpec
-from . import judge, report, run, seed, suite, trace
+from . import judge, pages, report, run, seed, suite, trace
 
 
 def _positive(text: str) -> int:
@@ -183,9 +183,13 @@ def add(top: argparse.ArgumentParser) -> None:
         help="the cap for the whole run id; no session starts that could pass it",
     )
     p_run.add_argument("--timeout", type=float, default=run.SESSION_TIMEOUT_SECONDS)
-    p_run.add_argument("--subjects", type=_positive, default=40)
-    p_run.add_argument("--subjects-per-pass", type=_positive, default=8)
-    p_run.add_argument("--build-budget-usd", type=float, default=3.0)
+    p_run.add_argument("--subjects", type=_positive, default=pages.BuildSettings().subjects)
+    p_run.add_argument(
+        "--subjects-per-pass", type=_positive, default=pages.BuildSettings().subjects_per_pass
+    )
+    p_run.add_argument(
+        "--build-budget-usd", type=float, default=pages.BuildSettings().budget_usd_per_pass
+    )
     p_run.add_argument(
         "--keep-work", action="store_true", help="keep each arm's working copy after its cases"
     )

@@ -23,7 +23,7 @@ def _write(path: Path, text: str) -> Path:
 
 def _vault(root: Path) -> Path:
     vault = root / "frozen"
-    _write(vault / "Notes" / "alpha.md", "Alpha holds the blue key.\n")
+    _write(vault / "Notes" / "alpha.md", "Alpha holds the blue key. Alpha holds the blue key.\n")
     _write(vault / "Notes" / "beta.md", "Beta keeps the spare lamp.\n")
     _write(
         vault / "Entities" / "blue-key.md",
@@ -47,7 +47,7 @@ class _BuilderSession:
     instances = []
     trim_repair = True
     choice_type = "insight"
-    page_size = 12
+    page_size = 30
 
     def __init__(self, argv, env, cwd, transcript, *, model, exomem):
         self.argv, self.env, self.cwd, self.transcript = argv, env, cwd, transcript
@@ -75,13 +75,13 @@ class _BuilderSession:
                 + "\n```\n"
             )
         if self.number == 2:
-            body = "x" * self.page_size + " [[Notes/alpha]]\n"
+            body = "x" * self.page_size + " [[Notes/alpha]] [[nowhere]]\n"
             _write(vault / "Pages" / "blue-key.md", body)
             return "written"
         if self.trim_repair:
             page = vault / "Pages" / "blue-key.md"
             if page.exists():
-                page.write_text("[[Notes/alpha]]\n", encoding="utf-8")
+                page.write_text("[[Notes/alpha]] [[nowhere]]\n", encoding="utf-8")
         return "repaired"
 
     def close(self):
@@ -92,7 +92,7 @@ def _fake_build_harness(monkeypatch):
     _BuilderSession.instances = []
     _BuilderSession.trim_repair = True
     _BuilderSession.choice_type = "insight"
-    _BuilderSession.page_size = 12
+    _BuilderSession.page_size = 30
 
     def fake_prepare(root: Path, inputs, arm_env, *, settle=None):
         shutil.copytree(inputs["vault"], root / "work" / "vault")
@@ -134,6 +134,8 @@ def _fake_build_harness(monkeypatch):
             key = args[1]
             role = {"insight": "compiled", "person": "entity"}.get(key)
             return {"key": key, "registered": role is not None, "role": role}
+        if command == "check-pages":
+            return pages.check_pages(Path(args[0]), Path(args[1]))
         raise AssertionError(command)
 
     async def fake_builder_tools(config):
@@ -175,6 +177,7 @@ def test_the_size_cap_resolves_path_and_stem_links_and_marks_unlinked_pages_over
     frozen = tmp_path / "frozen"
     _write(frozen / "Notes" / "alpha.md", "1234567890")
     _write(frozen / "Areas" / "deep" / "beta.md", "1234567890" * 5)
+    _write(frozen / "Notes" / "dated-note.md", "---\ntitle: Special Title\n---\n1234567890")
     built = tmp_path / "built"
     shutil.copytree(frozen, built)
     _write(built / "Pages" / "by-path.md", "123456789 [[Notes/alpha]]")
@@ -183,6 +186,7 @@ def test_the_size_cap_resolves_path_and_stem_links_and_marks_unlinked_pages_over
     _write(built / "Pages" / "broken.md", "[[nowhere]]")
     _write(built / "Pages" / "other.md", "123")
     _write(built / "Pages" / "to-new-page.md", "[[other]]")
+    _write(built / "Pages" / "by-title.md", "12345 [[Special Title]]")
 
     checked = pages.check_pages(frozen, built)
     rows = {row["path"]: row for row in checked["pages"]}
@@ -196,6 +200,8 @@ def test_the_size_cap_resolves_path_and_stem_links_and_marks_unlinked_pages_over
     assert rows["Pages/broken.md"]["broken_links"] == ["nowhere"]
     assert rows["Pages/to-new-page.md"]["broken_links"] == []
     assert rows["Pages/to-new-page.md"]["cap"] == 0
+    assert rows["Pages/by-title.md"]["linked_notes"] == ["Notes/dated-note.md"]
+    assert rows["Pages/by-title.md"]["cap"] == (frozen / "Notes" / "dated-note.md").stat().st_size
 
 
 def test_the_builder_never_sees_a_case_and_has_no_built_in_tool(tmp_path: Path, monkeypatch):
@@ -245,6 +251,9 @@ def test_a_page_past_the_cap_that_repair_trims_is_recorded_as_trimmed(tmp_path: 
     assert [row["path"] for row in record["trimmed"]] == ["Pages/blue-key.md"]
     assert record["over_cap_before_final"][0]["path"] == "Pages/blue-key.md"
     assert record["pages"][0]["over_cap"] is False
+    assert record["pages"][0]["broken_links"] == ["nowhere"]
+    assert record["broken_links_before_final"][0]["path"] == "Pages/blue-key.md"
+    assert record["broken_links"][0]["path"] == "Pages/blue-key.md"
     assert not (build_dir / "build-refused.json").exists()
 
 
@@ -582,3 +591,46 @@ def test_builder_tools_admit_only_read_tools_and_explicitly_additive_writes(monk
         "additive": ["create_note"],
         "disallowed": ["delete_note", "unspecified_write"],
     }
+
+
+def test_the_report_lines_the_build_and_counts_its_cost_in_the_run_total(tmp_path: Path):
+    """Fails when a built arm's cost or page-writing evidence vanishes from the report."""
+    run_dir = tmp_path / "run"
+    _report_run(run_dir)
+    record = {
+        "page_type": "insight",
+        "subjects": [
+            {"title": "One", "notes": ["Notes/alpha.md"]},
+            {"title": "Two", "notes": ["Notes/beta.md"]},
+        ],
+        "sessions": [
+            {"cost_usd": 0.2, "budget_usd": 0.5},
+            {"cost_usd": 0.3, "budget_usd": 0.5},
+        ],
+        "pages": [{"path": "Pages/one.md"}, {"path": "Pages/two.md"}, {"path": "Pages/three.md"}],
+        "trimmed": [{"path": "Pages/one.md"}],
+        "refusals": [],
+        "existing_changed": ["Notes/beta.md"],
+    }
+    _write(run_dir / "builds" / "subject-pages" / "build.json", json.dumps(record))
+    cases = {"c1": _report_case("c1"), "c2": _report_case("c2")}
+
+    built = report_build(run_dir, cases)
+    text = report_markdown(built)
+
+    [line] = [row for row in built["builds"] if row["arm"] == "W"]
+    assert line["subjects"] == 2
+    assert line["pages"] == 3
+    assert line["trimmed"] == 1
+    assert line["existing_changed"] == 1
+    assert line["page_type"] == "insight"
+    assert line["sessions"] == 2
+    assert line["cost_usd"] == 0.5
+    assert built["cost"]["cost_usd"] == 0.2
+    assert built["cost"]["build_cost_usd"] == 0.5
+    assert built["cost"]["total_cost_usd"] == 0.7
+    assert (
+        "Build for arm W (subject-pages, finished): 2 subjects chosen, 3 pages written, 1 trimmed, 0 refused"
+        in text
+    )
+    assert "Run total $0.7 (including $0.5 from 2 build sessions)" in text
