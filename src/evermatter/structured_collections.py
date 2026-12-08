@@ -4603,7 +4603,9 @@ def _vault_relative_path(
         # beside it. A path that starts with the nested layout's wrapper folder is a carried-over spelling —
         # read beside the manifest it would name a folder nobody wrote — so it is refused by name.
         head = raw.partition("/")[0]
-        if head != manifest_rel.partition("/")[0] and is_managed_root_name(head, layout=Layout.NESTED):
+        if head != manifest_rel.partition("/")[0] and is_managed_root_name(
+            head, key=str.casefold, layout=Layout.NESTED
+        ):
             tail = raw.partition("/")[2]
             # Only a tail that starts with the manifest's layer names the same folder once the prefix goes; a
             # bare tail would read beside the manifest, so it gets no spelling hint.

@@ -878,13 +878,7 @@ def resolve_source(
         # storage mode is still changing, which a later start clears. The source itself is not lost.
         if error.code != stored_pages.NOT_ACTIVE:
             raise
-        _refuse(
-            "IMPORT_SOURCE_UNSETTLED",
-            "the vault's storage mode changed while the source was being read",
-            at="import_request.source_ref",
-            repair="start the import again shortly; the source does not need saving again",
-            retryable=True,
-        )
+        raise records.import_source_unsettled("import_request.source_ref") from error
     if resolved is None:
         _source_not_found()
     return found[0]

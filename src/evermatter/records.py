@@ -1248,6 +1248,21 @@ def _bulk_row_values(
     return validated if manifest.derived else dict(_registered_classes(root, manifest, validated))
 
 
+def import_source_unsettled(at: str) -> collections.CollectionError:
+    """The retryable refusal for a source read whose vault storage mode is still moving."""
+    return collections.CollectionError(
+        "IMPORT_SOURCE_UNSETTLED",
+        "the vault's storage mode changed while the source was being read",
+        {
+            "at": at,
+            "expected": None,
+            "allowed": None,
+            "repair": "start the import again shortly; the source does not need saving again",
+            "retryable": True,
+        },
+    )
+
+
 def resolve_preserved_source(
     root: Path,
     reference: object,
@@ -1263,18 +1278,13 @@ def resolve_preserved_source(
 
     A store rollback commits the file mode while a kept answer still says store, so the first store read in
     that window raises ``VAULT_STORE_NOT_ACTIVE`` from a snapshot that has dropped the answer. The resolve
-    then runs once more through the mode the records now show, as ``vault_store.read.from_store`` does; a
-    second refusal reaches the caller.
+    then runs once more through the mode the records now show; a second refusal reaches the caller.
     """
-    from .collection_store import connection
     from .vault_store import read as stored_pages
 
-    try:
-        return _resolve_preserved_source_once(root, reference, released)
-    except connection.CollectionStoreError as error:
-        if error.code != stored_pages.NOT_ACTIVE:
-            raise
-    return _resolve_preserved_source_once(root, reference, released)
+    return stored_pages.retry_once_on_not_active(
+        lambda: _resolve_preserved_source_once(root, reference, released)
+    )
 
 
 def _resolve_preserved_source_once(
@@ -1317,16 +1327,25 @@ def _resolve_bulk_source(
         return None
     if reference in cache:
         return cache[reference]
+    from .collection_store import connection
+    from .vault_store import read as stored_pages
+
     resolved: ResolvedSource | None = None
-    found = resolve_preserved_source(root, reference, lambda relative, _path: allowed(relative))
-    if found is not None:
-        try:
+    try:
+        found = resolve_preserved_source(root, reference, lambda relative, _path: allowed(relative))
+        if found is not None:
             from . import memory_refs
 
-            text, guard = vault.read_guarded_text(root, found[0])
+            text, guard = stored_pages.retry_once_on_not_active(
+                lambda: vault.read_guarded_text(root, found[0])
+            )
             resolved = ResolvedSource(found[1], guard, memory_refs.ref_from_markdown(text))
-        except (vault.VaultPathError, vault.PathGuardError, OSError, UnicodeDecodeError):
-            resolved = None
+    except connection.CollectionStoreError as error:
+        if error.code != stored_pages.NOT_ACTIVE:
+            raise
+        raise import_source_unsettled("source") from error
+    except (vault.VaultPathError, vault.PathGuardError, OSError, UnicodeDecodeError):
+        resolved = None
     cache[reference] = resolved
     return resolved
 
