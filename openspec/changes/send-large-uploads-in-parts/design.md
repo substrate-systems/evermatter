@@ -8,7 +8,7 @@ Disk admission keeps its floors, eviction and room checks. A session checks room
 
 ### D1. One setting bounds a file, with a 10 GiB default
 
-`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (shown to operators as `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`) is the largest file that an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle may carry on a standalone server. `upload_sessions.max_bytes_from_env()` is its only reader. An import archive has a lower bound (D7).
+`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is the largest file that an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle may carry on a standalone server. `upload_sessions.max_bytes_from_env()` is its only reader. An import archive has a lower bound (D7).
 
 The default is 10 GiB. A session carries any length in parts of at most 64 MiB, so the limit no longer protects memory or one request. The disk checks bound what the server stores. The default only stops a mistaken declaration, and 10 GiB keeps a long recording. Nothing in the code argues for more: a session lasts 24 hours, which covers 10 GiB at about 125 KB/s. An operator who needs more raises the setting.
 
@@ -18,7 +18,7 @@ A Cloud cell keeps the cap that its artifact broker grants, because the gateway 
 
 `EVERMATTER_UPLOAD_MAX_BYTES` stays the most that one plain request carries, 100 MiB by default. `single_request_max_bytes()` clamps it to the per-file setting, and the loopback limit is clamped the same way.
 
-`EVERMATTER_UPLOAD_EDGE_MAX_BYTES` (shown as `EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, default 100 MiB) is the proxy edge's body cap. A ticket sends at most the smaller of the two in one request, through `ticket_request_max_bytes()`, and sends a larger file in parts. `upload_sessions` holds both settings and the one 100 MiB default. A deployment with no proxy in front of the listener raises both.
+`EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, default 100 MiB, is the proxy edge's body cap. A ticket sends at most the smaller of the two in one request, through `ticket_request_max_bytes()`, and sends a larger file in parts. `upload_sessions` holds both settings and the one 100 MiB default. A deployment with no proxy in front of the listener raises both.
 
 Upgrade effect: before this change a ticket took at most the smaller of `EVERMATTER_UPLOAD_MAX_BYTES` and a fixed 100 MiB. With the edge setting at its default, a ticket routes exactly as before. A deployment that raised `EVERMATTER_UPLOAD_MAX_BYTES` still gets one-request tickets of at most 100 MiB, and larger files in parts, until it raises the edge setting too.
 
