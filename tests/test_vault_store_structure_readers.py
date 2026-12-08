@@ -484,8 +484,6 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
     only, under a hash of that text, so it cannot write the owner's text back over the stored listing."""
     import hashlib
 
-    from evermatter.kbdir import managed_join
-
     kb = "Knowledge Base"
     secret = b"---\ntags: [secret]\n---\n# Withheld\n"
     restrict_external(stored, 'tags: ["secret"]')
@@ -498,8 +496,8 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
         ),
         f"{kb}/Sources/index.md": (
             "# Sources\n\n## By type\n\n"
-            f"- [[{kb}/Sources/Papers/|Papers]] — academic papers (2)\n"
-            f"- [[{kb}/Sources/Sealed/|Sealed]] — captured material (1)\n\n"
+            "- Papers — academic papers (2)\n"
+            "- Sealed — captured material (1)\n\n"
             "## Recent captures\n\n"
             f"- 2026-01-03 — [[{kb}/Sources/Sealed/Only study]]\n"
             f"- 2026-01-02 — [[{kb}/Sources/Papers/Withheld study]]\n"
@@ -541,9 +539,7 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
             assert name not in released["content"]
         assert "Open study" in released["content"]
     assert "- Sources: 1 (papers: 1)" in external[f"{kb}/index.md"]["content"]
-    assert f"[[{managed_join('Sources/Papers/')}|Papers]] — academic papers (1)" in external[
-        f"{kb}/Sources/index.md"
-    ]["content"]
+    assert "- Papers — academic papers (1)" in external[f"{kb}/Sources/index.md"]["content"]
     assert "Reading list" not in external[f"{kb}/log.md"]["content"]
 
     # A restricted writer's audit entry, such as a confined Records writer's, goes onto the stored log, not the
