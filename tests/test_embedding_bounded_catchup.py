@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exomem import embedding_index, embeddings, sidecar_store
+from evermatter import embedding_index, embeddings, sidecar_store
 
 
 @pytest.fixture(autouse=True)
@@ -206,7 +206,7 @@ def test_catchup_emits_a_distinct_reason_tag(tmp_path, caplog):
     idx.all_vectors()  # warm
     warm_gen = idx._cache.generation
 
-    caplog.set_level(logging.INFO, logger="exomem.embedding_index")
+    caplog.set_level(logging.INFO, logger="evermatter.embedding_index")
     embeddings.EmbeddingIndex(vault).upsert_file("z.md", ["z"], _mat([0, 1]), 9.0)
     idx.all_vectors()
 
@@ -241,7 +241,7 @@ def test_wide_delta_falls_back_to_a_full_reload(tmp_path, monkeypatch, caplog):
     external.upsert_file("y.md", ["y"], _mat([1, 1]), 8.0)
     external.upsert_file("z.md", ["z"], _mat([0, 1]), 9.0)
 
-    caplog.set_level(logging.INFO, logger="exomem.embedding_index")
+    caplog.set_level(logging.INFO, logger="evermatter.embedding_index")
     metadata, matrix = idx.all_vectors()
 
     assert count["n"] == 1
@@ -510,7 +510,7 @@ def test_no_bare_generation_bump_in_the_embedding_sidecar() -> None:
     grep cannot see -- other modules, wrapped calls, older binaries.
     """
     source = (
-        Path(__file__).resolve().parent.parent / "src" / "exomem" / "embedding_index.py"
+        Path(__file__).resolve().parent.parent / "src" / "evermatter" / "embedding_index.py"
     ).read_text(encoding="utf-8")
     offenders = [
         line.strip()

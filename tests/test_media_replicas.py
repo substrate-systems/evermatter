@@ -25,7 +25,7 @@ from test_media_store import _configure, _count_censuses, _filed, _offload, _pre
 from test_media_store import selected_store as selected_store
 from test_original_fixity import DAMAGED, TRANSCRIPT, _count_downloads, _findings, _fixity_on, _stored  # noqa: F401
 
-from exomem import (
+from evermatter import (
     artifact_lifecycle,
     commands,
     held_fs,
@@ -131,7 +131,7 @@ def test_an_original_whose_every_copy_is_damaged_stays_corrupt_and_is_not_overwr
 
 def test_a_restricted_caller_is_not_told_which_store_holds_a_replica_or_under_which_key(
         vault: Path, selected_store, mirrored: Path, monkeypatch) -> None:
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     original = _stored(vault, "Recordings")
     reference = _offload(vault, original)
@@ -190,7 +190,7 @@ def test_a_binding_with_replicas_still_reads_as_the_pointer_alone_for_a_release_
         vault: Path, selected_store, mirrored: Path) -> None:
     """An older release ignores `replicas` and reads `stored_object` as before, so a downgrade keeps every original
     readable. The sidecar's pointer, with the key removed, must read as the same state."""
-    from exomem.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
 
     original = _preserved(vault)
     reference = _offload(vault, original)
@@ -672,7 +672,7 @@ def test_stopping_a_copy_while_its_failure_settlement_waits_keeps_it_queued(
 def test_translated_ledger_contention_preserves_copy_attempts_and_due_verification(
         vault: Path, selected_store, mirrored: Path, monkeypatch: pytest.MonkeyPatch, phase: str,
 ) -> None:
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     original = _stored(vault, "Recordings")
     _offload(vault, original)
@@ -936,7 +936,7 @@ def test_invalid_destination_setup_pauses_a_queued_copy_until_configured(
 def test_a_replica_that_the_binding_no_longer_lists_is_not_read_by_repair(vault: Path, selected_store, mirrored: Path) -> None:
     """Repair reads a replica only when the store is available, immediate and its key version is readable here;
     anything else is named in the route for the owner and never tried."""
-    from exomem.originals import StoredObject
+    from evermatter.originals import StoredObject
 
     foreign = StoredObject(1, MIRROR, "2", "o" * 64, "v1", 10, "c" * 64)
     assert media_store.replica_unusable(vault, foreign) == "identity_unreadable"
@@ -949,9 +949,9 @@ def test_replicate_is_the_owner_s_and_reports_progress_while_status_shows_the_re
         vault: Path, selected_store, mirrored: Path) -> None:
     from test_governance_egress import _external, _reset_governance_caches, write_rule, write_scope
 
-    from exomem import writer_lease
-    from exomem.cli_ops import OpError
-    from exomem.governance.principal import request_scope
+    from evermatter import writer_lease
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import request_scope
 
     original = _preserved(vault)
     _offload(vault, original)
@@ -3669,7 +3669,7 @@ def test_the_findings_pick_reads_the_index_of_quarantined_rows_in_path_order(vau
 
 def test_the_findings_command_prints_the_page_that_the_owner_reads(
         vault: Path, selected_store, mirrored: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     relative, damaged = _replicated(vault)
     _damage_a_byte(_stored_file(mirrored, damaged))
@@ -4691,7 +4691,7 @@ def test_a_copy_again_does_not_read_a_replica_in_a_store_that_is_not_immediate(
 def test_a_cloud_cache_row_that_failed_to_follow_a_replaced_pointer_is_recorded_by_the_retry(
         vault: Path, selected_store, mirrored: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The binding changed but the cache row stayed on the old pointer: eviction refuses a cache row that names another pointer."""
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     values, _config = selected_store
     relative, _mirror = _replicated(vault)
     pointer = originals.original_state(vault, relative).reference

@@ -30,9 +30,9 @@ from pathlib import Path
 
 from epistemic.journeys.f27_replay import REPO_ROOT, refuse_unsafe_out_dir
 
-from exomem import kbdir
-from exomem.governance import receipts
-from exomem.runtime_resources import CPU_THREADS_ENV, effective_online_cpus
+from evermatter import kbdir
+from evermatter.governance import receipts
+from evermatter.runtime_resources import CPU_THREADS_ENV, effective_online_cpus
 
 from . import protocol
 from .arms import ArmSpec, arm_specs, canonical_json, profile_settings, sha256_text
@@ -97,11 +97,11 @@ def _write_json_atomically(receipt: Path, custody: Mapping) -> None:
 def require_default_kb_dirname() -> None:
     """Refuse an environment whose KB folder name differs from the servers' own."""
 
-    # _child_env strips EXOMEM_*, so every server writes under the default folder name;
+    # _child_env strips EVERMATTER_*, so every server writes under the default folder name;
     # the harness would look for receipts in another folder and file none of them.
     if kbdir.kb_dirname() != kbdir._DEFAULT:
         raise StateError(
-            f"EXOMEM_KB_DIRNAME names {kbdir.kb_dirname()!r} in the harness environment but "
+            f"EVERMATTER_KB_DIRNAME names {kbdir.kb_dirname()!r} in the harness environment but "
             f"the servers run with {kbdir._DEFAULT!r}; unset it"
         )
 
@@ -271,15 +271,15 @@ def product_env(slot: Slot, spec: ArmSpec) -> dict[str, str]:
 
     rt = slot.runtime
     return {
-        "EXOMEM_VAULT_PATH": str(slot.vault),
-        "EXOMEM_STATE_ROOT": str(slot.state),
-        "EXOMEM_CONFIG_PATH": str(rt / "exomem-config.json"),
-        "EXOMEM_LOG_DIR": str(rt / "logs"),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(rt / "leases"),
-        "EXOMEM_CALL_LEDGER_DIR": str(rt / "call-ledger"),
-        "EXOMEM_LEASE_COORDINATOR_DB": str(rt / "lease-coordinator.sqlite"),
-        "EXOMEM_SERVICE_ENV": str(rt / "no-service.env"),
-        "EXOMEM_HOOK_HOME": str(slot.hook_home),
+        "EVERMATTER_VAULT_PATH": str(slot.vault),
+        "EVERMATTER_STATE_ROOT": str(slot.state),
+        "EVERMATTER_CONFIG_PATH": str(rt / "exomem-config.json"),
+        "EVERMATTER_LOG_DIR": str(rt / "logs"),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(rt / "leases"),
+        "EVERMATTER_CALL_LEDGER_DIR": str(rt / "call-ledger"),
+        "EVERMATTER_LEASE_COORDINATOR_DB": str(rt / "lease-coordinator.sqlite"),
+        "EVERMATTER_SERVICE_ENV": str(rt / "no-service.env"),
+        "EVERMATTER_HOOK_HOME": str(slot.hook_home),
         protocol.PACKET_SETTING: spec.packet_mode,
         **profile_settings(spec.profile),
     }
@@ -293,7 +293,7 @@ def python_executable() -> str:
 
 #: The product's settings, and the legacy ``KB_*`` names it promotes to them at
 #: import: an inherited one would change what a child runs with.
-PRODUCT_ENV_PREFIXES = ("EXOMEM_", "KB_")
+PRODUCT_ENV_PREFIXES = ("EVERMATTER_", "KB_")
 
 
 def _child_env(parent: Mapping[str, str], slot: Slot, spec: ArmSpec) -> dict[str, str]:
@@ -331,7 +331,7 @@ def prepare_build_slot(
 def converge_media(vault: Path) -> dict:
     """Run complete product discovery passes and drain admitted media work to a fixed point."""
 
-    from exomem import media_processing, server_runtime
+    from evermatter import media_processing, server_runtime
 
     passes = []
     written: set[str] = set()
@@ -373,7 +373,7 @@ def build_state(vault: Path) -> dict:
     not in what the vault holds.
     """
 
-    from exomem import (
+    from evermatter import (
         embeddings,
         freshness,
         index_paths,
@@ -381,7 +381,7 @@ def build_state(vault: Path) -> dict:
         recall_policy,
         state_migration,
     )
-    from exomem.context_catalogue import ContextCatalogue
+    from evermatter.context_catalogue import ContextCatalogue
     from membench.utility.context_activation_product import publish
 
     started = time.monotonic()
@@ -470,7 +470,7 @@ def stamp_serving_freshness(vault: Path, context_catalogue) -> dict:
     every call and schedules a catch-up walk that the copy then discards, so the map arm
     would always serve a stale, turn-independent map.
     """
-    from exomem import find, working_set_index, working_set_runtime
+    from evermatter import find, working_set_index, working_set_runtime
 
     # The same key and serialisation that op_activate_context passes to the sidecars.
     key = working_set_runtime._key_text(find.FreshnessSnapshot(vault).projection_key("kb"))
@@ -497,7 +497,7 @@ def stamp_serving_freshness(vault: Path, context_catalogue) -> dict:
 
 def product_source_identity() -> dict:
     """Installed origin and Git revision, separate from the harness content pin."""
-    from exomem.install_info import package_identity
+    from evermatter.install_info import package_identity
 
     return package_identity("source", role="switch-eval-state-builder")
 
@@ -715,8 +715,8 @@ def capture_surface(slot: Slot, spec: ArmSpec, *, env: Mapping[str, str], out: P
 def startup_proof_server(marker: Path) -> int:
     """Observe exact product activation and its admitted media queue in the probe only."""
 
-    from exomem import server_runtime
-    from exomem.__main__ import main
+    from evermatter import server_runtime
+    from evermatter.__main__ import main
 
     from .tap import READY_TIMEOUT_SECONDS
 
@@ -801,7 +801,7 @@ def require_checkpoint_selection(layout: Layout, checkpoint_from: Path | None) -
 
 def prepare_checkpoint_import(layout: Layout, archive_run: Path, *, harness_digest: str) -> dict:
     """Pin an unproven archive before copying its opaque experimental inputs."""
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     archive = Layout.at(archive_run)
     successor, predecessor = layout.run.resolve(), archive.run.resolve()
@@ -924,7 +924,7 @@ def _prepare_build_seed(
 ) -> tuple[dict, dict, Path]:
     """Validate retained donor evidence before moving its original vault."""
 
-    from exomem import state_migration, state_paths
+    from evermatter import state_migration, state_paths
 
     donor = Layout.at(donor_run)
     # Preparation wipes successor paths; neither run may contain the donor's evidence.

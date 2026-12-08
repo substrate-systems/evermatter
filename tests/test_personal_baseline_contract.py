@@ -11,13 +11,13 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from exomem import commands, envelope, prominence
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
-from exomem.edit_operations import (
+from evermatter import commands, envelope, prominence
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter.edit_operations import (
     normalize_edit_surface_arguments,
     public_edit_operation_schema,
 )
-from exomem.governance.principal import library_scope
+from evermatter.governance.principal import library_scope
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -596,7 +596,7 @@ def _assert_baseline_authority_mapping(name: str, block: str) -> None:
 
 
 def test_active_baseline_blocks_preserve_doctrine_and_delegation() -> None:
-    scaffold = ROOT / "src" / "exomem" / "_scaffold" / "_Schema"
+    scaffold = ROOT / "src" / "evermatter" / "_scaffold" / "_Schema"
     blocks = {
         # The intent-router restructure moved the proactive-capture rules out of
         # SKILL.md into references/engagement.md, which the router points at for
@@ -655,7 +655,7 @@ def test_the_activation_capture_policy_carries_the_baseline_doctrine(disposition
 
 def test_executed_method_cases_remain_a_separate_predicate() -> None:
     skill = (
-        ROOT / "src" / "exomem" / "_scaffold" / "_Schema" / "references" / "engagement.md"
+        ROOT / "src" / "evermatter" / "_scaffold" / "_Schema" / "references" / "engagement.md"
     ).read_text(encoding="utf-8").lower()
     method = " ".join(
         skill.split("- a carried-out method", 1)[1].split("- a **stated intent", 1)[0].split()
@@ -666,7 +666,7 @@ def test_executed_method_cases_remain_a_separate_predicate() -> None:
 
 
 def test_generated_active_copies_match_each_named_source_block() -> None:
-    schema = ROOT / "src" / "exomem" / "_scaffold" / "_Schema"
+    schema = ROOT / "src" / "evermatter" / "_scaffold" / "_Schema"
     plugin = ROOT / "plugins" / "claude-code"
     pairs = (
         (schema / "SKILL.md", plugin / "skills" / "evermatter" / "SKILL.md"),
@@ -675,7 +675,7 @@ def test_generated_active_copies_match_each_named_source_block() -> None:
             plugin / "skills" / "evermatter-capture" / "SKILL.md",
         ),
         (schema / "references" / "engagement.md", plugin / "skills" / "evermatter" / "references" / "engagement.md"),
-        (ROOT / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py", plugin / "hooks" / "exomem_capture_nudge.py"),
+        (ROOT / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py", plugin / "hooks" / "exomem_capture_nudge.py"),
     )
     for source, generated in pairs:
         assert generated.read_bytes() == source.read_bytes(), generated
@@ -686,7 +686,7 @@ def test_generated_active_copies_match_each_named_source_block() -> None:
 def test_every_served_bootstrap_projection_respects_its_prominence_level(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str, level: str
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     (tmp_path / "Knowledge Base").mkdir()
     with library_scope():
         payload = commands.op_bootstrap(tmp_path, profile=profile)
@@ -720,7 +720,7 @@ def test_reduced_surface_keeps_command_free_baseline_authority_mapping(
     profile: str,
     level: str,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
     (tmp_path / "Knowledge Base").mkdir()
     descriptor = ActiveSurfaceDescriptor(
         surface="test",
@@ -739,7 +739,7 @@ def test_reduced_surface_keeps_command_free_baseline_authority_mapping(
 
 
 def test_capture_reminder_is_structural_bounded_and_model_free() -> None:
-    source = (ROOT / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py").read_text(
+    source = (ROOT / "src" / "evermatter" / "_hooks" / "exomem_capture_nudge.py").read_text(
         encoding="utf-8"
     ).lower()
     assert "language-agnostic" in source

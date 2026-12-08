@@ -8,7 +8,7 @@ import pytest
 import yaml
 from conftest import _drain_background_threads
 
-from exomem import (
+from evermatter import (
     commands,
     context_catalogue,
     epistemic_graph,
@@ -16,8 +16,8 @@ from exomem import (
     workflow_skills,
     working_set_index,
 )
-from exomem.governance import principal
-from exomem.vault import content_hash
+from evermatter.governance import principal
+from evermatter.vault import content_hash
 
 PEOPLE = "Knowledge Base/Entities/People"
 ORGANIZATIONS = "Knowledge Base/Entities/Organizations"

@@ -4,7 +4,7 @@ Builds (or reuses, via `CLOUD_IMAGE_TAG`) the real `cloud` Dockerfile target
 and drives it under production-shaped constraints -- `--read-only`, a `/tmp`
 tmpfs, UID 10001, `--cap-drop ALL`, and the volume root chmod'd `2770` the way
 a Kubernetes `fsGroup` volume leaves it -- over real HTTP with the MCP
-bearer, the same protocol the gateway uses. No `EXOMEM_LOG_DIR` override is
+bearer, the same protocol the gateway uses. No `EVERMATTER_LOG_DIR` override is
 passed, so the image's own default (design D1.2, `/tmp/exomem-logs`) is what
 gets tested.
 
@@ -108,13 +108,13 @@ def _start_server(name: str) -> str:
             "-v",
             f"{VOLUME}:/data",
             "-e",
-            "EXOMEM_CLOUD_CELL=1",
+            "EVERMATTER_CLOUD_CELL=1",
             "-e",
-            f"EXOMEM_CLOUD_CELL_ID={CELL_ID}",
+            f"EVERMATTER_CLOUD_CELL_ID={CELL_ID}",
             "-e",
-            f"EXOMEM_CLOUD_CELL_TOKEN={TOKEN}",
+            f"EVERMATTER_CLOUD_CELL_TOKEN={TOKEN}",
             "-e",
-            "EXOMEM_VAULT_PATH=/data/vault",
+            "EVERMATTER_VAULT_PATH=/data/vault",
             IMAGE_TAG,
         ]
     )
@@ -142,7 +142,7 @@ def _run_cell_init() -> dict:
             "-v",
             f"{VOLUME}:/data",
             "-e",
-            "EXOMEM_CLOUD_CELL=1",
+            "EVERMATTER_CLOUD_CELL=1",
             IMAGE_TAG,
             "cell-init",
             "--vault",

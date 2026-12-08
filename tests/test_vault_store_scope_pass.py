@@ -28,18 +28,18 @@ from test_vault_store_scope_sets import (
     stored_rows,
 )
 
-import exomem
-from exomem import access, foreground_priority, runtime_resources, warmup, writer_lease
-from exomem.collection_store import connection, runtime
-from exomem.governance import (
+import evermatter
+from evermatter import access, foreground_priority, runtime_resources, warmup, writer_lease
+from evermatter.collection_store import connection, runtime
+from evermatter.governance import (
     authorization_session_authority,
     lifecycle,
     membership,
     policy,
     scope_sets,
 )
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault_store import projector, read, rederive, scope_pass, verify, write
+from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.vault_store import projector, read, rederive, scope_pass, verify, write
 
 RAW = "Knowledge Base/Notes/__exomem_raw_v1__original.md"
 FRAME_BODY = page("title: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n")
@@ -92,7 +92,7 @@ def test_the_epoch_moves_with_each_input_of_a_stored_set_and_with_no_per_request
         "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FBA\nkind: org_cap\n"
         'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 2\n'
     ))
-    moves("a release upgrade", lambda: monkeypatch.setattr(exomem, "__version__", "9999.0.0"))
+    moves("a release upgrade", lambda: monkeypatch.setattr(evermatter, "__version__", "9999.0.0"))
 
     healthy = epoch(stored)
 
@@ -132,7 +132,7 @@ def test_the_pass_derives_every_page_for_a_new_epoch_and_visits_a_page_without_a
     assert run_pass(stored, writer, retry) == [rederive.IDLE]
     assert derived == []
     # An epoch move starts a pass again, and it visits the page once more.
-    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    monkeypatch.setattr(evermatter, "__version__", "9999.0.0")
     assert run_pass(stored, writer, retry)[-1] == rederive.DONE
     assert derived.count(member) == 1
 
@@ -237,7 +237,7 @@ def test_a_raw_marked_page_gets_no_row_at_commit_or_in_the_pass_and_the_pass_vis
 
     assert run_pass(stored, writer, retry) == [rederive.IDLE]
     assert visits.count(RAW) == 1
-    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    monkeypatch.setattr(evermatter, "__version__", "9999.0.0")
     assert run_pass(stored, writer, retry)[-1] == rederive.DONE
     assert RAW not in stored_rows(writer.connection) and OPEN in stored_rows(writer.connection)
     assert visits.count(RAW) == 2
@@ -257,7 +257,7 @@ def test_the_pass_deletes_the_sets_that_no_row_names_when_it_finishes_an_epoch(s
     assert len(named) == 2 and stored_sets() == named
     with writer.handle.transaction() as tx:
         tx.execute("INSERT INTO scope_set(scope_set_id, scope_ids) VALUES ('orphan', '[\"nobody\"]')")
-    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    monkeypatch.setattr(evermatter, "__version__", "9999.0.0")
     assert run_pass(stored, writer, retry)[-1] == rederive.DONE
     assert stored_sets() == named
 
@@ -307,7 +307,7 @@ def test_an_unresolved_row_is_retried_on_a_doubling_delay_that_a_queue_entry_or_
     drain(stored, writer, retry, now)
     assert retry.wait(now) == scope_pass.RETRY_FIRST_SECONDS
     # So does an epoch move.
-    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    monkeypatch.setattr(evermatter, "__version__", "9999.0.0")
     assert scope_pass.pending(writer.connection, stored, retry, now=now) == rederive.READY
     assert retry.wait(now) == 0.0 and retry.delay == scope_pass.RETRY_FIRST_SECONDS
 

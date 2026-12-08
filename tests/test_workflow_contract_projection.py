@@ -6,7 +6,7 @@ from pathlib import Path
 def test_compact_full_and_selected_knowledge_pack_share_workflow_contract_projection(
     tmp_path: Path,
 ) -> None:
-    from exomem import commands, knowledge_packs, workflow_contracts
+    from evermatter import commands, knowledge_packs, workflow_contracts
 
     compact = commands.op_bootstrap(tmp_path, profile="compact", section="all")
     full = commands.op_bootstrap(tmp_path, profile="full")

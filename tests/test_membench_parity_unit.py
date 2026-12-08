@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from recall_parity import capture, packet, private, sampling, scoring
 
-from exomem import query_log
+from evermatter import query_log
 
 
 class _Hit:
@@ -29,9 +29,9 @@ def _write_log(directory: Path, rows: list[tuple[str, str]], monkeypatch) -> Pat
     """Write queries.jsonl with the product's own writer, so the shape is the producer's."""
 
     with monkeypatch.context() as patch:
-        patch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-        patch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
-        patch.setenv("EXOMEM_LOG_DIR", str(directory))
+        patch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+        patch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+        patch.setenv("EVERMATTER_LOG_DIR", str(directory))
         for query, outcome in rows:
             query_log.log_find_call(
                 query=query,

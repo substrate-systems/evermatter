@@ -7,9 +7,9 @@ import sqlite3
 import numpy as np
 import pytest
 
-from exomem import embeddings
-from exomem import find as find_module
-from exomem import preserve
+from evermatter import embeddings
+from evermatter import find as find_module
+from evermatter import preserve
 
 
 def _unit(i: int) -> np.ndarray:
@@ -38,14 +38,14 @@ class _FakeClip:
 
 
 def test_clip_device_env_and_asr_gating(monkeypatch) -> None:
-    """CLIP device policy via `accel`: an explicit EXOMEM_CLIP_DEVICE override always wins;
+    """CLIP device policy via `accel`: an explicit EVERMATTER_CLIP_DEVICE override always wins;
     otherwise CUDA is avoided while ASR is active (the faster-whisper cuDNN-shadow clash that
     breaks CLIP's ViT Conv2d on torch-cu132) — but MPS is not, since the clash is CUDA-only, so
     on Apple Silicon CLIP keeps the Metal GPU even with ASR running."""
     import sys
     import types
 
-    from exomem import accel
+    from evermatter import accel
 
     def set_hw(*, cuda: bool, mps: bool) -> None:
         # Fake torch so this runs torch-free (test_clip has no module-level torch gate).
@@ -56,19 +56,19 @@ def test_clip_device_env_and_asr_gating(monkeypatch) -> None:
         monkeypatch.setattr(accel, "_mps_available", lambda _t: mps)
 
     # Explicit override wins regardless of hardware / ASR state.
-    monkeypatch.setenv("EXOMEM_CLIP_DEVICE", "cuda")
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLIP_DEVICE", "cuda")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     assert embeddings._clip_device() == "cuda"
-    monkeypatch.setenv("EXOMEM_CLIP_DEVICE", "cpu")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_CLIP_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     assert embeddings._clip_device() == "cpu"
 
-    monkeypatch.delenv("EXOMEM_CLIP_DEVICE", raising=False)
-    monkeypatch.delenv("EXOMEM_TORCH_DEVICE", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLIP_DEVICE", raising=False)
+    monkeypatch.delenv("EVERMATTER_TORCH_DEVICE", raising=False)
 
     # CUDA box + ASR active → CPU (dodges the whisper cuDNN clash).
     set_hw(cuda=True, mps=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     assert embeddings._clip_device() == "cpu"
 
     # Apple Silicon (MPS, no CUDA) + ASR active → MPS: the clash is CUDA-only.
@@ -109,15 +109,15 @@ def test_clip_search_ranks_only_the_allowed_artifact_set(vault) -> None:
 
 
 def test_clip_enabled_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     assert embeddings.clip_enabled() is False
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     assert embeddings.clip_enabled() is True
 
 
 def test_find_clip_surfaces_textless_image(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     """A CLIP visual match surfaces the image sidecar even with ZERO lexical overlap."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     # Image + sidecar; the text deliberately does NOT contain the query terms.
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="photos", filename="scene.jpg", data=b"\xff\xd8\xff",
@@ -168,8 +168,8 @@ def test_has_frames_distinguishes_legacy_single_vector_video(vault) -> None:
 
 def test_backfill_reindexes_legacy_single_vector_video(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     """backfill must NOT skip a video that only has a stale single-vector row."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
-    from exomem import backfill
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    from evermatter import backfill
     p = vault / "Knowledge Base/Evidence/Old/clips/legacy.mp4"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"\x00video")
@@ -188,7 +188,7 @@ def test_backfill_reindexes_legacy_single_vector_video(vault, monkeypatch: pytes
 
 
 def test_find_clip_skipped_when_disabled(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="photos", filename="scene2.jpg", data=b"\xff\xd8\xff",
         text="a calm beach at sunset",
@@ -290,7 +290,7 @@ def test_dedup_keyframes_collapses_static_runs(vault) -> None:
 
 def test_embed_video_frames_caps_and_aligns(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("PIL")  # builds real images for the pHash/dedup path
-    monkeypatch.setenv("EXOMEM_MAX_VIDEO_KEYFRAMES", "3")
+    monkeypatch.setenv("EVERMATTER_MAX_VIDEO_KEYFRAMES", "3")
     monkeypatch.setattr(embeddings, "get_clip_model", lambda: _FakeClip())
     # 7 visually-distinct candidate frames (1..7 white rows) → none dedup'd → capped to 3.
     candidates = [(float(i * 10), _img(i)) for i in range(1, 8)]
@@ -316,7 +316,7 @@ def test_embed_video_frames_empty_raises(vault, monkeypatch: pytest.MonkeyPatch)
 def test_find_video_clip_at_timestamp(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     """A text query visually matching ONE keyframe surfaces the video sidecar once,
     with the matching timestamp as `clip_match_at`."""
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="vids", filename="meeting.mp4", data=b"\x00\x00",
         text="quarterly planning meeting",
@@ -371,7 +371,7 @@ def _photo_library(vault, vectors: np.ndarray, *, pages: int = 6) -> list[str]:
 
 
 def _ask(vault, monkeypatch: pytest.MonkeyPatch, query_vector: np.ndarray, config=None):
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts",
         lambda texts, **kw: np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
@@ -438,12 +438,12 @@ def test_a_library_too_small_to_calibrate_keeps_the_unbanded_lane(
 def test_the_clip_trace_reports_the_band_and_what_it_withheld(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     rng = np.random.default_rng(11)
     _photo_library(vault, _unit_rows(rng, 60))
     query = _unit_rows(rng, 1)[0]
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts",
         lambda texts, **kw: np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
@@ -469,7 +469,7 @@ def test_a_search_restricted_to_images_ranks_the_photos_the_band_would_withhold(
     query = _unit_rows(rng, 1)[0]
     library = _photo_library(vault, vectors)
     expected = sorted(library, key=lambda sidecar: -float(vectors[library.index(sidecar)] @ query))
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts",
         lambda texts, **kw: np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
@@ -488,7 +488,7 @@ def test_a_restriction_that_still_admits_notes_keeps_the_band(
     rng = np.random.default_rng(11)
     library = _photo_library(vault, _unit_rows(rng, 60))
     query = _unit_rows(rng, 1)[0]
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts",
         lambda texts, **kw: np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
@@ -512,7 +512,7 @@ def test_a_filter_that_names_no_picture_kind_keeps_the_band(
     rng = np.random.default_rng(11)
     library = _photo_library(vault, _unit_rows(rng, 60))
     query = _unit_rows(rng, 1)[0]
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts",
         lambda texts, **kw: np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
@@ -531,12 +531,12 @@ def test_a_filter_that_names_no_picture_kind_keeps_the_band(
 def test_an_alpha_that_has_no_chance_level_switches_the_band_off_instead_of_failing_the_lane(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     rng = np.random.default_rng(11)
     _photo_library(vault, _unit_rows(rng, 60))
     query = _unit_rows(rng, 1)[0]
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(
         embeddings, "embed_texts",
         lambda texts, **kw: np.zeros((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
@@ -574,7 +574,7 @@ def test_the_band_counts_the_pages_it_withholds_and_says_when_it_had_nothing_to_
 def test_a_photo_with_no_legible_text_is_found_by_its_image_and_shows_no_ocr_noise(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.ocr_facts import OcrFacts
+    from evermatter.ocr_facts import OcrFacts
 
     rng = np.random.default_rng(11)
     vectors = _unit_rows(rng, 60)

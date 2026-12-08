@@ -17,7 +17,7 @@ import os
 import pathlib
 import tempfile
 
-from exomem import commands, prominence
+from evermatter import commands, prominence
 
 LEVELS = tuple(prominence.CANON)
 #: The current public bootstrap surfaces.
@@ -30,11 +30,11 @@ def size(value: object) -> int:
 
 def payload(level: str, surface: str, profile: str = "compact") -> dict:
     env = SURFACES[surface]
-    os.environ["EXOMEM_PROMINENCE"] = level
+    os.environ["EVERMATTER_PROMINENCE"] = level
     if env:
-        os.environ["EXOMEM_SURFACE"] = env
+        os.environ["EVERMATTER_SURFACE"] = env
     else:
-        os.environ.pop("EXOMEM_SURFACE", None)
+        os.environ.pop("EVERMATTER_SURFACE", None)
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
         (root / "Knowledge Base").mkdir()

@@ -1,4 +1,4 @@
-"""cellctl's backup Job asks the cell image's own `exomem.vault` whether its
+"""cellctl's backup Job asks the cell image's own `evermatter.vault` whether its
 source holds a vault, before restic reads it (move-cloud-cells-to-local-storage
 D5). The command lives in cellctl and names this package's function, so only
 this suite can see the two drift apart: a rename here would make every backup
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem.init import init_vault
+from evermatter.init import init_vault
 
 # The backup Job only ever runs under Linux sh; the command embeds POSIX paths.
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the backup Job runs under Linux sh")

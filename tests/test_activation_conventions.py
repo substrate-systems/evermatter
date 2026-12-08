@@ -14,14 +14,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import activation_conventions as ac
-from exomem.working_set_index import (
+from evermatter import activation_conventions as ac
+from evermatter.working_set_index import (
     _RAW_MATERIAL_FOLDERS,
     _SKIP_DIR_NAMES,
     RARE_TERM_MAX_ANCHORS,
     STOPWORDS,
 )
-from exomem.working_set_state import _DATE_FIELDS, _STATE_FIELDS
+from evermatter.working_set_state import _DATE_FIELDS, _STATE_FIELDS
 
 
 def _override(vault: Path, payload: object) -> None:
@@ -76,7 +76,7 @@ def test_raw_material_folders_constant_still_names_sources_and_evidence() -> Non
 
 def test_scaffold_and_plugin_copies_are_byte_identical() -> None:
     repo = Path(__file__).resolve().parents[1]
-    scaffold = repo / "src" / "exomem" / "_scaffold" / "_Schema" / ac.REGISTRY_FILENAME
+    scaffold = repo / "src" / "evermatter" / "_scaffold" / "_Schema" / ac.REGISTRY_FILENAME
     plugin = repo / "plugins" / "claude-code" / "skills" / "evermatter" / ac.REGISTRY_FILENAME
 
     assert scaffold.is_file()
@@ -463,19 +463,22 @@ def test_the_shipped_profile_budgets_hold_and_an_over_range_value_keeps_them(vau
 def test_the_shipped_selection_limits_hold_and_a_vault_sets_a_float_floor_within_range(vault: Path) -> None:
     shipped = ac.load_conventions(None).conventions
     assert (shipped.budget("profile_semantic_floor"), shipped.budget("profile_lexical_floor"), shipped.budget("profile_domains_max")) == (0.5, 8.5, 2)
+    assert shipped.budget("profile_subject_domains_max") == 2
 
-    _override(vault, {"schema_version": 1, "budgets": {"profile_semantic_floor": 0.65, "profile_lexical_floor": 12, "profile_domains_max": 3}})
+    _override(vault, {"schema_version": 1, "budgets": {"profile_semantic_floor": 0.65, "profile_lexical_floor": 12, "profile_domains_max": 3, "profile_subject_domains_max": 0}})
     registry = ac.load_conventions(vault)
 
     assert registry.findings == ()
     assert (registry.conventions.budget("profile_semantic_floor"), registry.conventions.budget("profile_lexical_floor")) == (0.65, 12.0)
     assert registry.conventions.budget("profile_domains_max") == 3
+    assert registry.conventions.budget("profile_subject_domains_max") == 0
 
 
 @pytest.mark.parametrize(
     ("key", "bad_value"),
     [("profile_semantic_floor", 1.01), ("profile_semantic_floor", True), ("profile_semantic_floor", float("nan")),
-     ("profile_lexical_floor", -0.5), ("profile_lexical_floor", "high"), ("profile_domains_max", 2.5), ("profile_domains_max", 0)],
+     ("profile_lexical_floor", -0.5), ("profile_lexical_floor", "high"), ("profile_domains_max", 2.5), ("profile_domains_max", 0),
+     ("profile_subject_domains_max", 9), ("profile_subject_domains_max", 2.5)],
 )
 def test_an_invalid_selection_limit_keeps_the_shipped_value(vault: Path, key: str, bad_value: object) -> None:
     shipped = ac.load_conventions(None).conventions.budget(key)

@@ -93,7 +93,7 @@ def _selected_native_paths() -> dict[str, str | None]:
 
 
 def _verify_selected_native_paths(selected: dict[str, str | None]) -> dict[str, str | None]:
-    from exomem import asr_runtime
+    from evermatter import asr_runtime
 
     roots = [str(root) for root in asr_runtime._nvidia_roots()]
     for component, path in selected.items():
@@ -165,7 +165,7 @@ def _asr_probe() -> int:
     """Hidden child: imports native ASR only after parent-owned loader setup."""
     from faster_whisper import WhisperModel
 
-    from exomem import asr_runtime
+    from evermatter import asr_runtime
 
     selection = asr_runtime.select_asr_runtime()
     if selection.device != "cuda":
@@ -210,10 +210,10 @@ def main() -> int:
 
     # --- faster-whisper child process (the gate that matters) ---
     try:
-        from exomem import asr_runtime
+        from evermatter import asr_runtime
 
         env = asr_runtime.cuda_runtime_child_env(os.environ)
-        env["EXOMEM_ASR_DEVICE"] = "cuda"
+        env["EVERMATTER_ASR_DEVICE"] = "cuda"
         proc = __import__("subprocess").run(
             [sys.executable, __file__, "--asr-probe-child"],
             env=env,
@@ -233,7 +233,7 @@ def main() -> int:
         import av
         import numpy as np
 
-        from exomem import embeddings
+        from evermatter import embeddings
 
         # Synthesize a ~24s clip with a white square that marches across the frame —
         # SPATIAL structure (not just colour) so the luminance pHash sees distinct
@@ -268,7 +268,7 @@ def main() -> int:
         print(f"per-keyframe video CLIP diagnostic unavailable: {e}")
 
     # --- PDF reader imports + the Tesseract binary OCR runs ---
-    from exomem.media_types import PDF_READERS
+    from evermatter.media_types import PDF_READERS
 
     for reader in PDF_READERS:
         try:
@@ -279,7 +279,7 @@ def main() -> int:
     try:
         import subprocess
 
-        from exomem.extract import resolve_tesseract_cmd
+        from evermatter.extract import resolve_tesseract_cmd
 
         cmd = resolve_tesseract_cmd()
         if cmd is None:

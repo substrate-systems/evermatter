@@ -1,4 +1,4 @@
-"""Tests for the opt-in whole-vault semantic index (EXOMEM_INDEX_SCOPE).
+"""Tests for the opt-in whole-vault semantic index (EVERMATTER_INDEX_SCOPE).
 
 Two guarantees, in tension:
 
@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import embeddings, find_corpus, index_paths
-from exomem import find as find_module
+from evermatter import embeddings, find_corpus, index_paths
+from evermatter import find as find_module
 
 # A probe whose BODY + TITLE share NO stem with the query below, so the ONLY way
 # it can surface is the semantic (vector) lane — never BM25/keyword/auto-widen.
@@ -54,18 +54,18 @@ def _write_out_of_kb(vault: Path) -> Path:
 
 
 def test_index_scope_defaults_to_kb(monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_INDEX_SCOPE", raising=False)
+    monkeypatch.delenv("EVERMATTER_INDEX_SCOPE", raising=False)
     assert embeddings.index_scope() == "kb"
     assert index_paths.index_scope() == "kb"
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "vault")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
     assert embeddings.index_scope() == "vault"
     assert index_paths.index_scope() == "vault"
     # Case-insensitive, and any unrecognized value falls back to the safe default.
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "VAULT")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "VAULT")
     assert embeddings.index_scope() == "vault"
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "everything")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "everything")
     assert embeddings.index_scope() == "kb"
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "")
     assert embeddings.index_scope() == "kb"
 
 
@@ -81,7 +81,7 @@ def test_index_walk_kb_excludes_out_of_kb(vault, monkeypatch) -> None:
     """Default (kb) walk yields only Knowledge Base/ paths — the regression guard
     at the walk level."""
     _write_out_of_kb(vault)
-    monkeypatch.delenv("EXOMEM_INDEX_SCOPE", raising=False)
+    monkeypatch.delenv("EVERMATTER_INDEX_SCOPE", raising=False)
     walked = {p.resolve().relative_to(vault.resolve()).as_posix()
               for p in index_paths.iter_index_markdown(vault)}
     assert walked, "kb walk should yield the fixture's KB notes"
@@ -94,7 +94,7 @@ def test_index_walk_kb_excludes_out_of_kb(vault, monkeypatch) -> None:
 def test_index_walk_vault_includes_out_of_kb(vault, monkeypatch) -> None:
     """scope=vault walk covers the whole vault — the KB notes AND the out-of-KB probe."""
     _write_out_of_kb(vault)
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "vault")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
     walked = {p.resolve().relative_to(vault.resolve()).as_posix()
               for p in index_paths.iter_index_markdown(vault)}
     assert _PROBE_REL in walked, "vault scope must reach the out-of-KB probe; got probe missing"
@@ -106,7 +106,7 @@ def test_index_walk_vault_includes_out_of_kb(vault, monkeypatch) -> None:
 def test_index_cli_dry_run_reports_scope(vault, monkeypatch, capsys) -> None:
     """`exomem index --dry-run --scope vault` reports the out-of-KB probe as pending
     without loading the model (dry-run stays light even with embeddings disabled)."""
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     _write_out_of_kb(vault)
     find_module.clear_cache()
@@ -123,9 +123,9 @@ def test_index_cli_dry_run_reports_scope(vault, monkeypatch, capsys) -> None:
 
 
 def test_index_cli_requires_vault(monkeypatch) -> None:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
-    monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+    monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
     assert main(["index"]) == 2
 
 
@@ -140,8 +140,8 @@ pytest.importorskip("torch")
 
 @pytest.fixture
 def embeddings_enabled(monkeypatch):
-    """Lift the conftest-wide EXOMEM_DISABLE_EMBEDDINGS gate for these tests."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    """Lift the conftest-wide EVERMATTER_DISABLE_EMBEDDINGS gate for these tests."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     embeddings._IMPORT_FAILED = False
 
 
@@ -160,9 +160,9 @@ def test_vault_scope_semantic_find_returns_out_of_kb(
 ) -> None:
     """Requirement (a): with scope=vault, a note OUTSIDE Knowledge Base/ is both
     indexed and returned by a natural-language (semantic) find."""
-    from exomem import bm25
+    from evermatter import bm25
 
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "vault")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
     _write_out_of_kb(vault)
     find_module.clear_cache()
 
@@ -196,9 +196,9 @@ def test_kb_scope_default_excludes_out_of_kb(
     vector index), so we probe with ``mode="vector", scope="kb-only"`` — pure
     vector, no auto-widen — which is exactly the surface my change governs.
     """
-    from exomem import bm25
+    from evermatter import bm25
 
-    monkeypatch.delenv("EXOMEM_INDEX_SCOPE", raising=False)  # default = kb
+    monkeypatch.delenv("EVERMATTER_INDEX_SCOPE", raising=False)  # default = kb
     _write_out_of_kb(vault)
     find_module.clear_cache()
 
@@ -224,7 +224,7 @@ def test_index_incremental_is_idempotent_and_prunes(
 ) -> None:
     """Second run embeds nothing (idempotent); deleting a file prunes its rows
     on the next run without a wipe."""
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "vault")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
     probe = _write_out_of_kb(vault)
     find_module.clear_cache()
 
@@ -255,12 +255,12 @@ def test_audit_drift_lockstep_follows_index_scope(
 ) -> None:
     """Drift detection must match the index scope: an out-of-KB never-embedded file
     is flagged under vault scope and NOT under kb scope."""
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     _write_out_of_kb(vault)
     # Seed a sidecar so _check_embedding_drift runs its never-embedded scan
     # (it returns early when the sidecar file doesn't exist).
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "kb")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "kb")
     find_module.clear_cache()
     assert _rebuild(vault) > 0  # KB-only sidecar; probe intentionally absent
 
@@ -274,7 +274,7 @@ def test_audit_drift_lockstep_follows_index_scope(
 
     # vault scope: same sidecar, but the probe is now in scope and never embedded
     # → flagged as drift so reconcile/index can pick it up.
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "vault")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
     find_module.clear_cache()
     vault_flagged = {
         f.path for f in audit_module._check_embedding_drift(vault)
@@ -358,7 +358,7 @@ def test_walk_md_admits_agrees_with_walk_md_on_every_rule(tmp_path: Path) -> Non
 
 
 def test_vault_md_admits_uses_the_vault_scanner_rule(tmp_path: Path) -> None:
-    from exomem import vault
+    from evermatter import vault
 
     _kb, candidates = _adversarial_kb(tmp_path)
     for relative in (".git/hidden.md", ".obsidian/hidden.md", "Reference/ordinary.md"):
@@ -373,7 +373,7 @@ def test_vault_md_admits_uses_the_vault_scanner_rule(tmp_path: Path) -> None:
 
 
 def test_vault_md_admits_requires_the_listed_spelling_even_when_an_alias_stats(tmp_path, monkeypatch):
-    from exomem import vault
+    from evermatter import vault
 
     actual = tmp_path / "Notes" / "page.md"
     actual.parent.mkdir()
@@ -403,7 +403,7 @@ def test_walk_md_admits_refuses_what_the_walk_cannot_list(tmp_path: Path) -> Non
     try:
         assert hidden not in set(find_corpus.walk_md(kb))
         assert find_corpus.walk_md_admits(kb, hidden, {}) is False
-        from exomem import vault
+        from evermatter import vault
 
         assert hidden not in set(vault.walk_vault_md(tmp_path))
         assert vault.walk_vault_md_admits(tmp_path, hidden, {}) is False
@@ -429,7 +429,7 @@ def test_walk_md_admits_never_lists_a_reserved_tree(tmp_path: Path, monkeypatch)
 
 
 def test_index_markdown_admitter_agrees_with_the_index_walk(vault: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_INDEX_SCOPE", raising=False)
+    monkeypatch.delenv("EVERMATTER_INDEX_SCOPE", raising=False)
     _write_out_of_kb(vault)
     _kb, _candidates = _adversarial_kb(vault)
     records = vault / "Knowledge Base" / "Records" / "Health" / "items"
@@ -462,5 +462,5 @@ def test_index_markdown_admitter_agrees_with_the_index_walk(vault: Path, monkeyp
 
 
 def test_index_markdown_admitter_defers_to_the_walk_in_vault_scope(vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_INDEX_SCOPE", "vault")
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
     assert index_paths.index_markdown_admitter(vault) is None

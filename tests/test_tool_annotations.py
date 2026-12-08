@@ -22,10 +22,10 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 
-from exomem import commands as commands_module
-from exomem import public_tools
-from exomem import server as server_module
-from exomem.command_surface import Command
+from evermatter import commands as commands_module
+from evermatter import public_tools
+from evermatter import server as server_module
+from evermatter.command_surface import Command
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_VAULT = REPO_ROOT / "tests" / "fixtures"
@@ -36,12 +36,12 @@ def _build_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     shutil.copytree(FIXTURE_VAULT, vault_root)
     initialize_vault_state_offline(vault_root, source="MCP annotation fixture")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_RELEVANCE_CHECK", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.delenv("EXOMEM_DISABLE_TIER2", raising=False)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault_root))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_TIER2", raising=False)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault_root))
     return server_module.build_server(require_auth=False)
 
 

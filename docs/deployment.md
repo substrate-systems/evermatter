@@ -165,7 +165,10 @@ outside search, and `ocr_confidence` stays Tesseract's. The engine label then re
 hit a limit.
 
 1. Install the extra. A service that `install-service` or `upgrade` manages with the `media` profile
-   already has it, and every upgrade keeps it. In a checkout, keep the extras the install already has:
+   has it, and every upgrade keeps it. An upgrade from a release before 0.228.0 leaves it out,
+   because the older launcher chooses the extras. When `import rapidocr` fails in the serving
+   release, run `bash scripts/upgrade.sh --refresh-launcher --profile media --package-version VERSION`
+   from a checkout of the serving release. In a checkout, keep the extras the install already has:
    `uv sync --extra embeddings --extra media --extra ocr-second-reader`. Other managed profiles do not
    carry it: switch the service to the `media` profile, because a package added by hand to a managed
    release is gone after the next upgrade.
@@ -173,6 +176,9 @@ hit a limit.
    `cyrillic` for some of them. Unset or `off` keeps the reader off.
 3. Restart the service.
 4. Run `evermatter doctor`. Expected result: `ocr.second_reader` passes and names the scripts that read.
+   Until the served Cyrillic model is fetched, the check warns that the artifact is not installed. The
+   reader fetches it for the first picture that needs it; `evermatter warm`, run with the reader's
+   setting, fetches it at once.
 
 The `ocr.second_reader` check warns, and names the cause, for a missing extra, another RapidOCR version,
 a missing Cyrillic artifact, a model file that differs from the pinned one, an always-read list that does
@@ -551,10 +557,31 @@ sidecars, due/review projections, and their rebuild scratch files — lives
 **outside the vault**, in a per-user, per-vault state root:
 
 1. `EVERMATTER_STATE_ROOT` environment override (absolute path, used verbatim), else
-2. `%LOCALAPPDATA%\exomem\state` on Windows, else
-3. `$XDG_STATE_HOME/exomem/state` (default `~/.local/state/exomem/state`) on POSIX,
+2. `%LOCALAPPDATA%\evermatter\state` on Windows, else
+3. `$XDG_STATE_HOME/evermatter/state` (default `~/.local/state/evermatter/state`) on POSIX,
 
-with one subdirectory per vault, keyed by the vault's resolved path. The vault
+with one subdirectory per vault, keyed by the vault's resolved path. A machine that
+predates the rename keeps the `exomem` directory name until `evermatter move-state`
+renames it. The machine decides its product name once, from the state directory: the
+new name when `evermatter` is a real directory or `exomem` links to it, else the old
+name when any `exomem` location exists, else the new name. The state root, the Linux
+logs, the import journals and the POSIX mode config directory (`~/.exomem`) all follow
+that one answer, so creating one folder never splits the others. `move-state` works on Linux, macOS and Windows. It renames
+each location and leaves a link at its old path — a symbolic link on POSIX, a
+junction on Windows — so an older release or a hook that still names the old path
+reaches the same data through it, or fails closed on it rather than on an empty
+store. It stops every installed service that uses the state before the move and
+starts each one again afterwards, points each service's state root setting at the
+new path, and refuses while another process or an unfinished service upgrade uses
+the data. If the command itself is killed between a location's rename and the link it
+leaves behind, that location ends up renamed with no link at its old path, and the services
+it stopped stay stopped with their state root settings unchanged. `move-state` run again
+reports nothing to move because the data already sits under the new name; `move-state --undo`
+followed by `move-state` recreates the link and points the services at the new path. `--undo` renames everything back and leaves a link at each new path;
+`--dry-run` shows the moves and what happens to each service. The Windows
+machine-wide folder (`%PROGRAMDATA%\exomem`, with the mode config, logs and
+custody root) is planned to move through the installer path, not this command; on Windows only the
+per-user state home and journals move here. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused

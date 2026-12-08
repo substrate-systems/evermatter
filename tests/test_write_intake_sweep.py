@@ -30,7 +30,7 @@ from test_write_intake import (
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
-from exomem import write_intake, write_intake_kept, write_intake_sweep, writer_lease
+from evermatter import write_intake, write_intake_kept, write_intake_sweep, writer_lease
 
 _SAVE_THEN_DIE = dedent(
     """
@@ -39,8 +39,8 @@ _SAVE_THEN_DIE = dedent(
     import sys
     from pathlib import Path
 
-    from exomem import commands, graph_sync, writer_lease
-    from exomem.governance.principal import local_owner_principal, request_scope
+    from evermatter import commands, graph_sync, writer_lease
+    from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, cut, sent, tool = Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
     if cut == "commit_receipt_written":
@@ -225,7 +225,7 @@ def test_past_a_full_cap_a_save_whose_process_died_is_listed_without_its_input(
         vault: Path, monkeypatch) -> None:
     """Defect: at a full cap the sweep wrote no row, so the claim kept the input on every pass
     and no reader showed the save."""
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_BYTES", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_BYTES", "1")
     collection = _ledger_declaring_a_status(vault)
     guards, _row_id = _record_a_draft_entry(vault, collection)
     sent = _status_call(collection, "update", "published", **guards)

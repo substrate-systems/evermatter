@@ -15,8 +15,11 @@ All under the resolved log directory (`logging_config.resolve_log_dir()`):
 per-platform location for a packaged (wheel) install with no override:
 `%ProgramData%\exomem\logs` on Windows (machine-wide, since the service
 commonly runs as `LocalSystem` while the `exomem` CLI runs as the logged-in
-user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/exomem/logs`
-(falling back to `~/.local/state/exomem/logs`) on Linux. `evermatter doctor`
+user), `~/Library/Logs/Exomem` on macOS, `$XDG_STATE_HOME/evermatter/logs`
+(falling back to `~/.local/state/evermatter/logs`) on Linux, or the same path under
+`exomem` on a machine set up before the rename, until `evermatter move-state` renames
+it (the move runs on Linux, macOS and Windows and re-pins every service that uses
+the state). `evermatter doctor`
 reports the resolved path under the `observability` check's `log_dir` detail
 (`--json`), so a misresolved directory is never silent. Every file below
 resolves through this SAME function — none of them may compute their own
@@ -156,7 +159,7 @@ identify which branch a historical attempt took.
 
 ## Event schema
 
-A structured log record (`src/exomem/log_events.py`) carries:
+A structured log record (`src/evermatter/log_events.py`) carries:
 
 - `event` — a machine-readable name from a fixed catalog (`tool_start`,
   `tool_success`, `tool_failure`, `rest_failure`, `hosted_call`,
@@ -386,6 +389,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `recall.due_state.promotions` | Proving and serving the open promotion notices inside the due-state block. Each open edge notice is re-proved on every serve, against the process-shared link index. |
 | `recall.due_state.emit` | Deciding whether that block is new to the session and recording its delivery. |
 | `recall.working_set.carry.phrase`, `recall.working_set.carry.title` | An activation's retrieval carry, one span per rung inside `recall.working_set.carry`: the phrase rung, which names pages by a phrase of distinctive words, and the title rung, which lists pages whose title the turn says. Fields: `admitted` (the request's admitted pages), `stem_rows` (admitted catalogue rows its per-word rarity counts examined, summed over the words), `candidates` (rows its corroboration test examined), `stats_rebuilt` (1 when the rung rebuilt ranking statistics over the admitted pages instead of reusing them; summed over calls) and `pages_tokenized` (pages that rebuild tokenized: a full rebuild tokenizes every admitted page, an incremental one only the pages that changed). An owner whose configuration can withhold no page (no governance policy, collection-store marker or lifecycle marker) ranks on the catalogue's own statistics, so its `stats_rebuilt` stays 0. A restricted reader, and the owner under a governance policy, ranks on its admitted pages and rebuilds once per catalogue revision, whether or not any page is withheld. |
+| `activation.request_snapshot`, `activation.subject_records_reserve`, `activation.subject_records`, `activation.sensed_model`, `activation.cite_leads`, `activation.owner_page`, `activation.vocabulary_delta`, `activation.registry_notice` | The activation carriers that run after the map is compiled, one span each, so a slow one is named instead of hiding in the call's remainder. Each span counts against the per-call name bound. |
 | `recall.working_set.lanes.<position>` | One activation role lane, named by its position, never by its role. Fields: `rows_read` (rows the lane's maintained-catalogue reads returned), `pages_parsed` (unit-parent pages it read from Markdown and parsed), `catalogue_ms` and `hydration_ms` (whole milliseconds inside those two reads, rounded down). The rest of the lane's duration is its own selection work. |
 | `runtime.gc` | Garbage-collection pauses inside one `recall_context` call: the duration is the pause time and `collections` the number of collections. A collection stops every thread, so the pauses counted are those inside the call's interval, whichever thread triggered them. Absent when no collection ran. |
 | `command.leaf`, `command.postfilter` | The dispatcher envelope, then the MCP surface's own work after the dispatcher returns (an issuance projection, the activation capture). The dispatcher envelope includes its command body, its terminal filter and disclosure receipt. |
@@ -393,7 +397,7 @@ The names are stable and are the vocabulary a latency diagnosis uses:
 | `mutation.idempotency_claim` | Keyed claim attempts in the command body, including SQLite commit and close. Excludes capture queue waits, pending-replay polling, and the mutation operation. Wall and thread CPU totals aggregate repeated attempts. |
 | `command.refusal_floor` | A restricted caller's direct-read refusal, held to the fixed disclosure floor. `work_ms` is the refusal's work, from dispatch to the refusal, rounded up to whole milliseconds. `overrun` is 1 when that work alone ran past the floor, so the refusal completed late, and 0 otherwise. `deferred` is 1 when the MCP or REST surface waits out the floor after its own handling of the refusal; the span's duration is then near 0. Otherwise the dispatcher's thread waits, and the duration is that wait. Absent on successes and on owner refusals. |
 | `egress.cross_check`, `egress.scrub` | The terminal filter's withheld cross-check and credential scrub, beside `egress.artifact_gate`. The filter runs once per result, under `command.terminal_filter`. A raised error has no cross-check; its filter runs the gate and the scrub once per text value. |
-| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. |
+| `spans.overflow` | Every span recorded under a name past the per-call name bound, summed: how many and how long. Present only when a call ran out of names. `command.leaf` and `command.postfilter` keep two slots of the bound and are never summed here. |
 | `egress.artifact_gate` | Artifact-gate construction and payload filtering, including failures. Fields report observed `thread_cpu_us`, measured `thread_cpu_calls`, and vault census `index_calls`. |
 | `egress.artifact_gate.tombstones` | Capture the lifecycle tombstone set once for this gate pass. Each later pass captures a fresh set. |
 | `egress.artifact_gate.index` | Build the artifact census and tombstone aliases when this pass needs to resolve free-text references. |
@@ -593,7 +597,7 @@ the call path and never changes a call's result.
 
 ## Metrics
 
-`src/exomem/metrics.py` is one process-wide registry (counters + fixed-bucket
+`src/evermatter/metrics.py` is one process-wide registry (counters + fixed-bucket
 histograms) exposed at `GET /metrics.json` (beside `/health/ready`,
 unauthenticated, `Cache-Control: no-store`). It persists to the writer-lease
 state directory every `EVERMATTER_METRICS_SNAPSHOT_SECONDS` (default 60; `0`

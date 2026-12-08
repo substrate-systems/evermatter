@@ -21,9 +21,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, review_ids, review_state, writer_lease
-from exomem import find as find_module
-from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
+from evermatter import commands, review_ids, review_state, writer_lease
+from evermatter import find as find_module
+from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
 
 # These tests count dated obligations; the fixture vault's Source backlog would shift every total.
 pytestmark = pytest.mark.usefixtures("obligations_only")
@@ -37,7 +37,7 @@ def _due_state():
     fixes it. A top-level import would make the red evidence a collection error,
     which proves the module is absent and nothing else.
     """
-    from exomem import due_state
+    from evermatter import due_state
 
     return due_state
 
@@ -119,7 +119,7 @@ def _govern(vault: Path) -> None:
     Without a policy `release_walk_filter` takes its empty-policy fast path and
     records nothing at all, which would make any receipt assertion vacuous.
     """
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     gov = vault / "Knowledge Base" / "_Governance"
     (gov / "scopes").mkdir(parents=True, exist_ok=True)
@@ -136,7 +136,7 @@ def _govern(vault: Path) -> None:
     )
     policy._CACHE.clear()
     membership.clear_memo()
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     egress_module.clear_decision_memo()
     find_module.clear_cache()
@@ -188,7 +188,7 @@ def _fresh_session() -> None:
 @pytest.mark.usefixtures("anchors_packet")  # relevant-due advice is anchors-only until the maps packet carries turn-relevant material; see Amendment 12
 def test_activation_surfaces_the_relevant_sixth_due_item(vault: Path) -> None:
     """A global five-item list must not hide overdue work on the page being discussed."""
-    from exomem import lexstore, working_set_index
+    from evermatter import lexstore, working_set_index
 
     for index in range(5):
         _overdue_prediction(vault, f"older-{index}", check_by="2025-01-01")
@@ -232,7 +232,7 @@ def test_activation_surfaces_the_relevant_sixth_due_item(vault: Path) -> None:
 @pytest.mark.usefixtures("anchors_packet")  # relevant-due advice is anchors-only until the maps packet carries turn-relevant material; see Amendment 12
 def test_one_authored_prediction_update_clears_activation_advice(vault: Path) -> None:
     """Resolution writes authored state once; it must not require a second triage write."""
-    from exomem import lexstore, working_set_index
+    from evermatter import lexstore, working_set_index
 
     target = _overdue_prediction(vault, "bounded-prediction", check_by=_yesterday())
     source = (vault / target).read_text(encoding="utf-8")
@@ -293,7 +293,7 @@ def test_bounded_due_reads_do_not_contaminate_full_served_views(vault: Path) -> 
 @pytest.mark.parametrize("evidence", ["recent", "partial"])
 def test_recent_or_partial_context_does_not_raise_due_advice(vault: Path, evidence: str) -> None:
     """A recent pointer or one partial name cannot associate an unrelated interruption."""
-    from exomem import lexstore, working_set_heat, working_set_index
+    from evermatter import lexstore, working_set_heat, working_set_index
 
     target = "Knowledge Base/Products/Glacier Cargo.md"
     _write(vault, target,
@@ -328,7 +328,7 @@ def test_activation_omits_unavailable_due_projection_without_recovery(
     vault: Path, monkeypatch: pytest.MonkeyPatch, projection: str,
 ) -> None:
     """Advice must not turn an otherwise valid activation into a vault recovery pass."""
-    from exomem import lexstore, working_set_index
+    from evermatter import lexstore, working_set_index
 
     target = _scratch_page(vault)
     lexstore.ensure_fresh(vault)
@@ -391,7 +391,7 @@ def test_an_overdue_check_by_reaches_bootstrap_and_no_write_or_search_reply(vaul
 def test_a_public_write_keeps_projection_counts_when_the_ledger_clips_phases(
     vault: Path,
 ) -> None:
-    from exomem import call_ledger, call_spans
+    from evermatter import call_ledger, call_spans
 
     _scratch_page(vault)
     _prime(vault)
@@ -599,7 +599,7 @@ def _outcomes_on_the_mutation_receipt(vault: Path, content: str) -> int:
     projects decisions "without carrying a path/title", so counting by path would
     always find nothing.
     """
-    from exomem.governance import egress as egress_module
+    from evermatter.governance import egress as egress_module
 
     with egress_module.disclosure_boundary(vault, "observe_memory") as collector:
         _observe(vault, content)
@@ -619,8 +619,8 @@ def test_a_writes_governance_receipt_gains_nothing_from_the_due_state_count(
     Measured as an A/B against an otherwise identical vault that owes nothing: the
     mutation's own receipt must be the same size either way.
     """
-    from exomem.governance import egress as egress_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance import egress as egress_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     quiet = tmp_path / "quiet-vault"
     (quiet / INSIGHTS).mkdir(parents=True)
@@ -681,7 +681,7 @@ def test_emission_governance_is_deterministic_without_an_agent(vault: Path) -> N
 
 
 def test_the_block_is_not_an_envelope_branch_key(vault: Path) -> None:
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     assert "due_state" not in mutation_terminal._ENVELOPE_KEYS
     assert "due_state" not in mutation_terminal.STATES
@@ -737,7 +737,7 @@ def test_another_section_does_not_record_a_delivery_either(vault: Path) -> None:
 
 @pytest.mark.parametrize("carrier", ["epistemics", "all", "session"])
 def test_serving_the_full_block_records_the_delivery(vault: Path, carrier: str) -> None:
-    from exomem import workflow_skills
+    from evermatter import workflow_skills
 
     _overdue_prediction(vault, check_by=_yesterday())
     _due_state().reconcile(vault)

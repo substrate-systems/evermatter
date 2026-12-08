@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import memory_schema, semantic_language_registry, vault
+from evermatter import memory_schema, semantic_language_registry, vault
 
 
 def _contract(

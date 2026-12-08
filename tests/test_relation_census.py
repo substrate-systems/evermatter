@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from memory_measurement import run_in_fresh_process
 
-from exomem import (
+from evermatter import (
     commands,
     doctor,
     epistemic_graph,
@@ -17,9 +17,9 @@ from exomem import (
     relation_registry,
     semantic_units,
 )
-from exomem.__main__ import main
-from exomem.governance import egress
-from exomem.governance.principal import (
+from evermatter.__main__ import main
+from evermatter.governance import egress
+from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
@@ -529,8 +529,8 @@ def _withhold(vault: Path) -> None:
 
 
 def _reset_governance_caches() -> None:
-    from exomem import find as find_module
-    from exomem.governance import membership, policy
+    from evermatter import find as find_module
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -717,7 +717,7 @@ def test_policy_blocked_is_the_owners_alone_and_decided_after_the_audience(
     """A governed policy that does not compile is `policy_blocked` for the owner.
     Every other caller is refused on its audience first, so its answer is the
     same whether or not the policy compiles, and nothing is read for it."""
-    from exomem.governance import policy
+    from evermatter.governance import policy
 
     vaults = {}
     for name, compiles in (("compiles", True), ("broken", False)):
@@ -832,7 +832,7 @@ def test_unavailable_graph_reports_unavailable_not_zero(
     assert not epistemic_graph.sidecar_path(unbuilt).exists()
 
     built = _built(_seed_census_vault(tmp_path / "built"))
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     disabled = commands.op_schema_memory(built, operation="census", subject="relations")
     assert disabled["available"] is False
     assert "metrics" not in disabled
@@ -871,7 +871,7 @@ def test_census_operation_accepts_only_detail_and_date_scope(census_vault: Path)
 def test_cli_census_reads_the_local_snapshot_without_a_service(
     census_vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
 
     exit_code = main(["relations", "census", "--json", "--vault", str(census_vault)])
 
@@ -887,7 +887,7 @@ def test_cli_local_census_binds_the_owner_on_a_governed_vault(
     _visible_only, with_secret = _governed_twins(tmp_path)
     _withhold(with_secret)
     _reset_governance_caches()
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     with library_scope():
         expected = relation_census.census(with_secret)
 
@@ -907,7 +907,7 @@ def test_cli_notes_a_refused_rest_key_before_reading_locally(
     def refused(_detail: str) -> dict:
         raise relation_census.ServiceKeyRefused(401)
 
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(census_vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(census_vault))
     monkeypatch.setattr(relation_census, "service_census", refused)
 
     exit_code = main(["relations", "census", "--json"])
@@ -949,12 +949,12 @@ def test_service_census_falls_back_on_any_service_failure(
 ) -> None:
     import httpx
 
-    from exomem import install_info
+    from evermatter import install_info
 
-    monkeypatch.delenv("EXOMEM_REST_API_KEY", raising=False)
+    monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     assert relation_census.service_census("counts") is None
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-key")
     monkeypatch.setattr(
         install_info, "report", lambda: {"managed_service_target": "http://127.0.0.1:9"}
     )

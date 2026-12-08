@@ -10,7 +10,7 @@ every edit was refused with `SEMANTIC_IDENTITY_DUPLICATE` /
 `SEMANTIC_CONTRACT_BLOCKED`.
 
 `test_case_insensitive_identity.py` pins the policy layers platform-free (it
-models the fold via `EXOMEM_CASEFOLD_PATHS`, so Linux CI covers both branches).
+models the fold via `EVERMATTER_CASEFOLD_PATHS`, so Linux CI covers both branches).
 This module is the complement: it uses a REAL case-folding filesystem, with no
 env override and no monkeypatching, so it proves the canonicalization actually
 lands on the real on-disk spelling rather than a modelled one.
@@ -31,13 +31,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation_manifest, semantic_contract
-from exomem import append_to_file as append_module
-from exomem import create_file as create_file_module
-from exomem import edit as edit_module
-from exomem import multi_edit as multi_edit_module
-from exomem import set_frontmatter_field as set_frontmatter_module
-from exomem import vault as vault_module
+from evermatter import activation_manifest, semantic_contract
+from evermatter import append_to_file as append_module
+from evermatter import create_file as create_file_module
+from evermatter import edit as edit_module
+from evermatter import multi_edit as multi_edit_module
+from evermatter import set_frontmatter_field as set_frontmatter_module
+from evermatter import vault as vault_module
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32",
@@ -89,7 +89,7 @@ def _filesystem_casefolds(directory: Path) -> bool:
 def folding_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """The conftest vault, guaranteed to sit on a case-folding filesystem.
 
-    No `EXOMEM_CASEFOLD_PATHS` override: this module's whole point is that the
+    No `EVERMATTER_CASEFOLD_PATHS` override: this module's whole point is that the
     real probe answers correctly against a real volume.
     """
     if not _filesystem_casefolds(vault):
@@ -97,7 +97,7 @@ def folding_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
             "the volume backing tmp_path is case-sensitive (per-directory case "
             "sensitivity is enabled) — nothing to reproduce here"
         )
-    monkeypatch.delenv("EXOMEM_CASEFOLD_PATHS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CASEFOLD_PATHS", raising=False)
     vault_module.reset_casefold_probe_cache()
     yield vault
     vault_module.reset_casefold_probe_cache()
@@ -273,7 +273,7 @@ def test_warm_corpus_delta_keys_a_phantom_cased_event_under_the_on_disk_path(
     relative branch did not.)"""
     # This suite's conftest defaults the corpus cache off; the delta patch only
     # runs against a warm entry, so opt back in for this test.
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
 
     page = _seed_governed_note(folding_vault)

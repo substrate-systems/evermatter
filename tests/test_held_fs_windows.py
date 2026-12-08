@@ -20,13 +20,13 @@ from pathlib import Path
 
 import pytest
 
-from exomem import vault
+from evermatter import vault
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows NTFS")
 
 
 def _held_fs():
-    return importlib.import_module("exomem.held_fs")
+    return importlib.import_module("evermatter.held_fs")
 
 
 def _short_path(path: Path) -> Path:
@@ -47,7 +47,7 @@ def _filesystem_name(path: Path) -> str:
 def _alternate_volume_directory(tmp_path: Path) -> Path:
     # The NTFS CI gate names its second volume, so a missing or non-NTFS one fails here
     # instead of the test quietly crossing to whatever other drive the runner offers.
-    named = os.environ.get("EXOMEM_HELD_ALTERNATE_DIR")
+    named = os.environ.get("EVERMATTER_HELD_ALTERNATE_DIR")
     if named:
         named_root = Path(named)
         assert named_root.drive.casefold() != tmp_path.drive.casefold(), named
@@ -124,7 +124,7 @@ def test_windows_held_root_can_publish_and_flush_owner_files_without_root_delete
 
 
 def test_windows_backend_declares_native_relative_ffi_contract() -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     assert backend.NtCreateFile is not None
     assert backend.NtSetInformationFile is not None
     assert backend.FILE_OPEN_REPARSE_POINT
@@ -139,7 +139,7 @@ def test_windows_native_open_uses_a_root_handle_one_component_and_reparse_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held_fs = _held_fs()
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     original = backend.NtCreateFile
     calls: list[tuple[int, str, int]] = []
 
@@ -169,7 +169,7 @@ def test_windows_write_handle_can_verify_a_tightened_private_dacl(
 ) -> None:
     import msvcrt
 
-    from exomem import mutation_lock
+    from evermatter import mutation_lock
 
     held_fs = _held_fs()
     directory = tmp_path / "private-stage"
@@ -204,7 +204,7 @@ def test_windows_rename_uses_native_relative_information_class(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held_fs = _held_fs()
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     with held_fs.acquire(tmp_path).require() as filesystem:
         original = backend.NtSetInformationFile
         information_classes: list[int] = []
@@ -229,7 +229,7 @@ def test_windows_replace_uses_posix_semantics_while_old_target_is_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held_fs = _held_fs()
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     with held_fs.acquire(tmp_path).require() as filesystem:
         original = backend.NtSetInformationFile
         calls: list[tuple[int, int]] = []
@@ -273,7 +273,7 @@ def test_windows_replace_uses_posix_semantics_while_old_target_is_held(
 def test_windows_probe_exercises_posix_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     original = backend._set_name_information
     calls: list[tuple[int, bool]] = []
 
@@ -385,7 +385,7 @@ def test_windows_probe_failure_disables_acquisition_without_a_path_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held_fs = _held_fs()
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     monkeypatch.setattr(backend, "_probe", lambda _root: held_fs.Capabilities.disabled("fixture"))
 
     refused = held_fs.acquire(tmp_path)
@@ -397,7 +397,7 @@ def test_windows_copy_failure_removes_verified_temporary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held_fs = _held_fs()
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     with held_fs.acquire(tmp_path).require() as filesystem:
         with filesystem.parent("copy", create=True).require() as parent:
             with filesystem.file(
@@ -425,7 +425,7 @@ def test_windows_copy_write_failure_removes_early_verified_temporary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held_fs = _held_fs()
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     with held_fs.acquire(tmp_path).require() as filesystem:
         with filesystem.parent("copy-write-failure", create=True).require() as parent:
             with filesystem.file(
@@ -579,7 +579,7 @@ def test_windows_owner_child_publication_does_not_block_guarded_parent_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import graph_sync, held_fs, reserved_paths, writer_lease
+    from evermatter import graph_sync, held_fs, reserved_paths, writer_lease
 
     knowledge_base = tmp_path / "Knowledge Base"
     knowledge_base.mkdir()
@@ -636,7 +636,7 @@ def test_windows_owner_child_removal_flushes_without_blocking_guarded_parent_rea
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import graph_sync, held_fs, reserved_paths, writer_lease
+    from evermatter import graph_sync, held_fs, reserved_paths, writer_lease
 
     knowledge_base = tmp_path / "Knowledge Base"
     knowledge_base.mkdir()
@@ -703,7 +703,7 @@ def test_windows_owner_child_removal_flushes_without_blocking_guarded_parent_rea
 
 
 def test_windows_native_information_buffers_use_abi_offsets() -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     assert backend.FILE_NAME_INFORMATION.FileName.offset > backend.ctypes.sizeof(
         backend.ctypes.c_void_p
     )

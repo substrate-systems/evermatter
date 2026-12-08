@@ -23,8 +23,8 @@ SAMPLE_VAULT = "/data/sample-vault"
 
 
 def _app(backend: FakeBackend | None = None, *, color: bool = True):
-    from exomem.tui.app import ExomemTuiApp
-    from exomem.tui.theme import GLYPHS_ASCII, GLYPHS_UNICODE
+    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.theme import GLYPHS_ASCII, GLYPHS_UNICODE
 
     app = ExomemTuiApp(
         backend or FakeBackend(),

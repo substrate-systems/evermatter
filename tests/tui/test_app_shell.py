@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("textual")
 
-from exomem.tui.widgets import AppFooter, AppHeader  # noqa: E402
+from evermatter.tui.widgets import AppFooter, AppHeader  # noqa: E402
 
 pytestmark = pytest.mark.anyio
 
@@ -89,7 +89,7 @@ async def test_quit_requires_confirmation(make_app):
 
 
 async def test_every_destination_opens_and_returns(make_app):
-    from exomem.tui.screens.home import DESTINATIONS
+    from evermatter.tui.screens.home import DESTINATIONS
 
     app = make_app()
     async with app.run_test(size=(100, 30)) as pilot:
@@ -129,7 +129,7 @@ async def test_session_receipts_appear_on_home(make_app):
 
 async def test_the_way_out_is_always_on_screen(make_app):
     """A user who cannot find the exit is trapped, however many keys exist."""
-    from exomem.tui.screens.home import DESTINATIONS
+    from evermatter.tui.screens.home import DESTINATIONS
 
     app = make_app()
     async with app.run_test(size=(80, 24)) as pilot:
@@ -178,7 +178,7 @@ async def test_first_run_advertises_quit_too(make_app, fake_backend):
 
 
 async def test_narrow_footer_sheds_keys_but_never_the_help_hint(make_app):
-    from exomem.tui.widgets import AppFooter as Footer
+    from evermatter.tui.widgets import AppFooter as Footer
 
     crowded = [("space", "toggle"), ("enter", "continue"), ("s", "skip"), ("esc", "rewind")]
     fitted = Footer._fit([*crowded, ("?", "help")], budget=44)
@@ -204,8 +204,8 @@ async def test_pointing_at_a_row_makes_it_the_one_enter_acts_on(make_app):
 async def test_the_app_picks_its_palette_from_what_the_terminal_can_show(make_app):
     from _fake import FakeBackend
 
-    from exomem.tui.app import ExomemTuiApp
-    from exomem.tui.theme import GLYPHS_UNICODE, TEXT
+    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.theme import GLYPHS_UNICODE, TEXT
 
     exact = ExomemTuiApp(
         FakeBackend(), glyphs=GLYPHS_UNICODE, color=True, truecolor=True
@@ -225,8 +225,8 @@ async def test_the_app_picks_its_palette_from_what_the_terminal_can_show(make_ap
 async def test_mouse_capture_can_be_released_for_native_selection(make_app):
     from _fake import FakeBackend
 
-    from exomem.tui.app import ExomemTuiApp
-    from exomem.tui.theme import GLYPHS_UNICODE
+    from evermatter.tui.app import ExomemTuiApp
+    from evermatter.tui.theme import GLYPHS_UNICODE
 
     app = ExomemTuiApp(FakeBackend(), glyphs=GLYPHS_UNICODE, mouse=False)
     async with app.run_test(size=(80, 24)) as pilot:

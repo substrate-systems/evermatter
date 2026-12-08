@@ -764,11 +764,19 @@ waited out.
       "semantic_corpus": "waiting"
     },
     "cutover_ready": false,
+    "applicable": true,
     "standby": true,
     "carried_from_standby": []
   }
 }
 ```
+
+`applicable` is true on a standby and on a worker promoted from one. A process that
+is neither, such as a Cloud cell, a one-worker service or a cold-started worker,
+never hands over to a replacement. It reports `"applicable": false`, an empty
+`components` object and `cutover_ready` false. That says only that the process has
+no cutover. Its own warm-up still shows in the readiness `reasons` and `retrieval`
+fields.
 
 Adoption is what makes the promoted worker's first governed write incremental:
 it proves the inherited sidecar against disk and makes that checkpoint this
@@ -1428,6 +1436,10 @@ While the observer runs another release than the service, `status` reports `not-
 It reports `not-measuring` too when the last report came from an earlier observer than the installed one.
 In that state doctor's `recall.canary` check warns "not measuring the serving release" and names the command that moves the observer.
 A failed report from the observer of the serving release still fails the check.
+The upgrade of another unit, named with `--unit-file`, runs its preflight doctor with `--canary-observes-another-service`.
+With that option, a failed observer gives a warning, not a failure, because the observer watches the default service.
+The upgrade of the default unit never passes the option, and doctor without it fails on a failed observer.
+If a pinned target release has no such option, the preflight runs doctor without it.
 `serving_release` comes from the managed-install manifest; without one, `status` compares no releases.
 
 Retention keeps the environment the unit now uses and the one it used before.

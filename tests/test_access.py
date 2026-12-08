@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import access
+from evermatter import access
 
 
 def _write_cfg(vault: Path, text: str) -> Path:
@@ -31,7 +31,7 @@ def test_append_only_tier_is_case_insensitive() -> None:
     aliases the real `Sources/` on disk, so the append-only guard must match
     regardless of case — else raw Sources/Evidence are editable via the alias.
     Regression for the audit's confirmed HIGH."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     for variant in ("SOURCES", "sources", "Sources", "SoUrCeS"):
         assert vault_module.in_append_only_tree(f"Knowledge Base/{variant}/Articles/x.md") is not None, variant
@@ -81,7 +81,7 @@ def test_config_live_reloads_on_mtime_change(vault: Path) -> None:
 
 def test_batch_write_refuses_readonly_tree(vault: Path) -> None:
     # The central enforcement: a content write into a readonly tree is refused.
-    from exomem.vault import PlannedWrite, batch_atomic_write
+    from evermatter.vault import PlannedWrite, batch_atomic_write
     _write_cfg(vault, "readonly:\n  - Reference\n")
     blocked = vault / "Knowledge Base" / "Reference" / "x.md"
     blocked.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +95,7 @@ def test_batch_write_refuses_readonly_tree(vault: Path) -> None:
 
 
 def test_find_hides_excluded_tree(vault: Path) -> None:
-    from exomem import find as find_module
+    from evermatter import find as find_module
     secret = vault / "Knowledge Base" / "Private" / "secret.md"
     secret.parent.mkdir(parents=True, exist_ok=True)
     secret.write_text("---\ntype: source\n---\nzzqqxx unique marker\n", encoding="utf-8")
@@ -109,7 +109,7 @@ def test_find_hides_excluded_tree(vault: Path) -> None:
 
 
 def test_find_hot_cache_invalidates_when_access_policy_changes(vault: Path) -> None:
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     secret = vault / "Knowledge Base" / "Private" / "cached-secret.md"
     secret.parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +142,7 @@ def test_publication_policy_snapshot_is_bounded_and_fails_closed(
     config.write_bytes(b"x" * (access.PUBLICATION_POLICY_MAX_BYTES + 1))
     assert access.publication_policy_snapshot(vault) is None
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     monkeypatch.setattr(
         vault_module,
@@ -279,7 +279,7 @@ def test_transient_policy_blip_does_not_flip_recall_identity(
     advances the recall generation with zero writes — the measured
     serve/refuse admission flap.
     """
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     config = _write_cfg(vault, "excluded:\n  - Private\n")
     before = recall_policy.recall_policy_identity(vault)
