@@ -6,7 +6,7 @@ The Evidence lane already binds a destination into its ticket and saves on arriv
 
 ## Depends on
 
-This change builds on two unmerged pull requests. `fix/keep-originals-until-disk-full` runs a ticket's admission before the ticket is spent. It puts a ticket back when its send kept nothing, up to `MAX_SENDS` sends. `fix/large-uploads-resumable` sends a large file in resumable parts on every lane, and a destination ticket's parts session already saves on arrival.
+This change builds on two earlier changes. `keep-originals-until-disk-full` runs a ticket's admission before the ticket is spent and puts a ticket back when its send kept nothing, up to `MAX_SENDS` sends. `send-large-uploads-in-parts` sends a large file in resumable parts on every lane, and a destination ticket's parts session already saves on arrival.
 
 ## What Changes
 
@@ -30,10 +30,10 @@ This change builds on two unmerged pull requests. `fix/keep-originals-until-disk
 
 ## Impact
 
-- `src/exomem/public_tools.py`: the `upload` field on `SaveSource` and `SaveEvidence`, and its translation.
-- `src/exomem/upload_handoff.py`: the claim record that carries the validated save, its exchange through `prepare_upload`, the ticket record, and the served send line.
-- `src/exomem/server_transfer.py`: the claim-exchange route, the `sha256` field, the no-length rule and a Source save on arrival. Status records cover bound claims and tickets, Cloud route included.
-- `src/exomem/_scaffold/_Schema/references/tools.md` and `_FILE_GUIDE` in `src/exomem/public_surface.py`: the five-step sequence shrinks to a call, a served line and a repeated outcome.
+- `src/evermatter/public_tools.py`: the `upload` field on `SaveSource` and `SaveEvidence`, and its translation.
+- `src/evermatter/upload_handoff.py`: the claim record that carries the validated save, its exchange through `prepare_upload`, the ticket record, and the served send line.
+- `src/evermatter/server_transfer.py`: the claim-exchange route, the `sha256` field, the no-length rule and a Source save on arrival. Status records cover bound claims and tickets, Cloud route included.
+- `src/evermatter/_scaffold/_Schema/references/tools.md` and `_FILE_GUIDE` in `src/evermatter/public_surface.py`: the five-step sequence shrinks to a call, a served line and a repeated outcome.
 - `tests/test_tool_schema_budget.py`: budget re-measured, and the incident cases in `benchmarks/membench/outcome/incidents/cases/attachment-upload-routing.json`.
 
 ## Non-goals
