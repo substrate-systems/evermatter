@@ -19,7 +19,7 @@
 #   XDG_STATE_HOME                                     [$RUN_DIR/xdg-state]
 #
 # Order (protocol 2 section 2 item 4): A0, A1, A1R, P, OracleRouting — one draw of every
-# arm before any second draw — then A0-r2, A1-r2, A1R-r2, P-r2, and a third draw of any
+# arm before any second draw — then P-r2, A1R-r2, A1-r2, A0-r2, and a third draw of any
 # arm whose second draw differs. The chain arms (P-A1R, P-A1, A1RHS) and OracleIsolated
 # do not run here; their checks carry over to the development set. The GPU half runs
 # here; the CPU half — S0-cpu and P-cpu — runs on GitHub Actions, one dispatch of the
@@ -146,15 +146,15 @@ mkdir -p "$RUNS"
 CASE_TOTAL=$(python3 -c "import json; print(len(json.load(open('$CASES/manifest.json'))['cases']))")
 sha_first=$(sha256sum "$CASES/manifest.json" | cut -d' ' -f1)
 log "manifest sha256 $sha_first over $CASE_TOTAL cases (a second build of the same recipes must reproduce it)"
-PYTHONPATH="$WORKTREE/src" "$PY" "$WORKTREE/benchmarks/speech_languages/run.py" build \
+if ! PYTHONPATH="$WORKTREE/src" "$PY" "$WORKTREE/benchmarks/speech_languages/run.py" build \
     --recipes "$RECIPES" \
-    --root "$FLEURS_ROOT" --out "$RUN_DIR/build-check" || \
-    log "second build failed or was skipped; the recorded manifest sha stands on its own"
-if [ -f "$RUN_DIR/build-check/manifest.json" ]; then
-    sha_second=$(sha256sum "$RUN_DIR/build-check/manifest.json" | cut -d' ' -f1)
-    [ "$sha_first" = "$sha_second" ] || die "the two builds' manifests differ: $sha_first vs $sha_second"
-    log "second build reproduces the manifest"
+    --root "$FLEURS_ROOT" --out "$RUN_DIR/build-check"; then
+    die "second build failed; the manifests-match check needs two builds"
 fi
+[ -f "$RUN_DIR/build-check/manifest.json" ] || die "second build wrote no manifest.json"
+sha_second=$(sha256sum "$RUN_DIR/build-check/manifest.json" | cut -d' ' -f1)
+[ "$sha_first" = "$sha_second" ] || die "the two builds' manifests differ: $sha_first vs $sha_second"
+log "second build reproduces the manifest"
 python3 - "$RUN_DIR/driver.json" <<EOF
 import json, sys, subprocess
 json.dump({
@@ -176,8 +176,8 @@ for label in A0 A1 A1R P OracleRouting; do
     run_arm "$repo" "$label" "$label" cuda
 done
 
-# --- second draws ---------------------------------------------------------------------
-for label in A0 A1 A1R P; do
+# --- second draws, reverse order -------------------------------------------------------
+for label in P A1R A1 A0; do
     case $label in P) repo=$WORKTREE ;; *) repo=$STANDIN ;; esac
     run_arm "$repo" "$label" "$label-r2" cuda
 done
