@@ -41,6 +41,7 @@ from . import (
     alias_portability,
     availability,
     block_names,
+    canonicity,
     dependency_pass,
     derivation,
     derive,
@@ -173,6 +174,7 @@ def create_owner_schema(
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
     scope_sets.create_schema(conn)
+    canonicity.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -305,6 +307,7 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                     (owned.rel, fact.sha256, fact.size, revision),
                 )
                 staged.binaries += 1
+        canonicity.converge(conn, origin="unknown")
         relationship_files.validate_restored_types(vault_root, conn)
         if staged.relation_files:
             paths = conn.execute(
@@ -334,6 +337,8 @@ def _graph_sidecar_differences(
 ) -> tuple[verify.Difference, ...]:
     """How the graph sidecar's rows differ from the derivation in ``expected``, taken instead."""
     path = epistemic_graph.sidecar_path(vault_root)
+    if not path.is_file():
+        return ()
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
         tables = _graph_row_tables(staged)
         # An older file-mode sidecar has no unit-link projection. Stage that table
@@ -377,14 +382,21 @@ def _copy_sidecars(
     and admission rows come from the same derivation, so staging reads the files for rows once and
     needs no reference sidecar.
     """
-    sources = (
-        (lexstore.lexical_path(vault_root), staged.lexical_tables),
-        (expected, [*_graph_row_tables(staged), *staged.refs_tables, *staged.derived_link_tables]),
+    lexical_sidecar = lexstore.lexical_path(vault_root)
+    graph_sidecar = epistemic_graph.sidecar_path(vault_root)
+    sources = [
         (
-            epistemic_graph.sidecar_path(vault_root),
-            [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
+            lexical_sidecar if lexical_sidecar.is_file() else expected,
+            staged.lexical_tables,
         ),
-    )
+        (expected, [*_graph_row_tables(staged), *staged.refs_tables, *staged.derived_link_tables]),
+    ]
+    if graph_sidecar.is_file():
+        sources.append((
+            graph_sidecar,
+            [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
+        ))
+    sources = tuple(sources)
 
     def copy() -> None:
         conn.execute("BEGIN IMMEDIATE")
@@ -395,8 +407,16 @@ def _copy_sidecars(
                 with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as source:
                     for table in tables:
                         _copy_table(conn, source, table)
-            # The stamp table stays the sidecar's: the schema stamp and instance that readers key on
-            # are no derivation's. Only the registry stamps move to the derivation of the rows.
+            if not lexical_sidecar.is_file():
+                lexstore.stamp_catalogue_schema(conn)
+            if not graph_sidecar.is_file():
+                conn.execute(
+                    "INSERT OR REPLACE INTO main.graph_meta(key, value) VALUES ('schema_version', ?)",
+                    (str(epistemic_graph.SCHEMA_VERSION),),
+                )
+            # The stamp table stays the sidecar's when one exists: the schema stamp and instance that
+            # readers key on are no derivation's. Only the registry stamps move to the derivation of
+            # the rows. A cold build seeds them from the files' own derivation context.
             for key, value in epistemic_graph.graph_registry_stamps(vault_root):
                 conn.execute(
                     "INSERT OR REPLACE INTO main.graph_meta(key, value) VALUES (?, ?)", (key, value)
@@ -486,7 +506,7 @@ def preflight(vault_root: Path) -> dict:
     # Its replica says another state root holds the store: a second migration would fork the pages.
     availability.require_no_store_elsewhere(vault_root)
     availability.require_no_governance_catalog(vault_root)
-    _require_sidecars(vault_root)
+    cold_sidecars = _require_sidecars(vault_root)
     skipped: list[ownership.Skipped] = []
     listed = list(ownership.iter_owned(vault_root, on_skip=skipped.append))
     owned = Counter(file.ownership for file in listed)
@@ -499,6 +519,11 @@ def preflight(vault_root: Path) -> dict:
         "binaries": owned[ownership.Ownership.BINARY],
         "skipped": _skipped_report(skipped),
     }
+    if cold_sidecars:
+        report["cold_build"] = {
+            "sidecars": sorted(cold_sidecars),
+            "apply": "derives the missing index rows from the files; unit revisions start fresh",
+        }
     # The dry run derives nothing, so it cannot say how far the graph or reference sidecar trails the files.
     report["graph_sidecar"] = {
         "checked": False,
@@ -629,8 +654,14 @@ def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
     return dict(Counter(item.reason.value for item in skipped))
 
 
-def _require_sidecars(vault_root: Path) -> None:
-    """Refuse when a sidecar that staging copies is not at its schema version; the reference sidecar is not copied."""
+def _require_sidecars(vault_root: Path) -> frozenset[str]:
+    """Refuse an unusable present sidecar; return the absent ones that staging builds cold.
+
+    A fresh vault or an export moved to a fresh machine can have no prior index. The migration
+    then derives those rows from the files, and lexical unit revisions start fresh. A sidecar
+    that exists but cannot be read or is at another schema still refuses, because silently
+    discarding its unit revisions would rewrite references the owner cannot see.
+    """
     sidecars = (
         ("lexical", lexstore.lexical_path(vault_root), "meta", lexstore.SCHEMA_VERSION),
         (
@@ -640,13 +671,18 @@ def _require_sidecars(vault_root: Path) -> None:
             epistemic_graph.SCHEMA_VERSION,
         ),
     )
+    cold = set()
     for label, path, table, wanted in sidecars:
         if (state := _sidecar_state(path, table, wanted)) is not None:
+            if state == "missing":
+                cold.add(label)
+                continue
             raise OpError(
                 "VAULT_STORE_SIDECAR_NOT_READY",
                 f"the {label} index is {state}, not at version {wanted}",
                 "Start the service once so that it builds the indexes, stop it, then run this command again.",
             )
+    return frozenset(cold)
 
 
 def _sidecar_state(path: Path, table: str, wanted: int) -> str | None:

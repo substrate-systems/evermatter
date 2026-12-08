@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 
-from . import cloud_address, mutation_lock, state_paths
+from . import cloud_address, mutation_lock, state_paths, vault_portability
 from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
@@ -733,7 +733,10 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
         if own_api:
             await api.aclose()
     digest_field = "ciphertext_sha256" if identity_file is not None else "sha256"
-    result = {"export_id": ready_id, "path": str(final), "bytes": published_size, digest_field: sha256}
+    result = {
+        "export_id": ready_id, "path": str(final), "bytes": published_size, digest_field: sha256,
+        "migration_loss": vault_portability.MARKDOWN_EXPORT_MIGRATION_LOSS,
+    }
     if replaces is not None:
         result["replaces_export_id"] = replaces
     return result

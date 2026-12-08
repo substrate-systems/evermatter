@@ -1,0 +1,166 @@
+"""The shared backup-first migration that makes store mode the default.
+
+Managed upgrade and first start call this one step so their backup, collection and vault-store
+ordering cannot drift apart. It reuses the product backup, the collections migration and the
+verified vault-store migration; it owns no storage format of its own.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+
+from filelock import FileLock
+from filelock import Timeout as FileLockTimeout
+
+from .. import cloud_cell, state_paths, vault_backup, writer_lease
+from ..cli_ops import OpError
+from ..collection_store import admission as collection_admission
+from ..collection_store import capability, connection, preflight
+from . import availability, mode, ownership
+from . import migrate as vault_migrate
+
+# A planning rate, not a measurement: the per-page cost of design D15's reference migration with both
+# verifications, rounded up. Task 10.3 replaces it with the measured managed-upgrade figure.
+_PLANNING_SECONDS_PER_PAGE = 0.02
+LOCK_FILENAME = "vault-store-default-migration.lock"
+MIGRATION_IN_PROGRESS = "VAULT_STORE_MIGRATION_IN_PROGRESS"
+
+
+def _page_count(vault_root: Path) -> int:
+    owned = Counter(file.ownership for file in ownership.iter_owned(vault_root))
+    return owned[ownership.Ownership.PAGE]
+
+
+def expected_downtime_seconds(pages: int) -> float:
+    """The upfront estimate for a vault of ``pages`` pages, from the planning rate."""
+    if pages < 0:
+        raise ValueError("pages must be nonnegative")
+    return round(max(1.0, _PLANNING_SECONDS_PER_PAGE * pages), 1)
+
+
+def downtime_estimate(vault_root: Path) -> dict:
+    """The page count and expected downtime, without the migration preflight's audit scan."""
+    root = Path(vault_root).resolve()
+    if mode.store_mode_active(root):
+        return {"pages": 0, "store_mode": True, "downtime": {"expected_seconds": 0.0}}
+    pages = _page_count(root)
+    return {
+        "pages": pages,
+        "store_mode": False,
+        "downtime": {
+            "expected_seconds": expected_downtime_seconds(pages),
+            "basis": f"{_PLANNING_SECONDS_PER_PAGE} s a page (planning rate), scaled by page count",
+        },
+    }
+
+
+def migration_plan(vault_root: Path) -> dict:
+    """The work and expected downtime the caller states before the shared step starts."""
+    root = Path(vault_root).resolve()
+    rows, pending, store_ids = preflight.candidates(root)
+    store = connection.store_path(root)
+    return {
+        **downtime_estimate(root),
+        "collections": {
+            "pending": len(pending),
+            "stored": len(store_ids),
+            "blocked": sum(row["status"] == "blocked" for row in rows),
+        },
+        "collection_store": {"exists": store.exists(), "created": not store.exists()},
+    }
+
+
+def new_vault_admitted() -> bool:
+    """Whether this process sits in the environment in which store-mode migration admits a new vault."""
+    if (
+        not capability.vault_store_enabled()
+        or capability.vault_store_migration_platform_refusal() is not None
+        or cloud_cell.cloud_mode_enabled()
+    ):
+        return False
+    try:
+        availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+    except connection.CollectionStoreError:
+        return False
+    return True
+
+
+def _migrate_store_contents(root: Path, *, why: str, plan: dict) -> dict:
+    """Migrate collections and pages after the caller has satisfied this use's backup rule."""
+    store_exists = connection.store_path(root).exists()
+    collections_result = None
+    collections_migrated = 0
+    if plan["collections"]["pending"] or not store_exists:
+        collections_result = collection_admission.migrate_route(
+            root, step="apply", create_empty=not store_exists
+        )
+        collections_migrated = len(collections_result.get("collection_ids") or ())
+
+    migration = vault_migrate.apply_route(root, why=why)
+    return {
+        **{key: value for key, value in plan.items() if key != "collection_store"},
+        "status": "migrated",
+        "collections": collections_result,
+        "collection_store": {
+            "created": not store_exists,
+            "collections_migrated": collections_migrated,
+        },
+        "migration": migration,
+    }
+
+
+def _migration_lock(root: Path) -> FileLock:
+    """The per-vault owner lock for the whole backup-and-migration step."""
+    return FileLock(
+        state_paths.ensure_vault_state_dir(root) / LOCK_FILENAME,
+        timeout=0,
+        thread_local=False,
+    )
+
+
+def _already_store(root: Path) -> dict:
+    return {"status": "already-store", **downtime_estimate(root)}
+
+
+@contextmanager
+def _migration_owner(root: Path):
+    """Hold the per-vault owner lock; only its acquisition refusal means another owner runs."""
+    lock = _migration_lock(root)
+    try:
+        lock.acquire()
+    except FileLockTimeout as error:
+        raise OpError(
+            MIGRATION_IN_PROGRESS,
+            "another process is migrating this vault; wait for it to finish, then start again",
+        ) from error
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def migrate_new_vault(vault_root: Path, *, why: str) -> dict:
+    """Migrate a vault that init has just created; its scaffold is reproducible, so no backup runs."""
+    root = Path(vault_root).resolve()
+    with _migration_owner(root):
+        if mode.store_mode_active(root):
+            return _already_store(root)
+        return _migrate_store_contents(root, why=why, plan=migration_plan(root))
+
+
+def migrate_by_default(vault_root: Path, *, why: str) -> dict:
+    """Back up, migrate file collections, create the collection store, then migrate the vault.
+
+    Every refusal propagates with the code of the step that produced it. Backup is deliberately
+    first even when a later preflight would refuse: the owner must never be asked to choose
+    between the migration's safety copy and its refusal evidence.
+    """
+    root = Path(vault_root).resolve()
+    with _migration_owner(root):
+        if mode.store_mode_active(root):
+            return _already_store(root)
+        plan = migration_plan(root)
+        backup = vault_backup.run_now(root)
+        return {"backup": backup, **_migrate_store_contents(root, why=why, plan=plan)}

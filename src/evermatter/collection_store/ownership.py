@@ -184,8 +184,6 @@ def _declarations(root, sid, rows, generation, planning_values, *, check=None):
         entries.append(authority.marker_entry(cid, path, sid, manifest.semantic_profile, source, layout))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
-    if not entries:
-        return None, ()
     marker = authority.parse_marker(root, json.dumps({
         "version": 2, "mode": "store", "default_authority": "file", "store_id": sid,
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",

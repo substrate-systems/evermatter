@@ -282,10 +282,10 @@ def _require_stageable(root):
     return intent
 
 
-def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None):
+def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None, create_empty=False):
     """Assemble a fresh candidate, retaining only eligible, unchanged proved legacy material."""
     rows, pending, store_ids = preflight.candidates(root, ownership_proof=ownership_proof)
-    if not pending:
+    if not pending and not create_empty:
         return preflight.report(rows, store_ids), None
     from ..vault_store import availability
 
@@ -407,7 +407,9 @@ def _stage(root, *, base=True, deadline=None, donor=None, ownership_proof=None):
                 check()
                 if any((directory / (leaf + suffix)).exists() for suffix in snapshot._COMPANIONS):
                     raise CollectionStoreError("COLLECTION_STORE_BUSY", "the refreshed staging store is still open")
-                if report["verdict"] != "migratable":
+                if report["verdict"] != "migratable" and not (
+                    create_empty and report["verdict"] == "nothing_to_migrate" and not report["blocked"]
+                ):
                     return report, None
                 if donor is not None:
                     donor_reader.close()
@@ -535,7 +537,7 @@ def dry_run(root) -> dict:
     return {**preflight.preflight(root), "step": "dry-run"}
 
 
-def prepare(vault_root, *, deadline=None) -> dict:
+def prepare(vault_root, *, deadline=None, create_empty=False) -> dict:
     """Pre-import and prove every file Records and Planning collection into retained staging.
 
     It runs beside a live writer: it reads vault files and copies the live store with the
@@ -556,7 +558,7 @@ def prepare(vault_root, *, deadline=None) -> dict:
         if _require_stageable(root) is not None:
             raise CollectionStoreError("COLLECTION_STORE_LEASE_REQUIRED", "a migration cutover is unfinished")
         old = _staging_directories(root)
-    report, directory = _stage(root, deadline=deadline)
+    report, directory = _stage(root, deadline=deadline, create_empty=create_empty)
     if directory is not None:
         with _migration_scope(root, deadline):
             if _require_stageable(root) is None:
@@ -836,6 +838,10 @@ def _imports_onto(base, migrated, intent):
             or base.execute(identity).fetchone() != migrated.execute(identity).fetchone()):
         return False
     ids = sorted(authority.intent_collection_ids(intent))
+    if not ids:
+        return migrated.execute(
+            "SELECT 1 FROM txns WHERE commit_seq>? LIMIT 1", (head[0],)
+        ).fetchone() is None
     return migrated.execute(
         "SELECT 1 FROM txns WHERE commit_seq>? AND (operation!='legacy_import' "
         f"OR collection_id NOT IN ({','.join('?' * len(ids))})) LIMIT 1", (head[0], *ids)).fetchone() is None
@@ -1004,7 +1010,7 @@ def _supersede_ownership(session, fence_client, pending, *, reader=None):
         yield ownership.Proof(binding, None)
 
 
-def cutover(session, manager, fence_client, *, deadline=None) -> dict:
+def cutover(session, manager, fence_client, *, deadline=None, create_empty=False) -> dict:
     """Make verified staging the live store and admit it, inside the owner's offline session.
 
     A live store carrying this migration's intent (a cutover that stopped after it
@@ -1103,7 +1109,8 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
                     return _abandoned(coordinator, reason)
                 report, directory = _stage(root, base=not supersede, deadline=deadline,
                                            ownership_proof=ownership_proof, donor=directory if not supersede and reason not in (
-                                               INTERRUPTED, STAGING_MISSING, NO_BASIS) else None)
+                                               INTERRUPTED, STAGING_MISSING, NO_BASIS) else None,
+                                           create_empty=create_empty)
             if directory is None:
                 if _expired(deadline):
                     return _abandoned(coordinator, DEADLINE, changed)
@@ -1126,7 +1133,8 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
                         if deadline is not None and why == LIVE_CHANGED:
                             return _abandoned(coordinator, why)
                         report, directory = _stage(root, base=not supersede, deadline=deadline,
-                                                   ownership_proof=ownership_proof, donor=None if why == NO_BASIS else directory)
+                                                   ownership_proof=ownership_proof, donor=None if why == NO_BASIS else directory,
+                                                   create_empty=create_empty)
                         reason, changed = why, rechanged
                         if directory is None:
                             if _expired(deadline):

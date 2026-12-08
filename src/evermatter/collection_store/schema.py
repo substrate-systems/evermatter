@@ -1589,9 +1589,11 @@ def ensure_schema(conn: Connection) -> int:
             # statements, so a writer of any release that opens the store may create it.
             raw.execute(HELD_BY_COLLECTION_INDEX)
             if target >= VAULT_STORE_SCHEMA_VERSION:
-                from ..vault_store import path_keys
+                from ..vault_store import canonicity, path_keys
 
                 path_keys.ensure(raw)
+                if canonicity.present(raw):
+                    canonicity.converge(raw, origin="unknown")
             if target >= 5:
                 from . import typed_storage
 

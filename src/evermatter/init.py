@@ -567,13 +567,27 @@ def init_vault(
         from . import original_pool
 
         storage = original_pool.activate_new(vault_root, authority=authority)
-        return {
+        report = {
             "vault": str(vault_root),
             "kb": str(kb),
             "created": created,
             "layout": chosen.value,
             "original_storage": storage,
         }
+        from .collection_store import capability
+        from .vault_store import default_migration
+
+        if capability.vault_store_default_enabled() and default_migration.new_vault_admitted():
+            migration = default_migration.migrate_new_vault(
+                vault_root, why="initializing this vault in store mode"
+            )
+            report["store_mode"] = True
+            report["store_migration"] = {
+                "pages": migration["pages"],
+                "expected_downtime_seconds": migration["downtime"]["expected_seconds"],
+                "collection_store": migration["collection_store"],
+            }
+        return report
 
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
 

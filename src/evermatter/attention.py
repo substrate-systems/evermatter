@@ -83,6 +83,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # is authored work waiting on its author, so it is in the default union; a vault with
     # no store collection never sees it.
     "collection_view_corrections",
+    # A person's outside edit keeps its own bytes; this is the one place that says which
+    # registered spelling a governed write would have used, without changing the edit.
+    audit_module.OUTSIDE_NAME_ADVICE,
     # A stored original that fixity found missing or damaged, or restored. Its bytes
     # are what every note citing it rests on, so the owner sees it unasked; a vault
     # whose originals all verify never sees it.

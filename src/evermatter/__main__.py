@@ -5038,6 +5038,11 @@ def _simple_maintain_main(argv: list[str]) -> int:
         ),
     )
     parser.add_argument(
+        "--migrate-store-default",
+        action="store_true",
+        help="with --migrate-state --offline: run the backup-first default vault-store migration",
+    )
+    parser.add_argument(
         "--cleanup-held-upload-cancellations", action="store_true",
         help="with --migrate-state --offline: finish temporary cancellation markers before downgrading",
     )
@@ -5066,9 +5071,14 @@ def _simple_maintain_main(argv: list[str]) -> int:
         parser.error("--arm-connector-boundary requires --migrate-state --offline without --adopt-state")
     if args.migrate_collections and (
         not args.migrate_state or args.adopt_state or args.arm_connector_boundary
-        or args.cleanup_held_upload_cancellations
+        or args.cleanup_held_upload_cancellations or args.migrate_store_default
     ):
         parser.error("--migrate-collections requires --migrate-state --offline without other state steps")
+    if args.migrate_store_default and (
+        not args.migrate_state or args.adopt_state or args.arm_connector_boundary
+        or args.cleanup_held_upload_cancellations
+    ):
+        parser.error("--migrate-store-default requires --migrate-state --offline without other state steps")
     if args.cleanup_held_upload_cancellations and (
         not args.migrate_state or args.adopt_state or args.arm_connector_boundary or args.migrate_collections
     ):
@@ -5120,6 +5130,22 @@ def _simple_maintain_main(argv: list[str]) -> int:
             else:
                 print(f"Error: {error}", file=sys.stderr)
             return 1
+        store_default = None
+        if args.migrate_store_default:
+            from .governance.principal import library_scope
+            from .vault_store import default_migration
+
+            try:
+                with library_scope():
+                    store_default = default_migration.migrate_by_default(
+                        _offline_vault_root(args.vault), why="managed upgrade to store mode"
+                    )
+            except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
+                if args.json:
+                    print(json.dumps({"success": False, "error": {"message": str(error)}}))
+                else:
+                    print(f"Error: {error}", file=sys.stderr)
+                return 1
         collections, unsafe = None, False
         if args.migrate_collections:
             from .collection_store import migration
@@ -5148,6 +5174,8 @@ def _simple_maintain_main(argv: list[str]) -> int:
             }
             if collections is not None:
                 data["collections"] = collections
+            if store_default is not None:
+                data["vault_store"] = store_default
             print(json.dumps({"success": True, "data": data}))
         else:
             print(f"Machine-local state is ready at {resolution.state_dir}")

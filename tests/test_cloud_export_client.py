@@ -88,6 +88,9 @@ def test_a_verified_export_lands_privately_and_storage_never_sees_the_bearer(tmp
 
     archive = tmp_path / "out" / f"exomem-export-{EXPORT_ID}.zip"
     assert result["path"] == str(archive) and archive.read_bytes() == ARCHIVE
+    assert result["migration_loss"] == (
+        "A fresh migration of this export starts a new audit trail and carries no held corrections."
+    )
     if os.name == "posix":
         assert archive.stat().st_mode & 0o777 == 0o600
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [archive.name]
@@ -164,8 +167,10 @@ def test_encrypted_download_uses_the_link_binding_and_commits_the_decrypted_arch
     if os.name == "posix":
         assert final.stat().st_mode & 0o777 == 0o600
     assert list(final.parent.iterdir()) == [final]
+    assert result["migration_loss"].startswith("A fresh migration of this export starts a new audit trail")
     assert result == {"export_id": EXPORT_ID, "path": str(final), "bytes": len(archive),
-                      "ciphertext_sha256": binding["ciphertext_sha256"]}
+                      "ciphertext_sha256": binding["ciphertext_sha256"],
+                      "migration_loss": result["migration_loss"]}
     assert len(storage) == 1 and storage[0].url.params["versionId"] == binding["version_id"]
 
 
@@ -472,7 +477,7 @@ def test_replacing_an_export_without_its_key_downloads_the_new_one(tmp_path, mon
     final = out_dir / f"exomem-export-{posted['export_id']}.zip"
     assert output == {"ok": True, "export_id": posted["export_id"], "path": str(final),
                       "bytes": len(archive), "ciphertext_sha256": hashlib.sha256(sealed).hexdigest(),
-                      "replaces_export_id": OLD_EXPORT_ID}
+                      "replaces_export_id": OLD_EXPORT_ID, "migration_loss": output["migration_loss"]}
     assert final.read_bytes() == archive
     new_key = cloud_export_client._identity_path(CONFIG.api_base_url, posted["export_id"])
     assert new_key.is_file()

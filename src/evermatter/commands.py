@@ -5054,6 +5054,27 @@ def op_get(
                 return current
         except source_corrections.SourceCorrectionUnavailable:
             raise ValueError("NOT_FOUND: memory identifier is unavailable") from None
+    if follow_corrections:
+        from .vault_store import canonicity
+        from .vault_store import mode as store_mode_module
+        from .vault_store import read as store_read_module
+
+        if store_mode_module.store_mode_for_reads(vault_root):
+            with store_read_module.snapshot(vault_root) as view:
+                resolution = canonicity.true_original(view.connection, result.path)
+            if resolution is not None:
+                try:
+                    current = op_get(
+                        vault_root, path=resolution.original_path, frontmatter_only=frontmatter_only,
+                        include_history=include_history, links=links, include_raw=include_raw,
+                        max_body_chars=max_body_chars, follow_corrections=True,
+                    )
+                except ValueError as error:
+                    if not str(error).startswith("NOT_FOUND:"):
+                        raise
+                else:
+                    current["canonicity_resolution"] = resolution.as_dict()
+                    return current
     out = _attach_memory_ref(vault_root, out, str(out["path"]), snapshot_ref=snapshot_ref)
     if "ref" in out and not frontmatter_only:
         out.update(get_page_module.approval_fields(

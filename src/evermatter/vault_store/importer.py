@@ -61,7 +61,7 @@ from ..cli_ops import OpError
 from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
 from ..media_store import DEFER, SUPPRESS
-from . import media, ownership, projector, read, relationship_files, write
+from . import media, name_advice, ownership, projector, read, relationship_files, write
 from .projector import HELD_DELETE, HELD_EDIT, Facts, OnDisk, Runner
 
 if TYPE_CHECKING:
@@ -301,6 +301,7 @@ class Importer:
         #: The version and hash of each binary that the last sweep found equal to its record.
         self._clean: dict[str, tuple[held_fs.FileVersion, str]] = {}
         self._rename_cursor = 0
+        self._name_advice_cursor = ""
 
     @staticmethod
     def takes(rel: str) -> bool:
@@ -372,9 +373,50 @@ class Importer:
                 # A sweep that left an unowned file unjudged leaves the record of the last complete
                 # one, which is still the oldest that any unowned row can be.
                 self._record_unowned_sweep(unowned_from, report.corpus_files)
+            self._compact_name_advice()
             self._derive_media(report)
             report.media_attempted = media.recover(self._root)
         return report
+
+    def _compact_name_advice(self) -> None:
+        """Remove resolved outside-name advice, at most one bounded batch in a sweep."""
+        try:
+            with read.snapshot(self._root) as view:
+                rows = view.connection.execute(
+                    "SELECT key, value FROM store_meta WHERE key LIKE ? AND key > ? ORDER BY key LIMIT 64",
+                    (name_advice.KEY_PREFIX + "%", self._name_advice_cursor),
+                ).fetchall()
+                if len(rows) < 64:
+                    rows.extend(
+                        row for row in view.connection.execute(
+                            "SELECT key, value FROM store_meta WHERE key LIKE ? AND key <= ? ORDER BY key LIMIT ?",
+                            (name_advice.KEY_PREFIX + "%", self._name_advice_cursor, 64 - len(rows)),
+                        ).fetchall()
+                        if row not in rows
+                    )
+                removals = []
+                for key, value in rows:
+                    advice = name_advice.decode(value)
+                    if advice is not None and not name_advice.still_needed(self._root, view, advice):
+                        removals.append(key)
+                if rows:
+                    self._name_advice_cursor = rows[-1][0]
+            if not removals:
+                return
+
+            def work(writer: CollectionWriter) -> None:
+                write.commit(
+                    writer,
+                    write.StoreChange(
+                        write.Origin.OUTSIDE_EDITOR,
+                        "resolved name advice",
+                        meta_removals=tuple(removals),
+                    ),
+                )
+
+            self._run(work)
+        except Exception as error:  # noqa: BLE001 - review compaction never fails the person's import sweep
+            log.debug("resolved name advice compaction unavailable (%s)", type(error).__name__)
 
     def _take_refresh(self) -> dict[str, str | None]:
         """The unowned Markdown paths whose derived rows are stale, in order; clears the list."""
@@ -841,6 +883,12 @@ class Importer:
         if not self._same_files(filesystem, rename):
             return False
         if rename.page:
+            stored = read.page_source(writer.connection, self._root, rename.src)
+            advice = name_advice.folder_advice(self._root, rename.dst, replacing=rename.src)
+            if stored is not None:
+                advice = tuple(dict.fromkeys((
+                    *advice, *name_advice.vocabulary_advice(self._root, rename.dst, stored[0])
+                )))
             change = write.StoreChange(
                 write.Origin.OUTSIDE_EDITOR,
                 "an outside rename",
@@ -851,6 +899,7 @@ class Importer:
                     rename.src: write.Expect(revision=rename.revision),
                     rename.dst: write.Expect(absent=True),
                 },
+                meta_entries=advice,
             )
         else:
             # The store has no binary move: the new record and the old one's removal are one commit.
@@ -1022,12 +1071,13 @@ class Importer:
         if facts.held or disk.body is None:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
             return
-        if facts.page is not None and disk.version is not None:
+        advice = name_advice.entries_for_import(self._root, rel, disk.body)
+        if (facts.page is not None or advice) and disk.version is not None:
             latest = max(disk.version.mtime_ns, disk.version.change_time_ns)
-            if (
-                time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
-                and unit_references.has_stored_references(writer.connection, rel)
+            if time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000 and (
+                unit_references.has_stored_references(writer.connection, rel) or advice
             ):
+                # A still-moving file may be rewritten under the advice the import would leave.
                 report.deferred.append(rel)
                 return
         base = facts.manifest or facts.page
@@ -1047,7 +1097,7 @@ class Importer:
             return
         change = write.StoreChange(
             write.Origin.OUTSIDE_EDITOR, "an outside change", puts=(put,),
-            expect={rel: expect}, files_seen=seen,
+            expect={rel: expect}, files_seen=seen, meta_entries=advice,
         )
         try:
             write.commit(writer, change)

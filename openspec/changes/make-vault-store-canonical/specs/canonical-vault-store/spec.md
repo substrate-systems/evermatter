@@ -414,6 +414,11 @@ In store mode, once stage 2 ships, every stored file SHALL carry a canonicity re
 - **AND** pages that cited the copy resolve to the true original
 - **AND** the copy's bytes stay available
 
+#### Scenario: A withheld true original leaves the copy's read unchanged
+- **WHEN** a citation names a superseded copy whose true original is withheld from the caller
+- **THEN** the read serves the copy exactly as it is stored
+- **AND** it carries no resolution field that would reveal the original
+
 #### Scenario: Every original says how it is known to be original
 - **WHEN** a reader inspects a stored file
 - **THEN** it sees the file's origin, hash, size, format and derivation
