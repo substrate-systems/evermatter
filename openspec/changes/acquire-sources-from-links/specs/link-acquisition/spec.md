@@ -23,7 +23,7 @@
 
 ### Requirement: A fetch call's arguments are checked before the job starts
 
-A fetch call SHALL check its capture arguments with a `content` save's checks before the job starts: `sensitivity` and `domain` take the same refusals, and `document_form` and `detail` are refused with the instruction to drop them. `fetch_link` together with `content` or `files` SHALL be refused.
+A fetch call SHALL check its capture arguments with a `content` save's checks before the job starts: `title`, `sensitivity` and `domain` take the same refusals, and `document_form` and `detail` are refused with the instruction to drop them. `fetch_link` together with `content` or `files` SHALL be refused.
 
 #### Scenario: A form on a url-only fetch
 - **WHEN** an agent calls `save_source(title, url, document_form="full-text")`
@@ -358,11 +358,15 @@ A fetch whose final response is audio SHALL be allowed up to six redirects. Ever
 
 ### Requirement: Fetches are bounded
 
-Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents. Each lane SHALL run one job at a time. A vault SHALL hold at most five open jobs on a personal server and on Cloud, and a further call SHALL answer busy with a retry hint. The service SHALL check the size before the transfer where it is known and SHALL enforce it while the bytes stream.
+Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents, each running one job at a time. A vault SHALL hold at most five open jobs, and a further call SHALL answer busy with a retry hint. The service SHALL enforce the size before and during the transfer. On Cloud a grant job SHALL take the small lane before the broker call and upgrade in place on a large head.
 
 #### Scenario: A sixth link
 - **WHEN** a vault holds five open jobs and the agent saves another link
 - **THEN** the call answers busy with a retry hint
+
+#### Scenario: A burst of link saves on Cloud
+- **WHEN** a vault's jobs hold one small lane and one large lane and another job is ready to call the broker
+- **THEN** the job waits in its own thread inside the grant's window and saves when a lane frees, rather than holding another broker slot
 
 ### Requirement: The gateway signs an acquire grant for each Cloud fetch
 
@@ -418,11 +422,15 @@ A Cloud cell that receives a fetch call without an `acquire` grant SHALL answer 
 
 ### Requirement: The broker fetches the site policy itself
 
-The broker SHALL derive and fetch `robots.txt` and `/.well-known/tdmrep.json` for the URL's origin and for the final origin after redirects, before it reads the body. An `acquire` grant SHALL carry no other URL.
+The broker SHALL derive and fetch `robots.txt` and `/.well-known/tdmrep.json` for the URL's origin and for the final origin after redirects, before it reads the body. An `acquire` grant SHALL carry no other URL. A Cloud cell SHALL NOT read the final origin's policy itself; a cell has no public egress and the broker's reads stand. On both paths the row verdict SHALL run before the final policy read.
 
 #### Scenario: A redirect to another origin
 - **WHEN** a granted URL redirects to another origin
-- **THEN** the broker fetches that origin's `robots.txt` and `tdmrep.json` before it reads the response's body
+- **THEN** the broker fetches that origin's `robots.txt` and `tdmrep.json` before it reads the response's body, and the cell reads neither
+
+#### Scenario: A redirect onto a host the setting keeps link-only
+- **WHEN** a granted URL redirects onto a host whose row or override keeps only the link
+- **THEN** the job ends `saved_link_only` without a site-policy read of that host
 
 ### Requirement: The broker accepts the acquire operation and its size cap
 
@@ -443,6 +451,14 @@ The broker SHALL run small and large acquisitions in two pools, apart from attac
 #### Scenario: The large pool stays full
 - **WHEN** no large slot frees before a job's grant window ends
 - **THEN** the job ends `failed` with "the service is busy; call again" and a retry hint
+
+### Requirement: The broker caps pool slots per cell
+
+The broker SHALL cap the pool slots one grant `sub` may hold as a backstop to the cell's own bound, with a configured size starting at 2, and SHALL answer busy with a retry hint over it. A slot moving from the small pool to the large is already counted, so the move SHALL be allowed at the cap.
+
+#### Scenario: One cell's saves take every slot
+- **WHEN** a cell's saves already hold its cap of slots and it presents another grant
+- **THEN** the broker answers busy with a retry hint, and a second cell still gets a slot
 
 ### Requirement: The broker returns the origin's signals and keeps no copy
 
