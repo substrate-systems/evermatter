@@ -66,6 +66,7 @@ from .asr_facts import (
     check_settings,
     derive_language_facts,
     switch_choice,
+    vad_groups,
 )
 from .capture_metadata import CaptureFacts
 from .media_types import (
@@ -616,7 +617,7 @@ class _WindowDetections:
         self.window_seconds = window_seconds
         self.switch = switch
         self.phase = "file"
-        # {"language","probability","chosen","chosen_probability","overridden","round","slices"}
+        # {"language","probability","chosen","chosen_probability","overridden","round","slices","groups"}
         self.items: list[dict] = []
         self.previous: str | None = None
         self.round = 0  # >0 while a batch of tail-resume windows decodes
@@ -629,6 +630,7 @@ class _WindowDetections:
         self.forced: str | None = None  # a re-decode in one named language needs no rule and no record
         self.speech: list[tuple[float, float]] = []  # the VAD speech intervals, in original seconds
         self.speech_ends: list[float] = []  # each speech interval's end, in the same order
+        self.window_chunks: list[list[dict]] | None = None  # each batch window's VAD chunks, window and original times
 
     def record(self, encoder_output, detect) -> list:
         """Record one `detect_language(encoder_output)` call's result, reordered for the rule.
@@ -660,6 +662,7 @@ class _WindowDetections:
             return results
         switch_p = float(self.policy.get("switch_probability") or 0.0) if self.switch else 0.0
         slices = self._detect_slices(encoder_output, detect)
+        groups = self._detect_groups(encoder_output, detect)
         lookahead = self.lookahead[0][0][2:-2] if self.lookahead and self.lookahead[0] else None
         shown = []
         for position, window in enumerate(results):
@@ -691,6 +694,7 @@ class _WindowDetections:
                         "before": before,
                         "before_probability": before_probability,
                         "slices": slices[position] if slices else None,
+                        "groups": self._group_records(groups[position], chosen) if groups else None,
                     }
                 )
                 self.last_chunk = len(self.items) - 1
@@ -731,6 +735,7 @@ class _WindowDetections:
                     "before": before,
                     "before_probability": before_probability,
                     "slices": slices[position] if slices else None,
+                    "groups": self._group_records(groups[position], chosen) if groups else None,
                 }
             )
             self.last_chunk = len(self.items) - 1
@@ -771,6 +776,93 @@ class _WindowDetections:
         if off_host:
             view = view.to_device(getattr(ctranslate2.Device, str(device_name).lower()))
         return detect(view)
+
+    @staticmethod
+    def _group_records(groups, chosen: str) -> list[dict] | None:
+        """A window's group detections in their recorded shape, with `chosen` scored in each group."""
+        if groups is None:
+            return None
+        records = []
+        for group in groups:
+            distribution = group.get("distribution") or ()
+            records.append(
+                {
+                    "start": float(group["start"]),
+                    "end": float(group["end"]),
+                    "speech_seconds": float(group["speech_seconds"]),
+                    "top5": [[code, probability] for code, probability in distribution[:5]],
+                    "chosen_probability": dict(distribution).get(chosen, 0.0),
+                }
+            )
+        return records
+
+    def _detect_groups(self, encoder_output, detect) -> list | None:
+        """Per-window voice-activity group language distributions, without window padding.
+
+        CTranslate2 batches rectangularly, so groups batch by their exact frame count; no frame
+        outside a group's speech is added to make the batch rectangular.
+        """
+        seconds = self.policy.get("group_min_seconds")
+        chunks = self.window_chunks
+        if not seconds or not chunks:
+            return None
+        import ctranslate2
+        import numpy as np
+
+        device = encoder_output.device
+        device_name = device if isinstance(device, str) else getattr(device, "name", str(device))
+        off_host = str(device_name).lower() != "cpu"
+        if off_host:
+            host = np.asarray(encoder_output.to_device(ctranslate2.Device.cpu))
+        else:
+            host = np.asarray(encoder_output)
+        frames_per_second = host.shape[1] / self.window_seconds
+        windows: list[list] = [[] for _ in range(host.shape[0])]
+        pieces: list[tuple[int, int, object]] = []
+        for position, entries in enumerate(chunks[: host.shape[0]]):
+            intervals = [(entry["window_start"], entry["window_end"]) for entry in entries]
+            consumed = 0
+            for group in vad_groups(intervals, float(seconds)):
+                members = entries[consumed : consumed + len(group)]
+                consumed += len(group)
+                arrays = []
+                for start, end in group:
+                    begin = max(0, int(np.floor(start * frames_per_second)))
+                    finish = min(host.shape[1], int(np.ceil(end * frames_per_second)))
+                    if finish > begin:
+                        arrays.append(host[position : position + 1, begin:finish])
+                if not arrays or not members:
+                    continue
+                piece = arrays[0] if len(arrays) == 1 else np.concatenate(arrays, axis=1)
+                index = len(windows[position])
+                windows[position].append(
+                    {
+                        "start": members[0]["original_start"],
+                        "end": members[-1]["original_end"],
+                        "speech_seconds": sum(member["original_end"] - member["original_start"] for member in members),
+                    }
+                )
+                pieces.append((position, index, piece))
+        if not pieces:
+            return [tuple(each) for each in windows]
+        by_length: dict[int, list[tuple[int, int, object]]] = {}
+        for piece in pieces:
+            by_length.setdefault(piece[2].shape[1], []).append(piece)
+        for batch_pieces in by_length.values():
+            batch = ctranslate2.StorageView.from_array(
+                np.ascontiguousarray(np.concatenate([piece for _position, _index, piece in batch_pieces], axis=0))
+            )
+            if off_host:
+                batch = batch.to_device(getattr(ctranslate2.Device, str(device_name).lower()))
+            results = detect(batch)
+            for (position, index, _piece), window in zip(batch_pieces, results, strict=True):
+                distribution = sorted(
+                    ((token[2:-2], float(probability)) for token, probability in window),
+                    key=lambda entry: entry[1],
+                    reverse=True,
+                )
+                windows[position][index]["distribution"] = distribution
+        return [tuple(each) for each in windows]
 
     def _detect_slices(self, encoder_output, detect) -> list | None:
         """Per-window lists of `(code, probability)` — one per `slice_seconds` slice of encoder output.
@@ -885,6 +977,33 @@ def _start_at_first_timestamp(segments: list, timestamp_begin: int | None, offse
             # faster-whisper 1.2.x `_split_segments_by_timestamps` starts a decode that has no consecutive timestamps at the window offset, whatever its first timestamp says.
             stamped = offset + (tokens[0] - timestamp_begin) * precision
             segment["start"] = max(segment.get("start", stamped), min(segment.get("end", stamped), stamped))
+
+
+def _window_speech_chunks(clips, meta: dict, rate: int) -> list[dict]:
+    """A decoding window's VAD chunks, in both encoder-input window time and original file seconds.
+
+    `clips` are the batched options' sample-indexed speech regions; `meta`'s offset and duration are
+    on the joined-audio timeline. faster-whisper 1.2.1 `collect_chunks` leaves the first chunk of
+    every window after the first out of `meta["segments"]`.
+    """
+    if not isinstance(clips, list) or not all(isinstance(clip, dict) for clip in clips):
+        return []
+    low, high = round(meta["offset"] * rate), round((meta["offset"] + meta["duration"]) * rate)
+    entries, joined = [], 0
+    for clip in clips:
+        length = clip["end"] - clip["start"]
+        first, last = max(joined, low), min(joined + length, high)
+        if last > first:
+            entries.append(
+                {
+                    "window_start": (first - low) / rate,
+                    "window_end": (last - low) / rate,
+                    "original_start": (clip["start"] + first - joined) / rate,
+                    "original_end": (clip["start"] + last - joined) / rate,
+                }
+            )
+        joined += length
+    return entries
 
 
 def _speech_start(
@@ -1044,6 +1163,11 @@ def _per_window_pipeline(
                 ]
                 before = len(detections.items)
                 began = time.monotonic()
+                if detections.policy.get("group_min_seconds"):
+                    rate = getattr(self.model.feature_extractor, "sampling_rate", 16000)
+                    detections.window_chunks = [
+                        _window_speech_chunks(getattr(options, "clip_timestamps", None), meta, rate) for meta in metas
+                    ]
                 try:
                     results = super().forward(np.stack(windows), tokenizer, metas, options)
                 finally:
@@ -1122,6 +1246,11 @@ def _per_window_pipeline(
                     self._detect_next(features, len(chunks_metadata)),
                 )
             rate = getattr(self.model.feature_extractor, "sampling_rate", 16000)
+            if detections.policy.get("group_min_seconds"):
+                detections.window_chunks = [
+                    _window_speech_chunks(getattr(options, "clip_timestamps", None), meta, rate)
+                    for meta in chunks_metadata
+                ]
             for meta in chunks_metadata:
                 for clip in meta.get("segments") or ():
                     interval = (clip["start"] / rate, clip["end"] / rate)

@@ -95,6 +95,24 @@ def _observe_windows(extract, observed):
     return restore
 
 
+def _group_records(item) -> list[dict] | None:
+    """A product window's voice-activity group distributions in run-file shape."""
+    if item.get("groups") is None:
+        return None
+    import run
+
+    return [
+        {
+            "start": round(group["start"], 3),
+            "end": round(group["end"], 3),
+            "speech_seconds": round(group["speech_seconds"], 3),
+            "top5": [[code, run._number(probability)] for code, probability in group["top5"]],
+            "chosen_probability": run._number(group["chosen_probability"]),
+        }
+        for group in item["groups"]
+    ]
+
+
 def _product_windows(session, report, decoding, records, observed) -> list[dict]:
     """One window record per `_WindowDetections` item, with VAD speech in file time.
 
@@ -186,6 +204,7 @@ def _product_windows(session, report, decoding, records, observed) -> list[dict]
                 "routed": False,
                 "dropped": False,
                 "slices": [list(s) for s in item["slices"]] if item.get("slices") else None,
+                "groups": _group_records(item),
                 "n_segments": n_segments.get(index, 0),
                 # the product's own record of the switch rule's look-ahead, the repeat re-decode and the tail call
                 "following": item.get("following"),

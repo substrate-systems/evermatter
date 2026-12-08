@@ -1770,6 +1770,71 @@ def test_detect_slices_keeps_cpu_views_on_the_host(monkeypatch) -> None:
     assert slices == [(("en", 0.8), ("en", 0.8), ("en", 0.8))]
 
 
+def test_a_window_after_the_first_gets_its_first_voice_activity_chunk() -> None:
+    """faster-whisper 1.2.1 leaves that chunk out of `meta["segments"]`; the capture cannot read that list."""
+    import numpy as np
+    from faster_whisper.transcribe import collect_chunks
+
+    rate = 16000
+    clips = [
+        {"start": 0 * rate, "end": 1 * rate},
+        {"start": 2 * rate, "end": 3 * rate},
+        {"start": 4 * rate, "end": 5 * rate},
+        {"start": 6 * rate, "end": 7 * rate},
+    ]
+    _audio_chunks, metas = collect_chunks(np.zeros(8 * rate, dtype=np.float32), clips, max_duration=2.0)
+
+    assert metas[1]["segments"] == [clips[3]]  # chunk 3 opened the window but the library left it out
+    entries = extract._window_speech_chunks(clips, metas[1], rate)
+
+    assert entries[0] == {
+        "window_start": 0.0,
+        "window_end": 1.0,
+        "original_start": 4.0,
+        "original_end": 5.0,
+    }
+
+
+def test_group_detection_reads_only_each_groups_frames_and_records_its_distribution(monkeypatch) -> None:
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+    detections = extract._WindowDetections({"group_min_seconds": 1.0}, window_seconds=30.0, switch=True)
+    detections.phase = "chunk"
+    entries = [
+        {"window_start": 0.0, "window_end": 0.5, "original_start": 10.0, "original_end": 10.5},
+        {"window_start": 0.5, "window_end": 1.0, "original_start": 10.5, "original_end": 11.0},
+        {"window_start": 1.0, "window_end": 1.5, "original_start": 12.0, "original_end": 12.5},
+        {"window_start": 1.5, "window_end": 2.0, "original_start": 12.5, "original_end": 13.0},
+    ]
+    detections.window_chunks = [entries]
+    encoder = _FakeView(np.arange(1500, dtype=np.float32).reshape(1, 1500, 1), "cpu")
+    batches = []
+
+    def detect(view):
+        if view.array.shape[1] == 1500:
+            return [[("<|en|>", 0.8), ("<|de|>", 0.2)]]
+        batches.append(view.array.copy())
+        return [
+            [("<|de|>", 0.4), ("<|en|>", 0.3), ("<|fr|>", 0.2), ("<|et|>", 0.06), ("<|es|>", 0.04)],
+            [("<|de|>", 0.6), ("<|en|>", 0.2), ("<|fr|>", 0.1), ("<|et|>", 0.06), ("<|es|>", 0.04)],
+        ]
+
+    detections.record(encoder, detect)
+
+    assert len(batches) == 1
+    assert batches[0].shape == (2, 50, 1)
+    assert batches[0][0, :, 0].tolist() == list(range(50))
+    assert batches[0][1, :, 0].tolist() == list(range(50, 100))
+    groups = detections.items[0]["groups"]
+    assert [group["start"] for group in groups] == [10.0, 12.0]
+    assert [group["end"] for group in groups] == [11.0, 13.0]
+    assert [group["speech_seconds"] for group in groups] == [1.0, 1.0]
+    assert groups[0]["top5"] == [["de", 0.4], ["en", 0.3], ["fr", 0.2], ["et", 0.06], ["es", 0.04]]
+    assert groups[1]["top5"][:2] == [["de", 0.6], ["en", 0.2]]
+    assert [group["chosen_probability"] for group in groups] == [0.3, 0.2]
+
+
 def test_a_window_with_no_detection_holds_the_language_the_rule_keeps() -> None:
     """An empty per-window dist reached the decoder as `()` and crashed it with
 
@@ -1938,6 +2003,68 @@ class _FakePipelineBase:
     def forward(self, features, tokenizer, chunks_metadata, options):
         self.model.model.detect_language(self.model.encode(features))
         return self.model.outputs.popleft()
+
+
+class _AttrSegment(dict):
+    """A dict for the fake library pipeline that also carries tags as attributes."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as error:
+            raise AttributeError(name) from error
+
+    def __setattr__(self, name, value):
+        self[name] = value
+
+
+def test_group_recording_does_not_change_segments_languages_or_flags(monkeypatch) -> None:
+    import numpy as np
+
+    _fake_ctranslate2(monkeypatch)
+
+    def run(with_groups: bool):
+        policy = {"group_min_seconds": 1.0} if with_groups else {}
+        detections = extract._WindowDetections(policy, window_seconds=30.0, switch=True)
+        group_calls = []
+
+        def detect(view):
+            if view.array.shape[1] == 1500:
+                return [[("<|en|>", 0.8), ("<|de|>", 0.2)]]
+            group_calls.append(view.array.copy())
+            return [[("<|en|>", 0.7), ("<|de|>", 0.3)]]
+
+        segment = _AttrSegment(text="words.", start=0.0, end=2.0, tokens=[1], compression_ratio=1.0)
+        real = SimpleNamespace(detect_language=detect)
+        model = _FakeSpeechModel(detections, real, [[[segment]]])
+        model.feature_extractor = SimpleNamespace(time_per_frame=0.02, nb_max_frames=1500, sampling_rate=16000)
+        encoder = _FakeView(np.arange(1500, dtype=np.float32).reshape(1, 1500, 1), "cpu")
+        model.encode = lambda _features: encoder
+        pipeline = extract._per_window_pipeline(_FakePipelineBase, detections, {})(model)
+        options = SimpleNamespace(word_timestamps=False, clip_timestamps=[{"start": 0, "end": 32000}])
+        outputs = pipeline.forward(
+            np.zeros((1, 3, 1500), dtype=np.float32),
+            SimpleNamespace(language_code="en"),
+            [{"offset": 0.0, "duration": 2.0}],
+            options,
+        )
+        tagged = list(extract._tag_segments(outputs[0], detections))
+        facts = extract.AsrFacts(thresholds={"language_threshold": 0.5})
+        extract.derive_language_facts(facts, tagged)
+        shape = [
+            (segment.start, segment.end, segment.text, segment.language, segment.detected_language, segment.language_probability)
+            for segment in tagged
+        ]
+        return shape, facts.languages, facts.flags, bool(group_calls), detections.items[0]
+
+    without = run(False)
+    with_groups = run(True)
+
+    assert without[:3] == with_groups[:3]
+    assert without[3] is False and with_groups[3] is True
+    assert with_groups[4]["groups"] and without[4]["groups"] is None
+    assert without[0][0][3:] == ("en", "en", 0.8)
+    assert with_groups[0][0][3:] == ("en", "en", 0.8)
 
 
 def test_a_flip_at_a_batchs_last_window_is_held_by_the_next_batchs_first(monkeypatch) -> None:

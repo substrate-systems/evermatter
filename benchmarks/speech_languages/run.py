@@ -767,11 +767,11 @@ def _window_record(kind: str, record: dict, items: list[dict], file_language: di
     item = items[index] if index is not None else None
     if item is None:
         detected = probability = chosen_p = None
-        chosen, held, confirmed, routed, slices = file_language["language"], False, False, False, None
+        chosen, held, confirmed, routed, slices, groups = file_language["language"], False, False, False, None, None
     elif item.get("routed"):
         detected, probability = item["detected"][0] if item.get("detected") else (None, None)
         chosen, chosen_p = item["dist"][0]
-        held, confirmed, routed, slices = False, False, True, None
+        held, confirmed, routed, slices, groups = False, False, True, None, None
     else:
         dist = item["dist"]
         detected, probability = dist[0]
@@ -779,6 +779,7 @@ def _window_record(kind: str, record: dict, items: list[dict], file_language: di
         chosen_p = dict(dist).get(chosen)
         held, confirmed, routed = bool(item.get("overridden")), bool(item.get("confirmed")), False
         slices = item.get("slices")
+        groups = item.get("groups")
     from_s = record.get("from_s")
     offset = record.get("offset")
     if offset is None:
@@ -794,7 +795,7 @@ def _window_record(kind: str, record: dict, items: list[dict], file_language: di
         "detected": detected, "probability": _number(probability),
         "chosen": chosen, "chosen_probability": _number(chosen_p),
         "held_back": held, "confirmed": confirmed, "routed": routed,
-        "dropped": bool(record.get("dropped")), "slices": slices,
+        "dropped": bool(record.get("dropped")), "slices": slices, "groups": groups,
         "n_segments": record.get("n_segments", 0),
     }
 

@@ -145,6 +145,34 @@ class AsrFacts:
         return cls(**value)
 
 
+def vad_groups(
+    intervals: Sequence[tuple[float, float]], min_seconds: float
+) -> list[list[tuple[float, float]]]:
+    """A window's consecutive voice-activity chunks grouped into at least `min_seconds` of speech.
+
+    A chunk joins the open group until that group reaches the minimum, then the next chunk opens
+    the next one. A short last group merges into the group before it; when the whole window is
+    short, its one group stays short.
+    """
+    groups: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    speech = 0.0
+    for start, end in intervals:
+        if end <= start:
+            continue
+        current.append((float(start), float(end)))
+        speech += float(end) - float(start)
+        if speech >= min_seconds:
+            groups.append(current)
+            current, speech = [], 0.0
+    if current:
+        if groups:
+            groups[-1].extend(current)
+        else:
+            groups.append(current)
+    return groups
+
+
 def switch_choice(
     top: str,
     probability: float,

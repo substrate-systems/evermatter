@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks" / "speech_languages"))
 
+import product_arm  # noqa: E402
 import run  # noqa: E402
 
 
@@ -66,6 +67,17 @@ def _window(intervals, detected="en", chosen=None, probability=0.9, **kw):
             "chosen": chosen if chosen is not None else detected,
             "chosen_probability": probability, "held_back": False, "confirmed": False,
             "routed": False, "dropped": False, "slices": None, "n_segments": 1, **kw}
+
+
+def test_window_records_carry_group_distributions():
+    groups = [{"start": 10.0, "end": 11.0, "speech_seconds": 1.0,
+               "top5": [["en", 0.7], ["de", 0.3]], "chosen_probability": 0.7}]
+    item = {"dist": [("en", 0.9), ("de", 0.1)], "chosen": "en", "groups": groups}
+    record = run._window_record("chunk", {"capture": 0}, [item], {"language": "en"}, 0.0, 30.0)
+
+    assert record["groups"] == groups
+    assert product_arm._group_records({"groups": groups}) == groups
+    assert product_arm._group_records({"groups": None}) is None
 
 
 def test_window_truth_pure_mixed_thin_none():

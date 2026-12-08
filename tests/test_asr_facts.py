@@ -15,6 +15,7 @@ from evermatter.asr_facts import (
     language_flags,
     language_spans,
     other_languages_heard,
+    vad_groups,
 )
 
 
@@ -53,6 +54,16 @@ class _Seg:
 
 def _report(**thresholds):
     return AsrFacts(thresholds=thresholds or None)
+
+
+def test_vad_groups_merge_short_chunks_and_keep_a_short_last_group_with_its_neighbour() -> None:
+    intervals = [(0.0, 0.7), (0.7, 1.5), (1.5, 3.5), (3.5, 3.9)]
+
+    assert vad_groups(intervals, 1.5) == [
+        [(0.0, 0.7), (0.7, 1.5)],
+        [(1.5, 3.5), (3.5, 3.9)],
+    ]
+    assert vad_groups([(0.0, 0.4), (0.4, 0.8)], 1.5) == [[(0.0, 0.4), (0.4, 0.8)]]
 
 
 def test_shares_follow_decoded_seconds_and_the_dominant_language_leads() -> None:

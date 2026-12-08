@@ -145,6 +145,16 @@ model's answer (`chunks_unrouted`, `segments_unrouted` in the check). The chunk'
 `options.clip_timestamps`, not from the chunk's own `segments` list: faster-whisper 1.2.1's `collect_chunks`
 leaves the first segment of every chunk after the first out of that list.
 
+A `P` run file's `windows` entries carry the faster-whisper product's language instrumentation. `slices` is the
+fixed-width detections already used by the language checks: one `[language, probability]` pair per slice of the
+window's encoder output, including padding. `groups` is instrumentation only: consecutive voice-activity chunks
+merged until each group holds at least the policy's `group_min_seconds` of speech (a short last group joins its
+neighbour). Each group entry holds `start` and `end` in original file seconds, `speech_seconds`, `top5` as ordered
+`[language, probability]` pairs, and `chosen_probability`, the probability that group's detection gave the window's
+chosen language. Group detection reads only encoder-output frames covering the group's speech; CTranslate2 batches
+rectangularly, so groups batch with other groups of exactly the same frame count. Neither the switch rule nor the
+scoring reads `groups`.
+
 Each case record carries `capture_check`. On the batched path the number of per-chunk detections must
 equal the number of chunks (plus the number of tail decodes, in A1R and A1Rq), and no segment may lack a language. On the sequential path every segment must
 carry a detection. `score` prints the decoding paths each arm used, so a silent CUDA out-of-memory
