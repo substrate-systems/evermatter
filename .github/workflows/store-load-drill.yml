@@ -49,8 +49,9 @@ jobs:
   store-load-drill:
     name: store-mode load drill
     runs-on: ubuntu-24.04
-    # Two drill runs, each with its own 230-minute step limit, plus the judging step.
-    timeout-minutes: 480
+    # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
+    # covers setup, the base worktree, judging and uploads.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,7 +81,7 @@ jobs:
               )
           EOF
       - name: Run the drill on this ref
-        timeout-minutes: 230
+        timeout-minutes: 170
         env:
           EVERMATTER_DISABLE_CLIP: "1"
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
@@ -94,7 +95,7 @@ jobs:
           # The judging step decides; the drill only measures and writes `budgets` to its report. Empty reads as off
           # in every revision of the drill, including a merge base from before "0" meant off.
           EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS: ""
-          EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "13800"
+          EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
           EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
@@ -107,7 +108,7 @@ jobs:
           cp tests/test_vault_store_graph_readers.py "${{ runner.temp }}/base/tests/"
       - name: Run the same drill on the merge base
         if: github.ref != 'refs/heads/main'
-        timeout-minutes: 230
+        timeout-minutes: 170
         # Main's code and lockfile with this branch's drill module (copied in the step above).
         working-directory: ${{ runner.temp }}/base
         env:
@@ -121,7 +122,7 @@ jobs:
           EVERMATTER_ADMISSION_DRILL_UNITS: "5"
           EVERMATTER_ADMISSION_DRILL_OPERATIONS: participants,find,unit_find,recall_context
           EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS: ""
-          EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "13800"
+          EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
           EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill-base.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
