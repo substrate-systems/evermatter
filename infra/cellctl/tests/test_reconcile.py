@@ -20,7 +20,7 @@ from cellctl import alerts, db, reconcile
 from cellctl.capacity import CapacityObservation, LocalCapacityObservation
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
-from cellctl.manifests import STORAGE_CLASS, ResourceSettings, namespace_name
+from cellctl.manifests import STORAGE_CLASS, ResourceSettings, memory_mib, namespace_name
 from cellctl.reconcile import _augment_deletion_observation
 from cellctl.secrets import wrap_secret
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
@@ -95,7 +95,15 @@ class FakeClusterGateway:
         return self.retention_floor
 
     def observe(self, cell_id: str, namespace: str) -> ClusterObservation:
-        return self.observations.get(cell_id, ClusterObservation())
+        observation = self.observations.get(cell_id, ClusterObservation())
+        manifest = self.applied.get((namespace, "StatefulSet", "cell"))
+        if manifest is not None:
+            containers = manifest.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+            env = {entry.get("name"): entry.get("value") for entry in (containers[0].get("env") or [])} if containers else {}
+            engines = env.get("EXOMEM_MEDIA_ENGINES")
+            if engines != observation.statefulset_media_engines:
+                observation = dataclasses.replace(observation, statefulset_media_engines=engines)
+        return observation
 
     def observe_cells(self, cells: dict[str, str]) -> dict[str, ClusterObservation | Exception]:
         results: dict[str, ClusterObservation | Exception] = {}
@@ -187,6 +195,44 @@ class FakeClusterGateway:
         self, *, csi_driver: str
     ) -> tuple[dict[str, int | None], dict[str, int], dict[str, int], set[str]]:
         return CapacityObservation()
+
+    # Per-node (allocatable, reserved) memory bytes for the image-view fit check;
+    # an empty map claims no node, a raise on the call a failed API read.
+    node_memory_map: dict[str, tuple[int, int]] | None = None
+    node_memory_fails = False
+
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
+        """The real read's shape: the map supplies other pods' pressure, and each cell pod
+
+        pinned to a node reserves what its applied StatefulSet requests, as the scheduler
+        accounts it. `node_memory_job_pods` adds (cell_id, node, mib) rows that count in
+        reserved but never in the cell's own request, as a Job's pod reads.
+        """
+        if self.node_memory_fails:
+            raise TimeoutError("the API server did not answer")
+        out: dict[str, tuple[int, int, dict[str, int]]] = {}
+        nodes = set(self.node_memory_map or {})
+        nodes |= {node for _cell, node, _mib in getattr(self, "node_memory_job_pods", [])}
+        for node in sorted(nodes):
+            allocatable, reserved = (self.node_memory_map or {}).get(node, (0, 0))
+            cells: dict[str, int] = {}
+            for cell_id, observation in self.observations.items():
+                if (observation.pv_node or observation.pod_node) != node:
+                    continue
+                manifest = self.applied.get(("exo-cell-" + cell_id, "StatefulSet", "cell"))
+                if manifest is None:
+                    continue
+                containers = manifest.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+                request = (containers[0].get("resources", {}).get("requests", {}) or {}).get("memory") if containers else None
+                if not request:
+                    continue
+                cells[cell_id] = memory_mib(request) * 1024 * 1024
+                reserved += cells[cell_id]
+            for _cell_id, pod_node, mib in getattr(self, "node_memory_job_pods", []):
+                if pod_node == node:
+                    reserved += mib * 1024 * 1024
+            out[node] = (allocatable, reserved, cells)
+        return out
 
     def local_capacity_inputs(self, local) -> LocalCapacityObservation:
         return LocalCapacityObservation()

@@ -367,6 +367,9 @@ class ClusterObservation:
     statefulset_backup_retry_after: datetime | None = None
     statefulset_backup_retry_minutes: int | None = None
     statefulset_render_digest: str | None = None
+    # The applied template's EXOMEM_MEDIA_ENGINES: which media engines the
+    # cell currently renders, for decisions that must not flap back.
+    statefulset_media_engines: str | None = None
     # D3: an hourly backup's recorded outcome (its snapshot id, or "failed").
     # While set, the hold only removes its clone and snapshot.
     statefulset_backup_outcome: str | None = None

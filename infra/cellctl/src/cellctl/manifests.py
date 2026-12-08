@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -314,6 +315,21 @@ class ResourceSettings:
 # it: requests.cpu, requests.memory and limits.cpu still equal the serving pod's
 # values, so a Job next to the serving pod is bounded by those.
 JOB_MEMORY_LIMIT_MIB = 1024
+# The decode budget of a cell pod that selects the `images` engine (spec
+# preserved-image-access, "Agents see stored images as image content": a Cloud
+# cell decodes each image in a bounded child): the child's
+# whole cap, measured against the image pixel ceiling with margin. It must
+# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB):
+# the scheduler sees the same number the child's VmData limit enforces.
+IMAGE_VIEW_MEMORY_MIB = 1024
+# The fraction of the pod's cgroup limit the media brakes admit work under —
+# media_brakes' default admission fraction, tied to it by test.
+MEDIA_ADMISSION_FRACTION = 0.8
+# The raise the scheduler sees. cgroup memory.max grows by the raise, but
+# admission takes only MEDIA_ADMISSION_FRACTION of it, so the raise is the
+# budget divided by the fraction: less, and ingestion loses headroom to the
+# image reserve the budget subtracts whole.
+IMAGE_VIEW_RAISE_MIB = math.ceil(IMAGE_VIEW_MEMORY_MIB / MEDIA_ADMISSION_FRACTION)
 # Requests of one backup/restore Job pod.
 JOB_CPU_REQUEST = "100m"
 JOB_MEMORY_REQUEST = "256Mi"
@@ -330,6 +346,16 @@ def _memory_mib(quantity: str) -> int:
 
 def _quota_memory_limit(memory_limit: str, jobs: int) -> str:
     return _memory(_memory_mib(memory_limit) + jobs * JOB_MEMORY_LIMIT_MIB)
+
+
+def raise_memory(quantity: str, mib: int) -> str:
+    """A Gi/Mi quantity raised by `mib` MiB."""
+    return _memory(_memory_mib(quantity) + mib)
+
+
+def memory_mib(quantity: str) -> int:
+    """A Gi/Mi memory quantity in MiB; anything else is a chart-value error."""
+    return _memory_mib(quantity)
 
 
 @dataclass(frozen=True)

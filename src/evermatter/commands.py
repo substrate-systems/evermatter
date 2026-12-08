@@ -6059,7 +6059,7 @@ def op_note(
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
 
-    Six note types (the folders sit under `Notes/` in a `nested` vault):
+    Six note types (the `Notes/` parent and partition subfolders exist only in a `nested` vault):
     - `research-note`: project-scoped findings. `project` REQUIRED.
       → `Research/<Project>/<slug>.md`
     - `insight`: cross-cutting claim. Optional `projects` (plural).
@@ -11842,10 +11842,11 @@ def op_read_media(
     if media == "image":
         from . import cloud_cell
 
-        if cloud_cell.cloud_mode_enabled():
+        if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: Evermatter Cloud does not show images yet; "
-                "download the original with `evermatter cloud download`"
+                "IMAGE_VIEW_UNAVAILABLE: this cell is not running the image-view engine, so it cannot "
+                "show images. Download the original with `evermatter cloud download`, or ask the "
+                "operator to check the cell's media engine selection"
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:
@@ -16506,11 +16507,6 @@ def op_query_dataset(
     )
 
 
-def remember_description(project_keys_hint: str) -> str:
-    """The `create_note` MCP description with the live project-key hint substituted."""
-    return (op_remember.__doc__ or "").replace("__PROJECT_KEYS_HINT__", project_keys_hint)
-
-
 def op_inspect_captured_sources(
     vault_root: Path,
     system: str,
@@ -16714,16 +16710,6 @@ def op_govern_memory(
         operation=operation,
         **{name: value for name, value in values.items() if value is not None},
     )
-
-
-def note_description(project_keys_hint: str) -> str:
-    """The `note` MCP description with the live project-key hint substituted in.
-
-    `note` is a hand-registered MCP exception precisely because its description is
-    per-vault: the build injects the current project-key list/contract here so the
-    tool schema advertises live keys instead of a frozen list.
-    """
-    return (op_note.__doc__ or "").replace("__PROJECT_KEYS_HINT__", project_keys_hint)
 
 
 # --------------------------------------------------------------------------- #
@@ -17622,7 +17608,7 @@ def _build_commands() -> tuple[Command, ...]:
         desc = leaf.__doc__ or ""
         if name == "note":
             # Keep the registry description (OpenAPI/help) free of the MCP-only
-            # placeholder; the live-hint substitution happens at MCP registration.
+            # placeholder: a fixed hint stands in for the live per-vault one.
             desc = desc.replace(
                 "__PROJECT_KEYS_HINT__", "(any slug; unknown keys auto-register on first use)"
             )
@@ -18476,9 +18462,9 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
             SurfaceExclusion(
                 command="read_media",
                 reason=(
-                    "This cell has not selected the on-demand frame engine."
+                    "This cell has not selected the on-demand frame or image-view engine."
                 ),
-                lifted_when="the cell selects the frame engine",
+                lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
                 command="approve_procedure",
@@ -18502,18 +18488,42 @@ def commands_for(surface: str, *, expose_tier2: bool = True) -> tuple[Command, .
     return tuple(c for c in COMMANDS if surface in c.surfaces and (expose_tier2 or c.tier == 1))
 
 
-def _cloud_frames_selected() -> bool:
+def _cloud_engine_selected(engine: str) -> bool:
+    """Whether this Cloud cell's deployment selects `engine` (unset on Cloud means none)."""
     from . import media_engines
 
-    return media_engines.FRAMES in media_engines.enabled_engines(
+    return engine in media_engines.deployed_engines(
         {**os.environ, cloud_cell_module.CLOUD_MODE_ENV: "1"}
     )
 
 
+def _cloud_frames_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.FRAMES)
+
+
+def _cloud_images_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.IMAGES)
+
+
+def _cloud_previews_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.PREVIEWS)
+
+
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
-#: Lifted when a cell decodes images in an owned child under the media brakes, as frames are.
+#: Each entry lifts when the cell selects the engine that serves the action; until then the
+#: surface cannot even spell it, so a search's media_view move is never offered for it.
+#: One map from the withheld action to its reason and the engine selection that lifts it —
+#: two parallel maps with the same keys would drift on the next engine.
 CLOUD_WITHHELD_ACTIONS = MappingProxyType({
-    ("read_media", "image"): "Images decode in the serving process, and a cell runs no decode child for them yet.",
+    ("read_media", "image"): ("the cell is not running the image-view engine", _cloud_images_selected),
+    ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
+    ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
 })
 
 
@@ -18523,7 +18533,8 @@ def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExc
         exclusion
         for exclusion in CLOUD_SURFACE_EXCLUSIONS.values()
         if not (upload_bridge and exclusion.lifted_by_upload_bridge)
-        and not (exclusion.command == "read_media" and _cloud_frames_selected())
+        and not (exclusion.command == "read_media"
+                 and (_cloud_frames_selected() or _cloud_images_selected() or _cloud_previews_selected()))
     )
 
 
@@ -18565,12 +18576,16 @@ def product_commands_for(
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:
-    if not any(name == command.name for name, _action in CLOUD_WITHHELD_ACTIONS):
+    withheld = {
+        key: reason for key, (reason, lifted) in CLOUD_WITHHELD_ACTIONS.items()
+        if not lifted()
+    }
+    if not any(name == command.name for name, _action in withheld):
         return command
     return replace(command, renderings=tuple(
         replace(rendering, variants=tuple(
             variant for variant in rendering.variants
-            if (command.name, variant.action) not in CLOUD_WITHHELD_ACTIONS
+            if (command.name, variant.action) not in withheld
         ))
         for rendering in command.renderings
     ))
