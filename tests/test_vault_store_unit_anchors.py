@@ -1879,4 +1879,7 @@ def test_a_write_replaces_the_stale_record_that_the_anchor_writer_left(served, w
     _observe_with_its_review(served, "Log the tide table.", related=related)
 
     assert b"Log the tide table." in stored_body(served, LIFECYCLE_PAGE)
-    assert reconcile.reconcile(served).as_dict()["lifecycle_prepared_cleaned"] == []
+    assert projector.Projector(served, run=lambda work: work(writer)).run_pass().held == 0
+    settled = reconcile.reconcile(served).as_dict()
+    assert settled["lifecycle_prepared_summary"]["stale"] == 0
+    assert settled["lifecycle_prepared_cleaned"] == []
