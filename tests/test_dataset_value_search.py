@@ -9,8 +9,9 @@ import time
 from pathlib import Path
 
 import pytest
+from test_context_task_context import _clock_at
 
-from evermatter import commands, dataset_values, find, preserve
+from evermatter import commands, dataset_values, find, freshness, lexstore, preserve, request_budget
 from evermatter.governance import egress, membership, policy
 from evermatter.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 
@@ -689,3 +690,89 @@ def test_a_card_that_failed_to_read_once_is_found_after_the_next_write(vault, mo
     _note(vault, "Notes/Insights/unrelated.md", "An unrelated insight.", updated="2026-11-23", number=8)
     freshness.on_files_changed(vault, changed=[vault / "Knowledge Base" / "Notes/Insights/unrelated.md"])
     assert result.path in _paths(_find(vault, ACCOUNT))
+
+
+LANE_QUERY = "Brightwater Haulage IBAN"
+
+
+def _bound(budget: request_budget.RequestBudget | None):
+    token = request_budget.set_current(budget)
+    return lambda: request_budget.reset_current(token)
+
+
+def test_a_value_search_stops_inside_its_match_when_the_deadline_arrives(vault, monkeypatch):
+    """Matching ran every query and every candidate whole once started, so a loaded host spent seconds past the
+    deadline here. The lane keeps what it matched, the budget names it, and nothing raises."""
+    _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    assert _find(vault, LANE_QUERY)  # builds the rows the next searches read
+    queries: list[tuple] = []
+    real = dataset_values._group_expression
+
+    def counting(*args, **kwargs):
+        queries.append(args)
+        return real(*args, **kwargs)
+
+    def search() -> dataset_values.Lane:
+        return dataset_values.search(vault, query=LANE_QUERY, scope="kb", admit_path=None, limit=3)
+
+    monkeypatch.setattr(dataset_values, "_group_expression", counting)
+    search()
+    assert len(queries) > 2, "with time left the lane runs several queries, so the cut below is measured against them"
+
+    queries.clear()
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=50)
+
+    def deadline_during_the_first_query(*args, **kwargs):
+        clock[0] = budget.deadline + 1.0
+        return counting(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_values, "_group_expression", deadline_during_the_first_query)
+    unbind = _bound(budget)
+    try:
+        lane = search()
+    finally:
+        unbind()
+
+    assert len(queries) == 1
+    assert dataset_values.LANE in budget.truncated
+    assert lane.failed == ()
+
+
+def test_a_catalogue_read_the_deadline_stops_cuts_the_value_lane_and_raises_nothing(vault, monkeypatch):
+    """The lane reads inside the search's budget scope, where a stopped catalogue read arrives as the
+    search's deadline refusal — the handler `_load_recall_projection` converts `CatalogUnavailable` in.
+    The lane is cut there, so the call keeps its page hits and the budget names the lane."""
+    result = _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    _note(vault, "Notes/shared/ledger.md", f"Shared ledger {ACCOUNT}", updated="2026-11-01", number=2)
+    assert "Knowledge Base/Notes/shared/ledger.md" in _paths(_find(vault, ACCOUNT))
+    budget = request_budget.RequestBudget(seconds=50)
+    armed = []
+    real_find = find.find
+
+    def arm_after_find(*args, **kwargs):
+        found = real_find(*args, **kwargs)
+        if request_budget.current() is not None:
+            armed.append(True)  # only inside the budgeted call's value lane, so the warm find works
+        return found
+
+    monkeypatch.setattr(find, "find", arm_after_find)
+    real_live = freshness.recall_is_live
+
+    def deadline_stopped_read(root, scope):
+        if armed:
+            raise lexstore.CatalogUnavailable(lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "sqlite"))
+        return real_live(root, scope)
+
+    monkeypatch.setattr(freshness, "recall_is_live", deadline_stopped_read)
+    unbind = _bound(budget)
+    try:
+        response = commands.op_find(vault, query=ACCOUNT, mode="keyword", graph=False, limit=15)
+    finally:
+        unbind()
+
+    assert dataset_values.LANE in budget.truncated
+    assert "recall_projection" not in budget.truncated
+    hits = _paths(response["hits"])
+    assert "Knowledge Base/Notes/shared/ledger.md" in hits, "the lane's stop cost the page hits the call held"
+    assert result.path not in hits, "only the value lane finds this dataset"

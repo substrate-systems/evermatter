@@ -809,17 +809,18 @@ def test_an_older_service_that_refuses_attribution_still_serves_the_packet(
 
     monkeypatch.setattr(retrieve_hook, "_rest_port", lambda: 1234)
     answer_requests(monkeypatch, fake_urlopen)
-    packet = retrieve_hook._fetch_packet_via_rest(
-        "continue", _lane(), "", 1.0, retrieve_hook.attribution("s")
-    )
+    # Every identity field is set here: whether `attribution()` derives a repository key depends on the checkout's remote.
+    attribution = {"client": "claude-code", "session": "s", "workspace": "w" * 16, "repository": "r" * 16}
+    packet = retrieve_hook._fetch_packet_via_rest("continue", _lane(), "", 1.0, attribution)
 
     assert packet == {"abstained": True, "ok": 1}
-    # Stepped down one field at a time: first without the workspace key a
-    # service older than it refuses, then without attribution at all.
-    assert [("client" in body, "workspace" in body) for body in bodies] == [
-        (True, True),
-        (True, False),
-        (False, False),
+    # Stepped down one field at a time, newest first: without the repository
+    # key, then without the workspace key, then without attribution at all.
+    assert [("client" in body, "repository" in body, "workspace" in body) for body in bodies] == [
+        (True, True, True),
+        (True, False, True),
+        (True, False, False),
+        (False, False, False),
     ]
 
 

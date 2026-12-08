@@ -59,6 +59,10 @@ MAX_NAMES_PER_CALL = 64
 #: a call that ran out of names reports how many calls and how much time it
 #: could not name instead of dropping them.
 OVERFLOW_SPAN = "spans.overflow"
+#: Spans a call always records under their own names, even after it has used every other slot. The
+#: ledger's leaf and post-filter time come from these two; summed into the overflow slot with a
+#: generated name's time, they stopped saying where the call spent its seconds.
+RESERVED_SPANS = ("command.leaf", "command.postfilter")
 #: Calls tracked at once, so a missed pop cannot leak indefinitely. The
 #: middleware pops unconditionally; this and the TTL are independent guards for
 #: paths that never reach it, such as a direct test harness.
@@ -190,9 +194,11 @@ def record_span(
                 _SPANS[token] = entry
             names: dict[str, list[float]] = entry["names"]
             slot = names.get(clean)
-            if slot is None and len(names) >= MAX_NAMES_PER_CALL - 1:
-                clean, fields = OVERFLOW_SPAN, None
-                slot = names.get(clean)
+            if slot is None and clean not in RESERVED_SPANS:
+                unrecorded_reserved = sum(1 for name in RESERVED_SPANS if name not in names)
+                if len(names) >= MAX_NAMES_PER_CALL - 1 - unrecorded_reserved:
+                    clean, fields = OVERFLOW_SPAN, None
+                    slot = names.get(clean)
             if slot is None:
                 names[clean] = [1.0, float(elapsed_ms)]
             else:

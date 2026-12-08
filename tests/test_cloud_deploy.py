@@ -33,7 +33,7 @@ spec.loader.exec_module(cloud_deploy)
 
 ANSWERS = json.loads((ROOT / "tests/fixtures/cloud-deploy/answers.json").read_text(encoding="utf-8"))
 DEPLOY_TOKEN = "deploy-token-value-that-must-never-be-printed"  # noqa: S105 - a test value
-ALERT_URL = "https://app.example.test/api/exomem/alerts/alert-capability-that-must-never-be-printed"
+ALERT_URL = "https://app.example.test/api/evermatter/alerts/alert-capability-that-must-never-be-printed"
 DIGEST = "sha256:" + "2" * 64
 IMAGE = f"ghcr.io/substrate-systems/evermatter@{DIGEST}"
 ENV = {
