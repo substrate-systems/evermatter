@@ -20,7 +20,7 @@ None.
 
 ### Modified Capabilities
 
-- `cloud-operator-access`: agent sessions hold only the routine reader; root host access, the admin kubeconfig, production Ansible and credential rotation are operator break-glass.
+- `cloud-operator-access`: agent sessions hold only the routine reader; root host access, the admin kubeconfig, production Ansible and credential rotation are operator operator-only access.
 - `cloud-node-pool`: K3s credentials stay out of rendered configuration, and a server-token change outside a rotation is refused.
 
 ## Impact
@@ -30,3 +30,5 @@ None.
 - `docs/runbooks`: operator-access, secret-handoff, restore and snapshot instructions.
 - `infra/cloud-rehearsal`: K3s-link rendering and rotation checks.
 - No application API, tenant data contract or cell behaviour changes.
+
+This static operator-only access is not time-bounded or audited by this change.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-only break-glass rotation of the K3s tokens and etcd snapshot key.
+"""Operator-only operator-only rotation of the K3s tokens and etcd snapshot key.
 
 Never run this in an agent session. The script never prints a secret: command
 output is captured, credentials travel only on a transport's standard input or
