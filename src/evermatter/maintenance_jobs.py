@@ -1341,10 +1341,14 @@ def checkpoint(phase: str, done: int | None = None, total: int | None = None) ->
     raise_if_stopped()
     with _write(live.vault_root) as conn:
         row = conn.execute("SELECT cancel_requested FROM jobs WHERE run_id = ?", (live.run_id,)).fetchone()
+        # A new phase starts its own count: the previous phase's counts never carry into it. The SET
+        # expressions read the row as it was, so `phase IS ?` compares with the phase being left.
         conn.execute(
-            "UPDATE jobs SET phase = ?, done = COALESCE(?, done), total = COALESCE(?, total) "
+            "UPDATE jobs SET phase = ?, "
+            "done = CASE WHEN phase IS ? THEN COALESCE(?, done) ELSE COALESCE(?, 0) END, "
+            "total = CASE WHEN phase IS ? THEN COALESCE(?, total) ELSE ? END "
             "WHERE run_id = ? AND state = ?",
-            (phase, done, total, live.run_id, RUNNING),
+            (phase, phase, done, done, phase, total, total, live.run_id, RUNNING),
         )
     if row is not None and row["cancel_requested"]:
         # Another process (the CLI) asked; this process's own cancel set the event already.

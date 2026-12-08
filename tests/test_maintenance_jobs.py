@@ -2108,3 +2108,28 @@ def test_a_cancelled_preview_lists_no_planned_pages(server, vault, monkeypatch) 
     assert cancel["cancel_requested"] is True
     assert final["state"] == "cancelled"
     assert (final["planned"], final["receipt"]["next_cursor"]) == (0, None)
+
+
+def test_checkpoint_starts_each_phase_with_its_own_count(vault) -> None:
+    run_id = "checkpoint-progress"
+    mine, _state_dir = maintenance_jobs._owner()
+    with maintenance_jobs._write(vault) as conn:
+        conn.execute(
+            "INSERT INTO jobs (run_id, mode, flags, plan_id, why, surface, audience, owner, state, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, "reconcile", "{}", "", "", "library", "owner", mine, maintenance_jobs.RUNNING, time.time()),
+        )
+    live = maintenance_jobs._Live(run_id=run_id, vault_root=vault, mode="reconcile")
+    token = maintenance_jobs._JOB.set(live)
+    try:
+        maintenance_jobs.checkpoint("a", 3, 3)
+        maintenance_jobs.checkpoint("a")
+        with principal_module.library_scope():
+            assert maintenance_jobs.job_status(vault, run_id)["progress"] == {"done": 3, "total": 3}
+
+        maintenance_jobs.checkpoint("b")
+
+        with principal_module.library_scope():
+            assert maintenance_jobs.job_status(vault, run_id)["progress"] == {"done": 0, "total": None}
+    finally:
+        maintenance_jobs._JOB.reset(token)
