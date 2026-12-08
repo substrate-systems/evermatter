@@ -356,7 +356,7 @@ spec:
 # Ingress: the restore workers, and the serving Pods that register an import, in cell namespaces (every one
 # carries exomem.io/cloud-cell); the metrics port only from the named scraper namespace. Egress: the control
 # database, the API server at its own address on 6443 (kube-router evaluates egress after DNAT, so the Service
-# IP does not match), cluster DNS, and Substrate's signing endpoint over public HTTPS.
+# IP does not match), cluster DNS, and Substrate and object storage over public HTTPS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -420,6 +420,10 @@ spec:
             except:
               {{- .Values.cells.jobEgressExcept | toYaml | nindent 14 }}
         {{- range $executor.substrateEgressCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        {{- range $executor.stagingEgressCidrs }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}

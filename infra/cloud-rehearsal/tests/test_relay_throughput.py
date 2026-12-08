@@ -1,11 +1,13 @@
 import json
 from types import SimpleNamespace
 
+from cloud_rehearsal import platform
 from cloud_rehearsal.__main__ import object_storage_shape
 from cloud_rehearsal.relay_throughput import (
     BLOCK_BYTES,
     MARKER,
     MEASUREMENT_SCRIPT,
+    executor_values,
     largest_archive_at_deadline,
     measurement_pod,
     parse_measurement_log,
@@ -59,6 +61,49 @@ def test_measurement_pod_is_one_pack_shaped_pod_with_the_executor_audience_and_c
     env = {item["name"]: item["value"] for item in container["env"]}
     assert env["MEASUREMENT_BLOCK_BYTES"] == str(BLOCK_BYTES)
     assert env["MEASUREMENT_ARCHIVE_BYTES"] == str(64 * 1024**2)
+
+
+class _ObjectStore:
+    ip = "172.20.0.10"
+
+    def endpoint(self, *, from_host=False):
+        return f"https://{self.ip}"
+
+
+def _render_context(tmp_path):
+    stack = SimpleNamespace(
+        workdir=tmp_path, run_id="relayrender", object_store=_ObjectStore(),
+        postgres=SimpleNamespace(ip="172.20.0.11"), k3s=SimpleNamespace(ip="172.20.0.12"),
+    )
+    return SimpleNamespace(
+        stack=stack,
+        images=SimpleNamespace(
+            cellctl="rehearsal.local/exomem-cellctl@sha256:" + "a" * 64,
+            gateway="ghcr.io/substrate-systems/substrate-gateway@sha256:" + "b" * 64,
+        ),
+        substrate=SimpleNamespace(secrets=SimpleNamespace(ingress_source_value="x" * 32)),
+    )
+
+
+def test_executor_values_render_through_the_platform_chart_schema_and_egress_guard(tmp_path):
+    """Regression: the relay render failed the cellctl image schema, then the private-range egress guard."""
+    ctx = _render_context(tmp_path)
+    image = "ghcr.io/substrate-systems/evermatter-protected-executor@sha256:" + "c" * 64
+    values = executor_values(ctx, image)
+
+    rendered = platform.render_chart(
+        ctx.stack, values, show_only=("templates/protected-executor.yaml",), dependencies=True,
+    )
+
+    assert values["cellctl"]["image"].endswith("@sha256:" + "a" * 64)
+    assert values["cells"]["jobEgressExcept"] == [
+        *platform.CHART_JOB_EGRESS_EXCEPT, platform.K3S_POD_CIDR, platform.K3S_SERVICE_CIDR,
+    ]
+    deployment = next(doc for _, doc in rendered if doc["kind"] == "Deployment")
+    assert deployment["spec"]["template"]["spec"]["containers"][0]["image"] == image
+    policy = next(doc for _, doc in rendered if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "exomem-protected-executor")
+    egress_443 = next(rule for rule in policy["spec"]["egress"] if rule["ports"][0]["port"] == 443)
+    assert {"ipBlock": {"cidr": "172.20.0.10/32"}} in egress_443["to"]
 
 
 def test_relay_mode_setup_uses_tls_storage_and_a_versioned_bucket():

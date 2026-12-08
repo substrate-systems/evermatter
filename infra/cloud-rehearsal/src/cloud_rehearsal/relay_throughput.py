@@ -23,7 +23,7 @@ from cellctl.manifests import namespace_name
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from . import platform, tls
+from . import build, platform, substrate, tls
 from .infra import STAGING_BUCKET
 from .report import StepFailure
 
@@ -125,26 +125,62 @@ def _secret(namespace: str, name: str, data: dict[str, str], *, secret_type: str
             "data": {key: base64.b64encode(value.encode()).decode() for key, value in data.items()}}
 
 
+def executor_values(ctx: Context, image: str) -> dict[str, Any]:
+    """The relay executor's values, built on the same complete tree the platform rehearsal renders."""
+    values = platform.chart_values(
+        ctx.stack,
+        platform.PlatformConfig(
+            cellctl_image=ctx.images.cellctl,
+            gateway_image=ctx.images.gateway,
+            cell_repository=build.CELL_REPOSITORY,
+            backup_window="2-5",
+            public_base_url=substrate.PUBLIC_BASE_URL,
+            mcp_path=substrate.MCP_PATH,
+            trusted_ingress_source_value=ctx.substrate.secrets.ingress_source_value,
+        ),
+    )
+    values["cert-manager"]["enabled"] = True
+    values["edge"] = {"apiServerCidrs": [f"{ctx.stack.k3s.ip}/32"]}
+    # Closed cell operations exist only where the gateway signs proofs; the executor render carries
+    # the same platform posture even though the gateway template itself is not applied here.
+    values["cloudGateway"]["artifactTransportEnabled"] = True
+    # Artifact transport is part of the same closed signing posture. These objects are not applied
+    # with the executor, but the full chart validates their cross-template consistency.
+    values["artifactBroker"] = values.get("artifactBroker", {}) | {
+        "enabled": True,
+        "image": "ghcr.io/substrate-systems/evermatter@sha256:" + "a" * 64,
+        "endpoint": "http://10.43.0.25:8767", "cellIds": ["aaaaaaaaaaaaaaaa"],
+    }
+    values["cells"]["jobEgressExcept"] = [
+        *platform.CHART_JOB_EGRESS_EXCEPT, platform.K3S_POD_CIDR, platform.K3S_SERVICE_CIDR,
+    ]
+    values["operatorDeploy"] = values.get("operatorDeploy", {}) | {
+        # Closed pod templates require the release-verification posture even though this render applies
+        # only the executor template. The values are the rehearsal's, not a second copy of the chart tree.
+        "enabled": True, "sourceRepository": "substrate-systems/evermatter",
+        "registryReadSecretName": "registry-read", "minimumRelease": "1.2.3",
+    }
+    values["cellOperations"] = values.get("cellOperations", {}) | {
+        "enforcePodTemplates": True, "allowProtectedExports": True,
+        "grantPublicKeys": [_public_key()], "proofPublicKeys": [_public_key()],
+    }
+    values["protectedExecutor"] = {
+        "enabled": True, "image": image, "namespace": EXECUTOR_NAMESPACE,
+        "substrateOrigin": substrate.PUBLIC_BASE_URL,
+        "substrateEgressCidrs": [],
+        # The chart's public-HTTPS egress excludes private ranges. The rehearsal's object-storage
+        # double is private, so admit only its own address, as a private staging dependency.
+        "stagingEgressCidrs": [f"{ctx.stack.object_store.ip}/32"],
+    }
+    return values
+
+
 def install_executor(ctx: Context, image: str) -> str:
     """Install the chart-rendered executor, with cert-manager's two certificates replaced by rehearsal PKI."""
-    # render_chart wants the complete values tree the template reads; only the executor template is emitted.
-    values = {
-        "cellctl": platform.cellctl_values(ctx.stack, image="", cell_repository="example/rehearsal"),
-        "cellData": platform.cell_data_values(ctx.stack),
-        "cells": {"jobEgressExcept": [platform.K3S_POD_CIDR, platform.K3S_SERVICE_CIDR]},
-        "cellOperations": {
-            "enforcePodTemplates": True, "allowProtectedExports": True,
-            "grantPublicKeys": [_public_key()], "proofPublicKeys": [_public_key()],
-        },
-        "protectedExecutor": {
-            "enabled": True, "image": image, "namespace": EXECUTOR_NAMESPACE,
-            "substrateOrigin": "https://substrate.rehearsal.test",
-            "substrateEgressCidrs": [],
-        },
-        "cert-manager": {"enabled": True},
-        "edge": {"apiServerCidrs": [f"{ctx.stack.k3s.ip}/32"]},
-    }
-    rendered = platform.render_chart(ctx.stack, values, show_only=("templates/protected-executor.yaml",))
+    values = executor_values(ctx, image)
+    rendered = platform.render_chart(
+        ctx.stack, values, show_only=("templates/protected-executor.yaml",), dependencies=True,
+    )
     excluded = {"Issuer", "Certificate", "PrometheusRule"}
     documents = [doc for _, doc in rendered if doc["kind"] not in excluded]
     pki = tls.make_pki(ctx.stack.workdir / "executor-tls", (EXECUTOR_SERVICE,))
@@ -163,7 +199,8 @@ def install_executor(ctx: Context, image: str) -> str:
     ctx.kubectl("rollout", "status", f"deployment/{EXECUTOR_NAME}", "--namespace", EXECUTOR_NAMESPACE, "--timeout=240s")
     ctx.report.overlays.append(
         "protected executor measurement: cert-manager's issuer and leaf are replaced by the rehearsal CA; "
-        "the executor workload, service, RBAC, network policy and 500m/384Mi limits render from the platform chart")
+        "the executor workload, service, RBAC, network policy and 500m/384Mi limits render from the platform chart, "
+        "with private HTTPS egress admitted only to the rehearsal object store's /32")
     return ca_pem
 
 
