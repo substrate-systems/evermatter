@@ -168,15 +168,14 @@ jobs:
       - name: Run the contended and idle Records cells
         timeout-minutes: 230
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_RECORDS_DRILL_ROWS: "5000,100000"
-          EXOMEM_RECORDS_DRILL_SECONDS: "60"
-          EXOMEM_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
-          EXOMEM_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
+          EVERMATTER_RECORDS_DRILL_ROWS: "5000,100000"
+          EVERMATTER_RECORDS_DRILL_SECONDS: "60"
+          EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
           -p no:randomly -q -rP --timeout 13800
@@ -205,17 +204,16 @@ jobs:
       - name: Run the paired served save drill
         timeout-minutes: 230
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_READERS_DRILL_PAGES: ${{ inputs.pages }}
-          EXOMEM_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
-          EXOMEM_ADMISSION_DRILL_UNITS: "5"
-          EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET: "1"
-          EXOMEM_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
-          EXOMEM_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EVERMATTER_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EVERMATTER_ADMISSION_DRILL_UNITS: "5"
+          EVERMATTER_SERVED_WRITE_DRILL_REQUIRE_TARGET: "1"
+          EVERMATTER_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
+          EVERMATTER_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_served_write_load.py
           -p no:randomly -q -rP
