@@ -93,11 +93,23 @@ def _secret_exists(core: k8s.CoreV1Api, namespace: str) -> bool:
     return True
 
 
+def _namespace_exists(core: k8s.CoreV1Api, name: str) -> bool:
+    try:
+        core.read_namespace(name)
+    except ApiException as error:
+        if error.status == 404:
+            return False
+        raise
+    return True
+
+
 def ensure_cell_key(
     core: k8s.CoreV1Api, key_store: PrefixKeyStore, namespace: k8s.V1Namespace, granted: Collection[str] = (),
+    listed: Collection[str] | None = None,
 ) -> bool:
     """Creates the cell's key and Secret if the Secret is missing. Returns whether it did. A cell that a
-    valid deletion grant names gets no key, even when its namespace appears again."""
+    valid deletion grant names gets no key, even when its namespace appears again. `listed` holds every
+    namespace name of the listing this call comes from; without one, the other name is read directly."""
 
     name = namespace.metadata.name
     cell_id = cell_id_from_namespace(name)
@@ -108,12 +120,8 @@ def ensure_cell_key(
     other = names[0] if name == names[1] else names[1]
     # Release boundary: an older custodian ignores evm-cell namespaces, so the
     # writer flip waits until this custodian runs everywhere.
-    try:
-        core.read_namespace(other)
-    except ApiException as error:
-        if error.status != 404:
-            raise
-    else:
+    twin = _namespace_exists(core, other) if listed is None else other in listed
+    if twin:
         logger.error("key custodian: cell %s has both namespaces; refusing to rotate its object-store key", cell_id)
         return False
     if _secret_exists(core, name):
@@ -140,15 +148,16 @@ def ensure_cell_key(
 
 def _ensure_each(
     core: k8s.CoreV1Api, key_store: PrefixKeyStore, namespaces, beat: Callable[[], None],
-    granted: Collection[str] = (),
+    granted: Collection[str] = (), listed: Collection[str] | None = None,
 ) -> None:
     """One namespace's failure never stops the others: the next sweep tries it again. `beat` runs
     after every attempt, so a provider outage that fails each namespace in turn never ages the
-    heartbeat; only a call that hangs past its own timeout does."""
+    heartbeat; only a call that hangs past its own timeout does. `listed` is passed on to
+    `ensure_cell_key`."""
 
     for namespace in namespaces:
         try:
-            ensure_cell_key(core, key_store, namespace, granted)
+            ensure_cell_key(core, key_store, namespace, granted, listed)
         except Exception as error:  # noqa: BLE001 - a provider or API error is retried by the next sweep
             logger.error("key custodian: cell namespace %s not served: %s",
                          namespace.metadata.name, describe_error(error))
@@ -350,7 +359,9 @@ def serve(
             listing = core.list_namespace()
             beat()
             grants_read = purger.refresh() if purger is not None else False
-            _ensure_each(core, key_store, listing.items, beat, granted())
+            # The full listing shows every namespace, so a twin is found without one read per cell.
+            listed = {item.metadata.name for item in listing.items}
+            _ensure_each(core, key_store, listing.items, beat, granted(), listed)
             if purger is not None:
                 purger.sweep(beat, grants_read=grants_read)
             for event in watch.Watch().stream(

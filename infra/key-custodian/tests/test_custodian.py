@@ -149,3 +149,29 @@ def test_a_twin_namespace_refuses_key_rotation_without_deleting_the_live_key() -
 
     assert list(keys.keys) == [live_key]
     assert core.secrets == {}
+
+
+def test_a_sweep_finds_a_twin_in_its_listing_without_reading_each_namespace() -> None:
+    class NoReads(FakeCore):
+        def read_namespace(self, name: str) -> k8s.V1Namespace:
+            raise AssertionError("the sweep reads no namespace one by one")
+
+    core, keys = NoReads(), FakeKeyStore()
+    twins = [_namespace(f"exo-cell-{CELL}"), _namespace(f"evm-cell-{CELL}")]
+
+    _ensure_each(core, keys, twins, lambda: None, listed={item.metadata.name for item in twins})
+
+    assert keys.keys == {}
+    assert core.secrets == {}
+
+
+def test_a_sweep_serves_a_single_cell_namespace_from_its_listing() -> None:
+    class NoReads(FakeCore):
+        def read_namespace(self, name: str) -> k8s.V1Namespace:
+            raise AssertionError("the sweep reads no namespace one by one")
+
+    core, keys = NoReads(), FakeKeyStore()
+
+    _ensure_each(core, keys, [_namespace(f"evm-cell-{CELL}")], lambda: None, listed={f"evm-cell-{CELL}", "kube-system"})
+
+    assert core.secrets[(f"evm-cell-{CELL}", SECRET)].string_data["keyId"] in keys.keys
