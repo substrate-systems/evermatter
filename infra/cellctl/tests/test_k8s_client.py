@@ -64,6 +64,38 @@ def test_apply_uses_the_cellctl_field_manager_for_server_side_apply() -> None:
     )
 
 
+def test_probe_image_admission_dry_runs_only_the_statefulset_image_change() -> None:
+    resource = Mock()
+    client = ClusterClient.__new__(ClusterClient)
+    client._dynamic = NS(resources=NS(get=Mock(return_value=resource)))
+
+    client.probe_image_admission(NAMESPACE, VERIFIER_IMAGE)
+
+    probe = {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "cell", "namespace": NAMESPACE},
+        "spec": {
+            "template": {
+                "spec": {
+                    "initContainers": [{"name": "cell-init", "image": VERIFIER_IMAGE}],
+                    "containers": [{"name": "exomem", "image": VERIFIER_IMAGE}],
+                },
+            },
+        },
+    }
+    client._dynamic.resources.get.assert_called_once_with(api_version="apps/v1", kind="StatefulSet")
+    resource.server_side_apply.assert_called_once_with(
+        body=probe,
+        name="cell",
+        namespace=NAMESPACE,
+        field_manager="cellctl-admission-probe",
+        content_type="application/apply-patch+yaml",
+        force_conflicts=True,
+        dry_run="All",
+    )
+
+
 def test_a_stale_statefulset_uid_cannot_patch_the_replacement() -> None:
     live = {"uid": "original-uid", "annotations": {HOLD_ANNOTATION: "backup"}}
     observed_uid = live["uid"]

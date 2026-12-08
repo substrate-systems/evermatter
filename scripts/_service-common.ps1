@@ -257,7 +257,7 @@ function Get-ExomemStateHome {
     if ($oldItem -and $oldItem.LinkType -and $newItem -and $newItem.PSIsContainer) {
         $target = @($oldItem.Target)[0]
         # A junction's target can come back with the \\?\ device prefix (or \\?\UNC\ for shares).
-        if ($target.StartsWith("\\?\UNC\")) { $target = "\\" + $target.Substring(7) }
+        if ($target.StartsWith("\\?\UNC\")) { $target = "\\" + $target.Substring(8) }
         elseif ($target.StartsWith("\\?\")) { $target = $target.Substring(4) }
         if (-not [System.IO.Path]::IsPathRooted($target)) {
             $target = Join-Path $base $target

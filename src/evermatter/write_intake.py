@@ -5130,6 +5130,27 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
     }
 
 
+# The lowest open `seq` of each open state is one seek on `intake_state`, whatever the queue's length.
+_OLDEST_OPEN_SQL = (
+    "SELECT MIN(accepted_at) FROM intake WHERE seq IN ("
+    "SELECT MIN(seq) FROM intake WHERE state = ? UNION ALL SELECT MIN(seq) FROM intake WHERE state = ?)"
+)
+# A line on every recall waits no longer than this for the store; a wait that would pass it reads as unknown.
+_OLDEST_OPEN_WAIT_SECONDS = 0.25
+
+
+def oldest_open_age(vault_root: Path) -> float | None:
+    """The age in seconds of the oldest queued or applying save, or None when none is open or the store cannot say.
+
+    `status` counts every state and checks coverage, which a line on each recall must not pay for. This reads the
+    lowest `seq` of each open state, one seek on `intake_state` each, and the `accepted_at` of that save: a `seq`
+    rises with acceptance, so the lowest is the oldest open save. An unreadable store or a late answer is None,
+    never 0, and an alarm needs a number.
+    """
+    row = _declaration_query(vault_root, _OLDEST_OPEN_WAIT_SECONDS, _OLDEST_OPEN_SQL, _OPEN_STATES, empty=(None,))
+    return None if row is None or row[0] is None else round(time.time() - row[0], 1)
+
+
 def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -> dict[str, Any]:
     """Remove one failed or kept save. Open or applied saves are not dismissed.
 

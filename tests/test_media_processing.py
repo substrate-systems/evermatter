@@ -2720,7 +2720,9 @@ def test_process_media_product_leaf_dispatches_process_status_and_retry(vault: P
     status = commands_module.op_process_media(vault, operation="status")
     assert status["operation"] == "status"
     assert status["counts"][media_jobs.PENDING] == 1
-    assert status == commands_module.op_process_media(vault, operation="status")
+    # The disk figures move with every write on the volume, so a repeat read compares the rest.
+    again = commands_module.op_process_media(vault, operation="status")
+    assert {**status, "disk": None} == {**again, "disk": None}
 
     store = media_jobs.MediaJobStore(vault)
     claimed = store.claim_next()
@@ -2848,6 +2850,7 @@ def test_process_media_shows_memory_blocked_work_only_as_waiting(vault: Path) ->
         "jobs",
         "errors",
         "index_refresh",
+        "disk",
     }
     assert status["counts"][media_jobs.PENDING] == 1
     [job] = status["jobs"]
@@ -3429,7 +3432,8 @@ def test_process_media_product_status_is_stably_bounded(vault: Path) -> None:
     first = commands_module.op_process_media(vault, operation="status")
     second = commands_module.op_process_media(vault, operation="status")
 
-    assert first == second
+    # The disk reading is live: free space moves between two calls.
+    assert {**first, "disk": None} == {**second, "disk": None}
     assert first["counts"][media_jobs.PENDING] == total
     assert len(first["jobs"]) == media_jobs.STATUS_JOB_LIMIT
 

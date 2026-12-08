@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import argparse
 import errno
+import functools
+import importlib.metadata
 import os
 import plistlib
 import re
@@ -47,7 +49,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import machine_paths, managed_runtime, service_state_binding
+from . import durable_write, env_compat, machine_paths, managed_runtime, service_state_binding
 
 
 @dataclass(frozen=True)
@@ -299,9 +301,25 @@ class Service:
     pid: int
     runtime: Path | None  # the managed runtime directory, on a managed systemd unit
     state_error: str = ""
-    #: A state root set where the unit file cannot be rewritten: systemd's merged `Environment=` (a
-    #: drop-in overrides the env file) or NSSM's `AppEnvironmentExtra` (the `.env` overrides it).
+    #: A state root set where the unit file cannot be rewritten: systemd's merged `Environment=` (the
+    #: env file overrides it) or NSSM's `AppEnvironmentExtra` (the `.env` overrides it).
     env_pin: str = ""
+
+
+def effective_pin(service: Service) -> str:
+    """The state root the service actually uses: the binding file's pin wins, and the environment
+    pin counts only when the file is silent. That is each platform's own rule — systemd's
+    `EnvironmentFile=` overrides `Environment=` (drop-ins included), and the server loads the
+    Windows `.env` over NSSM's `AppEnvironmentExtra`."""
+    return service.binding.existing or service.env_pin
+
+
+def _systemd_show(service_id: str) -> tuple[str, int]:
+    """The unit's `ActiveState` word and `MainPID` (0 for none) from `systemctl --user show`."""
+    out = _call(["systemctl", "--user", "show", service_id, "--property=ActiveState", "--property=MainPID"])
+    values = dict(line.partition("=")[::2] for line in out.splitlines() if "=" in line)
+    pid = values.get("MainPID", "0")
+    return values.get("ActiveState", ""), int(pid) if pid.isdigit() else 0
 
 
 def _systemd_state(service_id: str) -> tuple[bool, int]:
@@ -309,10 +327,16 @@ def _systemd_state(service_id: str) -> tuple[bool, int]:
 
     `ActiveState`, not the pid: a unit waiting to restart has no main pid yet and would start on its own mid-move.
     """
-    out = _call(["systemctl", "--user", "show", service_id, "--property=ActiveState", "--property=MainPID"])
-    values = dict(line.partition("=")[::2] for line in out.splitlines() if "=" in line)
-    pid = values.get("MainPID", "0")
-    return values.get("ActiveState") not in ("inactive", "failed"), int(pid) if pid.isdigit() else 0
+    state, pid = _systemd_show(service_id)
+    return state not in ("inactive", "failed"), pid
+
+
+def _systemd_active(service_id: str) -> tuple[bool, int]:
+    """The stricter proof `_start` uses: only `ActiveState=active` with a real `MainPID` is up. A
+    crash-looping `Restart=always` unit sits at `activating`/`auto-restart` with `MainPID=0` between
+    tries, and that is not started."""
+    state, pid = _systemd_show(service_id)
+    return state == "active" and pid != 0, pid
 
 
 def _unit_show(service_id: str) -> dict[str, list[str]]:
@@ -347,6 +371,9 @@ def _execstart_words(props: dict[str, list[str]]) -> list[str]:
 
 
 def _launchd_state(service_id: str) -> tuple[bool, int]:
+    """Whether the job is loaded, and its pid (0 when `launchctl print` names none). A loaded job counts
+    as up for detection and stop even without a pid: the shipped plist is KeepAlive, so launchd starts a
+    crashed job again from the environment it loaded, and only a reload puts the rewritten pin in force."""
     try:
         out = _call(["launchctl", "print", f"gui/{os.getuid()}/{service_id}"])
     except ServiceError:
@@ -355,10 +382,31 @@ def _launchd_state(service_id: str) -> tuple[bool, int]:
     return True, int(pids[0]) if pids and pids[0].isdigit() else 0
 
 
-#: The product's entry-point names: the [project.scripts] console scripts in pyproject.toml
-#: (evermatter, kb, exomem) plus the runnable module names (exomem, evermatter, kb_mcp), so a
-#: console-script or a `-m <module>` form both count, and nothing else does.
-PRODUCT_ENTRY_NAMES = ("exomem", "evermatter", "kb", "kb-mcp", "kb_mcp")
+def _launchd_active(service_id: str) -> tuple[bool, int]:
+    """Whether the job truly runs after a start: loaded with a pid, never loaded and waiting to respawn."""
+    loaded, pid = _launchd_state(service_id)
+    return loaded and pid != 0, pid
+
+
+@functools.cache
+def _product_entry_names() -> tuple[str, ...]:
+    """The names a unit's argv[0] or `-m` may carry for this product, read live from the installed
+    distributions' console scripts — never a hand-kept copy that drifts from the packaged entry
+    points. `kb-mcp` counts only when an installed entry point defines it; the runnable modules
+    exomem, evermatter and kb_mcp always do."""
+    modules = set(env_compat.IMPORT_NAMES)
+    try:
+        points = importlib.metadata.entry_points(group="console_scripts")
+    except Exception:  # noqa: BLE001 - any broken distribution's metadata: the module names still identify units
+        points = ()
+    scripts = {
+        point.name
+        for point in points
+        if point.value.split(":", 1)[0].split(".", 1)[0] in modules
+    }
+    return tuple(sorted(scripts | modules))
+
+
 #: Unit-file name prefixes that mark a service as the product's even when its ExecStart is a wrapper.
 UNIT_NAME_PREFIXES = ("exomem", "evermatter")
 #: The launchd label prefix the installer writes (scripts/_service-common.sh renders `com.exomem.*`).
@@ -393,10 +441,10 @@ def _runs_product(words: list[str]) -> bool:
     if not words:
         return False
     argv0 = words[0].rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-    if argv0.removesuffix(".exe").removesuffix(".bat").removesuffix(".cmd") in PRODUCT_ENTRY_NAMES:
+    if argv0.removesuffix(".exe").removesuffix(".bat").removesuffix(".cmd") in _product_entry_names():
         return True
     for index, word in enumerate(words):
-        if word == "-m" and index + 1 < len(words) and words[index + 1].split(".")[0] in PRODUCT_ENTRY_NAMES:
+        if word == "-m" and index + 1 < len(words) and words[index + 1].split(".")[0] in _product_entry_names():
             return True
     return False
 
@@ -483,18 +531,58 @@ def _windows_service_parameters(name: str) -> dict[str, str] | None:
     return params
 
 
+def _windows_args(command_line: str) -> list[str]:
+    """One Windows command line's argument vector, by CommandLineToArgvW's rules: whitespace
+    separates outside quotes, a quoted part with spaces stays one argument, and `\"` is a literal
+    quote while `\\` before a quote halves to one backslash. NSSM's `AppParameters` is such a line."""
+    args, current, backslashes, quoted, started = [], [], 0, False, False
+    for char in command_line:
+        if char == "\\":
+            backslashes += 1
+            started = True
+            continue
+        if char == '"':
+            current.extend("\\" * (backslashes // 2))
+            if backslashes % 2:
+                current.append('"')
+            else:
+                quoted = not quoted
+            backslashes = 0
+            started = True
+            continue
+        current.extend("\\" * backslashes)
+        backslashes = 0
+        if char in " \t" and not quoted:
+            if started:
+                args.append("".join(current))
+                current, started = [], False
+            continue
+        current.append(char)
+        started = True
+    current.extend("\\" * backslashes)
+    if started:
+        args.append("".join(current))
+    return args
+
+
 def _sc_exe_argv(*args: str) -> list[str]:
     """An `sc.exe` call as an argv list. The installer grants the user start and stop rights, so
     `sc.exe stop|start|query` runs unelevated (scripts/install-service.ps1, scripts/upgrade.ps1)."""
     return ["sc.exe", *args]
 
 
+def _sc_state_code(stdout: str) -> int | None:
+    """The numeric STATE code in `sc.exe query` output, or None when it cannot be found."""
+    match = re.search(r"(?m)^\s*STATE\s*:\s*(\d+)", stdout)
+    return int(match.group(1)) if match else None
+
+
 def _sc_state(stdout: str) -> bool | None:
     """Whether `sc.exe query` shows the service up, from the numeric STATE code (1 is stopped; every
     other code, pending included, counts as up). Output it cannot parse means the state is unknown —
     None — and unknown refuses like an unreadable POSIX state unless --service-stopped is given."""
-    match = re.search(r"(?m)^\s*STATE\s*:\s*(\d+)", stdout)
-    return None if match is None else int(match.group(1)) != 1
+    code = _sc_state_code(stdout)
+    return None if code is None else code != 1
 
 
 def _windows_service_names() -> list[str]:
@@ -524,6 +612,13 @@ def _windows_state(service_id: str) -> tuple[bool | None, int]:
     return _sc_state(out), 0
 
 
+def _windows_active(service_id: str) -> tuple[bool, int]:
+    """The stricter proof `_start` uses: only `STATE: 4 RUNNING` is up — a pending state means the
+    service has not reached, or has already left, its run state."""
+    out = _call(_sc_exe_argv("query", service_id), timeout=60)
+    return _sc_state_code(out) == 4, 0
+
+
 def _windows_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
     """The installed services that run the product, each with its `.env` binding and SCM state.
 
@@ -542,7 +637,7 @@ def _windows_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
             continue  # no Parameters subkey at all: nothing to inspect
         if not params.get("Application", "").strip():
             continue  # a Parameters key with no Application is not NSSM: the service script never installed it
-        args = [params.get("Application", ""), *params.get("AppParameters", "").split()]
+        args = [params.get("Application", ""), *_windows_args(params.get("AppParameters", ""))]
         if not _runs_product(args):
             unrewritable = _moving_args_in(args, pending)
             for word in unrewritable:
@@ -597,7 +692,74 @@ def _service_state(service_id: str, platform: str) -> tuple[bool | None, int]:
     return _systemd_state(service_id)
 
 
-def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
+def _env_file_path(value: str) -> Path:
+    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off, and
+    `\\xNN` escapes decode the way the unit file means them."""
+    return Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-")))
+
+
+def _environment_files(props: dict[str, list[str]]) -> list[str]:
+    """The env-file paths the merged unit loads, from `systemctl show`'s `EnvironmentFiles` property.
+
+    Each entry prints as `<path> (ignore_errors=<yes|no>)`; the ` (ignore_errors=` marker, never a
+    bare space, ends an entry, so a path with spaces stays whole."""
+    found = []
+    for value in props.get("EnvironmentFiles", []):
+        for raw in re.findall(r"(.*?)\s*\(ignore_errors=[^)]*\)", value) or [value]:
+            path = raw.strip().lstrip("-")
+            if path:
+                found.append(path)
+    return found
+
+
+def _foreign_mentions(
+    text: str,
+    props: dict[str, list[str]] | None,
+    env_words: list[str],
+    env_files: list[str],
+    pending: list[Move],
+) -> tuple[bool, list[str]]:
+    """Whether a unit that is not the product provably uses the moved state — and what could not be
+    read in finding out. Only readable settings count: a state-root setting it carries, or a setting
+    that names a moving path. What cannot be read proves nothing and never blocks the move, but is
+    named so the report can say the unit was left alone on partial evidence."""
+    mentioned, unreadable = False, []
+    if any(word.partition("=")[0].strip() in service_state_binding.NAMES for word in env_words):
+        mentioned = True
+    words = [*_execstart_words(props or {})]
+    if props is not None:
+        words += [value.strip() for value in props.get("WorkingDirectory", []) if value.strip()]
+        words += [word for word in env_words if word.partition("=")[0].strip() not in service_state_binding.NAMES]
+    if _moving_args_in(words, pending):
+        mentioned = True
+    if _unit_moving_args(text, pending):
+        mentioned = True
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "Environment" and any(
+            word.partition("=")[0].strip() in service_state_binding.NAMES for word in _words(value)
+        ):
+            mentioned = True
+    paths = list(env_files)
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "EnvironmentFile":
+            paths.append(value)
+    for raw in dict.fromkeys(paths):
+        env_path = _env_file_path(raw)
+        try:
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            unreadable.append(str(env_path))
+            continue
+        if any(line.partition("=")[0].strip() in service_state_binding.NAMES for line in lines):
+            mentioned = True
+        if _env_moving_args(lines, pending):
+            mentioned = True
+    return mentioned, unreadable
+
+
+def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[list[Service], list[str]]:
     """Every installed unit the move touches, and a `service:` line for each one it leaves alone.
 
     A unit is collected when its arguments launch the product, its name is the managed unit's own,
@@ -642,10 +804,12 @@ def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
                     left_alone.append(_left_alone_note(service_id))
                 continue
         else:
+            unit_unreadable = False
+            text = ""
             try:
                 text = unit.read_text(encoding="utf-8")
             except (OSError, UnicodeError):
-                pass  # unreadable: keep it only when the name claims it, so the pin read below reports
+                unit_unreadable = True  # keep it only when the name claims it, so the pin read below reports
             vectors = [
                 _words(line.partition("=")[2])
                 for line in text.splitlines()
@@ -653,39 +817,65 @@ def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
             ]
             service_id = unit.name.removesuffix(".service")
             platform = "Linux"
+            show_failed = False
             try:
                 props = _unit_show(service_id)
             except ServiceError:
-                props = None  # what systemd would run cannot be read; a collected unit refuses below
+                # What systemd would run cannot be read. Under --service-stopped the operator has
+                # already vouched for the service, so the unit's own file is the whole record.
+                props = {} if service_stopped else None
+                show_failed = True
+                if service_stopped:
+                    # Without `show`, a pin in the user's own drop-in would go unseen: read those files as
+                    # part of the unit, so a moving path they name still refuses.
+                    for drop_in in sorted(unit.with_name(unit.name + ".d").glob("*.conf")):
+                        try:
+                            text += "\n" + drop_in.read_text(encoding="utf-8")
+                        except (OSError, UnicodeError):
+                            unit_unreadable = True
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
             for word in env_words:
                 key, _, value = word.partition("=")
-                # `Environment=` overrides `EnvironmentFile=`; a drop-in sets it the same way the file does.
+                # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.
                 if key.strip() in service_state_binding.NAMES:
                     env_pin = value.strip().strip('"').strip("'")
-            env_files = [
-                value.split()[0].lstrip("-")
-                for value in (props or {}).get("EnvironmentFiles", [])
-                if value.split() and value.split()[0] != "-"
-            ]
+            env_files = _environment_files(props or {})
             has_env_file = bool(env_files) or any(
                 line.partition("=")[0].strip() == "EnvironmentFile" for line in text.splitlines() if "=" in line
             )
             runs = any(_runs_product(vector) for vector in vectors) or _runs_product(_execstart_words(props or {}))
-            if not (runs or unit.name.startswith(UNIT_NAME_PREFIXES) or has_env_file or env_pin):
-                continue
-            if props is None:
+            if not runs and service_id not in MANAGED_SERVICE_NAMES and not unit.name.startswith(UNIT_NAME_PREFIXES):
+                # A unit that is not the product's blocks only on proof: a readable state-root
+                # setting, or a moving path its settings name. What cannot be read proves nothing —
+                # a failed `systemctl --user show` or an unreadable env file leaves the unit alone,
+                # and the report says so.
+                mentioned, unreadable = _foreign_mentions(text, props, env_words, env_files, pending)
+                if not mentioned:
+                    notes = [f"could not read {path}" for path in unreadable]
+                    if unit_unreadable:
+                        notes.append(f"could not read {unit}")
+                    if show_failed:
+                        notes.append("could not read what systemd runs for it")
+                    if notes or has_env_file:
+                        detail = "it runs no product entry point"
+                        detail += "; " + "; ".join(notes) if notes else " and holds no state root setting"
+                        left_alone.append(f"service: {service_id} is left alone ({detail})")
+                    continue
+                if props is None:
+                    problems.append(
+                        f"Could not read what systemd runs for {service_id} (systemctl --user show failed). "
+                        "Its unit file names the state root or a moving path, so nothing can prove which "
+                        "store the service uses. Stop the service and run it again with --service-stopped, "
+                        "or run it where the systemd user bus is reachable."
+                    )
+                    continue
+            elif props is None:
                 problems.append(
                     f"Could not read what systemd runs for {service_id} (systemctl --user show failed). "
-                    "Nothing can prove which store the service uses."
+                    "Nothing can prove which store the service uses. Stop the service and run it again "
+                    "with --service-stopped, or run it where the systemd user bus is reachable."
                 )
                 continue
-            before = len(problems)
-            if _pin_target_in_moves(env_pin, pending) is not None:
-                problems.append(
-                    f"{service_id}: its environment pins the state root {env_pin}, which moves; a drop-in or "
-                    "the unit's Environment= sets it, so the drop-in must be changed, then run it again"
-                )
             workdirs = [value.strip() for value in props.get("WorkingDirectory", []) if value.strip()]
             other_env = [word for word in env_words if word.partition("=")[0].strip() not in service_state_binding.NAMES]
             for word in _moving_args_in([*_execstart_words(props), *workdirs, *other_env], pending):
@@ -700,14 +890,16 @@ def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
                 ),
             ):
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
-            if not runs and not has_env_file and not env_pin and service_id not in MANAGED_SERVICE_NAMES:
-                if len(problems) == before:
-                    left_alone.append(_left_alone_note(service_id))
-                continue
         try:
             # A setting that cannot be read never counts as no setting: the service could start on an empty store.
             if platform == "Linux" and env_files:
-                binding = service_state_binding.read_env_file(Path(env_files[-1]), platform)
+                binding = service_state_binding.read_env_file(_env_file_path(env_files[-1]), platform)
+            elif platform == "Linux" and not has_env_file and (
+                env_pin or service_id not in MANAGED_SERVICE_NAMES
+            ):
+                # No EnvironmentFile anywhere: a pin the environment carries is the whole pin, and a
+                # unit without one has no setting to read — not a second refusal for the first one's cause.
+                binding = service_state_binding.Binding(platform, unit, "")
             else:
                 binding = service_state_binding.read(unit, platform)
         except (service_state_binding.BindingError, OSError, UnicodeError, ValueError, KeyError) as error:
@@ -720,6 +912,12 @@ def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
                     "Nothing can prove which store the service uses."
                 )
                 continue
+        if platform == "Linux" and not binding.existing and _pin_target_in_moves(env_pin, pending) is not None:
+            # Only an Environment= pin that no EnvironmentFile pin overrides decides the store.
+            problems.append(
+                f"{service_id}: its environment pins the state root {env_pin}, which moves; a drop-in or "
+                "the unit's Environment= sets it, so the drop-in must be changed, then run it again"
+            )
         if platform == "Darwin":
             for word in _plist_moving_args(binding._payload, pending):
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
@@ -728,17 +926,19 @@ def find_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
                 problems.append(f"{service_id}: {line} in {binding.path} names a path that moves; set it yourself")
         if len(problems):
             continue  # the run refuses on this unit; its state is not needed
-        effective = env_pin or binding.existing
-        if not runs and _pin_target_in_moves(effective, pending) is None:
-            left_alone.append(_left_alone_note(service_id, effective))
-            continue
         runtime = managed_runtime.runtime_dir(unit) if platform == "Linux" else None
+        service = Service(unit, service_id, platform, binding, None, 0, runtime, env_pin=env_pin)
+        if not runs and _pin_target_in_moves(effective_pin(service), pending) is None:
+            left_alone.append(_left_alone_note(service_id, effective_pin(service)))
+            continue
         try:
             running, pid = _service_state(service_id, platform)
         except ServiceError as error:
-            services.append(Service(unit, service_id, platform, binding, None, 0, runtime, str(error), env_pin))
+            service.state_error = str(error)
+            services.append(service)
             continue
-        services.append(Service(unit, service_id, platform, binding, running, pid, runtime, env_pin=env_pin))
+        service.running, service.pid = running, pid
+        services.append(service)
     if problems:
         raise Refusal(
             "Installed units stand in the way; fix each, then run it again.\n  " + "\n  ".join(problems)
@@ -791,30 +991,38 @@ _START_DEADLINE_SECONDS = 5.0
 
 
 def _start(service: Service) -> str:
-    """Start the service again and prove it stays up: the manager still counts it running a moment
-    later. Launchd loads the plist afresh, so a rewritten state root takes effect."""
+    """Start the service again and prove it stays up: the manager counts it truly running — `active`
+    with a real main pid, never a restart delay or a pending state — and it is still that same
+    process when the stable window ends. Launchd loads the plist afresh, so a rewritten state root
+    takes effect."""
     if service.platform == "Darwin":
         _call(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(service.unit)], timeout=120)
         _call(["launchctl", "kickstart", f"gui/{os.getuid()}/{service.service_id}"], timeout=120)
-        state = _launchd_state
+        state = _launchd_active
     elif service.platform == "Windows":
         _call(_sc_exe_argv("start", service.service_id), timeout=120)
-        state = _windows_state
+        state = _windows_active
     else:
         _call(["systemctl", "--user", "start", service.service_id], timeout=300)
-        state = _systemd_state
+        state = _systemd_active
+    # The deadline bounds how long the service may take to come up; the stable window then runs in
+    # full from the first running sample, so a slow start is judged on the same window as a fast one.
     deadline = time.monotonic() + _START_DEADLINE_SECONDS
-    stable_at = time.monotonic() + _START_STABLE_SECONDS
-    saw_running = False
-    running, pid = False, 0
-    while time.monotonic() < deadline:
+    stable_at = 0.0
+    first_pid: int | None = None
+    while True:
+        now = time.monotonic()
         running, pid = state(service.service_id)
         if running:
-            saw_running = True
-            if time.monotonic() >= stable_at:
+            if first_pid is None:
+                first_pid = pid  # this same main process must still be there when the window ends
+                stable_at = now + _START_STABLE_SECONDS
+            elif pid != first_pid:
+                break  # it came up, died and returned under another main pid inside the window
+            if now >= stable_at:
                 return f"pid {pid}" if pid else "up"
-        elif saw_running:
-            break  # it came up and fell straight back
+        elif first_pid is not None or now >= deadline:
+            break  # it came up and fell straight back, or never came up
         time.sleep(0.25)
     raise ServiceError(f"{service.service_id} did not stay up after the start")
 
@@ -1140,37 +1348,29 @@ class Run:
         return [move for move in self.moves if self.statuses[move.key] == MOVE]
 
 
-def _configured_vault() -> tuple[Path, str] | None:
-    """The vault this machine is configured to serve, and what configured it, or None.
-
-    `vault.resolve_local_vault`'s sources without its validation: what matters here is which
-    directory the configuration claims, not whether the vault loads.
-    """
-    raw = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-    if raw:
-        return Path(raw).expanduser(), "EVERMATTER_VAULT_PATH"
-    from . import install_info
-
-    root = install_info.managed_vault_root()
-    return (root, "the managed install record") if root is not None else None
-
-
 def _check(run: Run, *, scan: bool) -> None:
     """Refuse unless every location can move now. It runs before the service stops and again after."""
     run.statuses = {move.key: classify(move) for move in run.moves}
-    configured = _configured_vault()
-    if configured is not None:
-        from .vault import SHIPPED_SCHEMA_DIRNAME
-
-        vault, source = configured
-        for move in run.pending():
-            if move.key == "mode-config" and os.path.realpath(move.old) == os.path.realpath(
-                vault / SHIPPED_SCHEMA_DIRNAME
-            ):
+    for move in run.pending():
+        if move.key == "mode-config":
+            # The old config directory must hold the mode config file and nothing else. A vault
+            # rooted at the home directory keeps its infrastructure tree at that same path —
+            # `.exomem` is the shipped schema dir's name — and renaming it would cut the vault off.
+            try:
+                # A temporary left by an interrupted config write is the config's own and moves with it.
+                extra = sorted(
+                    entry.name
+                    for entry in os.scandir(move.old)
+                    if entry.name != machine_paths.CONFIG_FILE
+                    and not durable_write.is_temporary_name(entry.name, machine_paths.CONFIG_FILE)
+                )
+            except OSError:
+                extra = []
+            if extra:
                 raise Refusal(
-                    f"{move.old} is the `{SHIPPED_SCHEMA_DIRNAME}` infrastructure tree of the vault configured at "
-                    f"{vault} by {source}; the mode config cannot move or take that name. Move the vault's root "
-                    "off the home directory, then run it again."
+                    f"{move.old} holds more than the mode config file ({', '.join(extra)}): it may be the "
+                    "infrastructure tree of a vault rooted at the home directory, and the mode config cannot "
+                    "move or take that name. Move the vault's root off the home directory, then run it again."
                 )
     conflicts = [move for move in run.moves if run.statuses[move.key] == CONFLICT]
     if conflicts:
@@ -1189,13 +1389,14 @@ def _check(run: Run, *, scan: bool) -> None:
         unfinished = _unfinished_operation(service)
         if unfinished:
             raise Refusal(f"{unfinished}, then run it again.")
+        pin = effective_pin(service)
         if (
             run.args.undo
-            and _pin_target_in_moves(service.env_pin or service.binding.existing, run.moves) is None
-            and _strands_pin(service.env_pin or service.binding.existing, run.pending())
+            and _pin_target_in_moves(pin, run.moves) is None
+            and _strands_pin(pin, run.pending())
         ):
             raise Refusal(
-                f"The {service.service_id} service's state root setting ({service.binding.existing}, in "
+                f"The {service.service_id} service's state root setting ({pin}, in "
                 f"{service.binding.path}) reaches the state directory through another path, and no link will "
                 f"be left to keep it valid. Set it to the `{run.to}` path yourself, then run it again."
             )
@@ -1217,8 +1418,8 @@ def _service_plan(run: Run) -> tuple[list[Service], list[str]]:
     moving = [
         s
         for s in services
-        # The environment pin overrides the env file's: it decides which store the service uses.
-        if _pin_target_in_moves(s.env_pin or s.binding.existing, run.moves) is not None or not (s.env_pin or s.binding.existing)
+        # One effective pin decides which store the service uses — the binding file's pin first.
+        if _pin_target_in_moves(effective_pin(s), run.moves) is not None or not effective_pin(s)
     ]
     loose = [s for s in services if s not in moving]
     if run.args.service_stopped:
@@ -1249,7 +1450,7 @@ def _pin_notes(run: Run) -> list[str]:
     lines = []
     for service in run.services:
         # The pin written is the file's when set; a registry/environment pin is copied into the file.
-        pin = service.binding.existing or service.env_pin
+        pin = effective_pin(service)
         target = _pin_target_in_moves(pin, run.moves)
         if target is not None:
             lines.append(
@@ -1258,7 +1459,7 @@ def _pin_notes(run: Run) -> list[str]:
             )
         elif pin:
             lines.append(
-                f"service: {service.service_id} state root setting {service.env_pin or pin} "
+                f"service: {service.service_id} state root setting {pin} "
                 "is not in a location that moves; it stays"
             )
         else:
@@ -1286,7 +1487,7 @@ def _main(run: Run) -> int:
     if not run.pending() and CONFLICT not in run.statuses.values():
         print(f"Nothing to move: no location holds data under the `{run.frm}` name that still needs to move.")
         return 0
-    run.services, run.left_alone = find_services(run.pending())
+    run.services, run.left_alone = find_services(run.pending(), run.args.service_stopped)
     stops, service_lines = _service_plan(run)
     service_lines += run.left_alone
     pin_lines = _pin_notes(run)
@@ -1331,10 +1532,8 @@ def _main(run: Run) -> int:
     if outcome.failure is None and not run.args.undo:
         # The new state home anchors the machine's name decision, also when no state home existed to move.
         machine_paths.state_home(machine_paths.NAME).mkdir(mode=0o700, parents=True, exist_ok=True)
-    for setting in ("EVERMATTER_STATE_ROOT",):
-        target = _pin_target_in_moves(os.environ.get(setting, ""), run.moves)
-        if outcome.failure is None and target:
-            run.notes.append(f"{setting} in this environment names {os.environ[setting]}; set it to {target}")
+    if outcome.failure is None:
+        run.notes.extend(_environment_pin_notes(run.moves))
     report = "\n".join([*outcome.rows, *(f"  {note}" for note in run.notes)])
     if outcome.failure is None:
         again = "" if run.args.undo else " Undo it with `evermatter move-state --undo`."
@@ -1343,6 +1542,30 @@ def _main(run: Run) -> int:
     status = "Partly moved" if outcome.left_moved or run.stranded_pins else "Rolled back, nothing is moved"
     print(f"{status}: {outcome.failure}.\n{report}", file=sys.stderr)
     return 1
+
+
+def _environment_pin_notes(moves: list[Move]) -> list[str]:
+    """One note per state-root name this shell exports that still names a moved location.
+
+    It reads the environment as the user set it: package import renames an `EXOMEM_` name into its
+    `EVERMATTER_` one, and a hint that named only the new name would leave the old export in place,
+    holding a different value the next run refuses as a placement conflict.
+    """
+    canonical, *aliases = env_compat.names_for("EVERMATTER_STATE_ROOT")
+    environment = env_compat.inherited_environment()
+    notes: list[str] = []
+    for name in (canonical, *aliases):
+        target = _pin_target_in_moves(environment.get(name, ""), moves)
+        if target is None:
+            continue
+        if name == canonical:
+            notes.append(f"{name} in this environment names {environment[name]}; set it to {target}")
+        else:
+            notes.append(
+                f"{name} in this environment names {environment[name]}; replace it with "
+                f"{canonical}={target} and unset {name}"
+            )
+    return notes
 
 
 def _rewrite_pins(run: Run) -> str | None:
@@ -1359,7 +1582,7 @@ def _rewrite_pins(run: Run) -> str | None:
     for service in run.services:
         # The file pin is rewritten when set; a pin that lives only in the service manager's
         # environment (NSSM's AppEnvironmentExtra) is written into the file, which the server loads over it.
-        target = _pin_target_in_moves(service.binding.existing or service.env_pin, run.moves)
+        target = _pin_target_in_moves(effective_pin(service), run.moves)
         if target is None:
             continue
         try:
