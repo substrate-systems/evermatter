@@ -29,7 +29,8 @@ RECALL_LAGGING = "lagging"
 # `originals.state` value of that answer when a fixity pass has counted; any other value is unknown.
 ORIGINALS_MEASURED = "measured"
 # automate-cloud-releases D10: the `retrieval.repair.phase` values, a closed protocol set, that show a catalogue repair
-# under way, and the `last_result` values that end one without a catalogue and do not recover by retrying.
+# under way, and the `last_result` values that end one without a catalogue. The cell may ask for the rebuild again
+# after them, but a retry starts the whole rebuild over and would usually run into the cap, so the wait ends there.
 # `transient_failure` is left out: the worker retries it, and the tolerance ends a wait that stays there.
 REPAIR_ACTIVE_PHASES = frozenset({"queued", "targeted", "building", "publishing", "promoting"})
 REPAIR_IDLE = "idle"

@@ -3415,8 +3415,11 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
     applies_target = applied is None and decision.target_applied_at is not None
     waited = None if applied is None else int((now - applied).total_seconds())
     if decision.hold_kind is None:
-        logger.info("cellctl: cell %s upgrade step: hold ends, replicas=%d image=%s pod_ready=%s error=%s",
-                    cell_id, decision.replicas, _short_image(decision.image), observation.pod_ready, error)
+        # A decision without a hold can also be one that applies nothing (an identity conflict, a missing volume),
+        # so the line names what the cluster still shows rather than claiming the hold ended.
+        logger.info("cellctl: cell %s upgrade step: decision without a hold, cluster_hold=%s replicas=%d image=%s "
+                    "pod_ready=%s error=%s", cell_id, observation.statefulset_hold_kind, decision.replicas,
+                    _short_image(decision.image), observation.pod_ready, error)
         # Kept, not dropped: while the exit apply is refused the next pass decides the same exit and logs nothing.
         # The first pass with no upgrade or restore hold on either side drops it.
         return

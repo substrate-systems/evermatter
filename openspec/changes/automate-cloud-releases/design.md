@@ -462,7 +462,7 @@ Decision:
 
 1. **Read.** On every pass, cellctl reads the readiness answers of all waiting targets in one concurrent batch, before it reconciles any cell, so waiting targets never add their timeouts one after another. It reads each at the current revision's pod's IP, whatever its readiness, on the health-only port, with the readiness alerts' timeout and size cap, and keeps a `503` body. `cell_readiness.rebuild_evidence` reads only `status`, `retrieval.state`, `retrieval.repair.phase` and `retrieval.repair.last_result`:
    - **progress:** a repair under way (`queued`, `targeted`, `building`, `publishing` or `promoting`) in a not-ready answer whose catalogue is what holds readiness (`retrieval.state` `warming` or `unavailable`);
-   - **failed:** `idle` with a result that retrying does not recover (`error`, `fold_failed` or `waiting_for_space`);
+   - **failed:** `idle` with a result that ended the rebuild without a catalogue (`error`, `fold_failed` or `waiting_for_space`). The cell may ask for the rebuild again, but that starts it over and would usually reach the cap;
    - **nothing:** any other answer, including an unread one, a ready one, `idle` with `published`, and repair activity over a ready catalogue.
 
    A ready or published answer neither keeps a wait alive nor ends it. A target that published its catalogue but stays not ready for another reason is a failed release, and it misses once its last progress read is older than the tolerance. The tolerance also covers the seconds between a ready answer and the kubelet marking the pod Ready. `transient_failure` reads as nothing because the worker retries it.
@@ -479,7 +479,7 @@ Decision:
    Otherwise the deadline applies as before: a restore and a pause, or the forward-only hold at a one-way barrier. Only positive evidence ends a wait early: a failed repair, a restart, or no progress for the whole tolerance.
 
    Known gap: a repair that fails and retries quickly inside one process returns to `queued` and reads as progress, so it can run to the cap. The cap bounds it. A later step can end the wait when `repair.age_seconds` restarts.
-4. **Tolerance.** The tolerance is 5 minutes. It spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
+4. **Tolerance.** The tolerance is 5 minutes after the last progress read. cellctl records the progress time at most once a minute and adds that minute when it checks the record. It spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
 5. **Cap.** The rebuild deadline (`cellctl.upgradeRebuildDeadlineMinutes`) counts from the target's start, like the readiness deadline, and bounds every wait whatever the answers say. Its range is 30–720 minutes. The chart refuses to render, and cellctl refuses to start, when it is below `upgradeReadyDeadlineMinutes`. Its default, 240 minutes, covers a rebuild of a vault several times the 20,000-page load target on a slower node than the one measured. Task 6.1 revisits it once a production attempt's step log gives a real cell's page count and rebuild time.
 6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding.
 

@@ -705,7 +705,9 @@ def _readiness_missed(observation: ClusterObservation, now: datetime, anchor: da
     if observation.target_rebuild_evidence == REBUILD_FAILED or (observation.target_pod_restarts or 0) > 0:
         return True
     seen = _rebuild_seen_at(observation, now)
-    return seen is None or now - seen > REBUILD_PROGRESS_TOLERANCE
+    # The recorded time is rewritten at most once per REBUILD_SEEN_REFRESH, so a later progress read can sit up to
+    # that long after it: counting the refresh keeps the full tolerance after the last progress read.
+    return seen is None or now - seen > REBUILD_PROGRESS_TOLERANCE + REBUILD_SEEN_REFRESH
 
 
 def _continue_upgrade(
