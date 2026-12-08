@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from . import repository_identity
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -50,6 +51,13 @@ if TYPE_CHECKING:
     from .vault_store.read import PageMeta
 
 log = logging.getLogger(__name__)
+
+
+#: The two lists of a project entry that bind a request to the project: the remotes of its repositories, and the keys
+#: of the working folders that hold no repository. They are fields of the registry's own format, not vocabulary.
+BINDING_REPOSITORIES = "repositories"
+BINDING_WORKSPACES = "workspaces"
+BINDING_FIELDS = (BINDING_REPOSITORIES, BINDING_WORKSPACES)
 
 
 def registry_relpath(vault_root: Path | None = None) -> str:
@@ -111,6 +119,11 @@ class ProjectRegistry:
     # value or a list), as written: the domains resolver reads them, not this
     # loader. Only keys that set the field appear.
     project_to_domains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # What a registry entry lists in `repositories:` (normalised remotes) and `workspaces:` (working-folder keys),
+    # deduplicated, in written order. A value that two projects list appears under both: `binding_owners` and
+    # `binding_findings` read that.
+    project_to_repositories: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    project_to_workspaces: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -124,6 +137,32 @@ class ProjectRegistry:
 
     def domains_for(self, key: str) -> tuple[str, ...]:
         return self.project_to_domains.get(key, ())
+
+    def binding_lists(self, binding: str) -> dict[str, tuple[str, ...]]:
+        """The projects' lists of one binding field, `repositories` or `workspaces`."""
+        return self.project_to_repositories if binding == BINDING_REPOSITORIES else self.project_to_workspaces
+
+    def binding_listings(self, binding: str) -> dict[str, tuple[str, ...]]:
+        """Each value listed under one binding field with the projects that list it, in registry order."""
+        listed: dict[str, list[str]] = {}
+        for project, values in self.binding_lists(binding).items():
+            for value in values:
+                listed.setdefault(value, []).append(project)
+        return {value: tuple(projects) for value, projects in listed.items()}
+
+    def binding_owners(self, binding: str) -> dict[str, str]:
+        """The project that owns each value of one binding field. A value that two projects list belongs to neither."""
+        return {value: projects[0] for value, projects in self.binding_listings(binding).items() if len(projects) == 1}
+
+    def binding_findings(self) -> tuple[str, ...]:
+        """One line for each value that two projects list, naming both: such a value matches neither."""
+        return tuple(
+            f"{'remote' if binding == BINDING_REPOSITORIES else 'working-folder key'} {value!r} is listed on projects "
+            f"{', '.join(projects)}, so it matches none of them; remove it from all but one"
+            for binding in BINDING_FIELDS
+            for value, projects in self.binding_listings(binding).items()
+            if len(projects) > 1
+        )
 
     @property
     def content_hash(self) -> str:
@@ -210,51 +249,138 @@ def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> Pr
             "project-keys.yaml has no `projects:` mapping; using fallback"
         )
         return _fallback_registry()
+    for finding in registry.binding_findings():
+        # The owner sees the same findings in the audit (`project_binding`); a log line is for the operator.
+        log.warning("project-keys.yaml: %s", finding)
     return registry
 
 
-#: Keep only the immutable domains for one current store file per vault we serve.
-_DOMAIN_CACHE: dict[tuple[Path, str], tuple[str, Mapping[str, tuple[str, ...]]]] = {}
-_DOMAIN_CACHE_LOCK = threading.Lock()
-_DOMAIN_CACHE_CAP = 32
+@dataclass(frozen=True, slots=True)
+class ProjectBindings:
+    """What a request reads of the registry: each project's declared domains and which project works on a request.
+
+    `repositories` maps a repository key (`repository_identity.repository_key` of a listed remote) to its project, and
+    `workspaces` maps a listed working-folder key to its project. A value that two projects list is left out, so it
+    matches neither. `keys` maps each registered key, case-folded, to the key as registered. Everything is immutable,
+    so one cached value serves every request.
+    """
+
+    domains: Mapping[str, tuple[str, ...]]
+    repositories: Mapping[str, str]
+    workspaces: Mapping[str, str]
+    keys: Mapping[str, str]
+
+    @classmethod
+    def of(cls, registry: ProjectRegistry) -> ProjectBindings:
+        return cls(
+            domains=MappingProxyType(dict(registry.project_to_domains)),
+            repositories=MappingProxyType({
+                repository_identity.repository_key(remote): project
+                for remote, project in registry.binding_owners(BINDING_REPOSITORIES).items()
+            }),
+            workspaces=MappingProxyType(dict(registry.binding_owners(BINDING_WORKSPACES))),
+            keys=MappingProxyType({key.casefold(): key for key in registry.keys}),
+        )
+
+    def working_projects(self, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
+        """The projects a request works on: the one that lists its repository, then the one its workspace names.
+
+        `repository` is a key or a remote URL, which `repository_identity.repository_key_of` turns into a key. A
+        workspace names a project when it equals the project's registered key (compared case-insensitively) or is a
+        working-folder key that the project lists.
+        """
+        found: dict[str, None] = {}
+        key = repository_identity.repository_key_of(repository) if repository else None
+        if key and (owner := self.repositories.get(key)):
+            found.setdefault(owner)
+        named = workspace.strip().casefold() if workspace else ""
+        if named and (project := self.keys.get(named) or self.workspaces.get(named)):
+            found.setdefault(project)
+        return tuple(found)
+
+
+#: Keep only the immutable bindings for one current store file per vault we serve.
+_BINDINGS_CACHE: dict[tuple[Path, str], tuple[str, ProjectBindings]] = {}
+_BINDINGS_CACHE_LOCK = threading.Lock()
+_BINDINGS_CACHE_CAP = 32
 
 
 def cached_project_domains(root: Path, meta: PageMeta) -> Mapping[str, tuple[str, ...]] | None:
     """Reuse an admitted project mapping after proving the stored overlay's current bytes."""
-    with _DOMAIN_CACHE_LOCK:
-        cached = _DOMAIN_CACHE.get((root, meta.path))
-    return cached[1] if cached is not None and cached[0] == meta.sha256 else None
+    cached = _cached_bindings(root, meta)
+    return None if cached is None else cached.domains
+
+
+def _cached_bindings(root: Path, meta: PageMeta) -> ProjectBindings | None:
+    return _cached_by_digest(root, meta.path, meta.sha256)
+
+
+def _cached_by_digest(root: Path, relative: str, digest: str) -> ProjectBindings | None:
+    with _BINDINGS_CACHE_LOCK:
+        cached = _BINDINGS_CACHE.get((root, relative))
+    return cached[1] if cached is not None and cached[0] == digest else None
+
+
+def _remember_bindings(root: Path, relative: str, digest: str, bindings: ProjectBindings) -> None:
+    with _BINDINGS_CACHE_LOCK:
+        if len(_BINDINGS_CACHE) >= _BINDINGS_CACHE_CAP:
+            _BINDINGS_CACHE.pop(next(iter(_BINDINGS_CACHE)))
+        _BINDINGS_CACHE[(root, relative)] = (digest, bindings)
 
 
 def load_project_domains(root: Path, *, max_bytes: int) -> Mapping[str, tuple[str, ...]]:
     """Read the domains from an already-admitted project registry under the caller's snapshot."""
+    return load_project_bindings(root, max_bytes=max_bytes).domains
+
+
+def load_project_bindings(root: Path, *, max_bytes: int) -> ProjectBindings:
+    """Read the bindings from an already-admitted project registry under the caller's snapshot."""
     from .vault_store import read
 
     relative = registry_relpath(root)
 
-    def stored_domains() -> Mapping[str, tuple[str, ...]]:
+    def stored_bindings() -> ProjectBindings:
         with read.snapshot(root) as view:
             meta = view.page_meta(relative)
             if meta is None or meta.size > max_bytes:
-                return load_project_registry(root, max_bytes=max_bytes).project_to_domains
-            cached = cached_project_domains(root, meta)
+                return ProjectBindings.of(load_project_registry(root, max_bytes=max_bytes))
+            cached = _cached_bindings(root, meta)
             if cached is not None:
                 return cached
             page = view.page(relative)
         if page is None:
-            return load_project_registry(root, max_bytes=max_bytes).project_to_domains
+            return ProjectBindings.of(load_project_registry(root, max_bytes=max_bytes))
         loaded = _load_project_registry(root / relative, lambda: page.body)
-        domains = MappingProxyType(loaded.project_to_domains)
-        with _DOMAIN_CACHE_LOCK:
-            if len(_DOMAIN_CACHE) >= _DOMAIN_CACHE_CAP:
-                _DOMAIN_CACHE.pop(next(iter(_DOMAIN_CACHE)))
-            _DOMAIN_CACHE[(root, relative)] = (page.meta.sha256, domains)
-        return domains
+        bindings = ProjectBindings.of(loaded)
+        _remember_bindings(root, relative, page.meta.sha256, bindings)
+        return bindings
 
-    stored = read.from_store(root, relative, stored_domains)
+    stored = read.from_store(root, relative, stored_bindings)
     if stored is not None:
         return stored
-    return load_project_registry(root, max_bytes=max_bytes).project_to_domains
+    return _file_bindings(root, max_bytes)
+
+
+def _file_bindings(root: Path, max_bytes: int) -> ProjectBindings:
+    """The bindings of a registry file, parsed again only when its bytes change.
+
+    The cache key is a hash of the bytes just read, not the file's timestamps: two writes inside one clock tick
+    leave the same mtime and size, and a hash cannot miss an edit. Reading and hashing the file costs a small
+    fraction of parsing it, and every recall that carries a `workspace` pays for it.
+    """
+    relative = registry_relpath(root)
+    try:
+        raw = read_bounded_guarded_bytes(root, relative, limit=max_bytes)[0]
+    except (OSError, PathGuardError):
+        # A missing, oversize or unreadable file answers with the fallback registry and its warning, uncached.
+        return ProjectBindings.of(load_project_registry(root, max_bytes=max_bytes))
+    digest = hashlib.sha256(raw).hexdigest()
+    cached = _cached_by_digest(root, relative, digest)
+    if cached is not None:
+        return cached
+    bindings = ProjectBindings.of(_load_project_registry(Path(root) / relative, lambda: raw))
+    _remember_bindings(root, relative, digest, bindings)
+    return bindings
 
 
 #: The parsed `filename_style` of each registry file, keyed by the file's bytes, so that naming a
@@ -346,6 +472,8 @@ def _registry_from_data(data: object) -> ProjectRegistry | None:
     project_to_category: dict[str, str] = {}
     tenant_scoped: set[str] = set()
     project_to_domains: dict[str, tuple[str, ...]] = {}
+    project_to_repositories: dict[str, tuple[str, ...]] = {}
+    project_to_workspaces: dict[str, tuple[str, ...]] = {}
     for key, entry in projects.items():
         if not isinstance(key, str):
             continue
@@ -356,6 +484,10 @@ def _registry_from_data(data: object) -> ProjectRegistry | None:
                 tenant_scoped.add(key)
             if domains := _declared_domains(entry.get("domain")):
                 project_to_domains[key] = domains
+            if remotes := _declared_repositories(entry.get(BINDING_REPOSITORIES)):
+                project_to_repositories[key] = remotes
+            if folders := _declared_workspaces(entry.get(BINDING_WORKSPACES)):
+                project_to_workspaces[key] = folders
         elif isinstance(entry, str):
             # Tolerate short form `key: FolderName`.
             folder = entry
@@ -371,7 +503,31 @@ def _registry_from_data(data: object) -> ProjectRegistry | None:
         project_to_category=project_to_category,
         tenant_scoped=frozenset(tenant_scoped),
         project_to_domains=project_to_domains,
+        project_to_repositories=project_to_repositories,
+        project_to_workspaces=project_to_workspaces,
     )
+
+
+def _declared_repositories(value: object) -> tuple[str, ...]:
+    """The distinct normalised remotes of a `repositories:` list, in written order.
+
+    A value that names no network repository is skipped, so one bad line never costs the registry its other entries.
+    """
+    items = value if isinstance(value, (list, tuple)) else (value,)
+    return tuple(dict.fromkeys(
+        remote for item in items if isinstance(item, str) and (remote := repository_identity.normalise_remote(item))
+    ))
+
+
+def _declared_workspaces(value: object) -> tuple[str, ...]:
+    """The distinct working-folder keys of a `workspaces:` list, lower-cased, in written order.
+
+    A value that is not a key is skipped, so one bad line never costs the registry its other entries.
+    """
+    items = value if isinstance(value, (list, tuple)) else (value,)
+    return tuple(dict.fromkeys(
+        key for item in items if isinstance(item, str) and repository_identity.is_key(key := item.strip().lower())
+    ))
 
 
 def _declared_domains(value: object) -> tuple[str, ...]:
