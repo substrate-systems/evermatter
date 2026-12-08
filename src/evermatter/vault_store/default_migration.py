@@ -26,6 +26,7 @@ from . import migrate as vault_migrate
 _PLANNING_SECONDS_PER_PAGE = 0.02
 LOCK_FILENAME = "vault-store-default-migration.lock"
 MIGRATION_IN_PROGRESS = "VAULT_STORE_MIGRATION_IN_PROGRESS"
+BACKUP_INCOMPLETE = "VAULT_STORE_MIGRATION_BACKUP_INCOMPLETE"
 
 
 def _page_count(vault_root: Path) -> int:
@@ -163,4 +164,23 @@ def migrate_by_default(vault_root: Path, *, why: str) -> dict:
             return _already_store(root)
         plan = migration_plan(root)
         backup = vault_backup.run_now(root)
+        entry = backup.get("backup") if isinstance(backup, dict) else None
+        if isinstance(entry, dict):
+            state = entry.get("state")
+            code = entry.get("code")
+            snapshot_id = entry.get("snapshot_id")
+        else:
+            state, code, snapshot_id = None, None, None
+        if state != vault_backup.COMPLETE or not (isinstance(snapshot_id, str) and snapshot_id):
+            if state is None:
+                state_text = "not recorded"
+            elif state == vault_backup.COMPLETE:
+                state_text = "complete without a snapshot id"
+            else:
+                state_text = f"{state}{f' ({code})' if code else ''}"
+            message = (
+                f"the backup taken before the migration is {state_text}, not complete, so the vault stays "
+                "in file mode; fix the backup target, then start the migration again"
+            )
+            raise OpError(BACKUP_INCOMPLETE, message, remediation="fix the backup target, then start the migration again")
         return {"backup": backup, **_migrate_store_contents(root, why=why, plan=plan)}

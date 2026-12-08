@@ -19,6 +19,7 @@ from test_collection_store_migration import (
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
 
 from evermatter import vault_backup
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission as collection_admission
 from evermatter.collection_store import authority, capability, connection, custody
 from evermatter.collection_store.connection import CollectionStoreError
@@ -65,7 +66,14 @@ def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
 def _backup_result():
     return {
         "ran": ["backup"],
-        "backup": {"state": vault_backup.COMPLETE, "findings": [], "at": 10.0, "ok_at": 10.0, "due_at": 20.0},
+        "backup": {
+            "state": vault_backup.COMPLETE,
+            "snapshot_id": "0123456789abcdef",
+            "findings": [],
+            "at": 10.0,
+            "ok_at": 10.0,
+            "due_at": 20.0,
+        },
     }
 
 
@@ -149,6 +157,34 @@ def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, mo
         default_migration.migrate_by_default(vault_root, why="no backup drill")
 
     assert caught.value.code == vault_backup.NOT_CONFIGURED
+    assert not connection.store_path(vault_root).exists()
+    assert mode.state(vault_root) == mode.FILE_MODE
+
+
+@pytest.mark.parametrize(
+    "entry,state",
+    [
+        ({"state": vault_backup.FAILED, "code": "some_code", "findings": []}, vault_backup.FAILED),
+        (
+            {"state": vault_backup.PARTIAL, "code": "source_unreadable", "snapshot_id": "0123456789abcdef", "findings": []},
+            vault_backup.PARTIAL,
+        ),
+    ],
+)
+def test_an_incomplete_backup_refuses_and_leaves_file_mode_untouched(vault_root, monkeypatch, entry, state):
+    """A backup that did not complete never lets the migration touch the vault."""
+    init_vault(vault_root)
+
+    def run_now(vault):
+        return {"ran": ["backup"], "backup": entry}
+
+    monkeypatch.setattr(vault_backup, "run_now", run_now)
+
+    with pytest.raises(OpError) as caught:
+        default_migration.migrate_by_default(vault_root, why="incomplete backup drill")
+
+    assert caught.value.code == default_migration.BACKUP_INCOMPLETE
+    assert state in str(caught.value)
     assert not connection.store_path(vault_root).exists()
     assert mode.state(vault_root) == mode.FILE_MODE
 
