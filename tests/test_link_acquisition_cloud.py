@@ -30,6 +30,7 @@ from test_link_acquisition import ARTICLE, Page, _pages, origin, upload_env  # n
 from evermatter import (
     acquisition_broker,
     acquisition_fetch,
+    acquisition_policy,
     cloud_artifact_transport,
     link_acquisition,
 )
@@ -455,8 +456,9 @@ def test_a_cell_at_its_slot_cap_is_answered_busy_while_another_cell_gets_a_slot(
         cap = broker.acquisition.per_cell
         for _ in range(cap):
             assert await pools.take("small", timeout=1, sub=CELL, per_cell=cap)
-        # A slot moving to the large pool is already counted: the move is allowed at the cap.
-        assert await pools.swap("small", "large", timeout=1, sub=CELL, per_cell=cap)
+        # A slot moving to the large pool gives its small one first: the move is allowed at the cap.
+        pools.give("small", CELL)
+        assert await pools.take("large", timeout=1, sub=CELL, per_cell=cap)
         assert pools.cell_use[CELL] == cap
         at_cap = await call(CELL)
         other = await call("cell-two")
@@ -465,6 +467,39 @@ def test_a_cell_at_its_slot_cap_is_answered_busy_while_another_cell_gets_a_slot(
     at_cap, other = asyncio.run(scenario())
     assert at_cap.status_code == 503 and at_cap.json()["cause"] == "busy"
     assert other.status_code == 200
+
+
+def test_a_promoting_fetch_holds_no_small_slot_while_it_waits_for_a_large_one(broker, gateway, origin):
+    """A promote releases its small slot before the large wait: waiting audio never blocks a page fetch."""
+    origin.serve(
+        "/episode", ARTICLE, content_type="audio/mpeg",
+        declared_length=acquisition_policy.SMALL_LANE_BYTES + 1)
+    origin.serve("/article", ARTICLE)
+    pools = broker.acquisition.pools
+
+    async def scenario():
+        async def call(url: str):
+            return await client.post(
+                ACQUIRE_PATH, json={"url": url, "cell": CELL, "max_bytes": ACQUIRE_MAX_BYTES},
+                headers={"Authorization": f"Bearer {gateway.grant(url)}"})
+
+        for _ in range(pools.slots["large"]):
+            assert await pools.take("large", timeout=1)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=broker), base_url="http://broker") as client:
+            big = asyncio.create_task(call(origin.url("/episode")))
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                if pools.waiting["large"]:
+                    break
+            # The head is read and the large pool is full: the waiter has already freed its small slot.
+            assert pools.waiting["large"] >= 1
+            assert pools.in_use["small"] == 0
+            page = await call(origin.url("/article"))
+            big.cancel()
+            return page
+
+    page = asyncio.run(scenario())
+    assert page.status_code == 200 and page.content == ARTICLE
 
 
 def test_five_saves_from_one_vault_hold_at_most_the_lane_bound_at_the_broker(

@@ -152,21 +152,6 @@ class Pools:
             self.cell_use[sub] = self.cell_use.get(sub, 0) + 1
         return True
 
-    async def swap(self, from_name: str, to_name: str, *, timeout: float, sub: str = "", per_cell: int = 0) -> bool:
-        """Move the cell's held `from_name` slot to `to_name`, inside `timeout`.
-
-        A move cannot push a cell over its cap — the slot it gives is already counted — so the cap
-        checks only the cell's other slots. The pool and backlog bounds apply as for `take`.
-        """
-        if sub and 0 < per_cell <= self.cell_use.get(sub, 0) - 1:
-            return False
-        if not await self.take(to_name, timeout=timeout):
-            return False
-        self.give(from_name, sub)
-        if sub:
-            self.cell_use[sub] = self.cell_use.get(sub, 0) + 1
-        return True
-
     def give(self, name: str, sub: str = "") -> None:
         self.in_use[name] -= 1
         if sub:
@@ -185,7 +170,7 @@ class Pools:
 
 @dataclass
 class _Slot:
-    """The pool slot one fetch holds; it moves from small to large when the response proves too big."""
+    """The pool slot one fetch holds; empty while a promote waits, then `large` when the response proves too big."""
 
     pool: str = "small"
     #: The grant's `sub`, carried so the pool can release the cell's share once the fetch ends.
@@ -342,7 +327,7 @@ class AcquisitionBroker:
         def release(_future=None) -> None:
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
-            if slot is not None:
+            if slot is not None and slot.pool:
                 self.pools.give(slot.pool, slot.cell)
 
         if worker is not None and not worker.done():
@@ -508,8 +493,12 @@ class _Fetch:
         timeout = max(0.0, self.admission.expiry - time.time())
 
         async def move() -> bool:
-            if not await self.pools.swap(
-                    "small", "large", timeout=timeout, sub=self.admission.cell, per_cell=self.per_cell):
+            # The head is read and no body streams: the wait for a large slot holds no small one,
+            # or a queue of large fetches would block every page fetch fleet-wide.
+            self.pools.give("small", self.admission.cell)
+            self.slot.pool = ""
+            if not await self.pools.take(
+                    "large", timeout=timeout, sub=self.admission.cell, per_cell=self.per_cell):
                 return False
             self.slot.pool = "large"
             return True
