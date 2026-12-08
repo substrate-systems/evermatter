@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import freshness, lexstore, reserved_paths, source_custody, state_paths
+from . import freshness, layout, lexstore, reserved_paths, source_custody, state_paths
 from .log_events import log_event
 from .state_migration import vault_store_recorded
 from .vault import VaultLockError, _InterprocessFileLock
@@ -109,6 +109,9 @@ def build(vault_root: Path) -> str:
     # The manifest also covers a store transition; skipping it avoids SQLite reader WAL housekeeping.
     if vault_store_recorded(vault_root):
         return "store-mode-or-transition"
+    # The build runs in a process of its own, where no vault resolution runs. Unbound, it would read a `root` vault
+    # as `nested` and mark every page outside the managed root. After the store check: a store-mode read opens SQLite.
+    layout.bind(vault_root)
     store = lexstore.LexicalStore(vault_root)
     try:
         with _build_lock(store):

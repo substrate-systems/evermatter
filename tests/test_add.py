@@ -190,7 +190,7 @@ def test_add_updates_sources_index_count(
         today=TODAY,
     )
     after = _read(sources_index)
-    assert "Articles]] — captured web/PDF content (3)" in after
+    assert "\n- Articles — captured web/PDF content (3)" in after
     assert "2026-05-18 — [[Knowledge Base/Sources/Articles/2026-05-18-new-article]]" in after
 
 
@@ -240,7 +240,7 @@ def test_add_renders_generated_indexes_for_nested_obsidian_root(
     )
 
     sources_index = _read(vault / "Knowledge Base" / "Sources" / "index.md")
-    assert "[[Sources/Articles/|Articles]]" in sources_index
+    assert "\n- Articles — captured web/PDF content (" in sources_index
     assert "[[Sources/Articles/2026-05-18-nested-root-article]]" in sources_index
     assert "[[Knowledge Base/" not in sources_index
 
@@ -259,7 +259,7 @@ def test_add_updates_sources_index_for_new_folder(
     )
     after = _read(vault / "Knowledge Base" / "Sources" / "index.md")
     # By-type list should now include Papers with count 1
-    assert "Papers]] — academic papers (1)" in after
+    assert "\n- Papers — academic papers (1)" in after
 
 
 def test_add_updates_top_index_recent_activity(

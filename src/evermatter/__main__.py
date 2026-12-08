@@ -4428,7 +4428,14 @@ def _activate_main(argv: list[str]) -> int:
         "--session", default=None, help="opaque conversation id, recorded only as a hash"
     )
     parser.add_argument(
-        "--workspace", default=None, help="opaque project key, recorded only as a hash"
+        "--workspace",
+        default=None,
+        help="opaque project key, recorded only as a hash; a registered project's key also serves its profiles",
+    )
+    parser.add_argument(
+        "--repository",
+        default=None,
+        help="key of your repository's origin remote, matched with the repositories that a project lists",
     )
     parser.add_argument(
         "--focus",
@@ -4484,6 +4491,8 @@ def _activate_main(argv: list[str]) -> int:
         core += ["--session", args.session]
     if args.workspace:
         core += ["--workspace", args.workspace]
+    if args.repository:
+        core += ["--repository", args.repository]
     conversation: dict[str, object] = {}
     if args.focus:
         conversation["focus"] = args.focus
@@ -5818,6 +5827,58 @@ def _demo_main(argv: list[str]) -> int:
     return demo_main(argv)
 
 
+def _project_main(argv: list[str]) -> int:
+    """Bind the repository or the folder in the current directory to a registered project, or remove its binding."""
+    parser = argparse.ArgumentParser(
+        prog="evermatter project",
+        description=(
+            "List the repository you are in under a project of the project registry, so that a session in any clone "
+            "of it is served that project's goals and preferences. Outside a git repository, or in one with no "
+            "`origin` remote, it lists the folder instead, which holds on this machine alone. Run it in that "
+            "directory. A store-mode vault is bound through the service: see the error it prints."
+        ),
+    )
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--vault", help="Vault root (default: $EXOMEM_VAULT_PATH). The command runs in the repository.")
+    common.add_argument("--dry-run", action="store_true", help="Report the change and write nothing.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    bind = actions.add_parser("bind", parents=[common], help="list this repository's origin remote, or this folder, on a project")
+    bind.add_argument("project", help="a project key that the registry already holds")
+    actions.add_parser("unbind", parents=[common], help="remove this repository's origin remote, or this folder, from every project")
+    args = parser.parse_args(argv)
+
+    from . import project_binding, repository_identity
+    from .vault import PathGuardError
+    from .vault_store import cli_fence
+
+    vault_path = args.vault or os.environ.get("EXOMEM_VAULT_PATH")
+    if not vault_path:
+        # The current directory is the repository, never the vault, so there is no default to fall back on.
+        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EXOMEM_VAULT_PATH to your vault.", file=sys.stderr)
+        return 1
+    vault = Path(vault_path).expanduser()
+    cli_fence.require(f"project {args.action}", vault)
+    # A repository with a network `origin` binds by its remote, so every clone is served; anything else binds by folder.
+    remote = repository_identity.origin_remote(os.getcwd())
+    target = project_binding.parse_target(remote) if remote else project_binding.folder_target(os.getcwd())
+    try:
+        plan = (
+            project_binding.plan_bind(vault, args.project, target)
+            if args.action == "bind"
+            else project_binding.plan_unbind(vault, target)
+        )
+        if not args.dry_run:
+            project_binding.apply(vault, plan)
+    except project_binding.ProjectBindingError as refused:
+        print(f"Error [{refused.code}]: {refused.message}", file=sys.stderr)
+        return 1
+    except (OSError, PathGuardError) as error:
+        print(f"Error [PROJECT_REGISTRY_WRITE]: the registry was not changed ({error}).", file=sys.stderr)
+        return 1
+    print(project_binding.outcome(args.action, plan, project=getattr(args, "project", None), applied=not args.dry_run)["outcome"])
+    return 0
+
+
 def _import_main(argv: list[str]) -> int:
     from .local_import import main as local_import_main
 
@@ -6006,6 +6067,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "collections": _collections_main,
     "store-mode": _store_mode_main,
     "import": _import_main,
+    "project": _project_main,
     "backup": _backup_main,
     "cloud": _cloud_main,
     "cell-import": _cell_import_main,
