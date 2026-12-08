@@ -248,7 +248,8 @@ def test_two_arm_preparations_copy_the_same_pages_without_a_builder(tmp_path: Pa
 
     monkeypatch.setattr(run, "serve", stop_after_prepare)
     the_suite = SimpleNamespace(
-        inputs={"snapshot": _inputs(tmp_path / "run-root" / "frozen")}, builds={"subject-pages": digest}
+        inputs={"snapshot": _inputs(tmp_path / "run-root" / "frozen")},
+        builds={"subject-pages": digest},
     )
     arm = {"code": "W", "inputs": "snapshot", "env": {}, "build": "subject-pages"}
     for run_id in ("first", "second"):
@@ -437,6 +438,7 @@ def test_mde_calculates_from_baseline_scores_and_refuses_without_a_report(
     _pair_run(tmp_path / "root", "base", [0.2, 0.8])
     text = compare.mde(["base"], cases=10, draws=2)
     import statistics
+
     expected = 2.80 * (2**0.5) * statistics.stdev([0.2, 0.8]) / (20**0.5)
     assert f"minimum detectable effect: {round(expected, 4)}" in text
     assert "sd_paired assumed √2 × the baseline's per-case score SD" in text
