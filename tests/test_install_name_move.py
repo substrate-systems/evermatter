@@ -52,12 +52,17 @@ if [ "$2" = show ]; then
   esac
   exit 0
 fi
-if [ "$2" = is-enabled ]; then [ -f "$enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1; fi
-if [ "$2" = enable ]; then : > "$enabled"; exit 0; fi
+if [ "$2" = is-enabled ]; then
+  if [ -f "$enabled" ]; then kind=$(cat "$enabled"); echo "${kind:-enabled}"; exit 0; fi
+  echo disabled; exit 1
+fi
+if [ "$2" = enable ]; then
+  if [ "${4:-}" = --runtime ]; then echo enabled-runtime > "$enabled"; else : > "$enabled"; fi; exit 0
+fi
 if [ "$2" = disable ]; then rm -f "$enabled"; exit 0; fi
 if [ "$2" = daemon-reload ]; then exit 0; fi
 if [ "$2" = start ]; then
-  if [ "${FAKE_FAIL_START:-}" = "$service" ]; then echo failed > "$state"; exit 0; fi
+  case " ${FAKE_FAIL_START:-} " in *" $service "*) echo failed > "$state"; exit 0 ;; esac
   echo active > "$state"; echo 4242 > "$pidfile"; exit 0
 fi
 if [ "$2" = stop ]; then echo inactive > "$state"; rm -f "$pidfile"; exit 0; fi
@@ -314,6 +319,12 @@ exit 0
     assert (old.config_root / "local-imports" / "journal").is_file()
     assert not new.unit_path.exists()
     assert install_names.posix_name("Darwin", home, os.environ) == install_names.OLD
+    assert not new.config_root.exists()
+    assert not any(entry.is_symlink() for entry in old.config_root.iterdir())
+    assert service_python.is_file() and not old.default_service_root.is_symlink()
+
+    assert install_names.main(["move", "--platform", "Darwin"]) == 0
+    assert (new.config_root / "service" / ".venv" / "bin" / "python").is_file()
 
 
 def _windows_fake_tools(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -446,3 +457,115 @@ exit $code
     refused = subprocess.run(["pwsh", "-NoProfile", "-File", str(never_moved)], text=True, capture_output=True, env=fail_env, check=False)
     assert refused.returncode == 1
     assert (fail_state / "services" / "exomem").is_dir()
+
+
+def test_rollback_restores_owner_only_modes(linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_linux_layout(linux_env)
+    env_file = linux_env["config"] / "exomem" / "service.env"
+    env_file.chmod(0o600)
+    monkeypatch.setenv("FAKE_FAIL_START", "evermatter")
+    os.umask(0o022)
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 1
+
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+def test_a_failed_restart_in_rollback_reports_the_service_stopped(
+    linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _old_linux_layout(linux_env)
+    monkeypatch.setenv("FAKE_FAIL_START", "evermatter exomem")
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 2
+
+    out = capsys.readouterr().out
+    assert "The service is stopped." in out and "runs under its old names" not in out
+    calls = linux_env["log"].read_text(encoding="utf-8").splitlines()
+    assert calls.index("systemctl --user start exomem") > max(
+        index for index, call in enumerate(calls) if call == "systemctl --user daemon-reload"
+    )
+
+
+def test_a_torn_move_is_refused_with_its_repair(linux_env: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    original = _old_linux_layout(linux_env)
+    units = linux_env["config"] / "systemd" / "user"
+    (units / "evermatter.service").write_bytes(original["unit"])
+
+    for direction in ("move", "undo"):
+        assert install_names.main([direction, "--platform", "Linux"]) == 1
+        out = capsys.readouterr().out
+        assert str(units / "exomem.service") in out and str(units / "evermatter.service") in out
+        assert "finish the undo by removing the evermatter unit" in out
+    assert (units / "exomem.service").read_bytes() == original["unit"]
+    assert not linux_env["log"].exists() or "stop" not in linux_env["log"].read_text(encoding="utf-8")
+
+
+def test_dropins_move_with_the_unit_and_back(linux_env: dict[str, Path]) -> None:
+    _old_linux_layout(linux_env)
+    units = linux_env["config"] / "systemd" / "user"
+    conf = units / "exomem.service.d" / "affinity.conf"
+    conf.parent.mkdir()
+    conf_bytes = f"[Service]\nCPUAffinity=0\nEnvironment=X={linux_env['config'] / 'exomem'}/x\n".encode()
+    conf.write_bytes(conf_bytes)
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 0
+
+    moved = units / "evermatter.service.d" / "affinity.conf"
+    assert not conf.parent.exists()
+    assert str(linux_env["config"] / "evermatter") + "/x" in moved.read_text(encoding="utf-8")
+
+    assert install_names.main(["undo", "--platform", "Linux"]) == 0
+
+    assert conf.read_bytes() == conf_bytes and not moved.parent.exists()
+
+
+def test_dropins_come_back_when_the_move_fails(linux_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_linux_layout(linux_env)
+    conf = linux_env["config"] / "systemd" / "user" / "exomem.service.d" / "affinity.conf"
+    conf.parent.mkdir()
+    conf.write_text(f"Environment=X={linux_env['config'] / 'exomem'}\n", encoding="utf-8")
+    conf_bytes = conf.read_bytes()
+    monkeypatch.setenv("FAKE_FAIL_START", "evermatter")
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 1
+
+    assert conf.read_bytes() == conf_bytes
+    assert not (linux_env["config"] / "systemd" / "user" / "evermatter.service.d").exists()
+
+
+def test_runtime_enablement_carries_over_and_indirect_is_refused(linux_env: dict[str, Path]) -> None:
+    _old_linux_layout(linux_env)
+    (linux_env["state"] / "exomem.enabled").write_text("enabled-runtime\n", encoding="utf-8")
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 0
+
+    assert (linux_env["state"] / "evermatter.enabled").read_text(encoding="utf-8").strip() == "enabled-runtime"
+    assert "systemctl --user enable evermatter --runtime" in linux_env["log"].read_text(encoding="utf-8")
+
+    (linux_env["state"] / "evermatter.enabled").write_text("indirect\n", encoding="utf-8")
+    assert install_names.main(["undo", "--platform", "Linux"]) == 1
+    assert (linux_env["config"] / "systemd" / "user" / "evermatter.service").is_file()
+
+
+def test_a_unit_only_install_is_refused_up_front(linux_env: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    original = _old_linux_layout(linux_env)
+    shutil.rmtree(linux_env["config"] / "exomem")
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 1
+
+    assert "is missing" in capsys.readouterr().out
+    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").read_bytes() == original["unit"]
+    assert not linux_env["log"].exists() or "stop" not in linux_env["log"].read_text(encoding="utf-8")
+
+
+def test_a_symlinked_lock_is_refused(linux_env: dict[str, Path], tmp_path: Path) -> None:
+    _old_linux_layout(linux_env)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("keep\n", encoding="utf-8")
+    (linux_env["config"] / "systemd" / "user" / "evermatter.service.install.lock").symlink_to(elsewhere)
+
+    assert install_names.main(["move", "--platform", "Linux"]) == 1
+
+    assert elsewhere.read_text(encoding="utf-8") == "keep\n"
+    assert (linux_env["config"] / "systemd" / "user" / "exomem.service").is_file()
