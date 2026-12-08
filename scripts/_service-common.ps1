@@ -19,7 +19,85 @@
 # Service names to try, in order, when the caller doesn't pin one. 'kb-mcp' is the
 # pre-rename name still registered on boxes provisioned before the exomem rename;
 # see docs/deployment.md "Renaming an existing kb-mcp service".
-$script:ExomemServiceNames = @("exomem", "kb-mcp")
+$script:ExomemServiceNames = @("evermatter", "exomem", "kb-mcp")
+
+
+function Get-ExomemLinkTargetPath {
+    <# One link's target as a full path, with Windows junction device prefixes stripped. #>
+    param(
+        [Parameter(Mandatory)][System.IO.FileSystemInfo]$Item
+    )
+
+    $target = [string](@($Item.Target)[0])
+    if (-not $target) { return $null }
+    if ($target.StartsWith("\\?\UNC\")) { $target = "\\" + $target.Substring(8) }
+    elseif ($target.StartsWith("\\?\")) { $target = $target.Substring(4) }
+    if (-not [System.IO.Path]::IsPathRooted($target)) {
+        $target = Join-Path $Item.Directory.FullName $target
+    }
+    return [System.IO.Path]::GetFullPath($target).TrimEnd('\', '/')
+}
+
+function Test-ExomemLinkTo {
+    param([string]$Link, [string]$Target)
+
+    $item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.LinkType) { return $false }
+    $resolved = Get-ExomemLinkTargetPath -Item $item
+    return $null -ne $resolved -and
+        $resolved -eq [System.IO.Path]::GetFullPath($Target).TrimEnd('\', '/')
+}
+
+function Test-ExomemLinksThrough {
+    <# Whether following Path's own links reaches Waypoint itself, not merely where it resolves. #>
+    param([string]$Path, [string]$Waypoint)
+
+    $waypointFull = [System.IO.Path]::GetFullPath($Waypoint).TrimEnd('\', '/')
+    $current = $Path
+    $seen = @{}
+    while ($true) {
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if (-not $item -or -not $item.LinkType) { return $false }
+        $key = [System.IO.Path]::GetFullPath($current).TrimEnd('\', '/')
+        if ($seen.ContainsKey($key)) { return $false }
+        $seen[$key] = $true
+        $target = Get-ExomemLinkTargetPath -Item $item
+        if (-not $target) { return $false }
+        if ($target -eq $waypointFull) { return $true }
+        $current = $target
+    }
+}
+
+
+function Get-ExomemMachineDir {
+    <# The machine-wide folder's own decision, anchored on %PROGRAMDATA% and never on one account's
+       state home. A mirror of evermatter.install_names.windows_machine_dir, kept in step by
+       tests/test_install_names.py. -Root exists so the mirror test can exercise any host layout. #>
+    param([string]$Root = "")
+
+    if (-not $Root) {
+        $Root = if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
+    }
+    $new = Join-Path $Root "evermatter"
+    $old = Join-Path $Root "exomem"
+    $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    if (($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) -or
+        ((Test-ExomemLinkTo -Link $old -Target $new) -and -not (Test-ExomemLinksThrough -Path $new -Waypoint $old))) {
+        return $new
+    }
+    if ($oldItem) { return $old }
+    return $new
+}
+
+function Get-ExomemInstallServiceName {
+    <# The service name the installer uses: an installed evermatter service wins, then an installed
+       exomem one, else a fresh install takes evermatter. Installs never adopt kb-mcp. #>
+    $serviceCommand = Get-Command Get-Service -ErrorAction SilentlyContinue
+    if ($serviceCommand -and (Get-Service -Name "evermatter" -ErrorAction SilentlyContinue)) { return "evermatter" }
+    if ($serviceCommand -and (Get-Service -Name "exomem" -ErrorAction SilentlyContinue)) { return "exomem" }
+    return "evermatter"
+}
 
 function Resolve-ExomemServiceName {
     <#
@@ -29,6 +107,8 @@ function Resolve-ExomemServiceName {
     param([string]$ServiceName = "")
 
     $candidates = if ($ServiceName) { @($ServiceName) } else { $script:ExomemServiceNames }
+    $serviceCommand = Get-Command Get-Service -ErrorAction SilentlyContinue
+    if (-not $serviceCommand) { return $null }
     foreach ($name in $candidates) {
         if (Get-Service -Name $name -ErrorAction SilentlyContinue) { return $name }
     }

@@ -117,9 +117,7 @@ def _user_log_dir() -> Path:
     `evermatter move-state` renames it.
     """
     if sys.platform == "win32":
-        from .mode import windows_machine_wide_root
-
-        return windows_machine_wide_root() / machine_paths.WINDOWS_MACHINE_DIR / "logs"
+        return machine_paths.windows_machine_dir() / "logs"
     if sys.platform == "darwin":
         home = _safe_home()
         if home is not None:
