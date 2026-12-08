@@ -80,7 +80,7 @@ upload works on a personal server and on Evermatter Cloud.
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
-   at `<file N>`. Add no other field: the service refuses it. A refusal that says the upload still works
+   at `<file N>`. A batch with a file larger than one request has no batch line: each ticket carries its own steps. Add no other field: the service refuses it. A refusal that says the upload still works
    means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
    refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
    call.

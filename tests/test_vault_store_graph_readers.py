@@ -2685,8 +2685,10 @@ def judge_against_base(budgets, base_budgets):
     its row and gains an `acceptance`:
     - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar, and with even its
       fastest sample slower than main's median, so one fast or slow sample of three does not decide the cell;
-    - "debt": over its bar and no worse than main;
-    - "over-bar": over its bar with no main cell, so judged on its bar alone;
+    - "unmeasured": has a bar but its verdict is neither within nor measured over it — insufficient, partial,
+      unavailable or pending — so nothing was judged;
+    - "debt": measured over its bar on both this run and main, and no worse than main;
+    - "over-bar": measured over its bar while main has no cell or was not measured over it, so judged on its bar alone;
     - "within-bar": inside its bar and no regression;
     - "unbudgeted": no bar and no regression; `base_p50_ms` is None when main has nothing to compare it with.
     """
@@ -2698,14 +2700,16 @@ def judge_against_base(budgets, base_budgets):
             bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
             and row.get("min_ms", row["p50_ms"]) > base["p50_ms"]
         )
-        if regressed:
+        if row["bar"] and row["verdict"] not in ("observed-within-bar", "failed"):
+            acceptance = "unmeasured"
+        elif regressed:
             acceptance = "regression"
         elif not row["bar"]:
             acceptance = "unbudgeted"
         elif row["verdict"] == "observed-within-bar":
             acceptance = "within-bar"
         else:
-            acceptance = "debt" if base else "over-bar"
+            acceptance = "debt" if base and base["verdict"] == "failed" else "over-bar"
         judged[name] = {**row, "acceptance": acceptance, "base_p50_ms": base["p50_ms"] if base else None}
     return judged
 
@@ -2713,13 +2717,16 @@ def judge_against_base(budgets, base_budgets):
 def assert_no_regression(budgets, base_budgets):
     """Fail on a regression against main, a declared cell that was not judged, or a run below the load target.
 
-    A cell over its bar that is no worse than main is latency debt: it is printed so the log records it, and it passes.
+    A cell measured over its bar on both sides that is no worse than main is latency debt: it is printed so the log
+    records it, and it passes.
     """
     from evermatter.request_latency_contract import load_contract
 
     judged = judge_against_base(budgets, base_budgets)
     unjudged = [name for name in declared_store_load_cells(load_contract()) if not judged.get(name, {}).get("bar")]
     assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    unmeasured = {name: row["verdict"] for name, row in judged.items() if row["acceptance"] == "unmeasured"}
+    assert not unmeasured, f"cells that could not be judged against their bar: {unmeasured}"
     for name, row in judged.items():
         if row["acceptance"] == "debt":
             print(f"latency debt: {name} p50 {row['p50_ms']:.0f} ms, base {row['base_p50_ms']:.0f} ms, ceiling {row['ceiling_ms']} ms")
@@ -2728,7 +2735,7 @@ def assert_no_regression(budgets, base_budgets):
     regressed = {name: row for name, row in judged.items() if row["acceptance"] == "regression"}
     assert not regressed, f"cells slower than main: {regressed}"
     over = {name: row for name, row in judged.items() if row["acceptance"] == "over-bar"}
-    assert not over, f"cells with no main baseline outside their budget: {over}"
+    assert not over, f"cells outside their budget that main was not also measured outside: {over}"
     assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
 
 
@@ -2902,8 +2909,40 @@ def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
     base = {"target_reached": True, "cells": {}}
 
     assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "over-bar"
-    with pytest.raises(AssertionError, match="no main baseline outside their budget"):
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
         assert_no_regression(budgets, base)
+
+
+def test_a_branch_cell_with_too_few_samples_fails_the_comparison():
+    """Defect: a cell below its bar's min_samples became debt against any base, so a run that measured
+    nothing passed."""
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(1.0, count=2)})
+    base = drill_budgets(declared_within_bar())
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("insufficient", "unmeasured")
+    with pytest.raises(AssertionError, match="'owner/find/cold service': 'insufficient'"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_is_debt_only_when_main_was_measured_over_it_too():
+    """Defect: a cell over its bar became debt whenever main had any cell, even one that measured nothing."""
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+
+    base = drill_budgets(declared_within_bar() | slow)
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+
+    thin_base = drill_budgets(
+        declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2, count=2)}
+    )
+    assert judge_against_base(budgets, thin_base)["owner/find/cold service"]["acceptance"] == "over-bar"
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
+        assert_no_regression(budgets, thin_base)
 
 
 def test_a_cell_with_no_bar_that_is_slower_than_main_is_a_regression():

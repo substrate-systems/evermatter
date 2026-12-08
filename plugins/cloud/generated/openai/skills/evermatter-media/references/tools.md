@@ -76,11 +76,11 @@ upload works on a personal server and on Evermatter Cloud.
    in a message. Send within fifteen minutes; each token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
    (CLI only); for a batch, list the files in the order of `tickets`. A sandbox can install it with
-   `pip install evermatter==0.229.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   `pip install evermatter==0.230.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    For a batch, that line sends every file: read `<token N>` from `tickets[N-1]` and put each file's path
-   at `<file N>`. Add no other field: the service refuses it. A refusal that says the upload still works
+   at `<file N>`. A batch with a file larger than one request has no batch line: each ticket carries its own steps. Add no other field: the service refuses it. A refusal that says the upload still works
    means nothing was kept and the ticket came back: fix the cause and send again, up to five sends. A
    refusal that says the upload is used, or any send after the file arrived, needs a new `upload_files`
    call.
@@ -118,7 +118,7 @@ and never by you. A link that no provider row covers saves the link and the pers
 1. Ask the person to run `evermatter save <link> --browser <browser>` where they are signed in to the
    site. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
-   `pip install 'evermatter[link]==0.229.0'`.
+   `pip install 'evermatter[link]==0.230.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
    `evermatter auth sign-out` ends it.
 4. Repeat the command's first line to the person as is. "Already saved" means a Source already holds

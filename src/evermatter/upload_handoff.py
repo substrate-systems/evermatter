@@ -173,6 +173,8 @@ def status_name(ticket_key: str) -> str:
 _STATUS_LOCK_SECONDS = 5
 #: The states of an upload in parts that has kept nothing yet; only these settle when its session ends.
 _UNSETTLED = ("arriving", "waiting")
+#: The states that end a destination status; a write of one waits for the status lock until it lands.
+_FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknown"})  # nosemgrep: ep-word-set -- this module's own closed status states, listed in the spec.
 #: What a waiting save adds to a status record; any later state replaces them.
 _WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
 
@@ -205,6 +207,7 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
     try:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
         # A terminal write waits for the lock until it lands; a non-terminal write may skip after the short wait.
+        # The lock covers one small read and write, so the wait is short; a stuck holder would pin this thread.
         with FileLock(store / ".lock", timeout=-1 if terminal else _STATUS_LOCK_SECONDS):
             record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
             if isinstance(record, dict) and (changed := change(record)) is not None:
@@ -253,7 +256,7 @@ def update_status(vault_root: Path, name: str, **fields: object) -> None:
         return {**record, **fields}
 
     _change_status(vault_root, name, merged,
-                   terminal=fields.get("state") in {"saved", "kept", "held", "failed", "refused", "unknown"})
+                   terminal=fields.get("state") in _FINAL_STATES)
 
 
 def extend_status(vault_root: Path, name: str, until: float) -> None:
@@ -993,8 +996,8 @@ def prepare_upload(
             if saved_to is not None:
                 last = "carries the save's receipt; the `status` step says which ending it reached"
                 arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
-                           "`saved`, with the stored file's hash. A `waiting` status means every byte arrived and the "
-                           "save waits: `reason` says why, and `retry` says what retries it. " + _STATUS_ENDINGS)
+                           "`saved`, with the stored file's hash; a `waiting` status's `reason` says why the save waits. "
+                           + _STATUS_ENDINGS)
             elif lane == held_uploads.IMPORT_LANE:
                 last = "says the archive is held for the import step"
             elif resumable_hold:
@@ -1140,9 +1143,7 @@ def prepare_batch(
         if not isinstance(item.get("filename"), str) or type(item.get("size_bytes")) is not int:
             raise ValueError(f"INVALID_MODE: {name} needs `filename` and `size_bytes`; give both for every file")
         size = item["size_bytes"]
-        if size > cap:
-            refusal = upload_sessions.too_large(size).replace("this file", name, 1)
-            raise ValueError(f"{refusal}; no ticket was issued")
+        # The lane's own one-request limit comes first, as in a single call: a Cloud user cannot change the cap.
         if size > limit and (cloud or max_bytes is not None):
             if cloud:
                 raise ValueError(
@@ -1152,6 +1153,9 @@ def prepare_batch(
                 f"TOO_LARGE: {name} is {size:,} bytes and this handoff holds at most {limit:,} bytes with "
                 "max_bytes set. Send it with its own upload_files call without max_bytes, which sends it in parts; "
                 "no ticket was issued")
+        if size > cap:
+            refusal = upload_sessions.too_large(size, name)
+            raise ValueError(f"{refusal}; no ticket was issued")
     sizes = [item["size_bytes"] for item in items]
     from . import media_store
 
@@ -1186,7 +1190,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
-    in_parts = any("resumable" in reply for reply in issued)
+    in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
     for reply, steps_of in zip(issued, by_step, strict=True):
         shared = ("outcome", "if_transfer_fails") if in_parts else _SHARED_REPLY_PARTS
