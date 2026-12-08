@@ -528,8 +528,9 @@ async def run(
         )
         notes: list[str] = []
         if found.get("state") == "found":
-            # Only a Source that holds the content stops the download; a link-only one does not.
-            holding = next((s for s in found.get("sources", []) if s.get("holds_content")), None)
+            # Only a Source that holds the content stops the download; a service older than this
+            # change sends no `holds_content`, and a missing field keeps the old stop.
+            holding = next((s for s in found.get("sources", []) if s.get("holds_content", True)), None)
             if holding is not None:
                 _discard_cache(
                     canonical

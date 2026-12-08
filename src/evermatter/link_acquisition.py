@@ -67,6 +67,10 @@ _SAVE_TEXT = "save the text with content and keep url"
 _LINK_ONLY_FIX = f"keep the item itself on your device: save its file with files, or {_SAVE_TEXT}"
 #: How often the call re-asks the earlier-save check while the index is unready, inside its answer window.
 _EARLIER_SAVE_POLL_SECONDS = 0.25
+#: How long a job waits for an unready check before it fetches: a cold index is a first-seconds
+#: property, and a warm check — not byte dedup, which two fetches of one page rarely satisfy —
+#: is what stops a second Source.
+_JOB_CHECK_WAIT_SECONDS = 5.0
 
 
 class _Stop(Exception):
@@ -560,6 +564,7 @@ class _Job:
         self.cap = 0
         self.reservation: policy.Reservation | None = None
         self.row: link_providers.ProviderRow | None = None
+        self.check_unready = False
 
     # ----- bookkeeping
 
@@ -579,19 +584,22 @@ class _Job:
             held_uploads.job_binding(f"link-acquire:{self.record['id']}"),
         ):
             try:
-                return self._pipeline(principal)
+                result = self._pipeline(principal)
             except _Stop as stop:
-                return self._stopped(principal, stop)
+                result = self._stopped(principal, stop)
             except artifacts.SafeFetchError as error:
                 if self.acquirer.stopped:
                     return None
                 failure = policy.classify(
                     error, cap=self.cap or policy.response_cap(
                         self.address.host, error.headers.get("content-type")))
-                return _failure_result(failure)
+                result = _failure_result(failure)
             except OpError as error:
                 # The write path refused the save; its error names the fix, and it holds no page content.
-                return {"outcome": FAILED, "reason": f"the save was refused: {error.message}", "fix": error.remediation}
+                result = {"outcome": FAILED, "reason": f"the save was refused: {error.message}", "fix": error.remediation}
+            if result is not None and self.check_unready:
+                result.setdefault("diagnostics", {})["earlier_save_check"] = "unknown"
+            return result
 
     def _stopped(self, principal: Any, stop: _Stop) -> dict[str, Any]:
         if stop.outcome == SAVED_LINK_ONLY:
@@ -620,14 +628,19 @@ class _Job:
     # ----- policy before the fetch
 
     def _earlier_save(self, principal: Any) -> dict[str, Any] | None:
-        """The call could not finish the earlier-save check; the job retries it once before it fetches."""
+        """The call could not finish the earlier-save check; the job waits for it once more before it fetches."""
         from . import sources_by_url
         from .governance import principal as principal_module
 
+        deadline = time.monotonic() + _JOB_CHECK_WAIT_SECONDS
         with principal_module.request_scope(principal):
             found = sources_by_url.lookup(self.vault_root, self.request["canonical"])
+            while found["state"] == "unknown" and time.monotonic() < deadline:
+                time.sleep(_EARLIER_SAVE_POLL_SECONDS)
+                found = sources_by_url.lookup(self.vault_root, self.request["canonical"])
         if found["state"] == "unknown":
-            return None  # the check stays unready: the job continues, and filing's own dedup is the backstop
+            self.check_unready = True
+            return None  # unready at the budget's end: the job fetches, and the result's diagnostics say so
         holding = next((s for s in found["sources"] if s["holds_content"]), None)
         if holding is not None:
             return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}

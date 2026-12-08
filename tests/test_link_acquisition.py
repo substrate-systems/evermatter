@@ -629,3 +629,56 @@ def test_a_link_only_reply_says_plainly_only_the_link_was_kept_and_names_the_nex
     assert reply["user_summary"].startswith("Only the link to Members post was kept")
     assert "not stored" in reply["user_summary"]
     assert reply["next_step"]
+
+
+def _job_check(monkeypatch, misses: int) -> None:
+    """`unknown` on the calling thread always; on the acquirer thread for the first `misses` lookups."""
+    from evermatter import sources_by_url
+
+    real_lookup = sources_by_url.lookup
+    left = {"n": misses}
+
+    def cold(vault_root, url):
+        if threading.current_thread().name == "exomem-link-acquirer":
+            if left["n"] > 0:
+                left["n"] -= 1
+                return {"state": "unknown", "sources": []}
+            return real_lookup(vault_root, url)
+        return {"state": "unknown", "sources": []}
+
+    monkeypatch.setattr(sources_by_url, "lookup", cold)
+
+
+def test_a_job_waits_for_an_unready_earlier_save_check_before_it_fetches(
+        upload_env, origin, monkeypatch, tmp_path):
+    """A check that becomes ready inside the job's wait still stops a second save."""
+    origin.serve("/article", ARTICLE)
+    url = origin.url("/article")
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": url})
+    requests = len(origin.requests)
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.4)
+    _job_check(monkeypatch, misses=2)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": url})
+    done = _poll(upload_env, monkeypatch, tmp_path, reply["ref"])
+
+    assert reply["outcome"] == "still_working"
+    assert (done["outcome"], done["source"]) == ("already_saved", first["source"])
+    assert len(origin.requests) == requests
+
+
+def test_a_check_unready_at_the_jobs_budget_end_fetches_and_says_so(
+        upload_env, origin, monkeypatch, tmp_path):
+    """The budget bounds the wait; the job then fetches, and its diagnostics carry the skipped check."""
+    from evermatter import sources_by_url
+
+    origin.serve("/article", ARTICLE)
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.4)
+    monkeypatch.setattr(link_acquisition, "_JOB_CHECK_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(sources_by_url, "lookup", lambda *args: {"state": "unknown", "sources": []})
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    done = _poll(upload_env, monkeypatch, tmp_path, reply["ref"])
+
+    assert reply["outcome"] == "still_working"
+    assert done["outcome"] == "saved" and done["diagnostics"]["earlier_save_check"] == "unknown"

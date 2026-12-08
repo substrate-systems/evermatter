@@ -22,7 +22,14 @@ import pytest
 from duplicate_fixtures import index
 from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
 
-from evermatter import held_uploads, link_providers, state_paths, upload_handoff, upload_sessions
+from evermatter import (
+    held_uploads,
+    link_providers,
+    link_save,
+    state_paths,
+    upload_handoff,
+    upload_sessions,
+)
 from evermatter.__main__ import _save_main
 from evermatter.governance import raw_protection
 from evermatter.vault import parse_frontmatter
@@ -395,6 +402,30 @@ def test_a_link_only_source_does_not_stop_the_download_that_gives_the_link_its_c
     assert out.startswith("Saved:") and site.media_requests > 0
     front, _body, *_ = parse_frontmatter((vault / _source_path(out)).read_text(encoding="utf-8"))
     assert front["url"] == canonical
+
+
+def test_a_service_that_names_no_holds_content_keeps_the_old_stop(site, service, capsys, monkeypatch):
+    """A service older than the link-acquisition change sends no `holds_content`; a match still stops the run."""
+    vault = service[0]
+    real_call = link_save._call
+
+    async def older(client, tool, arguments):
+        body = await real_call(client, tool, arguments)
+        if tool == "inspect_memory":
+            for source in body.get("sources", []):
+                source.pop("holds_content", None)
+        return body
+
+    monkeypatch.setattr(link_save, "_call", older)
+    code, out, err = _save(site, service, capsys, "--note", "first")
+    assert code == 0, err
+    index(vault, _source_path(out))
+    downloads = site.media_requests
+
+    code, out, err = _save(site, service, capsys, "--note", "second")
+
+    assert code == 0, err
+    assert "nothing was downloaded" in out and site.media_requests == downloads
 
 
 def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_the_source(
