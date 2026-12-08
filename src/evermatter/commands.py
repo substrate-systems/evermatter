@@ -3607,6 +3607,20 @@ def _citation_url(_path: str) -> str:
 _resolve_memory_identifier = page_names_module.resolve_reference
 
 
+def _withheld_page_refusal(vault_root: Path, path: str, page_path: str) -> Exception:
+    """The refusal for a page the release gate withheld: the NOT_FOUND an absent page raises, under `path`.
+
+    The owner of a page whose collection a served import is finishing hears that instead, because the page
+    exists and the wait ends on its own; `preview.import_finishing` keeps that notice from anyone else.
+    """
+    from .collection_store import preview as collection_preview
+
+    finishing = collection_preview.import_finishing(vault_root, page_path)
+    if finishing is not None:
+        return finishing
+    return ValueError(f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}")
+
+
 def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.GetResult:
     """Answer a withheld seed page exactly as an absent one, as `op_get` does.
 
@@ -3627,9 +3641,7 @@ def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.G
         snapshot_content=page.content,
         stable_ref=_snapshot_memory_ref(vault_root, page.path, page.frontmatter),
     ):
-        raise ValueError(
-            f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}"
-        )
+        raise _withheld_page_refusal(vault_root, path, page.path)
     return page
 
 
@@ -3878,9 +3890,8 @@ def op_fetch(
         stable_ref=snapshot_ref,
     )
     if released is None:
-        # The absent branch's own spelling, as in `op_get`: the raw `id` kept a
-        # suffix-less or backslashed spelling that the absent refusal normalizes.
-        raise ValueError(f"NOT_FOUND: file does not exist: {prepared.missing_path}")
+        # As in `op_get`: the absent branch's own NOT_FOUND, or the owner's notice that an import is finishing.
+        raise _withheld_page_refusal(vault_root, id, page.path)
     body_for_text = str(released.get("body", ""))
     # Below full disclosure the ladder caps what may be rendered: `annotate_page`
     # has already bounded the body at L5, so honour that ceiling rather than
@@ -4948,9 +4959,7 @@ def op_get(
                 stable_ref=snapshot_ref,
             )
         if withheld:
-            raise ValueError(
-                f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}"
-            )
+            raise _withheld_page_refusal(vault_root, path, result.path)
     if max_body_chars is not None and max_body_chars < 0:
         raise ValueError("get: max_body_chars must be non-negative")
     query_log.log_get_call(
@@ -4996,9 +5005,7 @@ def op_get(
         # item was missing, and the fully resolved path when it existed but was
         # withheld. Existence AND location, from the branch whose entire purpose
         # is to be indistinguishable from absence.
-        raise ValueError(
-            f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}"
-        )
+        raise _withheld_page_refusal(vault_root, path, result.path)
     out = released
     if "path" not in out:
         # A sub-floor notice: no path to resolve a memory ref against, and
@@ -6052,7 +6059,7 @@ def op_note(
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
 
-    Six note types (the folders sit under `Notes/` in a `nested` vault):
+    Six note types (the `Notes/` parent and partition subfolders exist only in a `nested` vault):
     - `research-note`: project-scoped findings. `project` REQUIRED.
       → `Research/<Project>/<slug>.md`
     - `insight`: cross-cutting claim. Optional `projects` (plural).
@@ -9134,10 +9141,7 @@ def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, reso
     ):
         if probe:
             return None
-        raise ValueError(
-            "NOT_FOUND: file does not exist: "
-            f"{get_page_module.missing_path_for(resolved_path)}"
-        )
+        raise _withheld_page_refusal(vault_root, resolved_path, page.path)
     unit = semantic_unit_read_module.read_semantic_unit(
         vault_root,
         page=page,
@@ -11820,10 +11824,11 @@ def op_read_media(
     if media == "image":
         from . import cloud_cell
 
-        if cloud_cell.cloud_mode_enabled():
+        if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: Evermatter Cloud does not show images yet; "
-                "download the original with `evermatter cloud download`"
+                "IMAGE_VIEW_UNAVAILABLE: this cell is not running the image-view engine, so it cannot "
+                "show images. Download the original with `evermatter cloud download`, or ask the "
+                "operator to check the cell's media engine selection"
             )
         return _show_images(vault_root, path=path, paths=paths, max_side=max_side, region=region)
     if path is None or paths is not None:
@@ -13946,8 +13951,13 @@ def op_maintain_memory(
         raise ValueError("INVALID_MODE: rebuild_graph is valid only for reconcile")
     if exclude_groups is not None and mode != "tag-variants":
         raise ValueError("INVALID_ARGUMENTS: exclude_groups applies only to tag-variants")
-    if acknowledge_skipped is not None and (mode != "collections-store-adopt-local" or apply is not True):
-        raise ValueError("INVALID_ARGUMENTS: acknowledge_skipped applies only to a collections-store-adopt-local apply")
+    if acknowledge_skipped is not None and not (
+        (mode == "collections-store-adopt-local" and apply is True) or (mode == "collections-store" and dry_run is False)
+    ):
+        raise ValueError(
+            "INVALID_ARGUMENTS: acknowledge_skipped applies only to a collections-store-adopt-local apply "
+            "or a collections-store write"
+        )
     if cursor is not None and mode != "collections-store" and (mode != "maintenance-job" or run_id is None):
         raise ValueError(
             "INVALID_ARGUMENTS: cursor applies only to maintenance-job with a run_id or to collections-store"
@@ -14230,25 +14240,47 @@ def op_maintain_memory(
             return maintenance_jobs_module.job_list(vault_root)
         return maintenance_jobs_module.job_status(vault_root, run_id, cursor)
     if mode == "collections-store":
+        from .collection_store import preflight as store_preflight
+        from .collection_store import served_import
+
         if (
             categories is not None
-            or dry_run not in (None, True)  # it has no write path: an omitted dry_run is the preflight
             or rebuild_embeddings
             or detail != "actionable"
             or legacy_sample_limit != audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT
-            or collection is not None
             or source_snapshot is not None
             or apply is not None
-            or plan_id is not None
-            or why is not None
         ):
             raise ValueError(
-                "INVALID_ARGUMENTS: collections-store runs only as a read-only preflight and takes only "
-                "an inventory cursor; migrating a vault is the declared offline upgrade step"
+                "INVALID_ARGUMENTS: collections-store takes an inventory cursor to preview, or dry_run=false "
+                "with the preview's plan_id and a why to import; acknowledge_skipped=true with a collection "
+                "acknowledges that collection's import gaps"
             )
-        from .collection_store import preflight as store_preflight
-
-        return store_preflight.tool_report(vault_root, cursor)
+        if dry_run is not False:
+            if collection is not None or plan_id is not None or why is not None or acknowledge_skipped is not None:
+                raise ValueError(
+                    "INVALID_ARGUMENTS: a collections-store preview takes only an inventory cursor; "
+                    "pass dry_run=false with its plan_id and a why to import"
+                )
+            return served_import.preview(vault_root, store_preflight.tool_report(vault_root, cursor))
+        if cursor is not None or not plan_id or not why:
+            raise ValueError(
+                "INVALID_ARGUMENTS: a collections-store write takes the preview's plan_id and a one-line why, "
+                "and no cursor"
+            )
+        if acknowledge_skipped:
+            if not collection:
+                raise ValueError(
+                    "INVALID_ARGUMENTS: acknowledge_skipped=true needs the collection whose import gaps it "
+                    "acknowledges, as the preview's hint names it"
+                )
+            return served_import.acknowledge(vault_root, collection_id=collection, plan_id=plan_id, why=why)
+        if collection is not None:
+            raise ValueError(
+                "INVALID_ARGUMENTS: a collections-store import takes no collection; it imports the whole "
+                "previewed plan, so preview again to change it"
+            )
+        return served_import.apply(vault_root, plan_id=plan_id, why=why)
     def store_preview_arguments_invalid() -> bool:
         # The preview-first store modes take no audit arguments; an apply needs true, plan_id and why.
         return (
@@ -16471,11 +16503,6 @@ def op_query_dataset(
     )
 
 
-def remember_description(project_keys_hint: str) -> str:
-    """The `create_note` MCP description with the live project-key hint substituted."""
-    return (op_remember.__doc__ or "").replace("__PROJECT_KEYS_HINT__", project_keys_hint)
-
-
 def op_inspect_captured_sources(
     vault_root: Path,
     system: str,
@@ -16679,16 +16706,6 @@ def op_govern_memory(
         operation=operation,
         **{name: value for name, value in values.items() if value is not None},
     )
-
-
-def note_description(project_keys_hint: str) -> str:
-    """The `note` MCP description with the live project-key hint substituted in.
-
-    `note` is a hand-registered MCP exception precisely because its description is
-    per-vault: the build injects the current project-key list/contract here so the
-    tool schema advertises live keys instead of a frozen list.
-    """
-    return (op_note.__doc__ or "").replace("__PROJECT_KEYS_HINT__", project_keys_hint)
 
 
 # --------------------------------------------------------------------------- #
@@ -17584,7 +17601,7 @@ def _build_commands() -> tuple[Command, ...]:
         desc = leaf.__doc__ or ""
         if name == "note":
             # Keep the registry description (OpenAPI/help) free of the MCP-only
-            # placeholder; the live-hint substitution happens at MCP registration.
+            # placeholder: a fixed hint stands in for the live per-vault one.
             desc = desc.replace(
                 "__PROJECT_KEYS_HINT__", "(any slug; unknown keys auto-register on first use)"
             )
@@ -18438,9 +18455,9 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
             SurfaceExclusion(
                 command="read_media",
                 reason=(
-                    "This cell has not selected the on-demand frame engine."
+                    "This cell has not selected the on-demand frame or image-view engine."
                 ),
-                lifted_when="the cell selects the frame engine",
+                lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
                 command="approve_procedure",
@@ -18464,18 +18481,42 @@ def commands_for(surface: str, *, expose_tier2: bool = True) -> tuple[Command, .
     return tuple(c for c in COMMANDS if surface in c.surfaces and (expose_tier2 or c.tier == 1))
 
 
-def _cloud_frames_selected() -> bool:
+def _cloud_engine_selected(engine: str) -> bool:
+    """Whether this Cloud cell's deployment selects `engine` (unset on Cloud means none)."""
     from . import media_engines
 
-    return media_engines.FRAMES in media_engines.enabled_engines(
+    return engine in media_engines.deployed_engines(
         {**os.environ, cloud_cell_module.CLOUD_MODE_ENV: "1"}
     )
 
 
+def _cloud_frames_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.FRAMES)
+
+
+def _cloud_images_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.IMAGES)
+
+
+def _cloud_previews_selected() -> bool:
+    from . import media_engines
+
+    return _cloud_engine_selected(media_engines.PREVIEWS)
+
+
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
-#: Lifted when a cell decodes images in an owned child under the media brakes, as frames are.
+#: Each entry lifts when the cell selects the engine that serves the action; until then the
+#: surface cannot even spell it, so a search's media_view move is never offered for it.
+#: One map from the withheld action to its reason and the engine selection that lifts it —
+#: two parallel maps with the same keys would drift on the next engine.
 CLOUD_WITHHELD_ACTIONS = MappingProxyType({
-    ("read_media", "image"): "Images decode in the serving process, and a cell runs no decode child for them yet.",
+    ("read_media", "image"): ("the cell is not running the image-view engine", _cloud_images_selected),
+    ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
+    ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
 })
 
 
@@ -18485,7 +18526,8 @@ def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExc
         exclusion
         for exclusion in CLOUD_SURFACE_EXCLUSIONS.values()
         if not (upload_bridge and exclusion.lifted_by_upload_bridge)
-        and not (exclusion.command == "read_media" and _cloud_frames_selected())
+        and not (exclusion.command == "read_media"
+                 and (_cloud_frames_selected() or _cloud_images_selected() or _cloud_previews_selected()))
     )
 
 
@@ -18527,12 +18569,16 @@ def product_commands_for(
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:
-    if not any(name == command.name for name, _action in CLOUD_WITHHELD_ACTIONS):
+    withheld = {
+        key: reason for key, (reason, lifted) in CLOUD_WITHHELD_ACTIONS.items()
+        if not lifted()
+    }
+    if not any(name == command.name for name, _action in withheld):
         return command
     return replace(command, renderings=tuple(
         replace(rendering, variants=tuple(
             variant for variant in rendering.variants
-            if (command.name, variant.action) not in CLOUD_WITHHELD_ACTIONS
+            if (command.name, variant.action) not in withheld
         ))
         for rendering in command.renderings
     ))

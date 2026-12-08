@@ -245,6 +245,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "artifact_role_promotion",
     "transient_state_review",
     "collection_view_corrections",
+    "collection_import_gaps",
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
@@ -956,6 +957,12 @@ def audit(
             findings.extend(correction_findings)
             if correction_coverage is not None:
                 metadata.setdefault("coverage", {})["collection_view_corrections"] = correction_coverage
+    with stage('collection_import_gaps') as run:
+        if run:
+            gap_findings, gap_coverage = _check_collection_import_gaps(vault_root)
+            findings.extend(gap_findings)
+            if gap_coverage is not None:
+                metadata.setdefault("coverage", {})["collection_import_gaps"] = gap_coverage
     with stage('original_fixity') as run:
         if run:
             fixity_findings, fixity_coverage = _check_original_fixity(vault_root)
@@ -1025,6 +1032,39 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
     from .collection_store import edit_back
 
     return edit_back.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.collection_import_gaps")
+def _check_collection_import_gaps(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
+    """Held files that the service's import of a file collection did not take, until the owner acknowledges them.
+
+    Only a store-mode vault imports in the service. An unreadable store leaves the queue's coverage unknown.
+    """
+    from .collection_store import served_import
+    from .vault_store import mode as store_mode
+
+    in_store_mode, unreadable = store_mode.store_mode_or_unreadable(vault_root)
+    if unreadable is not None:
+        return [], "unknown"
+    if not in_store_mode:
+        return [], None
+    try:
+        found = served_import.unacknowledged(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable store leaves coverage unknown, never none
+        return [], "unknown"
+    return [
+        AuditFinding(
+            category="collection_import_gaps", severity="warn", path=gap["paths"][0],
+            # The finding reaches connector surfaces, whose egress decides each path in `paths`.
+            detail=served_import.message(gap, named=False),
+            proposed_fix=(f"Review these files, then call manage_memory with operation {served_import.OPERATION}, "
+                          "acknowledge_skipped=true, collection and the plan_id that its preview names."),
+            # Every held file the record names, so an audience that may not see one never receives it.
+            paths=list(gap["paths"]),
+            meta={"collection_id": gap["collection_id"], "gap": gap["n"]},
+        )
+        for gap in found
+    ], None
 
 
 @call_spans.timed("audit.original_fixity")

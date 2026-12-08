@@ -726,6 +726,8 @@ def test_governed_paging_survives_long_receipt_history_and_concurrent_appends(
         "observing_inbound_recovery_stop", lambda _: stop,
     )
     mcp = server.build_server(require_auth=False)
+    # The registry above is hand-seeded; a background activation would re-baseline it mid-paging.
+    monkeypatch.setattr(mcp._exomem_local_runtime_activation, "start", lambda: None)
 
     # A long rotated history: at least 8 closed numbered parts of disclosure receipts.
     fat = {"outcomes": [{"ref": f"Notes/pad-{index}", "size": index} for index in range(16)]}

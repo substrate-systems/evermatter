@@ -127,21 +127,25 @@ def tool_report(vault_root, cursor=None) -> dict:
 
     Only a process that serves the store can release a store collection's path, so elsewhere, as in
     the CLI, the answer keeps ``inventory.total`` but lists no store row. Its ``outcome`` says so and
-    names where every row reads. The host command ``exomem collections migrate --dry-run`` prints
-    ``preflight`` itself.
+    names where every row reads. On a file-mode vault, the host command ``evermatter collections migrate
+    --dry-run`` prints ``preflight`` itself; a store-mode vault's CLI refuses that command.
     """
-    from . import runtime
+    from ..vault_store import mode
+    from . import runtime, served_import
     from .preview import bound_writer
 
     found = preflight(vault_root, cursor)
     root = Path(vault_root).resolve()
     stored = sum(row["authority"] == inventory.STORE for row in found["inventory"]["collections"])
     if stored and bound_writer(root) is None and not runtime.served(root):
+        # A store-mode vault's CLI refuses `collections migrate` (`vault_store.cli_fence`), so only its service answers.
+        route = (f"call `inspect_memory` with operation `{served_import.OPERATION}` on the running service"
+                 if mode.store_mode_active(root)
+                 else "ask the running service, or run `evermatter collections migrate --dry-run` on the host")
         found["outcome"] = (
             f"This process does not serve the collection store, so this answer withholds the {stored} store "
             "collection row(s) of this page: inventory.total counts them, and inventory.collections lists only "
-            "file collections. Ask the running service, or run `evermatter collections migrate --dry-run` on the "
-            "host, for every row.")
+            f"file collections. To see every row, {route}.")
     return found
 
 
@@ -218,10 +222,41 @@ def import_context(actor=_ACTOR):
 
 
 def _prove_all(root, manifests) -> list[dict]:
+    from ..vault_store import mode
+
+    served = mode.store_mode_active(root)
     with tempfile.TemporaryDirectory(prefix="collections-preflight-",
                                      dir=state_paths.ensure_vault_state_dir(root)) as scratch, \
             connection.staging_store(Path(scratch) / "staging.sqlite") as staging:
-        return prove_into(root, manifests, staging, Path(scratch), import_context())
+
+        def retained(captured, result):
+            # It runs inside the import's `checked_sql`, which keeps the deadline on each of its queries.
+            legacy_import.require_retained(staging, captured, result, check=lambda: None)
+
+        # The served import commits only material that reads back; the offline migration imports afresh instead.
+        rows = prove_into(root, manifests, staging, Path(scratch), import_context(),
+                          record=retained if served else None)
+        return _against_live_store(root, rows, staging)
+
+
+def _against_live_store(root, rows, staging) -> list[dict]:
+    """Block each ready row whose import a store-mode vault's store refuses, as the served import's commit does."""
+    from ..vault_store import mode
+    from . import runtime
+
+    if not mode.store_mode_active(root) or not any(row["status"] == "ready" for row in rows):
+        return rows
+    checked = []
+    path = connection.store_path(root)
+    with connection.store_reader(path, runtime.reader_pool(root, path)) as live:
+        for row in rows:
+            if row["status"] == "ready":
+                try:
+                    legacy_import.require_new_transitions(live, row["collection_id"], staging)
+                except connection.CollectionStoreError as error:
+                    row = {**row, "status": "blocked", "blocker": _blocker(error)}
+            checked.append(row)
+    return checked
 
 
 def _scan(audit, root) -> None:

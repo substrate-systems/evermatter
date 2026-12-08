@@ -133,10 +133,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
 # the merged wire up to 10.
+# The write door's `maintenance.collections` operation, the owner's import of a file collection into the store
+# (make-vault-store-canonical D16), adds to manage_memory; the total rounds the merged wire up to 10.
 # The door operations `maintenance.rewrite_identity` and `maintenance.rollback_identity`, the owner's rename of the
 # stored note identity key and its reverse, add 63 B to each of the two door enums, 126 B in all
-# (rename-stored-identifiers-to-evermatter); the merged wire measures 37,102 B and the total rounds it up to 10.
-TOTAL_BUDGET = 37_110
+# (rename-stored-identifiers-to-evermatter); the merged wire measures 37,128 B and the total rounds it up to 10.
+TOTAL_BUDGET = 37_130
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -161,7 +163,10 @@ TOOL_CEILINGS: dict[str, int] = {
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
-    "manage_memory": 2800,
+    # `maintenance.collections` joined the write door (make-vault-store-canonical D16): 2,761 B.
+    # `maintenance.rewrite_identity` and `maintenance.rollback_identity` joined it
+    # (rename-stored-identifiers-to-evermatter): 2,824 B.
+    "manage_memory": 2830,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
