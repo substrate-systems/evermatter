@@ -1486,8 +1486,9 @@ def _save_failure(exc: Exception) -> dict:
 
     if isinstance(exc, OpError):
         kept = getattr(exc, "kept", None)
-        if isinstance(kept, dict) and kept.get("ref"):
-            # The save's kept row holds the file now, as a pinned file: its hold is gone.
+        if isinstance(kept, dict) and kept.get("ref") and kept.get("redeem") is not None:
+            # The save's kept row holds the file now, as a pinned file: its hold is gone. An uncertain
+            # outcome also writes a row, but names no redeem because the save may already have landed.
             return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
                     "kept_as": kept["ref"], "redeem": kept.get("redeem")}
         state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
@@ -1507,13 +1508,23 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     from .writer_lease import invoke_command
 
     def preserve(**arguments: Any) -> dict:
-        if not store_media.off_store_thread(vault_root):
-            return commands.op_preserve_artifacts(vault_root, **arguments)
-        # Only the store thread may commit a store-mode vault; the dispatcher that `save_evidence` uses hops there.
+        # Only the store thread may commit a store-mode vault, and the dispatcher keeps a refused covered
+        # save's input. A file-mode save commits directly, so it takes the same keeper around its own exit.
         command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
-        # No idempotency key: the ticket spends once and is restored only when nothing was kept, so no
-        # replay needs it, and a key would refuse the same-name rename retry below as a reused key.
-        return invoke_command(command, vault_root, response_detail="full", **arguments)
+        if store_media.off_store_thread(vault_root):
+            # No idempotency key: the ticket spends once and is restored only when nothing was kept, so no
+            # replay needs it, and a key would refuse the same-name rename retry below as a reused key.
+            return invoke_command(command, vault_root, response_detail="full", **arguments)
+        from . import write_intake_kept, write_intake_pins
+
+        with write_intake_pins.deferral():
+            try:
+                return commands.op_preserve_artifacts(vault_root, **arguments)
+            except Exception as error:
+                answer = write_intake_kept.keep_exit(vault_root, command, arguments, error)
+                if answer is error:
+                    raise
+            raise answer
 
     def save(handle: dict) -> dict:
         try:
@@ -2511,12 +2522,13 @@ def register_transfer_routes(
             )
             restored = restorable and upload_handoff.restore_ticket(vault_root, ticket, resumable=True)
             if ticket is not None:
-                key = ticket["source_handoff"]["ticket_sha256"]
+                handoff = ticket["source_handoff"]
+                name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
                 if restored:
-                    upload_handoff.update_status(vault_root, key, state="not_received", last_refusal=code)
+                    upload_handoff.update_status(vault_root, name, state="not_received", last_refusal=code)
                     reason = upload_handoff.say_ticket(reason, usable=True)
                 else:
-                    upload_handoff.end_arrival(vault_root, key, state="refused", code=code, reason=reason)
+                    upload_handoff.end_arrival(vault_root, name, state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
 
         try:
