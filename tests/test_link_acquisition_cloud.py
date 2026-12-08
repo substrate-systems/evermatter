@@ -33,6 +33,7 @@ from evermatter import (
     acquisition_policy,
     cloud_artifact_transport,
     link_acquisition,
+    link_providers,
 )
 from evermatter import artifact_broker as broker_module
 from evermatter import client_artifacts as artifacts
@@ -219,6 +220,19 @@ def test_a_redirect_to_an_origin_that_asks_not_to_be_fetched_is_refused_before_t
 
     assert response.status_code == 502 and response.json()["cause"] == "robots"
     assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
+
+
+def test_the_broker_keys_a_reservation_on_the_pack_action_not_a_column_name(
+        broker, gateway, origin, monkeypatch):
+    """A renamed or added Cloud column needs no broker change: only the declared reservation action decides."""
+    monkeypatch.setattr(link_providers, "_reservation_actions", lambda: {"cloud-consumer": "link-only"})
+    origin.serve(
+        "/.well-known/tdmrep.json", b'[{"location": "/", "tdm-reservation": 1}]', content_type="application/json")
+    origin.serve("/article", ARTICLE)
+
+    response = _acquire(broker, gateway.grant(origin.url("/article")), origin.url("/article"))
+
+    assert response.status_code == 502 and response.json()["cause"] == "tdm_reserved"
 
 
 def test_the_broker_aborts_a_feed_stream_at_the_rows_cap(broker, gateway, origin):

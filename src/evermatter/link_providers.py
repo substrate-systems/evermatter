@@ -246,6 +246,11 @@ def reservation_action(column: str) -> str:
     return _reservation_actions()[column]
 
 
+def reservation_columns(action: str) -> frozenset[str]:
+    """The deployment columns whose pack entry declares this reservation action, without naming them in code."""
+    return frozenset(name for name, value in _reservation_actions().items() if value == action)
+
+
 def keeps(extractor: str | None) -> str:
     """What to keep for a link the resolver's URL match gave `extractor` for: `original` or `link`."""
     for row in rows():

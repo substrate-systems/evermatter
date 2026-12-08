@@ -104,6 +104,16 @@ def test_a_cloud_cell_cannot_take_the_personal_column() -> None:
         dataclasses.replace(_cluster_config(), link_acquisition_fleet_default={"column": "personal"})
 
 
+def test_a_cloud_cell_refuses_every_column_whose_pack_reservation_is_record(monkeypatch) -> None:
+    """The refusal keys on the declared reservation action, so a new personal column needs no cellctl change."""
+    reservations = {**reconcile._LINK_ACQUISITION_COLUMN_RESERVATIONS, "owner-device": "record"}
+    monkeypatch.setattr(reconcile, "_LINK_ACQUISITION_COLUMN_RESERVATIONS", reservations)
+    monkeypatch.setattr(reconcile, "LINK_ACQUISITION_COLUMNS", frozenset(reservations))
+
+    with pytest.raises(ValueError, match="cannot take the owner-device column"):
+        dataclasses.replace(_cluster_config(), link_acquisition_fleet_default={"column": "owner-device"})
+
+
 @pytest.mark.parametrize("setting", [
     {"column": "platinum"},
     {"routes": {"take-it-all": "off"}},

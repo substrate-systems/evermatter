@@ -23,6 +23,7 @@ from typing import Any
 
 import asyncpg
 import urllib3.exceptions
+import yaml
 from keycustodian.cells import namespace_names
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
@@ -229,10 +230,28 @@ logger = logging.getLogger("cellctl")
 _MEDIA_ENGINE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
-#: The closed names a link-acquisition setting may take: the runtime's provider pack owns them
-#: (`link_providers.COLUMNS`/`ROUTES`), and `test_link_acquisition_setting` asserts this copy
-#: equals it, so a new column or route fails a cellctl test before a fleet value can name it.
-LINK_ACQUISITION_COLUMNS = frozenset({"personal", "hosted", "business"})
+def _link_providers_pack_path() -> Path:
+    """The runtime pack's one source: beside cellctl in its image, or in the repository in a source run."""
+    bundled = Path(__file__).with_name("link-providers.yaml")
+    if bundled.exists():
+        return bundled
+    return Path(__file__).resolve().parents[4] / "src/evermatter/vocabulary/packs/core/link-providers.yaml"
+
+
+def _read_link_acquisition_column_reservations() -> dict[str, str]:
+    """The reservation action of each deployment column, read from the pack rather than copied here."""
+    document = yaml.safe_load(_link_providers_pack_path().read_text(encoding="utf-8"))
+    columns = document.get("columns") if isinstance(document, dict) else None
+    if not isinstance(columns, dict) or not all(
+        isinstance(name, str) and isinstance(value, Mapping) and isinstance(value.get("reservation"), str)
+        for name, value in columns.items()
+    ):
+        raise ValueError("link-providers.yaml columns must map each deployment column to its reservation")
+    return {name: value["reservation"] for name, value in columns.items()}
+
+
+_LINK_ACQUISITION_COLUMN_RESERVATIONS = _read_link_acquisition_column_reservations()
+LINK_ACQUISITION_COLUMNS = frozenset(_LINK_ACQUISITION_COLUMN_RESERVATIONS)
 LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
 #: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
 _LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
@@ -266,10 +285,10 @@ def _check_link_acquisition_setting(setting: object) -> None:
     column = setting.get("column")
     if column is not None and column not in LINK_ACQUISITION_COLUMNS:
         raise ValueError(f"a link acquisition column is one of {', '.join(sorted(LINK_ACQUISITION_COLUMNS))}")
-    if column == "personal":
+    if column is not None and _LINK_ACQUISITION_COLUMN_RESERVATIONS.get(column) == "record":
         raise ValueError(
-            "a cloud cell cannot take the personal column: keeping a reserved page is a personal install's choice, "
-            "and the hosted service never stores one; use hosted or business"
+            f"a cloud cell cannot take the {column} column: keeping a reserved page is a personal install's choice, "
+            "and the hosted service never stores one; use a column whose reservation is link-only"
         )
     unknown = set(setting.get("routes", {})) - LINK_ACQUISITION_ROUTES
     if unknown:
