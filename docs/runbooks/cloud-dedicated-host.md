@@ -1049,8 +1049,8 @@ skips completed steps.
 ### Arguments
 
 The subcommands are `run` (every step not yet done), `step <id>` (one step) and
-`status` (which steps are done; takes only `--state-dir`). `run` and `step`
-take:
+`status` (which steps are done; takes `--version` and `--previous-version`, or
+`--state-dir`). `run` and `step` take:
 
 - `--version`: the new version, for example `v3`. Every target ciphertext of
   this version must be new.
@@ -1062,8 +1062,10 @@ take:
 - `--work-dir`: a tmpfs or ramfs directory, for example
   `/run/user/$UID/k3s-rotation`. The script refuses any other filesystem.
 - `--state-dir`: where the step state lives across reboots. The default is
-  `${XDG_STATE_HOME:-~/.local/state}/exomem/k3s-credential-rotation`. Keep the
-  file after the rotation: a later restore reads step 14's time from it.
+  `${XDG_STATE_HOME:-~/.local/state}/exomem/k3s-credential-rotation/<previous>-to-<version>`,
+  for example `.../v2-to-v3`, so each rotation keeps its own record. Keep it
+  after the rotation: a later restore reads step 14's time from it, and the
+  next rotation writes a directory of its own.
 - `--age-recipient`: an age public key that the new ciphertexts are sealed to.
   Repeat it for each recipient. The script needs at least one, prints them all
   before the first step, and ignores `SOPS_AGE_RECIPIENTS` in its environment.

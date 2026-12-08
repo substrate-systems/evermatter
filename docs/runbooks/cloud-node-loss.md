@@ -63,7 +63,7 @@ A restore needs the server token the snapshot was taken with. K3s rewrites `/var
 
    Expect one line per snapshot, each key starting with `etcd-snapshot/`.
 2. Choose the newest snapshot taken before the fault. Set `SNAPSHOT` to its key without the `etcd-snapshot/` prefix.
-3. Set `V` to the server-token version the server ran when the snapshot was taken. The rotation's state file in the operator's rotation state directory records when step `14-rotate-server-token` completed. A snapshot from before that time needs the rotation's previous version; one from after it needs its new version, even before the rotation's selection merged. Without the state file, read the selection's history on main and take the version of the last change before the snapshot:
+3. Set `V` to the server-token version the server ran when the snapshot was taken. Each rotation's state file, under `~/.local/state/exomem/k3s-credential-rotation/<previous>-to-<new>/` by default, records when its step `14-rotate-server-token` completed. A snapshot from before that time needs the rotation's previous version; one from after it needs its new version, even before the rotation's selection merged. Without the state file, read the selection's history on main and take the version of the last change before the snapshot:
 
    ```bash
    git log --format='%H %cI' origin/main -- infra/contracts/active-ansible-selection-v1.json | while read -r commit date; do printf '%s %s\n' "$date" "$(git show "$commit:infra/contracts/active-ansible-selection-v1.json" | jq -r '.destinations["ansible.hosted-node.k3s-server-token.active"]')"; done
