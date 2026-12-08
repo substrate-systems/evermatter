@@ -544,8 +544,8 @@ artifactBroker:
     smallSlots: 8
     largeSlots: 4
     usedGrants: 16384
-    # slotsPerCell backs the cell's own in-flight bound (one small and one large fetch per vault): a
-    # cell over it answers busy rather than holding the fleet's slots.
+    # slotsPerCell backs the cell's own in-flight bound of two broker calls of any kind per vault:
+    # a cell over it answers busy rather than holding the fleet's slots.
     slotsPerCell: 2
     scratchMiB: 1792
   resources:
