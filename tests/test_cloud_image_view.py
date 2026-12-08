@@ -186,7 +186,6 @@ def test_a_real_child_killed_at_the_deadline_answers_image_timeout(vault, cloud_
     exit is observed on the real child handle, so no wall-clock guess decides anything.
     """
     import time as time_module
-    from types import SimpleNamespace
 
     from evermatter import request_budget
 
@@ -209,11 +208,12 @@ def test_a_real_child_killed_at_the_deadline_answers_image_timeout(vault, cloud_
             fired.append(True)
         return real_monotonic() + 3600 if fired else real_monotonic()
 
-    monkeypatch.setattr(
-        image_view, "subprocess",
-        SimpleNamespace(Popen=capture_child, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired),
-    )
-    monkeypatch.setattr(image_view, "time", SimpleNamespace(monotonic=compressed_monotonic))
+    real_decode = image_view._decode_in_child
+
+    def raced_decode(*args, **kwargs):
+        return real_decode(*args, **kwargs, clock=compressed_monotonic, start_process=capture_child)
+
+    monkeypatch.setattr(image_view, "_decode_in_child", raced_decode)
     budget = request_budget.RequestBudget(seconds=30)
     token = request_budget._BUDGET.set(budget)
     try:
@@ -260,8 +260,13 @@ def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images, m
             fired.append(True)
         return real_monotonic() + 3600 if fired else real_monotonic()
 
+    real_decode = image_view._decode_in_child
+
+    def raced_decode(*args, **kwargs):
+        return real_decode(*args, **kwargs, clock=compressed_monotonic)
+
     monkeypatch.setattr(image_view, "tempfile", SimpleNamespace(TemporaryFile=capture_spool))
-    monkeypatch.setattr(image_view, "time", SimpleNamespace(monotonic=compressed_monotonic))
+    monkeypatch.setattr(image_view, "_decode_in_child", raced_decode)
     budget = request_budget.RequestBudget(seconds=30)
     token = request_budget._BUDGET.set(budget)
     try:

@@ -480,6 +480,8 @@ def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], 
 def _decode_in_child(
     spool, store: Path, suffix: str, side: int | None, crop: Region | None,
     inline_bytes: int, inline_side: int, path: str,
+    *, clock: Callable[[], float] | None = None,
+    start_process: Callable[..., subprocess.Popen] | None = None,
 ) -> tuple[tuple[int, int], tuple[int, int], str | None, bytes, bool]:
     """Decode one spooled image in the bounded child, within the request's remaining budget.
 
@@ -488,15 +490,17 @@ def _decode_in_child(
     """
     from . import media_brakes, media_engines
 
+    clock = time.monotonic if clock is None else clock
+    start_process = subprocess.Popen if start_process is None else start_process
     config = media_brakes.settings()
     # The images budget is the child's whole cap — its margin is inside the budget, because the
     # pod's scheduler-visible raise equals this number and the child may not exceed it.
     memory_limit = config.budget_for(media_engines.IMAGES).vmdata_bytes
     budget = request_budget.current()
-    deadline = (budget.deadline if budget is not None else time.monotonic() + request_budget.budget_seconds())
+    deadline = (budget.deadline if budget is not None else clock() + request_budget.budget_seconds())
     deadline -= request_budget.DELIVERY_RESERVE_SECONDS
     # The request's own deadline bounds how long a second caller may wait for the decode slot.
-    if not _DECODE.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not _DECODE.acquire(timeout=max(0.0, deadline - clock())):
         raise ImageViewError(
             "IMAGE_TIMEOUT",
             f"another image was still decoding when the request ran out of time; retry {path} on its own",
@@ -515,7 +519,7 @@ def _decode_in_child(
             try:
                 # The child reads the original as its seekable stdin: there is no path to leak,
                 # and the unlinked file dies with the last open descriptor.
-                child = subprocess.Popen(
+                child = start_process(
                     [
                         sys.executable, "-m", "evermatter.media_preview_child", "view",
                         suffix, str(side or 0), region,
@@ -533,7 +537,7 @@ def _decode_in_child(
                 if _request_cancelled():
                     _stop_child(child)
                     raise ImageViewError("IMAGE_CANCELLED", f"the request showing {path} was cancelled")
-                if time.monotonic() >= deadline:
+                if clock() >= deadline:
                     _stop_child(child)
                     raise ImageViewError(
                         "IMAGE_TIMEOUT",
@@ -541,11 +545,11 @@ def _decode_in_child(
                         f"download the original with {_download_call(path)}",
                     )
                 try:
-                    child.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic())))
+                    child.wait(timeout=min(0.05, max(0.0, deadline - clock())))
                     break
                 except subprocess.TimeoutExpired:
                     continue
-            if time.monotonic() >= deadline:
+            if clock() >= deadline:
                 # The parent's deadline owns the answer: a child that ends at or past it —
                 # by its own alarm, a signal, or a late finish — is the timeout, not a decode failure.
                 raise ImageViewError(
