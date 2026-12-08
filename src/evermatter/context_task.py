@@ -105,6 +105,8 @@ def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
             return f"Approved procedure: {title}. Read it, then follow it where it fits."
         return f"Method: {title}. Read the source for applicability and exclusions."
     line = f"{vault_skills.task_lead_label(item)}: {item.get('reason', '')}"
+    if item.get("excerpt"):
+        line += f" Excerpt: {json.dumps(str(item['excerpt']), ensure_ascii=False)}"
     # The listed links are served beside the lead, so the allowance charges them with it.
     # The title is page text, so it is quoted and escaped exactly as the hook renderer quotes it.
     links = [
@@ -118,6 +120,16 @@ def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
 
 #: Served once at the end of a block that carries at least one link.
 LINKS_ADVICE = "Read a link when its reason bears on the answer."
+
+
+def _lead_excerpt(source: SourceProjection | None, item: Mapping[str, Any], query: str) -> str | None:
+    """The part of the lead's served text that best answers the turn; None when no excerpt may be served."""
+    if source is None or not source.whole or item.get("kind") == SKILL_KIND or not query.strip():
+        return None
+    body = source.public.get("body")
+    if not isinstance(body, str):
+        return None
+    return find_results.query_excerpt(provenance.withheld_prose(body, owner_path=item["source_ref"]), query)
 
 
 def packet_chars(block: Mapping[str, Any]) -> int:
@@ -248,6 +260,8 @@ class SourceProjection:
     skill: vault_skills.Skill | None = None
     #: Whether the page's status class switches that skill off, so no task path offers it.
     switched_off: bool = False
+    #: False when the release changed the page's text for this caller, so no excerpt of it is served.
+    whole: bool = True
 
 
 class TaskDeadline(TimeoutError):
@@ -398,6 +412,7 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             reference = memory_refs.ref_from_markdown(prepared.source)
             if reference is not None:
                 released["ref"] = reference
+            original_body = body
             for actor, _view in views:
                 check()
                 with principal.request_scope(actor):
@@ -420,7 +435,8 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             skill, off = skill_block.identify(root, released["path"], released.get("frontmatter"))
             result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, skill is not None and not off, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference, current=current, skill=skill, switched_off=off)
+                                      reference, current=current, skill=skill, switched_off=off,
+                                      whole=all(kept) and released["body"] == original_body)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -857,6 +873,9 @@ def compile_context(
     allowance = max_chars - protected - (len(RESET_ADVICE) + 1 if held and not reset else 0)
     if not turn.strip() and not conversation.focus:
         return block
+    excerpt_query = " ".join(
+        working_set_runtime.content_words(text) for text in (turn, conversation.focus or "") if text
+    ).lower()
     if working_set.budget_exhausted("working_set.task_context"):
         # The map is already served and held methods were just revalidated: the block says the deadline cut
         # discovery short, and keeps the revalidated methods instead of resetting them for a budget reason.
@@ -1024,8 +1043,15 @@ def compile_context(
             if item["source_ref"] in selected_paths:
                 pass
             elif item["ref"] not in covered and item["source_ref"] not in covered:
+                excerpt = _lead_excerpt(sources.get(item["source_ref"]), item, excerpt_query)
+                if excerpt:
+                    item["excerpt"] = excerpt
                 block["candidates"].append(item)
-                if packet_chars(block) > allowance:
+                over = packet_chars(block) > allowance
+                if over and "excerpt" in item:
+                    del item["excerpt"]
+                    over = packet_chars(block) > allowance
+                if over:
                     block["candidates"].pop()
                     _add_missing(block, "budget")
                 elif links and _reasoned(block, links[0], reach):
@@ -1084,6 +1110,12 @@ def compile_context(
                     # A named lead without one listed link would only repeat the turn slice's route.
                     block["candidates"].remove(item)
                     _add_missing(block, "budget")
+        # A page the block serves as a method is read whole for applicability and exclusions; quoting its
+        # steps in a lead's excerpt would answer before that read.
+        method_sources = {method["source_ref"] for method in block["methods"]["items"]}
+        for item in block["candidates"]:
+            if item["source_ref"] in method_sources:
+                item.pop("excerpt", None)
         if reach is not None:
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
         has_content = bool(block["candidates"] or block["methods"]["items"])

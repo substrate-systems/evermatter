@@ -1,0 +1,161 @@
+"""Query-centred excerpts: a hit or lead shows the part of the page that answers, not its opening.
+
+The checks below name what only the real selection catches: an excerpt anchored on the first mention
+of a repeated word instead of the line that answers the query, a chunk excerpt opening on the chunk's
+first line rather than the matching one, a task lead served without the passage that answers the turn,
+a lead dropped for budget when only its excerpt had to go, and an excerpt served for a page whose
+release changed its text. All content is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from test_activate_context_maps import _activate
+from test_context_catalogue import INSIGHTS, _built, _page, _write
+from test_governance_egress import _external
+from test_working_set_withheld_twins import _withhold
+
+from evermatter import context_task, find_corpus, find_results, lexstore, recall_summary
+from evermatter import find as find_module
+
+GEAR_BODY = (
+    "Notes on the coffee gear and what happened to each piece.\n\n"
+    "## Coffee\n\n"
+    "The espresso machine was descaled in spring. The espresso machine needed descaling again in summer,\n"
+    "and the espresso machine was descaled a third time after the holidays. Descaling the espresso machine\n"
+    "is a quarterly chore now, and the espresso machine runs better for it.\n\n"
+    "## Sale\n\n"
+    "Sold the old espresso machine to a neighbour; the buyer paid 200 euros.\n"
+)
+
+TURN = "What did the lantern workshop decide about the beacon rotation?"
+ANSWER = "The beacon rotation workshop decided to keep the winter schedule unchanged.\n"
+FILLER = (
+    "The lantern workshop keeps its tools in the cedar chest by the door. Oil for the hinges sits on the\n"
+    "second shelf. Every spring the members sweep the floor, mend the chairs and oil the hinges again, and\n"
+    "every autumn they check the glazing before the storms arrive. The ledger of small repairs goes back\n"
+    "many years, and most entries concern the roof, the door and the windows rather than anything else.\n\n"
+)
+
+
+def _discover_packet(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, *, max_chars: int = 8000, turn: str = TURN
+) -> dict:
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    return _activate(vault, turn=turn, max_chars=max_chars)
+
+
+def _lead(task: dict, path: str) -> dict:
+    return next(item for item in task["candidates"] if item["source_ref"] == path)
+
+
+def test_a_keyword_hit_shows_the_section_that_answers_not_the_first_mention(vault: Path) -> None:
+    """Catches the excerpt anchoring on the first of several mentions instead of the line with the rare answer word."""
+    target = _page(vault, "coffee-gear", body=GEAR_BODY)
+    hits = find_module.find(vault, query="espresso machine buyer", mode="keyword", graph=False)
+    hit = next(h for h in hits if h.path.endswith(target))
+    for excerpt in (hit.excerpt, hit.as_dict()["excerpt"], hit.as_compact_dict()["excerpt"]):
+        assert "buyer" in excerpt
+        assert "descaled" not in excerpt
+
+
+def test_a_dense_chunk_excerpt_shows_its_matching_line_not_the_chunk_opening(vault: Path) -> None:
+    """Catches the chunk excerpt opening on the chunk's first 220 characters rather than the matching line."""
+    filler = "The harbour ledger records mooring fees and rope. " * 8
+    matching = "The lighthouse keeper trims the wick before dusk.\n"
+    rel = _write(
+        vault,
+        f"{INSIGHTS}/harbour-ledger.md",
+        f"---\ntype: insight\nstatus: active\n---\n\n# harbour-ledger\n\n{filler}\n\n{matching}",
+    )
+    path = vault / rel
+    page = find_corpus.parse_page(path, path.stat().st_mtime, vault)
+    assert page is not None
+    chunk = f"{filler}\n\n{matching}"
+    assert len(filler) > find_results.EXCERPT_MAX_LEN
+
+    excerpt = find_results.semantic_excerpt(page, "lighthouse keeper wick", chunk, None)
+
+    assert "trims the wick before dusk" in excerpt
+
+
+def _lead_page(vault: Path) -> str:
+    return _page(vault, "lantern-workshop", body=FILLER + ANSWER)
+
+
+def test_a_task_lead_carries_the_line_that_answers_the_turn(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a task lead served as only title and ref, without the passage of the page that answers the turn."""
+    lead = _lead_page(vault)
+    packet = _discover_packet(vault, monkeypatch)
+    item = _lead(packet["task_context"], lead)
+    assert "keep the winter schedule unchanged" in item["excerpt"]
+    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+    projected = recall_summary.project(packet)
+    candidate = next(
+        entry for entry in projected["task_context"]["candidates"] if entry.get("excerpt")
+    )
+    assert "keep the winter schedule unchanged" in candidate["excerpt"]
+
+
+def test_a_lead_that_does_not_fit_with_its_excerpt_is_served_without_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a lead dropped for budget when only its excerpt had to be left out for it to fit."""
+    lead = _lead_page(vault)
+    first = _discover_packet(vault, monkeypatch)
+    item = _lead(first["task_context"], lead)
+    excerpt = item["excerpt"]
+    contribution = len(f" Excerpt: {json.dumps(str(excerpt), ensure_ascii=False)}")
+    # The packet without the excerpt is `contribution` characters smaller, so a cap just above that
+    # smaller size admits the lead only once the excerpt is dropped.
+    # The task allowance is a fixed share of the cap, so the caps that admit the lead only without its
+    # excerpt form a window twice the excerpt's width, ending near twice the block's size. Scan down from
+    # above it in steps narrower than the window until the lead is served bare, rather than guess a cap.
+    block_chars = context_task.packet_chars(first["task_context"])
+    served = None
+    packet = None
+    step = max(30, contribution)
+    for probe in range(12):
+        cap = 2 * block_chars + 500 - probe * step
+        if cap < 200:
+            break
+        packet = _activate(vault, turn=TURN, max_chars=cap)
+        items = [
+            entry for entry in packet["task_context"]["candidates"] if entry["source_ref"] == lead
+        ]
+        if items and "excerpt" not in items[0]:
+            served = items[0]
+            break
+    assert served is not None, "no cap admitted the lead without its excerpt"
+    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+def test_a_lead_under_a_release_strip_carries_no_excerpt(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches an excerpt served for a page whose release changed its text for this caller."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    carrier = "<!-- exomem-origin:abc123\nmanaged attribution line\n-->\n\n"
+    lead = _page(vault, "lantern-workshop", body=FILLER + carrier + ANSWER)
+    hidden = _page(vault, "hidden-reference", body="Withheld reference.\n")
+    _withhold(vault, hidden, ceiling=0)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    packet = _activate(vault, _external(), turn=TURN, max_chars=8000)
+    candidates = packet["task_context"]["candidates"]
+    served = [item for item in candidates if item["source_ref"] == lead]
+    assert served, "the release still serves the lead; only its excerpt is withheld"
+    assert "excerpt" not in served[0]
+    assert "winter schedule" not in str(
+        [item.get("excerpt") for item in candidates if item.get("excerpt")]
+    )

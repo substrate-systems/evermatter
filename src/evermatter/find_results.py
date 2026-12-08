@@ -15,6 +15,122 @@ EXCERPT_MAX_LEN = 220
 #: A matched chunk with less prose than this tells an agent nothing about the page. A recorded evaluation
 #: found headings and stubs under this length as 51% of the excerpts that agents had to choose pages by.
 MIN_CHUNK_EXCERPT_CHARS = 40
+#: Places of one query word that an excerpt weighs, and the scans spent finding them. A word on every line
+#: costs a bounded scan, and by then it is too common in the text to place the excerpt anyway.
+WINDOW_MAX_PLACES = 64
+WINDOW_MAX_SCANS = 4 * WINDOW_MAX_PLACES
+#: Distinct query words an excerpt weighs, so a long turn costs a bounded scan.
+WINDOW_MAX_TERMS = 16
+#: A longer query word is no word an excerpt can place: it would not fit a window with its context.
+WINDOW_MAX_TERM_CHARS = 64
+#: Characters an excerpt opens before the first query word it shows, when no line of the text starts nearer.
+WINDOW_LEAD = 40
+
+
+def _window_terms(query_norm: str) -> list[tuple[str, ...]]:
+    """Each distinct query word with its stem, the forms a window looks for at the start of a text word.
+
+    A one-letter ASCII word places nothing: it starts too many words to say which part answers.
+    """
+    from . import bm25 as bm25_module
+
+    terms: list[tuple[str, ...]] = []
+    for token in dict.fromkeys(query_norm.split()):
+        if (token.isascii() and len(token) < 2) or len(token) > WINDOW_MAX_TERM_CHARS:
+            continue
+        forms = {token}
+        if token.isascii() and token.isalnum():
+            stem = bm25_module.stem_word(token)
+            if len(stem) >= 2:
+                forms.add(stem)
+        terms.append(tuple(sorted(forms)))
+        if len(terms) >= WINDOW_MAX_TERMS:
+            break
+    return terms
+
+
+def _places(lowered: str, form: str, found: dict[int, int]) -> None:
+    """Record where `form` starts a word of `lowered` (anywhere, for a non-ASCII form), with the match's end."""
+    whole_words = form.isascii()
+    start = 0
+    for _ in range(WINDOW_MAX_SCANS):
+        if len(found) >= WINDOW_MAX_PLACES:
+            return
+        index = lowered.find(form, start)
+        if index == -1:
+            return
+        if not whole_words or index == 0 or not lowered[index - 1].isalnum():
+            found[index] = max(found.get(index, 0), index + len(form))
+        start = index + 1
+
+
+def query_excerpt(
+    text: str, query_norm: str, *, limit: int = EXCERPT_MAX_LEN, lowered: str | None = None,
+) -> str | None:
+    """The part of `text`, about `limit` characters, that holds the most of the query; None when no query word occurs.
+
+    Each query word weighs one over the number of places it holds in this text, so a word the text repeats
+    everywhere places the excerpt less than a word said once, where the answer usually is. The window that
+    holds the greatest weight of distinct words wins; among equals the one whose words sit closest together, then
+    the earliest. It opens at the start of the
+    line that holds its first matched word when that line starts close enough, and never cuts a word. The work
+    is a bounded number of substring scans of a text that is already in memory.
+    """
+    lowered = text.lower() if lowered is None else lowered
+    if len(lowered) != len(text):
+        return None  # Case folding moved the offsets; the caller's first-match excerpt stands.
+    places: list[tuple[int, int, int]] = []
+    weights: list[float] = []
+    for term, forms in enumerate(_window_terms(query_norm)):
+        found: dict[int, int] = {}
+        for form in forms:
+            _places(lowered, form, found)
+        weights.append(1.0 / len(found) if found else 0.0)
+        places.extend((start, end, term) for start, end in found.items())
+    if not places:
+        return None
+    places.sort()
+    counts = [0] * len(weights)
+    best = (-1.0, 0, 0, 0)  # (score, minus the span held, first place, end of the last place held)
+    score = 0.0
+    right = 0
+    for left, (start, _end, _term) in enumerate(places):
+        while right < len(places) and places[right][1] <= start + limit:
+            term = places[right][2]
+            if counts[term] == 0:
+                score += weights[term]
+            counts[term] += 1
+            right += 1
+        if right > left:
+            candidate = (round(score, 9), start - places[right - 1][1], start, places[right - 1][1])
+            if candidate[:2] > best[:2]:
+                best = candidate
+        term = places[left][2]
+        counts[term] -= 1
+        if counts[term] == 0:
+            score -= weights[term]
+    _score, _span, first, last = best
+    slack = max(0, limit - (last - first))
+    line = text.rfind("\n", max(0, first - slack), first)
+    begin = line + 1 if line != -1 else max(0, first - min(WINDOW_LEAD, slack))
+    while 0 < begin < first and not text[begin - 1].isspace() and text[begin].isascii() and text[begin].isalnum():
+        # Mid-word only where a word is a space-delimited ASCII run; a script without spaces has no word to cut.
+        begin += 1
+    finish = min(len(text), begin + limit)
+    if finish < len(text):
+        cut = text.rfind(" ", last, finish)
+        finish = cut if cut != -1 else finish
+    snippet = text[begin:finish]
+    if begin > 0:
+        snippet = "…" + snippet.lstrip()
+    if finish < len(text):
+        snippet = snippet.rstrip() + "…"
+    return collapse(snippet)
+
+
+def query_matches(page: ParsedPage | RankingInputs, query_norm: str) -> bool:
+    """Whether `make_excerpt` gives the page an excerpt: an empty query, or every query word in its text."""
+    return not query_norm.split() or literal_tokens_present(page, query_norm)
 
 
 def prose_units(
@@ -131,6 +247,8 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
     body = page.body_stripped
     if not body:
         return ""
+    if (window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None))) is not None:
+        return window
     anchor_idx = -1
     anchor_len = 0
     if body.isascii() and query_norm.isascii():
@@ -192,7 +310,10 @@ def semantic_excerpt(
             body = body[len(title_prefix) + 2:]
         if keyword_excerpt and not _chunk_carries_prose(body):
             return keyword_excerpt
-        snippet = body.strip()[:EXCERPT_MAX_LEN].strip()
+        body = body.strip()
+        if (window := query_excerpt(body, query_norm)) is not None:
+            return window
+        snippet = body[:EXCERPT_MAX_LEN].strip()
         if len(body) > EXCERPT_MAX_LEN:
             snippet = snippet.rstrip() + "…"
         return collapse(snippet)
@@ -258,6 +379,8 @@ def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
         return collapse(snippet)
     if not literal_tokens_present(page, query_norm):
         return None
+    if (window := query_excerpt(body, query_norm, lowered=body_norm)) is not None:
+        return window
     anchor_idx = -1
     anchor_len = 0
     for tok in tokens:

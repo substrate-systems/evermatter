@@ -584,7 +584,7 @@ def _keyword_cache_delta_is_safe(
             return False, ()
         if page is None:
             continue
-        if page.emitted_parent or _make_excerpt(page, query_norm) is not None:
+        if page.emitted_parent or find_results.query_matches(page, query_norm):
             return False, ()
     if freshness.external_pending(vault_root):
         return False, ()
@@ -1324,7 +1324,7 @@ def _pending_keyword_paths(
             continue
         if not recall_policy.is_recall_candidate(vault_root, vault_root / rel):
             continue
-        if query_norm and _make_excerpt(row.page, query_norm) is None:
+        if query_norm and not find_results.query_matches(row.page, query_norm):
             continue
         admitted.append(rel)
     return admitted
@@ -7333,7 +7333,7 @@ def _find_managed_keyword(
                     and (scope == "vault" or managed_split(path) is not None)
                     and path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES
                     and (allowed_paths is None or path in allowed_paths)
-                    and _make_excerpt(page, query_norm) is not None
+                    and find_results.query_matches(page, query_norm)
                 ),
             })
     result = lexstore.search_keyword_groups_result(
@@ -9164,7 +9164,7 @@ def _keyword_match_paths(
         page = _resolve_page(vault_root, rel_path, pending)
         if page is None:
             continue
-        if _make_excerpt(page, query_norm) is None:
+        if not find_results.query_matches(page, query_norm):
             continue
         matches.append((page.updated or "0000-00-00", page.rel_path))
     matches.sort(reverse=True)  # most-recent first

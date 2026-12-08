@@ -179,6 +179,11 @@ ITEM_KEEP = frozenset(
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
+CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"excerpt"})
+
+#: The item keep-set a block's list items use instead of ITEM_KEEP: a task lead keeps the excerpt
+#: its admission charged, and no other block gains one.
+_BLOCK_ITEM_KEEP = {"task_context": CANDIDATE_ITEM_KEEP}
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
 
 #: Kept top-level keys that carry a flat list of items, reduced to ITEM_KEEP in
@@ -447,7 +452,7 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     out = {key: value for key, value in block.items() if key in kept}
     for key in _BLOCK_ITEM_LISTS.get(name, ()):
         if key in out:
-            out[key] = _reduce_list(block, key, ITEM_KEEP)
+            out[key] = _reduce_list(block, key, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP))
     if name == "task_context":
         methods = block.get("methods")
         if isinstance(methods, Mapping):
@@ -468,7 +473,7 @@ def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
         value = block.get(key)
         if not isinstance(value, list):
             continue
-        dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
+        dropped = [_dropped_item_fields(item, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP)) for item in value]
         if any(dropped):
             items[key] = dropped
     if name == "task_context":
