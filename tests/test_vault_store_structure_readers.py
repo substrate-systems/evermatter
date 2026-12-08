@@ -559,8 +559,6 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
 def test_a_restricted_reader_reads_the_entities_listing_without_a_withheld_entity(stored, writer):  # noqa: F811
     """The Entities index lists entity pages, which often name people: a restricted reader reads it without the entry
     of an entity it may not read, and its type row counts the entities it may read only."""
-    from evermatter.kbdir import managed_join
-
     kb = "Knowledge Base"
     restrict_external(stored, 'tags: ["secret"]')
     person = "---\ntype: entity\nentity_type: person\nstatus: active\n{extra}---\n# {name}\n"
@@ -590,7 +588,7 @@ def test_a_restricted_reader_reads_the_entities_listing_without_a_withheld_entit
     assert "Hidden Person" in owner["content"]
     assert "Hidden Person" not in external["content"]
     assert "Open Person" in external["content"]
-    assert f"[[{managed_join('Entities/People/')}|People]] (1)" in external["content"]
+    assert "- People (1)\n" in external["content"]
 
 
 def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stored, writer):  # noqa: F811
