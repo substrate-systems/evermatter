@@ -282,9 +282,15 @@ def test_a_cell_off_the_list_files_the_link_only_without_a_vendor_request(cell, 
     assert _vendor_requests(origin) == []
 
 
+@pytest.mark.parametrize("status,body", [
+    (206, b""),
+    # The vendor's own speech recognition, which `mode=native` still returns for some videos without captions.
+    (200, json.dumps({"content": [{"text": "misheard lyric", "offset": 0, "duration": 900}], "lang": "en",
+                      "availableLangs": ["en"], "source": "ai"}).encode()),
+])
 def test_a_video_without_captions_files_the_link_only_with_the_engines_next_step(
-        cell, captions, origin, upload_env):
-    origin.serve("/v1/transcript", b"", status=206)
+        cell, captions, origin, upload_env, status, body):
+    origin.serve("/v1/transcript", body, status=status)
     url = "https://youtu.be/" + ID
     cell.sign(url)
 

@@ -272,6 +272,10 @@ class Supadata:
         """The vendor's transcript as the vendor-neutral document, or `no_captions` when it holds nothing timed."""
         result = doc.get("result") if isinstance(doc.get("result"), dict) else doc
         content = result.get("content") if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get("source", "native") != "native":
+            # `mode=native` still returns a speech-recognition transcript (`source: "ai"`) for some videos with no
+            # captions; that text is not the video's own captions and never reaches the cell.
+            return VendorReply(NO_CAPTIONS)
         if not isinstance(content, list):
             return VendorReply(UNAVAILABLE)
         segments = []
