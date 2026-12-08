@@ -93,8 +93,9 @@ def correction_route(root: Path, rel_path: str) -> str | None:
     """The sentence an in-place edit's refusal adds for the captured Source at `rel_path`, or None for any other page.
 
     Sources are append-only, so an edit of one is refused; this names the governed correction, or says that this
-    connection cannot record one, as the capture reply does (`can_record`). A page the caller may not read gets None,
-    so the refusal never names its ref.
+    connection cannot record one, as the capture reply does (`can_record`). A recording with a transcript is sent to
+    media reprocessing first, because re-saving it would duplicate the recording as a text-only Source. A page the
+    caller may not read gets None, so the refusal never names its ref.
     """
     try:
         if not _authorizer(root)(rel_path):
@@ -109,12 +110,32 @@ def correction_route(root: Path, rel_path: str) -> str | None:
     if reference is not None and not can_record(root, reference):
         sentence = _NOT_PERMITTED.split(": ", 1)[1]
         return sentence[0].upper() + sentence[1:] + "."
+    correction = (
+        f'options.correction = {{"supersedes": "{reference or "<the Source ref from read_page>"}", '
+        '"expected_hash": "<its content_hash from read_page>", "reason": "<what was wrong>"}. '
+        'A correction keeps every field it leaves out (url "" removes the url) and keeps the stored original.'
+    )
+    from . import media_engines, media_processing
+
+    media_type = metadata.get("media_type")
+    recording = metadata.get("evidence_file")
+    speech = (
+        isinstance(media_type, str) and isinstance(recording, str) and recording
+        and media_engines.engine_for(media_type) == media_engines.SPEECH
+        and media_processing.has_completed_transcript(text, media_type=media_type)
+    )
+    if speech:
+        return (
+            "To fix this recording's transcript, call manage_memory(operation=\"media.reprocess\", "
+            f'arguments={{"path": "{recording}", "language": "<the code of the language it is spoken in>"}}); '
+            'for a recording in several languages pass "multilingual": true instead of language, and for separate '
+            'microphones pass "tracks". Reprocess replaces the transcript and keeps the old one on a linked prior page. '
+            "To correct its title, kind or url instead, call save_source with no files, the corrected title, kind and "
+            f"url, and {correction}"
+        )
     return (
         "To correct this Source, call save_source with no files (a text Source passes its text as content again), "
-        f'the corrected title, kind and url, and options.correction = {{"supersedes": '
-        f'"{reference or "<the Source ref from read_page>"}", "expected_hash": "<its content_hash from read_page>", '
-        '"reason": "<what was wrong>"}. A correction keeps every field it leaves out (url "" removes the url) and '
-        "keeps the stored original."
+        f"the corrected title, kind and url, and {correction}"
     )
 
 

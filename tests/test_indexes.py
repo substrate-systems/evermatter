@@ -72,8 +72,8 @@ def test_entity_index_includes_extension_folders_and_rebuilds_on_registry_change
     )
 
     assert first_counts["place"] == 1
-    assert "Entities/Places/|Places" in first_index
-    assert "Entities/Places/|Places" in planned_entities_index.content
+    assert "- Places (1)" in first_index
+    assert "- Places (1)" in planned_entities_index.content
 
     _write_registry(tmp_path, _proposal("venue", "Venues", "Venue"))
     _write_entity(tmp_path, "Venues", "venue", "Beryl Room")
@@ -90,7 +90,7 @@ def test_entity_index_includes_extension_folders_and_rebuilds_on_registry_change
     assert second_registry.extension_hash != first_registry.extension_hash
     assert "place" not in second_counts
     assert second_counts["venue"] == 1
-    assert "Entities/Venues/|Venues" in second_index
+    assert "- Venues (1)" in second_index
 
 
 def test_recent_captures_keeps_the_newest_entries_up_to_the_cap() -> None:

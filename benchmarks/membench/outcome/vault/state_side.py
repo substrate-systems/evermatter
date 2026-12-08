@@ -26,7 +26,49 @@ WARM_SECONDS = 2 * 60 * 60
 def lay_records(vault: Path, records: Path) -> dict:
     """Copy and migrate the Records store; refuses one this checkout's schema cannot serve."""
     collections, digest = reach.copy_records_store(records, vault)
-    return {"collections": len(collections), "input_sha256": digest}
+    return {
+        "collections": len(collections),
+        "input_sha256": digest,
+        "store_mode_dropped": drop_copied_store_mode(vault),
+    }
+
+
+def drop_copied_store_mode(vault: Path) -> dict | None:
+    """Return a Records copy taken from a store-mode service to file mode, so the copy serves the frozen files.
+
+    A live store in store mode holds its own pages, lexical rows and graph rows, which can differ from the
+    frozen snapshot that the keys were read from. The owner's migration (``state.prepare``) refuses a store
+    that already holds them, so this drops them first with the product rollback's own drop step. The full
+    rollback is no use here: it projects the store's pages over the vault's files. Returns the store mode
+    revision that was dropped, or None for a copy that was in file mode.
+    """
+    from exomem.collection_store import connection
+    from exomem.vault_store import rollback
+
+    target = connection.store_path(vault)
+    with sqlite3.connect(str(target)) as probe:
+        has_mode = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_mode'"
+        ).fetchone()
+        row = (
+            probe.execute("SELECT mode, revision FROM store_mode").fetchone() if has_mode else None
+        )
+    probe.close()
+    if row is None or row[0] != "store":
+        return None
+    objects = 0
+    # The copy's state root has no other writer, so the writer needs no lease (as ``reach.copy_records_store``).
+    with connection.open_writer(target, lease_check=lambda: True) as writer:
+        with writer.transaction() as tx:
+            objects = tx.execute("SELECT count(*) FROM store_mode_objects").fetchone()[0]
+            # A private helper on purpose: it is the one definition of what store mode put in the store.
+            rollback._drop_store_mode(
+                tx,
+                vault,
+                revision=row[1] + 1,
+                why="serve the outcome suite's copy from its frozen files",
+            )
+    return {"revision": row[1], "objects": objects}
 
 
 def enrol_records(vault: Path) -> list[str]:
@@ -120,6 +162,49 @@ def warm(vault: Path) -> dict:
     }
 
 
+def converge(vault: Path, since: str, *, bound: float = 30 * 60, poll: float = 5.0) -> dict:
+    """Wait until the serving store's copied views, derived rows and first whole-vault sweep agree.
+
+    This is a readiness check over the product's own state, never a write: the server running beside it does
+    the reconciliation. ``since`` is the UTC second before that server started, in the same ISO form the
+    importer records for its sweep, so a sweep record copied with the store cannot pass for this copy's one.
+    """
+    from exomem.collection_store import connection, edit_back
+    from exomem.vault_store import read
+
+    started = time.monotonic()
+    target = connection.store_path(vault)
+    last = {}
+    while True:
+        with sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=30) as store:
+            sweep = read.unowned_sweep(store)
+            counts = {
+                name: store.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+                for name in ("store_projection_queue", "store_derivation_queue")
+            }
+            counts["pending_views"] = store.execute(
+                "SELECT count(*) FROM projection_state WHERE state='pending'"
+            ).fetchone()[0]
+            changed = 0
+            after = ""
+            while True:
+                found, after = edit_back.changed_views(store, vault, after=after)
+                changed += len(found)
+                if after is None:
+                    break
+            counts["changed_views"] = changed
+        waiting = {
+            "sweep": sweep.get("at", "") < since,
+            **{name: bool(count) for name, count in counts.items()},
+        }
+        last = {"sweep_at": sweep.get("at"), **counts}
+        if not any(waiting.values()):
+            return {"seconds": round(time.monotonic() - started, 1), **last}
+        if time.monotonic() - started >= bound:
+            raise SystemExit(f"the served store did not converge in {bound:g} s: {last}")
+        time.sleep(poll)
+
+
 def write_seed(vault: Path, out: Path) -> dict:
     """Copy the copy's serving semantic index and its active pointer into ``out/state/<dir>/``, as a seed reads it."""
     from evermatter import index_paths, state_paths
@@ -180,6 +265,8 @@ def main(argv: list[str]) -> dict:
         return seed(vault_path, Path(rest[0]), Path(rest[1]))
     if command == "warm":
         return warm(vault_path)
+    if command == "converge":
+        return converge(vault_path, rest[0])
     if command == "build-seed":
         earlier, out = rest
         return build_seed(vault_path, Path(earlier) if earlier else None, Path(out))

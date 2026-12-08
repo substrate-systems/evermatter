@@ -7,6 +7,7 @@ import shutil
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_root_store import stored_root  # noqa: F401
 from test_vault_store_admitted_view import settle
 from test_vault_store_graph_readers import record_store_reads
 from test_vault_store_migration import vault  # noqa: F401
@@ -14,8 +15,9 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
 from evermatter import access, commands, find, overview, semantic_census
-from evermatter.governance import trusted_views
-from evermatter.governance.principal import request_scope
+from evermatter.collection_store import preview
+from evermatter.governance import policy, trusted_views
+from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import derivation, read, write
 from evermatter.writer_lease import invoke_command
 
@@ -259,6 +261,68 @@ def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, w
     assert len(decided) == 1, decided
 
 
+def test_restricted_listings_decide_stored_pages_from_the_released_view(stored, writer, monkeypatch):  # noqa: F811
+    """Overview and the directory listing serve a restricted caller page names and counts. Filtered page by page,
+    each withheld stored page costs a release decision; read from the caller's released pages, none does. The
+    answer, a folder of withheld pages that reads as missing included, stays the per-path filter's."""
+    from evermatter import published_admission
+    from evermatter.governance import egress
+
+    seen = "Knowledge Base/Notes/Seen.md"
+    hidden = tuple(f"Knowledge Base/Notes/Hidden {number}.md" for number in range(3))
+    sealed = "Knowledge Base/Sealed/Hidden.md"
+    secret = b"---\ntags: [secret]\n---\n# Hidden\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(write.PagePut(seen, b"# Seen\n"), *(write.PagePut(path, secret) for path in (*hidden, sealed))),
+    ))
+    settle(stored, writer)
+    decided: list[str] = []
+    release_filter = egress.release_walk_filter
+
+    def recording(*arguments, **keywords):
+        keep = release_filter(*arguments, **keywords)
+        if not isinstance(keep, egress.CallerRelease):
+            return keep
+        inner = keep.admission
+
+        def decide(path, publish):
+            decided.append(path)
+            return inner.decide(path, publish)
+
+        admission = published_admission.Admission(
+            inner.identity, decide, lambda paths, publish: {path: decide(path, publish) for path in paths},
+        )
+        return egress.CallerRelease(admission, keep.principal, keep.purpose)
+
+    monkeypatch.setattr(egress, "release_walk_filter", recording)
+    commands_by_name = {command.name: command for command in commands.COMMANDS}
+
+    def answers():
+        def refusal(name, path):
+            with pytest.raises(ValueError) as error:
+                invoke_command(commands_by_name[name], stored, path=path)
+            return str(error.value)
+
+        with request_scope(EXTERNAL):
+            return (
+                invoke_command(commands_by_name["overview"], stored, path="Knowledge Base"),
+                invoke_command(commands_by_name["list_directory"], stored, path="Knowledge Base/Notes"),
+                invoke_command(commands_by_name["list_directory"], stored, path="Knowledge Base"),
+                refusal("overview", "Knowledge Base/Sealed"),
+                refusal("list_directory", "Knowledge Base/Sealed"),
+            )
+
+    released = answers()
+    listed = {entry["path"] for entry in released[1]["entries"]}
+    assert seen in listed and not set(hidden) & listed
+    assert released[3].startswith("NOT_FOUND:") and released[4].startswith("NOT_FOUND:")
+    assert not {*hidden, sealed} & set(decided)
+    monkeypatch.setattr(egress, "request_caller_cut", lambda *_arguments: None)
+    assert answers() == released
+
+
 def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "_attachments")
     write.commit(writer, put("_attachments/Notes/Visible.md", b"# Visible\n"))
@@ -412,3 +476,341 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
     page_reads = [sql for sql in statements if "body FROM " in sql and pages in sql]
     record_property("body_reads", len(page_reads))
     assert 0 < len(page_reads) <= 10, page_reads
+
+
+def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(stored, writer):  # noqa: F811
+    """`log.md`, the top index and the Sources index name every page and count every folder. A restricted reader who
+    may read them reads each without the entries that name a withheld page and with counts of its released pages
+    only, under a hash of that text, so it cannot write the owner's text back over the stored listing."""
+    import hashlib
+
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    listings = {
+        f"{kb}/index.md": (
+            "# Index\n\n## Counts\n\n- Sources: 3 (papers: 2, sealed: 1)\n\n## Recent activity\n\n"
+            # The format that `add` writes: the page's path as inline code and its title in quotes.
+            '- 2026-01-02 — `Sources/Papers/Withheld study` (source, papers, mobile capture via exomem) — "Withheld study"\n'
+            '- 2026-01-01 — `Sources/Papers/Open study` (source, papers, mobile capture via exomem) — "Open study"\n'
+        ),
+        f"{kb}/Sources/index.md": (
+            "# Sources\n\n## By type\n\n"
+            "- Papers — academic papers (2)\n"
+            "- Sealed — captured material (1)\n\n"
+            "## Recent captures\n\n"
+            f"- 2026-01-03 — [[{kb}/Sources/Sealed/Only study]]\n"
+            f"- 2026-01-02 — [[{kb}/Sources/Papers/Withheld study]]\n"
+            f"- 2026-01-01 — [[{kb}/Sources/Papers/Open study]]\n"
+        ),
+        f"{kb}/log.md": (
+            "# Log\n\n---\n\n"
+            "## [2026-01-03] edit | Notes/Reading list\n\n> Linked `Sources/Papers/Withheld study`.\n\n"
+            "## [2026-01-02] add | Sources/Papers/Withheld study\n\n> Captured a study.\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Linked `Sources/Papers/Open study`.\n"
+        ),
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Sources/Papers/Withheld study.md", secret),
+            write.PagePut(f"{kb}/Sources/Sealed/Only study.md", secret),
+            write.PagePut(f"{kb}/Notes/Reading list.md", b"# Reading list\n"),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+
+    def read_as(path):
+        return invoke_command(read_memory, stored, path=path, include_raw=True)
+
+    owner = {path: read_as(path) for path in listings}
+    with request_scope(EXTERNAL):
+        external = {path: read_as(path) for path in listings}
+
+    for path in listings:
+        assert "Withheld study" in owner[path]["content"]
+        released = external[path]
+        assert released["content_hash"] == hashlib.sha256(released["content"].encode()).hexdigest()
+        assert released["content_hash"] != owner[path]["content_hash"]
+        for name in ("Withheld study", "Sealed", "Only study"):
+            assert name not in released["content"]
+        assert "Open study" in released["content"]
+    assert "- Sources: 1 (papers: 1)" in external[f"{kb}/index.md"]["content"]
+    assert "- Papers — academic papers (1)" in external[f"{kb}/Sources/index.md"]["content"]
+    assert "Reading list" not in external[f"{kb}/log.md"]["content"]
+
+    # A restricted writer's audit entry, such as a confined Records writer's, goes onto the stored log, not the
+    # text that writer reads.
+    from evermatter import vault as vault_module
+
+    with request_scope(EXTERNAL):
+        plan = vault_module.plan_log_writes(
+            stored, date_iso="2026-01-04", op="record_memory", rel_path_no_ext="Records/Reading",
+            body="Recorded a reading.", operation_token="records:reading:one", machine_generated=True, required=True,
+        )
+    (planned,) = (write for write in plan.writes if write.path == stored / kb / "log.md")
+    assert "Recorded a reading." in planned.content
+    assert owner[f"{kb}/log.md"]["content"].split("---\n", 1)[1] in planned.content
+
+
+def test_a_restricted_reader_reads_the_entities_listing_without_a_withheld_entity(stored, writer):  # noqa: F811
+    """The Entities index lists entity pages, which often name people: a restricted reader reads it without the entry
+    of an entity it may not read, and its type row counts the entities it may read only."""
+    kb = "Knowledge Base"
+    restrict_external(stored, 'tags: ["secret"]')
+    person = "---\ntype: entity\nentity_type: person\nstatus: active\n{extra}---\n# {name}\n"
+    listing = (
+        "# Entities\n\n"
+        f"- [[{kb}/Entities/People/|People]] (2)\n\n"
+        "## Recent\n\n"
+        f"- [[{kb}/Entities/People/Hidden Person]]\n"
+        f"- [[{kb}/Entities/People/Open Person]]\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Entities/People/Open Person.md", person.format(extra="", name="Open Person").encode()),
+            write.PagePut(f"{kb}/Entities/People/Hidden Person.md",
+                          person.format(extra="tags: [secret]\n", name="Hidden Person").encode()),
+            write.PagePut(f"{kb}/Entities/index.md", listing.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md", include_raw=True)
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md", include_raw=True)
+
+    assert "Hidden Person" in owner["content"]
+    assert "Hidden Person" not in external["content"]
+    assert "Open Person" in external["content"]
+    assert "- People (1)\n" in external["content"]
+
+
+def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stored, writer):  # noqa: F811
+    """A type whose pages are all withheld has no released count, so the count rewriters left the owner's count in
+    its row. A page that moved keeps its old name in the listings, and with no page under that name the gate had
+    nothing to withhold."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    listings = {
+        f"{kb}/index.md": (
+            "# Index\n\n## Counts\n\n- Notes (research): 2\n- Notes: 2\n\n## Recent activity\n\n"
+            # The format that `note` writes, for a page that has since moved away.
+            '- 2026-01-02 — `Notes/Research/Old plan` (research, mobile via exomem) — "Old plan"\n'
+            f"- 2026-01-01 — Added [[{kb}/Sources/Papers/Open study]]\n"
+        ),
+        f"{kb}/Notes/index.md": (
+            "# Notes\n\n## By type\n\n### Research — project-scoped synthesis (2)\n\n"
+            "### Retired folder — no longer registered (3)\n"
+        ),
+        f"{kb}/log.md": (
+            "# Log\n\n---\n\n"
+            "## [2026-01-02] add | Notes/Research/Old plan\n\n> Captured a plan.\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+        ),
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Notes/Research/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Review.md", secret),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, stored, path=path)["body"] for path in listings}
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")
+
+    assert "- Notes (research): 0" in external[f"{kb}/index.md"]
+    # The owner withholds nothing, so the owner reads the stored listing, its stored counts included.
+    assert "### Retired folder — no longer registered (3)" in owner["body"]
+    assert "### Research — project-scoped synthesis (0)" in external[f"{kb}/Notes/index.md"]
+    assert "### Retired folder — no longer registered (0)" in external[f"{kb}/Notes/index.md"]
+    for body in external.values():
+        assert "Old plan" not in body
+    assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/log.md"]
+
+
+def test_a_restricted_listing_names_no_imported_folder_that_holds_only_withheld_pages(stored, writer):  # noqa: F811
+    """`adopt` wrote an imported folder into Recent activity as plain text, which named nothing the filter decided,
+    so a restricted caller read the name of a folder that overview hides, with a count of its withheld pages."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Index\n\n## Recent activity\n\n"
+        # The format that `adopt` writes now, for a folder of withheld pages and for one of released pages.
+        "- 2026-01-03 — `Sources/Sealed/` (imported sources) - copied 2 selected file(s) with original path/hash provenance\n"
+        "- 2026-01-02 — `Sources/Papers/` (imported sources) - copied 1 selected file(s) with original path/hash provenance\n"
+        # The format that `adopt` wrote before, which names no folder that the filter can decide.
+        "- 2026-01-01 — Sources/Archive/ (imported sources) - copied 4 selected file(s)\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Sources/Sealed/First.md", secret),
+            write.PagePut(f"{kb}/Sources/Sealed/Second.md", secret),
+            write.PagePut(f"{kb}/Sources/Archive/Third.md", secret),
+            write.PagePut(f"{kb}/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/index.md")["body"]
+    owner = invoke_command(read_memory, stored, path=f"{kb}/index.md")["body"]
+
+    assert "Sealed" not in external and "Archive" not in external
+    assert "`Sources/Papers/` (imported sources) - copied 1" in external
+    assert "Sources/Sealed/" in owner and "Sources/Archive/" in owner
+
+
+def test_a_restricted_listing_omits_a_plain_notes_row_of_a_folder_that_holds_only_withheld_pages(stored, writer):  # noqa: F811
+    """The refresh writes a Notes folder row as plain text, which links no folder for the page filter to decide, so a
+    restricted caller read the name and description of a folder whose pages are all withheld."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Notes\n\n## By type\n\n### Research (2)\n\n"
+        "- Acme Merger (1) — merger planning\n"
+        "- Open Project (1) — public work\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Notes/Research/Acme Merger/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Open Project/Plan.md", b"# Open plan\n"),
+            write.PagePut(f"{kb}/Notes/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+
+    assert "- Acme Merger (1) — merger planning" in owner
+    assert "Acme Merger" not in external and "merger planning" not in external
+    assert "- Open Project (1) — public work" in external
+
+
+def test_a_restricted_listing_omits_a_plain_notes_row_that_no_released_page_backs(stored, writer):  # noqa: F811
+    """A row of a renamed folder, a row typed in another case and a row under a heading that names no home match no
+    counted folder, so the count rewriters left them with the stored name and description."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Notes\n\n## By type\n\n### Research (3)\n\n"
+        "- Old Name (1) — former merger planning\n"
+        "- acme merger (1) — typed by hand\n"
+        "- Open Project (1) — public work\n\n"
+        "### Unlisted (1)\n\n"
+        "- Loose Folder (1) — outside any home\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Notes/Research/Acme Merger/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Project Falcon/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Open Project/Plan.md", b"# Open plan\n"),
+            write.PagePut(f"{kb}/Notes/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+
+    assert "former merger planning" in owner and "outside any home" in owner
+    for withheld in ("Old Name", "former merger planning", "acme merger", "typed by hand", "Loose Folder"):
+        assert withheld not in external
+    assert "- Open Project (1) — public work" in external
+
+
+def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_all_withheld(stored, writer):  # noqa: F811
+    """A plain type row links no folder for the page filter to decide, so a restricted caller read the row of a type
+    whose entities it may not read, with a count of 0."""
+    kb = "Knowledge Base"
+    restrict_external(stored, 'tags: ["secret"]')
+    entity = "---\ntype: entity\nentity_type: {kind}\nstatus: active\n{extra}---\n# {name}\n"
+    index = "# Entities\n\n## By type\n\n- People (1)\n- Organizations (1)\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Entities/People/Hidden Person.md",
+                          entity.format(kind="person", extra="tags: [secret]\n", name="Hidden Person").encode()),
+            write.PagePut(f"{kb}/Entities/Organizations/Open Org.md",
+                          entity.format(kind="organization", extra="", name="Open Org").encode()),
+            write.PagePut(f"{kb}/Entities/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
+
+    assert "- People (1)" in owner
+    assert "People" not in external
+    assert "- Organizations (1)" in external
+
+
+def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(stored_root):  # noqa: F811
+    """A root vault keeps its generated listings at the vault root. The filter named them under the wrapper folder of a
+    nested vault, matched none of them and served each whole, withheld page names included."""
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    governance = policy.governance_root(stored_root)
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir()
+    (governance / "scopes" / "secret.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
+    )
+    (governance / "rules" / "secret-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
+    )
+    listings = {
+        "index.md": (
+            "# Index\n\n## Recent activity\n\n"
+            '- 2026-01-02 — `Sources/Sealed/Withheld study` (article) — "Withheld study"\n'
+            '- 2026-01-01 — `Sources/Papers/Open study` (article) — "Open study"\n'
+        ),
+        "log.md": (
+            "# Log\n\n---\n\n"
+            "## [2026-01-02] add | Sources/Sealed/Withheld study\n\n> Captured a study.\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+        ),
+    }
+    bound = preview._BOUND.get()[1]
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut("Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut("Sources/Sealed/Withheld study.md", secret),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored_root, bound)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, stored_root, path=path)["body"] for path in listings}
+    with library_scope():
+        owner = {path: invoke_command(read_memory, stored_root, path=path)["body"] for path in listings}
+
+    for path in listings:
+        assert "Withheld study" not in external[path], path
+        assert "Open study" in external[path], path
+        assert "Withheld study" in owner[path], path

@@ -274,7 +274,10 @@ class LegacyAuditSpool:
                 if result.error.code != "MISSING":
                     raise result.error
             self._owns_companions = True
-            self._connection = sqlite3.connect(self._path, isolation_level=None, timeout=0.05)
+            # A served import lends the spool to the store thread for one hold while the thread that
+            # opened it waits (`served_import`), so one thread at a time uses the connection.
+            self._connection = sqlite3.connect(self._path, isolation_level=None, timeout=0.05,
+                                               check_same_thread=False)
             self._connection.set_progress_handler(self._progress, 1000)
             for pragma in (
                 "cache_size=-2048",

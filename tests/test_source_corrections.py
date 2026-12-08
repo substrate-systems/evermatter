@@ -15,17 +15,73 @@ from evermatter import (
     add,
     artifact_recovery,
     client_artifacts,
+    commands,
     compile_proposal,
     corpus_aware,
     memory_refs,
     preserve,
     reserved_paths,
+    set_frontmatter_field,
     source_closure,
     source_corrections,
+    speech_attach,
     vault_portability,
 )
 from evermatter import vault as vault_module
 from evermatter.governance.principal import owner_principal, request_scope
+
+
+def test_editing_a_transcribed_recording_points_transcript_correction_at_reprocess(vault, monkeypatch):
+    payload = b"fake audio bytes, no container"
+    binary = vault / "Knowledge Base" / "Evidence" / "Audio" / "interview.m4a"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(payload)
+    relative = binary.relative_to(vault).as_posix()
+    commands.op_process_media(vault, path=relative, operation="process")
+    monkeypatch.setattr(speech_attach, "container_duration", lambda _path: 120.0)
+    segments = [
+        {"start": 0.0, "end": 4.0, "text": "Welcome back to the show."},
+        {"start": 4.0, "end": 9.0, "text": "Thanks for having me."},
+        {"start": 9.0, "end": 14.0, "text": "Let us start with the move."},
+    ]
+    commands.op_process_media(
+        vault, path=relative, operation="attach-speech",
+        binary_sha256=hashlib.sha256(payload).hexdigest(), binary_size=len(payload),
+        segments=segments, engine="whisper-large-v3 + pyannote-3.1",
+    )
+    page = binary.with_name(binary.name + ".md").relative_to(vault).as_posix()
+
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
+        set_frontmatter_field.set_frontmatter_field(
+            vault, path=page, field="title", value="Corrected interview title", why="Fix the title.",
+        )
+
+    assert caught.value.code == "APPEND_ONLY"
+    reason = caught.value.reason
+    assert f'manage_memory(operation="media.reprocess", arguments={{"path": "{relative}"' in reason
+    assert '"multilingual": true' in reason
+    assert '"tracks"' in reason
+    assert reason.index("media.reprocess") < reason.index("save_source")
+
+
+def test_editing_a_plain_text_source_keeps_the_save_source_correction(vault, source_schema):
+    old = add.add(vault, source_schema, source_type="session", title="Session notes", content="The first account.")
+
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
+        set_frontmatter_field.set_frontmatter_field(
+            vault, path=old.path, field="title", value="Corrected session notes", why="Fix the title.",
+        )
+
+    assert caught.value.code == "APPEND_ONLY"
+    expected = (
+        "To correct this Source, call save_source with no files (a text Source passes its text as content again), "
+        'the corrected title, kind and url, and options.correction = {"supersedes": '
+        f'"{old.ref}", "expected_hash": "<its content_hash from read_page>", '
+        '"reason": "<what was wrong>"}. A correction keeps every field it leaves out (url "" removes the url) and '
+        "keeps the stored original."
+    )
+    assert caught.value.reason.endswith(expected)
+    assert "media.reprocess" not in caught.value.reason
 
 
 def test_correction_preserves_history_and_selects_current_consumers(vault, source_schema, monkeypatch):
