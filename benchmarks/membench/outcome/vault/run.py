@@ -125,17 +125,17 @@ def wait_until_copy_quiet(
     return {"seconds": round(time.monotonic() - started, 1), "changing_polls": moved}
 
 
-#: How long the server may take over the day's first ownership rotation once a review listing starts it.
+#: How long the server may take over the day's first ownership rotation once an instructions read starts it.
 DAILY_WORK_SECONDS = 10 * 60
 
 
 async def run_daily_work(
     config: dict, work: Path, *, bound: float = DAILY_WORK_SECONDS, poll: float = 5.0
 ) -> dict:
-    """List the review queue once and wait until the day's ownership rotation has run, as on a used service.
+    """Read the instructions once and wait until the day's ownership rotation has run, as on a used service.
 
-    A review listing starts the rotation in the background once a day; it appends the pages it asks and then
-    updates the due-state projection. A service in use ran it hours ago, so it must not land inside a case.
+    The instructions read serves the due block, which starts the rotation in the background once a day
+    (``due_state.served``); it appends the pages it asks and then updates the due-state projection. A service in use ran it hours ago, so it must not land inside a case.
     Returns the seconds waited and the day the rotation file records; a rotation that is switched off, or
     that has not recorded today within ``bound``, is reported as such and the case check still holds.
     """
@@ -145,9 +145,7 @@ async def run_daily_work(
 
     started = time.monotonic()
     async with Client({"mcpServers": {SERVER: config}}) as client:
-        await client.call_tool(
-            "list_review_items", {"queue": "due", "limit": 1}, raise_on_error=False
-        )
+        await client.call_tool("read_instructions", {}, raise_on_error=False)
     today = datetime.now().date().isoformat()
     day = None
     while time.monotonic() - started < bound:
