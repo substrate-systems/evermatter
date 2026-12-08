@@ -69,6 +69,8 @@ class Origin:
         self.requests: list[tuple[str, str]] = []
         #: While set and not yet released, every answer waits, so a fetch stays open for as long as a test needs.
         self.hold: threading.Event | None = None
+        #: Paths whose body write waits on their event after the head is sent, so a download stays open mid-stream.
+        self.body_holds: dict[str, threading.Event] = {}
         self.port = 0
 
     def serve(self, path: str, body: bytes = b"", *, status: int = 200, content_type: str | None = "text/html; charset=utf-8",
@@ -124,6 +126,9 @@ def origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(page.body) if page.declared_length is None else page.declared_length))
             self.end_headers()
+            body_hold = served.body_holds.get(path)
+            if body_hold is not None:
+                body_hold.wait(30)
             self.wfile.write(page.body)
 
         def log_message(self, *_args):

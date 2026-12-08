@@ -547,6 +547,47 @@ def test_a_promoting_fetch_holds_no_small_slot_while_it_waits_for_a_large_one(br
     assert page.status_code == 200 and page.content == ARTICLE
 
 
+def test_a_queue_of_large_waits_holds_no_worker(monkeypatch, origin, gateway):
+    """More large waiters than the executor has workers, and a page fetch still runs: the wait holds no thread."""
+    monkeypatch.setenv(acquisition_broker.SMALL_SLOTS_ENV, "2")
+    monkeypatch.setenv(acquisition_broker.LARGE_SLOTS_ENV, "1")
+    monkeypatch.setenv(acquisition_broker.PER_CELL_ENV, "20")
+    monkeypatch.setattr(acquisition_broker, "ORIGIN_PORTS", frozenset({origin.port}))
+    app = broker_module.ArtifactBroker(gateway.public_pem)
+    big = acquisition_policy.SMALL_LANE_BYTES + 1
+    origin.serve("/episode", ARTICLE, content_type="audio/mpeg", declared_length=big)
+    origin.body_holds["/episode"] = threading.Event()  # the first download stays open mid-stream, holding the one large slot
+    origin.serve("/article", ARTICLE)
+
+    async def scenario():
+        async def call(url: str):
+            return await client.post(
+                ACQUIRE_PATH, json={"url": url, "cell": CELL, "max_bytes": ACQUIRE_MAX_BYTES},
+                headers={"Authorization": f"Bearer {gateway.grant(url)}"})
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker") as client:
+            # The query strings only make each grant's address distinct; the handler serves `/episode` for all of them.
+            urls = [origin.url(f"/episode?{number}") for number in range(5)]
+            waiters = [asyncio.create_task(call(url)) for url in urls]
+            for _ in range(400):
+                await asyncio.sleep(0.05)
+                if app.acquisition.pools.waiting["large"] >= 4:
+                    break
+            # One large slot streams, four waits park on the loop: the small pool is idle and the
+            # executor's three workers are not parked in a wait, so the page fetch runs at once.
+            assert app.acquisition.pools.waiting["large"] >= 4
+            page = await asyncio.wait_for(call(origin.url("/article")), timeout=20)
+            for waiter in waiters:
+                waiter.cancel()
+            return page
+
+    try:
+        page = asyncio.run(scenario())
+    finally:
+        app.acquisition.executor.shutdown(wait=False, cancel_futures=True)
+    assert page.status_code == 200 and page.content == ARTICLE
+
+
 def test_five_saves_from_one_vault_hold_at_most_the_lane_bound_at_the_broker(
         cell, upload_env, origin, monkeypatch, gateway):
     """One vault caps its in-flight broker calls at the old lane bound: jobs over it wait in their threads."""

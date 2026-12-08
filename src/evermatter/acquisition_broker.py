@@ -20,7 +20,6 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -282,12 +281,37 @@ class AcquisitionBroker:
             if disconnected.done():
                 return
             scratch = Path(tempfile.mkdtemp(prefix="acquire-"))
-            fetch = _Fetch(admission, scratch, cancelled, loop, self.pools, slot, self.per_cell)
+            fetch = _Fetch(admission, scratch, cancelled, slot)
             worker = loop.run_in_executor(self.executor, fetch.run)
             await asyncio.wait({worker, disconnected}, return_when=asyncio.FIRST_COMPLETED)
             if disconnected.done():
                 return
-            staged = worker.result()
+            try:
+                staged = worker.result()
+            except _NeedsLarge:
+                # The head is read and nothing streams. The small slot frees at once, and the wait for a
+                # large one runs here on the event loop — no executor worker, or a queue of large fetches
+                # would exhaust the workers every page fetch needs.
+                self.pools.give("small", admission.cell)
+                slot.pool = ""
+                waiting_large = asyncio.create_task(self.pools.take(
+                    "large", timeout=max(0.0, admission.expiry - time.time()),
+                    sub=admission.cell, per_cell=self.per_cell))
+                await asyncio.wait({waiting_large, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+                if not waiting_large.done():
+                    waiting_large.cancel()
+                    return
+                if not waiting_large.result():
+                    raise artifacts.SafeFetchError(
+                        "SAFE_FETCH_FAILED", "no large pool slot freed in time", cause="busy") from None
+                slot.pool = "large"
+                if disconnected.done():
+                    return
+                worker = loop.run_in_executor(self.executor, fetch.run)
+                await asyncio.wait({worker, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+                if disconnected.done():
+                    return
+                staged = worker.result()
             headers = [
                 *artifact_head_headers(staged),
                 *_origin_headers(fetch.status, fetch.headers),
@@ -412,29 +436,34 @@ class _EndedAtHop(Exception):
         self.headers = dict(response.headers)
 
 
+class _NeedsLarge(Exception):
+    """The response's head names a large body: this pass ends here, and the wait for a large slot runs on the event loop."""
+
+
 class _Fetch:
     """One fetch, run on a worker thread: the site policy, the item and the gates that check each response."""
 
     def __init__(
-        self, admission: _Admission, scratch: Path, cancelled: threading.Event, loop: asyncio.AbstractEventLoop,
-        pools: Pools, slot: _Slot, per_cell: int,
+        self, admission: _Admission, scratch: Path, cancelled: threading.Event, slot: _Slot,
     ) -> None:
         self.admission = admission
         self.scratch = scratch
         self.cancelled = cancelled
-        self.loop = loop
-        self.pools = pools
         self.slot = slot
-        self.per_cell = per_cell
         self.status: int | None = None
         self.headers: dict[str, str] = {}
         self.final_url = admission.url
         self.reservation: policy.Reservation | None = None
+        self._site_policies: dict[str, policy.Reservation | None] = {}
+        self._final_policies: dict[tuple[str, str], policy.Reservation | None] = {}
 
     def run(self) -> artifacts.StagedArtifact:
         url = self.admission.url
-        self._check_reservation(acquisition_fetch.site_policy(
-            url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
+        if url not in self._site_policies:
+            # A large body is fetched twice in one job, seconds apart: the policy reads of the first pass stand.
+            self._site_policies[url] = acquisition_fetch.site_policy(
+                url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS)
+        self._check_reservation(self._site_policies[url])
         try:
             staged = acquisition_fetch.fetch_item(
                 url, self.scratch, max_bytes=self.admission.max_bytes, stop=self.cancelled, gate=self._gate,
@@ -482,45 +511,20 @@ class _Fetch:
         # The verdict runs before the site-policy read so a kept-link final host costs no policy fetch.
         if verdict.state != "on":
             return 0
-        self._check_reservation(acquisition_fetch.final_site_policy(
-            self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
+        key = (self.admission.url, response.url)
+        if key not in self._final_policies:
+            self._final_policies[key] = acquisition_fetch.final_site_policy(
+                self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS)
+        self._check_reservation(self._final_policies[key])
         # The request's cap is the largest a candidate row allows; the row this response picked narrows it.
         bound = min(row.max_bytes, self.admission.max_bytes)
         if (size or bound) > policy.SMALL_LANE_BYTES:
             if self.slot.pool == "small":
-                self._promote()
+                # The pass ends at the head: the wait for a large slot runs on the event loop and holds
+                # neither this worker nor the small slot, or a queue of large fetches would stall every
+                # page fetch fleet-wide. The body is fetched again once the slot is held.
+                raise _NeedsLarge()
             return bound
         # A small slot's scratch share is sized for the small lane: a body that outgrows its Content-Length stops there.
         return min(bound, policy.SMALL_LANE_BYTES)
-
-    def _promote(self) -> None:
-        """Move from the small pool to the large one in place: this response cannot be fetched again under a spent grant.
-
-        A disconnected client ends the wait and releases the worker rather than holding a small
-        slot until the grant's window ends.
-        """
-        timeout = max(0.0, self.admission.expiry - time.time())
-
-        async def move() -> bool:
-            # The head is read and no body streams: the wait for a large slot holds no small one,
-            # or a queue of large fetches would block every page fetch fleet-wide.
-            self.pools.give("small", self.admission.cell)
-            self.slot.pool = ""
-            if not await self.pools.take(
-                    "large", timeout=timeout, sub=self.admission.cell, per_cell=self.per_cell):
-                return False
-            self.slot.pool = "large"
-            return True
-
-        future = asyncio.run_coroutine_threadsafe(move(), self.loop)
-        while True:
-            try:
-                taken = future.result(timeout=0.05)
-                break
-            except FuturesTimeoutError:
-                if self.cancelled.is_set():
-                    future.cancel()
-                    raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled") from None
-        if not taken:
-            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "no large pool slot freed in time", cause="busy")
 
