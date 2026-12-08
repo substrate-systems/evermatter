@@ -77,6 +77,15 @@ def object_storage_shape(args: argparse.Namespace, *, native_cli: bool) -> Objec
     return ObjectStorageShape(tls=tls, versioned=native_cli or args.owner_export or args.relay_throughput)
 
 
+def relay_executor_image(run_id: str, workdir: Path, ca_path: Path, *, tls_storage: bool) -> str:
+    """Build the executor for the relay measurement, with the rehearsal CA only in that disposable image."""
+    tag = f"rehearsal.local/exomem-protected-executor:{run_id}"
+    build.build_protected_executor_image(tag, labels=build.docker_labels(run_id, image=True))
+    if tls_storage:
+        return build.trust_rehearsal_ca(tag, ca_path, workdir, run_id=run_id)
+    return tag
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="exomem-cloud-rehearsal", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -388,8 +397,7 @@ async def _run(args: argparse.Namespace) -> int:
                 report.overlays.append("Cloud v1 image: restic delegates normally except this run's active in-place writer fixture")
         executor_tag = None
         if args.relay_throughput:
-            executor_tag = f"rehearsal.local/exomem-protected-executor:{run_id}"
-            build.build_protected_executor_image(executor_tag, labels=build.docker_labels(run_id, image=True))
+            executor_tag = relay_executor_image(run_id, workdir, pki.ca_path, tls_storage=tls_storage)
         with stage(report, "images_into_k3s"):
             built = build.BuiltImages(
                 cell_v1=build.load_into_k3s(stack.k3s.container, v1),

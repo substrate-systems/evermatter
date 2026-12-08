@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 
 from cloud_rehearsal import platform
-from cloud_rehearsal.__main__ import object_storage_shape
+from cloud_rehearsal.__main__ import object_storage_shape, relay_executor_image
 from cloud_rehearsal.relay_throughput import (
     BLOCK_BYTES,
     MARKER,
@@ -12,6 +12,31 @@ from cloud_rehearsal.relay_throughput import (
     measurement_pod,
     parse_measurement_log,
 )
+
+
+def test_relay_executor_image_is_derived_with_the_rehearsal_ca(monkeypatch, tmp_path):
+    """The executor reads the TLS object store with ordinary client roots; production keeps public roots."""
+    events = []
+    ca = tmp_path / "ca.pem"
+    ca.write_text("ca", encoding="ascii")
+
+    def build_image(tag, *, labels):
+        events.append(("build", tag))
+
+    def trust(tag, ca_path, workdir, *, run_id):
+        events.append(("trust", tag, ca_path, run_id))
+        return tag + "-trusted"
+
+    monkeypatch.setattr("cloud_rehearsal.build.build_protected_executor_image", build_image)
+    monkeypatch.setattr("cloud_rehearsal.build.trust_rehearsal_ca", trust)
+
+    image = relay_executor_image("run123", tmp_path, ca, tls_storage=True)
+
+    assert events == [
+        ("build", "rehearsal.local/exomem-protected-executor:run123"),
+        ("trust", "rehearsal.local/exomem-protected-executor:run123", ca, "run123"),
+    ]
+    assert image == "rehearsal.local/exomem-protected-executor:run123-trusted"
 
 
 def test_largest_archive_is_the_full_range_blocks_the_measured_rate_projects_into_the_deadline():
