@@ -18,7 +18,7 @@ Three canonical modes (aliases in `_ALIASES` so whatever a user types works):
                    (`reap_models_when_idle`). Aliases: `gpu`, `turbo`.
 
 Resolution precedence: `EVERMATTER_MODE` env → the per-machine config file
-(`%PROGRAMDATA%\\evermatter\\config.json` on Windows, or `%PROGRAMDATA%\\exomem\\config.json`
+(`%PROGRAMDATA%/evermatter/config.json` on Windows, or `%PROGRAMDATA%/exomem/config.json`
 on an install that has not moved, decided by `install_names.windows_machine_dir`;
 `~/.evermatter/config.json` on POSIX, or `EVERMATTER_CONFIG_PATH`; a POSIX machine that
 has not moved keeps `~/.exomem`) → the legacy `EVERMATTER_QUIET_MODE` boolean → the `normal` default.
@@ -147,8 +147,8 @@ def windows_machine_wide_root() -> Path:
 def config_path() -> Path:
     """Per-machine config file. `EVERMATTER_CONFIG_PATH` overrides (tests/multi-instance).
 
-    On Windows the default is machine-wide (`%PROGRAMDATA%\\evermatter\\config.json`, or
-    `%PROGRAMDATA%\\exomem\\config.json` on an install that has not moved, decided by
+    On Windows the default is machine-wide (`%PROGRAMDATA%/evermatter/config.json`, or
+    `%PROGRAMDATA%/exomem/config.json` on an install that has not moved, decided by
     `install_names.windows_machine_dir`), NOT the user home: a service commonly runs as LocalSystem while the `exomem` CLI runs as
     the logged-in user, and `~` resolves to two different profiles — so a home-relative
     file would let the CLI write one config the service never reads, silently breaking the
