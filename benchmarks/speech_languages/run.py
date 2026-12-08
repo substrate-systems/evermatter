@@ -1863,6 +1863,51 @@ def cmd_compare(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def screen_report(cases: list[Case], records: dict[str, dict]) -> dict[str, dict]:
+    """Per-config tally of the language screen: how many of the config's cases the run detected
+    as a language other than the truth language. A missing or failed record, or one without a
+    file language, counts as a miss: the screen cannot confirm the language either way."""
+    rows: dict[str, dict] = {}
+    for case in cases:
+        if case.category != "screen" or case.truth is None:
+            continue
+        speech = [region for region in case.truth["regions"] if region["kind"] == "speech"]
+        if not speech:
+            continue
+        config, truth_language = speech[0]["config"], speech[0]["language"]
+        row = rows.setdefault(config, {"config": config, "language": truth_language,
+                                       "cases": 0, "misses": 0, "missed_cases": []})
+        row["cases"] += 1
+        record = records.get(case.case_id)
+        detected = None
+        if record is not None and record.get("status") == "ok":
+            detected = (record.get("file_language") or {}).get("language")
+        if detected != truth_language:
+            row["misses"] += 1
+            row["missed_cases"].append(case.case_id)
+    return rows
+
+
+def screen_allow_list(rows: dict[str, dict]) -> list[str]:
+    """The screen's allow list: every config with zero missed cases, sorted."""
+    return sorted(config for config, row in rows.items() if row["misses"] == 0)
+
+
+def cmd_screen_report(args: argparse.Namespace) -> None:
+    cases, _ = load_cases(Path(args.cases))
+    _, records = load_run(Path(args.run))
+    rows = screen_report(cases, records)
+    for config in sorted(rows):
+        row = rows[config]
+        print(f"{config:<14} {row['language']:<5} {row['misses']} of {row['cases']} missed"
+              + (f": {', '.join(row['missed_cases'])}" if row["missed_cases"] else ""))
+    allow = screen_allow_list(rows)
+    print(f"allow: {len(allow)} of {len(rows)} configs had zero misses")
+    if args.out:
+        dump_json(Path(args.out), allow)
+        print(f"wrote {args.out}")
+
+
 # protocol-heldout.md's gates, as fractions (1 CER point = 0.01)
 L_SUSTAINED = 0.01      # CER vs OracleRouting, t upper bound, sustained and quiet_second
 L_MONOLINGUAL = 0.005   # CER vs A0, t upper bound
@@ -2707,6 +2752,15 @@ def main() -> None:
     compare.add_argument("second")
     compare.add_argument("--out", help="write the comparison JSON here too")
     compare.set_defaults(handler=cmd_compare)
+
+    screen_report_parser = commands.add_parser(
+        "screen-report",
+        help="the language screen's tally: per config, how many cases the run detected as the wrong language; "
+             "--out writes the zero-miss allow list the heldout-2 generator takes")
+    screen_report_parser.add_argument("--cases", required=True, help="case directory of the screen build")
+    screen_report_parser.add_argument("--run", required=True, help="the A0 run JSONL over the screen build")
+    screen_report_parser.add_argument("--out", help="write the zero-miss allow list (JSON list of configs) here")
+    screen_report_parser.set_defaults(handler=cmd_screen_report)
 
     decide = commands.add_parser(
         "decide",

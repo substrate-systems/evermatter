@@ -66,3 +66,35 @@ def test_heldout_generator_never_reuses_an_earlier_case_id():
     ids = [case["id"] for case in recipes["cases"]]
     assert len(ids) == len(set(ids))
     assert "h2-sustained-cs-sk" not in ids
+
+
+def _screen_case(case_id, config, language):
+    return gen.run.Case(case_id, "screen", Path(f"{case_id}.wav"), {
+        "regions": [{"kind": "speech", "language": language, "config": config,
+                     "start": 0.0, "end": 8.0, "reference_text": "hello"}],
+        "duration_seconds": 8.0,
+    })
+
+
+def _screen_record(case_id, detected, ok=True):
+    return {"status": "ok" if ok else "failed", "case_id": case_id,
+            "file_language": {"language": detected} if detected else None, "segments": []}
+
+
+def test_screen_report_counts_a_misdetected_case_and_leaves_a_correct_one_out_of_the_misses():
+    cases = [
+        _screen_case("screen-cs-1", "cs_cz", "cs"),
+        _screen_case("screen-cs-2", "cs_cz", "cs"),
+        _screen_case("screen-en-1", "en_us", "en"),
+    ]
+    records = {
+        "screen-cs-1": _screen_record("screen-cs-1", "sk"),
+        "screen-cs-2": _screen_record("screen-cs-2", "cs"),
+        "screen-en-1": _screen_record("screen-en-1", "en"),
+    }
+    rows = gen.run.screen_report(cases, records)
+    assert rows["cs_cz"]["cases"] == 2
+    assert rows["cs_cz"]["misses"] == 1
+    assert rows["cs_cz"]["missed_cases"] == ["screen-cs-1"]
+    assert rows["en_us"]["misses"] == 0
+    assert gen.run.screen_allow_list(rows) == ["en_us"]
