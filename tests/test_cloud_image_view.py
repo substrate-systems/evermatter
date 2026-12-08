@@ -229,7 +229,6 @@ def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images, m
     finished decode, and after a child killed mid-decode, when a cleanup that never runs
     would leave it behind."""
     import time as time_module
-    from types import SimpleNamespace
 
     from evermatter import private_state, request_budget
 
@@ -245,15 +244,8 @@ def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images, m
     # in the raw offset — the parent's clock jumps past the deadline and the parent kills
     # the child itself, mid-decode. The store must still hold nothing.
     real_monotonic = time_module.monotonic
-    real_temporary_file = image_view.tempfile.TemporaryFile
     spools = []
     fired = []
-
-    def capture_spool(*args, **kwargs):
-        handle = real_temporary_file(*args, **kwargs)
-        if not spools:
-            spools.append(handle)
-        return handle
 
     def compressed_monotonic():
         if not fired and spools and os.lseek(spools[0].fileno(), 0, os.SEEK_CUR) > 0:
@@ -262,10 +254,11 @@ def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images, m
 
     real_decode = image_view._decode_in_child
 
-    def raced_decode(*args, **kwargs):
-        return real_decode(*args, **kwargs, clock=compressed_monotonic)
+    def raced_decode(spool, *args, **kwargs):
+        if not spools:
+            spools.append(spool)
+        return real_decode(spool, *args, **kwargs, clock=compressed_monotonic)
 
-    monkeypatch.setattr(image_view, "tempfile", SimpleNamespace(TemporaryFile=capture_spool))
     monkeypatch.setattr(image_view, "_decode_in_child", raced_decode)
     budget = request_budget.RequestBudget(seconds=30)
     token = request_budget._BUDGET.set(budget)
