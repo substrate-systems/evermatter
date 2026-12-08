@@ -1,4 +1,4 @@
-"""`evermatter move-state` on real NTFS junctions — runs only in the windows-held-filesystem CI job.
+r"""`evermatter move-state` on real NTFS junctions — runs only in the windows-held-filesystem CI job.
 
 The POSIX module fakes the Windows layout off-Windows; these cases prove the parts only a real
 junction proves: that `os.readlink`'s `\\?\`-prefixed junction target is normalised into the link

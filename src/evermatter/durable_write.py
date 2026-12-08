@@ -16,6 +16,18 @@ import uuid
 from pathlib import Path
 
 
+def temporary_name(target: str) -> str:
+    """The sibling name `replace_text` writes before its rename; a crash can leave one behind."""
+    return f".{target}.{uuid.uuid4().hex}.tmp"
+
+
+def is_temporary_name(name: str, target: str) -> bool:
+    """Whether `name` is a leftover `replace_text` temporary for the file named `target`."""
+    head, tail = f".{target}.", ".tmp"
+    middle = name[len(head) : -len(tail)] if name.startswith(head) and name.endswith(tail) else ""
+    return len(middle) == 32 and all(char in "0123456789abcdef" for char in middle)
+
+
 def replace_text(
     path: Path, text: str, *, encoding: str = "utf-8", newline: str | None = None, sync: bool = True
 ) -> None:
@@ -32,7 +44,7 @@ def replace_text(
     # Imported here: vault imports modules that write through this one.
     from .vault import replace_tolerating_transient_sharing
 
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary = path.with_name(temporary_name(path.name))
     try:
         with open(temporary, "w", encoding=encoding, newline=newline) as handle:
             handle.write(text)
