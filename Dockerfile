@@ -540,6 +540,13 @@ RUN --network=none \
  && HOME=/tmp python /media-gate.py /samples "${EXOMEM_MEDIA_SHIPPED_ENGINES}" \
  && test -s "${EVERMATTER_OCR_INVENTORY}" \
  && find /tmp -mindepth 1 -delete
+# The speech cache proof: with networking off, the pinned decoder's KV cache
+# must give the same decode as a full recompute on a long prompt, step for step.
+RUN --network=none \
+    --mount=type=bind,source=scripts/check-speech-cache.py,target=/cache-gate.py \
+    --mount=type=bind,source=tests/fixtures/media-samples/sample.wav,target=/cache-sample.wav \
+    HOME=/tmp python /cache-gate.py /cache-sample.wav \
+ && find /tmp -mindepth 1 -delete
 
 # EVERMATTER_LOG_DIR: no runtime log ever lands on the tenant volume D8 backs up,
 # even without the manifest setting it (design D1.2 "Log directory"). D2's
