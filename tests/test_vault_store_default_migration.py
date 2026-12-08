@@ -373,6 +373,34 @@ def test_first_start_refusal_names_the_refusal_and_the_last_file_mode_release(va
     assert mode.state(vault_root) == mode.FILE_MODE
 
 
+def test_first_start_refusal_covers_a_plan_failure_without_a_doubled_code(vault_root, monkeypatch):
+    """A preflight refusal before the migration starts gets the same refusal shape."""
+    from evermatter import server_runtime
+
+    init_vault(vault_root)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault_root))
+    monkeypatch.setattr(
+        capability,
+        "RELEASED",
+        RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
+    )
+
+    def refuse_plan(vault):
+        raise OpError("COLLECTION_MARKER_MALFORMED", "the collection marker cannot be read")
+
+    monkeypatch.setattr(default_migration, "migration_plan", refuse_plan)
+
+    with pytest.raises(RuntimeError) as caught:
+        server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+
+    message = str(caught.value)
+    assert "COLLECTION_MARKER_MALFORMED" in message
+    assert "the collection marker cannot be read" in message
+    assert server_runtime.LAST_FILE_MODE_RELEASE in message
+    assert message.count("COLLECTION_MARKER_MALFORMED") == 1
+    assert mode.state(vault_root) == mode.FILE_MODE
+
+
 def test_the_managed_migrator_command_runs_the_shared_default_migration(vault_root, monkeypatch, capsys):
     """The target release's managed migrator entrypoint performs the same end-to-end migration."""
     from evermatter.__main__ import main

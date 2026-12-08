@@ -67,13 +67,13 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         # The supervisor that started this worker runs the migration after verifying it; ingress stays paused until then.
         log.warning("the managed upgrade owns this vault's store migration; first start leaves it file mode")
         return
-    plan = default_migration.migration_plan(vault_root)
-    log.warning(
-        "migrating the vault to store mode before serving; estimated %.1f seconds for the migration "
-        "step alone, from a planning rate (the backup and the starts are not included)",
-        plan["downtime"]["expected_seconds"],
-    )
     try:
+        plan = default_migration.migration_plan(vault_root)
+        log.warning(
+            "migrating the vault to store mode before serving; estimated %.1f seconds for the migration "
+            "step alone, from a planning rate (the backup and the starts are not included)",
+            plan["downtime"]["expected_seconds"],
+        )
         default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
     except Exception as error:
         code = getattr(error, "code", type(error).__name__)
@@ -82,7 +82,7 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
             if code == vault_backup.NOT_CONFIGURED
             else ""
         )
-        detail = getattr(error, "detail", "") or str(error)
+        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
         refusal = code if detail in {"", code} else f"{code}: {detail}"
         raise RuntimeError(
             "this release no longer serves file mode, and the vault could not migrate: "
