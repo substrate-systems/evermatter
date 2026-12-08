@@ -253,8 +253,8 @@ class Acquirer:
         """
         for path in sorted(_store(self.vault_root).glob("*.json")):
             record = _read(self.vault_root, path.stem)
-            if record is not None and record["state"] == _OPEN:
-                self._adopt(record)  # item-8 conditional restored in its own commit
+            if record is not None and record["state"] == _OPEN and _lease_stale(self.vault_root, record["id"]):
+                self._adopt(record)
         self._sweep()
 
     def stop(self, *, timeout: float) -> None:
