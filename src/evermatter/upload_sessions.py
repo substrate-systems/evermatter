@@ -301,18 +301,6 @@ def _existing_stores(vault_root: Path) -> Iterator[Path]:
             yield _store(vault_root, delegated=delegated)
 
 
-def live_session_count(vault_root: Path, binding: str) -> int:
-    """The binding's unexpired sessions in a live state, for a refusal deciding whether a retry can help."""
-    now = _now()
-    count = 0
-    for store in _existing_stores(vault_root):
-        for meta in store.glob("*.json"):
-            record = _read_record_at(store, meta.stem)
-            if record and record.get("binding") == binding and record.get("state") in _LIVE and not _expired(record, now):
-                count += 1
-    return count
-
-
 def delegated_source(session_id: str) -> bool:
     return session_id.startswith(SOURCE_ID_PREFIX)
 
@@ -453,18 +441,25 @@ def _expire(store: Path, session_id: str, vault_root: Path | None, now: float) -
             return record
         _drop(store, session_id, vault_root)
     if record.get("state") in _LIVE:
-        _end_ticket_arrival(record, vault_root, state="failed", **_expiry_outcome(record))
+        _end_ticket_arrival(record, vault_root, **_expiry_outcome(record))
     return None
 
 
 def _expiry_outcome(record: dict) -> dict[str, str]:
-    """The code and reason a ticket's status keeps when its session expires with nothing kept."""
+    """The state, code and reason a ticket's status keeps when its session expires."""
     if record.get("state") == RECEIVING:
-        return {"code": "UPLOAD_SESSION_EXPIRED", "reason": "the upload expired before every part arrived, so nothing was kept"}
+        return {"state": "failed", "code": "UPLOAD_SESSION_EXPIRED",
+                "reason": "the upload expired before every part arrived, so nothing was kept"}
+    if record.get("state") == COMMITTING:
+        reason = ("the upload expired while its save was finishing; the save may have finished. "
+                  "Check whether the file is already kept before sending it again")
+        if record.get("code"):
+            return {"state": "unknown", "code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
+        return {"state": "unknown", "code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
     reason = "the upload expired before its save finished, so nothing was kept"
     if record.get("code"):
-        return {"code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
-    return {"code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
+        return {"state": "failed", "code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
+    return {"state": "failed", "code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
 
 
 def sweep(vault_root: Path) -> None:

@@ -191,7 +191,8 @@ async def _quota_refused(vault_root: Path, ticket: Mapping[str, Any], file_bytes
 
     refusal = await run_in_threadpool(
         held_uploads.quota_refusal, vault_root, ticket["binding"], file_bytes,
-        held_uploads.hold_limit(session=False, ticket_max_bytes=ticket["max_bytes"]))
+        held_uploads.hold_limit(session=False, ticket_max_bytes=ticket["max_bytes"]),
+        part_sent=ticket.get("part_sent") is True)
     if refusal is None:
         return None
     return _AllowanceAnswer(
@@ -848,7 +849,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
             handle = held_uploads.hold_verified_file(
                 vault_root, part, sha256=record["sha256"], lane=target["lane"], filename=target["filename"],
                 content_type=target.get("content_type"), max_bytes=held_uploads.hold_limit(session=True),
-                secret=secret, import_key=target.get("import_key"), status=status,
+                secret=secret, import_key=target.get("import_key"), status=status, part_sent=True,
             )
     except held_uploads.HeldUploadError as exc:
         # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
@@ -866,6 +867,15 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         # The save may have committed before the break, so its status is unknown, as for a one-shot send.
         upload_handoff.update_status(vault_root, status, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
+    diagnostics = saved.get("diagnostics") if isinstance(saved, Mapping) else None
+    save_reply = saved.get("save") if isinstance(saved, Mapping) else None
+    if not isinstance(save_reply, Mapping) and isinstance(diagnostics, Mapping):
+        save_reply = diagnostics.get("save")
+    if (isinstance(save_reply, Mapping) and save_reply.get("state") == "failed"
+            and upload_sessions.retries_itself(str(save_reply.get("code")))):
+        raise upload_sessions.CommitFailed(
+            str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
+            retryable=True)
     _record_send_outcome(vault_root, status, 201, saved, restored=False)
     return saved
 
@@ -1252,15 +1262,17 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
         status, body, kept_nothing, headers = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
+        # A terminal status write waits for its lock until it lands, so it runs off the event loop.
         if bound and name is not None:
-            upload_handoff.update_status(vault_root, name, state="unknown", code="UPLOAD_SEND_FAILED")
+            await run_in_threadpool(
+                upload_handoff.update_status, vault_root, name, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
     # A send that kept nothing — a refusal, never a failed save of held bytes — puts the ticket back, up to
     # MAX_SENDS; a gone issuing login keeps it spent, because resending cannot outlive the login.
     restored = (kept_nothing and body.get("code") != "UPLOAD_HANDOFF_UNAVAILABLE"
-                and upload_handoff.restore_ticket(vault_root, ticket))
+                and await run_in_threadpool(upload_handoff.restore_ticket, vault_root, ticket))
     if bound and name is not None:
-        _record_send_outcome(vault_root, name, status, body, restored=restored)
+        await run_in_threadpool(_record_send_outcome, vault_root, name, status, body, restored=restored)
     if status != 201:
         # A save-bound ticket's remedy is the save call again; a `destination` ticket's is upload_files.
         reason = upload_handoff.say_ticket(body["reason"], usable=restored, bound="save" in ticket)
@@ -1297,6 +1309,8 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict, *
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if details["save"].get("state") == "unknown" else "held"
         fields: dict[str, Any] = {"state": state, "code": details["save"].get("code")}
+        if details.get("next") is not None:
+            fields["next"] = details["next"]
         if details.get("file") is not None:
             fields["file"] = details["file"]
         if isinstance(details["save"].get("diagnostics"), Mapping):
@@ -1382,6 +1396,7 @@ async def _hold_ticket_upload(
                     max_bytes=held_uploads.hold_limit(session=False, ticket_max_bytes=maximum),
                     # The ticket's bound digest wins; a send naming a different one is already refused.
                     expected_sha256=bound_sha256 or digest_field or None,
+                    part_sent=ticket.get("part_sent") is True,
                     import_key=ticket.get("import_key"),
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
@@ -2510,25 +2525,23 @@ def register_transfer_routes(
                                         state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
 
-        def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
+        async def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
             """Answer a typed refusal raised before any session record.
 
-            The ticket comes back when retrying it can help. A session-quota refusal with the binding's
-            quota already open cannot use that ticket before it expires, so it stays spent and its status settles.
+            No byte was taken, so the ticket comes back whenever it can be restored.
             """
-            restorable = ticket is not None and not (
-                code == "UPLOAD_SESSION_QUOTA"
-                and upload_sessions.live_session_count(vault_root, ticket["binding"]) >= upload_sessions.MAX_LIVE_PER_BINDING
-            )
-            restored = restorable and upload_handoff.restore_ticket(vault_root, ticket, resumable=True)
+            restored = ticket is not None and await run_in_threadpool(
+                upload_handoff.restore_ticket, vault_root, ticket, resumable=True)
             if ticket is not None:
                 handoff = ticket["source_handoff"]
                 name = upload_handoff.status_name_of(handoff, handoff["ticket_sha256"])
                 if restored:
-                    upload_handoff.update_status(vault_root, name, state="not_received", last_refusal=code)
+                    await run_in_threadpool(
+                        upload_handoff.update_status, vault_root, name, state="not_received", last_refusal=code)
                     reason = upload_handoff.say_ticket(reason, usable=True)
                 else:
-                    upload_handoff.end_arrival(vault_root, name, state="refused", code=code, reason=reason)
+                    await run_in_threadpool(
+                        upload_handoff.end_arrival, vault_root, name, state="refused", code=code, reason=reason)
             return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
 
         try:
@@ -2566,14 +2579,14 @@ def register_transfer_routes(
             if isinstance(exc, OpError):
                 # A typed refusal from `create`, raised before any session record exists.
                 space = error["code"] == media_capacity.UPLOAD_SPACE_BUSY
-                return refused_before_record(
+                return await refused_before_record(
                     error["code"], error["message"], http_status_for(error["code"]) if space else 400,
                     **disk_report.retry_headers(exc))
-            return refused_before_record(error["code"], error["message"], 400)
+            return await refused_before_record(error["code"], error["message"], 400)
         except add.AddError as exc:
             return await refused(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
+            return await refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
         except OSError:
             if ticket is None:
                 raise
