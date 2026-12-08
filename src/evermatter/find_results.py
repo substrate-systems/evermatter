@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -127,25 +128,33 @@ def query_excerpt(
     if not places:
         return None
     places.sort()
+    # Two pointers: the window anchored at a place starts at the first place sharing its start and ends
+    # before the first later place that overruns `limit`; both ends only move forward.
+    first_end_queue: list[deque[int]] = [deque() for _ in weights]
     best: tuple[float, int, int, int, int, int] | None = None
-    for anchor, _anchor_end, _anchor_term in places:
-        first_end: dict[int, int] = {}
-        distinct_weight = 0.0
-        density = 0
-        for start, end, term in places:
-            if start < anchor:
-                continue
-            if end > anchor + limit:
-                break
-            density += 1
-            if term not in first_end:
-                first_end[term] = end
-                distinct_weight += weights[term]
-        span = max(first_end.values()) - anchor
-        candidate = (round(distinct_weight, 9), -span, density, -anchor, anchor, anchor + span)
-        if best is None or candidate[:4] > best[:4]:
-            best = candidate
-    assert best is not None
+    left = right = 0
+    while left < len(places):
+        anchor = places[left][0]
+        right = max(right, left)
+        while right < len(places) and places[right][1] <= anchor + limit:
+            first_end_queue[places[right][2]].append(right)
+            right += 1
+        present = sorted(queue[0] for queue in first_end_queue if queue)
+        if present:
+            distinct_weight = 0.0
+            for index in present:
+                distinct_weight += weights[places[index][2]]
+            span = max(places[index][1] for index in present) - anchor
+            weight = round(distinct_weight, 9)
+            candidate = (weight, -span, right - left, -anchor, anchor, anchor + span)
+            if best is None or candidate[:4] > best[:4]:
+                best = candidate
+        while left < len(places) and places[left][0] == anchor:
+            if left < right:
+                first_end_queue[places[left][2]].popleft()
+            left += 1
+    if best is None:
+        return None
     _weight, _negative_span, _density, _negative_anchor, first, last = best
     lower = max(0, first - WINDOW_LEAD, last - limit // 2)
     line = text.rfind("\n", lower, first + 1)
