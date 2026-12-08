@@ -573,11 +573,11 @@ reaches the same data through it, or fails closed on it rather than on an empty
 store. It stops every installed service that uses the state before the move and
 starts each one again afterwards, points each service's state root setting at the
 new path, and refuses while another process or an unfinished service upgrade uses
-the data. If the command itself is killed in the few microseconds between a location's
-rename and the link it leaves behind, that location ends up renamed with no link at its old
-path; `move-state` run again reports nothing to move because the data already sits under the
-new name, and `move-state --undo` followed by `move-state` recreates the link (making it by
-hand does too). `--undo` renames everything back and leaves a link at each new path;
+the data. If the command itself is killed between a location's rename and the link it
+leaves behind, that location ends up renamed with no link at its old path, and the services
+it stopped stay stopped with their state root settings unchanged. `move-state` run again
+reports nothing to move because the data already sits under the new name; `move-state --undo`
+followed by `move-state` recreates the link and points the services at the new path. `--undo` renames everything back and leaves a link at each new path;
 `--dry-run` shows the moves and what happens to each service. The Windows
 machine-wide folder (`%PROGRAMDATA%\exomem`, with the mode config, logs and
 custody root) is planned to move through the installer path, not this command; on Windows only the

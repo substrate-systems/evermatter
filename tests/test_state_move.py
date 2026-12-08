@@ -24,6 +24,7 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
+    durable_write,
     env_compat,
     local_import,
     logging_config,
@@ -1014,6 +1015,40 @@ def test_the_name_decision_still_runs_when_no_home_directory_resolves(
     assert state_paths.platform_default_state_root() == machine.old()["state"]
 
 
+def test_a_drop_in_pin_still_refuses_when_systemd_cannot_be_asked(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under --service-stopped a failed `systemctl show` falls back to the files: the user's drop-in counts too."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    drop_in = unit.with_name("exomem.service.d") / "pin.conf"
+    drop_in.parent.mkdir()
+    drop_in.write_text(f"[Service]\nEnvironment=EVERMATTER_STATE_ROOT={machine.old()['state']}\n", encoding="utf-8")
+    shim = tmp_path / "systemctl"
+    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    assert str(machine.old()["state"]) in capsys.readouterr().err
+    assert _readers() == machine.old()
+
+
+def test_a_leftover_config_write_temporary_does_not_block_the_move(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An interrupted config write leaves its temporary beside the config; it is not a vault's tree."""
+    _install_old_layout(machine)
+    leftover = machine.old()["config"].with_name(durable_write.temporary_name(machine.old()["config"].name))
+    leftover.write_text("{}", encoding="utf-8")
+
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+    assert _readers() == machine.new()
+
+
 def test_it_refuses_when_the_mode_config_directory_holds_more_than_the_config_file(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1401,7 +1436,7 @@ def test_an_unrelated_unit_with_an_unreadable_env_file_is_left_alone(
 def test_the_product_names_come_from_the_installed_distribution(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Console scripts are read from the distribution: `kb` and `kb_mcp` count; `kb-mcp` never shipped."""
+    """Console scripts are read from the distribution: `kb` and `kb_mcp` count; `kb-mcp` counts only while an installed entry point defines it."""
     names = state_move._product_entry_names()
     assert {"evermatter", "exomem", "kb", "kb_mcp"} <= set(names)
     assert "kb-mcp" not in names
@@ -1435,6 +1470,40 @@ def test_nssm_app_parameters_split_like_a_windows_command_line() -> None:
     assert split('say \\"hi\\"') == ["say", '"hi"']
     assert split("trail\\") == ["trail\\"]
     assert split("") == []
+
+
+def test_a_quoted_service_parameter_path_with_spaces_that_moves_refuses(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Split on whitespace, a quoted log path under a profile folder with a space escapes the moving-path check."""
+    local = tmp_path / "App Data" / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+    old_home = local / "exomem"
+    (old_home / "state").mkdir(parents=True)
+    app_dir = tmp_path / "svc-app"
+    app_dir.mkdir()
+    (app_dir / ".env").write_text(f"EVERMATTER_STATE_ROOT={old_home / 'state'}\n", encoding="utf-8")
+    log_file = old_home / "logs" / "server.log"
+    monkeypatch.setattr(state_move, "_windows_service_names", lambda: ["exomem"])
+    monkeypatch.setattr(
+        state_move,
+        "_windows_service_parameters",
+        lambda name: {
+            "Application": str(tmp_path / "venv" / "bin" / "python.exe"),
+            "AppParameters": f'-m exomem --log-file "{log_file}"',
+            "AppDirectory": str(app_dir),
+        },
+    )
+    (tmp_path / "sc-exomem.state").write_text("RUNNING", encoding="utf-8")
+    sc = _fake_service_manager(tmp_path, tmp_path / "sc.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("sc.exe") == str(sc)  # the shim, never the real service manager
+
+    assert cli.main(["move-state", "--dry-run"]) == 2
+    refusal = capsys.readouterr().err
+    assert f"{log_file} (service parameter) names a path that moves" in refusal
 
 
 def test_an_environment_file_under_a_path_with_spaces_is_read(
@@ -1504,10 +1573,11 @@ def test_a_unit_with_only_an_environment_pin_refuses_once(
     assert _readers() == machine.old()
 
 
-def test_an_idle_launchd_job_is_not_running_and_never_booted_out(
+def test_a_loaded_launchd_job_with_no_pid_is_reloaded_onto_the_moved_state_root(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A loaded job with no `pid =` line is idle: its pin still moves, but nothing stops or starts it."""
+    """A loaded KeepAlive job without a pid has crashed and launchd restarts it from the environment it
+    loaded, so the move boots it out and loads the rewritten plist instead of leaving the old pin live."""
     monkeypatch.setattr(machine_paths, "system", lambda: "macos")
     monkeypatch.setattr(state_move, "_users", lambda moves: [])
     _install_old_layout(machine)
@@ -1520,16 +1590,25 @@ def test_an_idle_launchd_job_is_not_running_and_never_booted_out(
                 "Label": "com.exomem.test",
                 "ProgramArguments": ["/venv/bin/exomem", "--serve"],
                 "EnvironmentVariables": {"EVERMATTER_STATE_ROOT": str(machine.old()["state"])},
+                "KeepAlive": True,
             }
         )
     )
     log = tmp_path / "launchctl.log"
+    loaded = tmp_path / "loaded"
+    started = tmp_path / "started"
+    loaded.touch()  # loaded, crashed: launchd shows the job with no pid
     launchctl = tmp_path / "launchctl"
     launchctl.write_text(
         f"""#!/bin/bash
 echo "$*" >> '{log}'
 case "$*" in
-  print\\ *) printf '%s\\n' 'com.exomem.test = {{' ' state = not running' '}}' ;;
+  bootout\\ *) rm -f '{loaded}' ;;
+  bootstrap\\ *) touch '{loaded}' '{started}' ;;
+  print\\ *)
+    [ -e '{loaded}' ] || exit 113
+    if [ -e '{started}' ]; then printf '%s\\n' 'com.exomem.test = {{' ' pid = 4242' '}}'
+    else printf '%s\\n' 'com.exomem.test = {{' ' state = not running' '}}'; fi ;;
 esac
 exit 0
 """,
@@ -1537,12 +1616,13 @@ exit 0
     )
     launchctl.chmod(launchctl.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(state_move, "_START_STABLE_SECONDS", 0.0)
     assert shutil.which("launchctl") == str(launchctl)  # the shim, never the real service manager
 
     assert cli.main(["move-state"]) == 0
     capsys.readouterr()
 
-    calls = log.read_text(encoding="utf-8").splitlines()
-    assert calls == [call for call in calls if call.startswith("print ")]  # print only: no bootout or start
+    actions = [call.split()[0] for call in log.read_text(encoding="utf-8").splitlines() if not call.startswith("print ")]
+    assert actions == ["bootout", "bootstrap", "kickstart"]
     payload = plistlib.loads(plist.read_bytes())
     assert payload["EnvironmentVariables"]["EVERMATTER_STATE_ROOT"] == str(machine.new()["state"])

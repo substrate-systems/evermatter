@@ -49,7 +49,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import env_compat, machine_paths, managed_runtime, service_state_binding
+from . import durable_write, env_compat, machine_paths, managed_runtime, service_state_binding
 
 
 @dataclass(frozen=True)
@@ -362,15 +362,21 @@ def _execstart_words(props: dict[str, list[str]]) -> list[str]:
 
 
 def _launchd_state(service_id: str) -> tuple[bool, int]:
-    """Whether the job runs — `launchctl print` names a pid — and which. A loaded job with no `pid =`
-    line is idle, not running; `print` failing means the job is not loaded at all."""
+    """Whether the job is loaded, and its pid (0 when `launchctl print` names none). A loaded job counts
+    as up for detection and stop even without a pid: the shipped plist is KeepAlive, so launchd starts a
+    crashed job again from the environment it loaded, and only a reload puts the rewritten pin in force."""
     try:
         out = _call(["launchctl", "print", f"gui/{os.getuid()}/{service_id}"])
     except ServiceError:
         return False, 0  # `launchctl print` fails for a job that is not loaded
     pids = [line.split("=", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("pid =")]
-    pid = int(pids[0]) if pids and pids[0].isdigit() else 0
-    return pid != 0, pid
+    return True, int(pids[0]) if pids and pids[0].isdigit() else 0
+
+
+def _launchd_active(service_id: str) -> tuple[bool, int]:
+    """Whether the job truly runs after a start: loaded with a pid, never loaded and waiting to respawn."""
+    loaded, pid = _launchd_state(service_id)
+    return loaded and pid != 0, pid
 
 
 @functools.cache
@@ -622,7 +628,7 @@ def _windows_services(pending: list[Move]) -> tuple[list[Service], list[str]]:
             continue  # no Parameters subkey at all: nothing to inspect
         if not params.get("Application", "").strip():
             continue  # a Parameters key with no Application is not NSSM: the service script never installed it
-        args = [params.get("Application", ""), *params.get("AppParameters", "").split()]
+        args = [params.get("Application", ""), *_windows_args(params.get("AppParameters", ""))]
         if not _runs_product(args):
             unrewritable = _moving_args_in(args, pending)
             for word in unrewritable:
@@ -790,6 +796,7 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 continue
         else:
             unit_unreadable = False
+            text = ""
             try:
                 text = unit.read_text(encoding="utf-8")
             except (OSError, UnicodeError):
@@ -809,6 +816,14 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 # already vouched for the service, so the unit's own file is the whole record.
                 props = {} if service_stopped else None
                 show_failed = True
+                if service_stopped:
+                    # Without `show`, a pin in the user's own drop-in would go unseen: read those files as
+                    # part of the unit, so a moving path they name still refuses.
+                    for drop_in in sorted(unit.with_name(unit.name + ".d").glob("*.conf")):
+                        try:
+                            text += "\n" + drop_in.read_text(encoding="utf-8")
+                        except (OSError, UnicodeError):
+                            unit_unreadable = True
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
             for word in env_words:
                 key, _, value = word.partition("=")
@@ -852,11 +867,6 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                     "with --service-stopped, or run it where the systemd user bus is reachable."
                 )
                 continue
-            if _pin_target_in_moves(env_pin, pending) is not None:
-                problems.append(
-                    f"{service_id}: its environment pins the state root {env_pin}, which moves; a drop-in or "
-                    "the unit's Environment= sets it, so the drop-in must be changed, then run it again"
-                )
             workdirs = [value.strip() for value in props.get("WorkingDirectory", []) if value.strip()]
             other_env = [word for word in env_words if word.partition("=")[0].strip() not in service_state_binding.NAMES]
             for word in _moving_args_in([*_execstart_words(props), *workdirs, *other_env], pending):
@@ -893,6 +903,12 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                     "Nothing can prove which store the service uses."
                 )
                 continue
+        if platform == "Linux" and not binding.existing and _pin_target_in_moves(env_pin, pending) is not None:
+            # Only an Environment= pin that no EnvironmentFile pin overrides decides the store.
+            problems.append(
+                f"{service_id}: its environment pins the state root {env_pin}, which moves; a drop-in or "
+                "the unit's Environment= sets it, so the drop-in must be changed, then run it again"
+            )
         if platform == "Darwin":
             for word in _plist_moving_args(binding._payload, pending):
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
@@ -973,27 +989,31 @@ def _start(service: Service) -> str:
     if service.platform == "Darwin":
         _call(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(service.unit)], timeout=120)
         _call(["launchctl", "kickstart", f"gui/{os.getuid()}/{service.service_id}"], timeout=120)
-        state = _launchd_state
+        state = _launchd_active
     elif service.platform == "Windows":
         _call(_sc_exe_argv("start", service.service_id), timeout=120)
         state = _windows_active
     else:
         _call(["systemctl", "--user", "start", service.service_id], timeout=300)
         state = _systemd_active
+    # The deadline bounds how long the service may take to come up; the stable window then runs in
+    # full from the first running sample, so a slow start is judged on the same window as a fast one.
     deadline = time.monotonic() + _START_DEADLINE_SECONDS
-    stable_at = time.monotonic() + _START_STABLE_SECONDS
+    stable_at = 0.0
     first_pid: int | None = None
-    while time.monotonic() < deadline:
+    while True:
+        now = time.monotonic()
         running, pid = state(service.service_id)
         if running:
             if first_pid is None:
                 first_pid = pid  # this same main process must still be there when the window ends
+                stable_at = now + _START_STABLE_SECONDS
             elif pid != first_pid:
                 break  # it came up, died and returned under another main pid inside the window
-            if time.monotonic() >= stable_at:
+            if now >= stable_at:
                 return f"pid {pid}" if pid else "up"
-        elif first_pid is not None:
-            break  # it came up and fell straight back
+        elif first_pid is not None or now >= deadline:
+            break  # it came up and fell straight back, or never came up
         time.sleep(0.25)
     raise ServiceError(f"{service.service_id} did not stay up after the start")
 
@@ -1328,8 +1348,12 @@ def _check(run: Run, *, scan: bool) -> None:
             # rooted at the home directory keeps its infrastructure tree at that same path —
             # `.exomem` is the shipped schema dir's name — and renaming it would cut the vault off.
             try:
+                # A temporary left by an interrupted config write is the config's own and moves with it.
                 extra = sorted(
-                    entry.name for entry in os.scandir(move.old) if entry.name != machine_paths.CONFIG_FILE
+                    entry.name
+                    for entry in os.scandir(move.old)
+                    if entry.name != machine_paths.CONFIG_FILE
+                    and not durable_write.is_temporary_name(entry.name, machine_paths.CONFIG_FILE)
                 )
             except OSError:
                 extra = []
