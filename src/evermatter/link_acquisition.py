@@ -776,6 +776,12 @@ class _Job:
             self._reserved(markup.tdm)
         if policy.marked_paid(markup):
             return self._file_link_only(principal, policy.REASON_PAYWALL)
+        if len(html) > policy.MAX_EXTRACT_HTML_BYTES:
+            # Extraction runs in the serving process; a page over the budget files its original
+            # without a read that a near-cap page makes costly.
+            result = self._file_original(principal, fetched, supplied=None, text_state=TEXT_NONE)
+            result.setdefault("diagnostics", {})["main_text"] = "the page is over the extraction budget"
+            return result
         try:
             text = policy.main_text(html)
         except ImportError:
