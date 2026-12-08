@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change join-page-visibility-in-the-store. Update Purpose after archive.
+In store mode, the vault's pages, their derived rows and their admission facts live canonically in one collection store rather than in projected files. Governed writes commit that state atomically, and governed reads answer from the store at one snapshot, saying what lags instead of trusting stale or partial derivatives.
 
 ## Requirements
 

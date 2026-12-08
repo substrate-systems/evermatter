@@ -1697,7 +1697,6 @@
     "too-long spec/write-path-resilience :: Corpus Context Reuse Is Sync-Safe And Bounded",
     "too-long spec/write-path-resilience :: Mutation Delivery Has A 60-Second Single-Origin Budget",
     "too-long spec/write-time-identity-candidates :: A write names its undeclared referents",
-    "too-long spec/write-time-identity-candidates :: The write that creates a candidate delivers it",
-    "warning spec/canonical-vault-store :: overview :: Purpose section is still a placeholder rather than a Purpose anyone wrote (the sentence `openspec archive` writes for a new capability, or a `TBD`/`TODO` marker left in its place). Replace it with what this capability is for, editing the main spec directly: a `## Purpose` in a delta is read only when the capability is created, so it cannot replace this one."
+    "too-long spec/write-time-identity-candidates :: The write that creates a candidate delivers it"
   ]
 }
