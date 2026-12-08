@@ -80,6 +80,11 @@ def test_child_answer_bounds_refuse_malformed_and_oversized_frames(vault, cloud_
     with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
         image_view._read_frame(io.BytesIO(struct.pack("!I", len(meta)) + meta + b"not a jpeg"), "p.jpg", limit)
 
+    # A payload past the byte bound refuses whole; served truncated, it would render corrupt.
+    oversized = struct.pack("!I", len(meta)) + meta + b"\xff\xd8\xff\xe0" + b"\x00" * 64
+    with pytest.raises(image_view.ImageViewError, match="IMAGE_UNDECODABLE"):
+        image_view._read_frame(io.BytesIO(oversized), "p.jpg", 16)
+
     meta = b'{"error":"IMAGE_TOO_LARGE","smaller_helps":true}'
     with pytest.raises(image_view.ImageViewError, match="IMAGE_TOO_LARGE.*smaller max_side"):
         image_view._read_frame(io.BytesIO(struct.pack("!I", len(meta)) + meta), "p.jpg", limit)

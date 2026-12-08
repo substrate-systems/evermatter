@@ -448,6 +448,11 @@ def _read_frame(output, path: str, inline_bytes: int) -> tuple[tuple[int, int], 
             raise ImageViewError("IMAGE_DEPS_MISSING", str(meta.get("reason") or "the image codec is not installed"))
         raise _undecodable(path)
     jpeg = output.read(inline_bytes + 1)
+    if len(jpeg) > inline_bytes:
+        # A frame past the byte bound is not the child's answer: refuse it whole rather
+        # than serve a truncated image. The bound reads base64-wire bytes in `fit_jpeg`,
+        # so a valid payload always ends short of it.
+        raise _undecodable(path)
     try:
         original = (int(meta["original"][0]), int(meta["original"][1]))
         size = (int(meta["size"][0]), int(meta["size"][1]))
