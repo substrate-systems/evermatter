@@ -186,6 +186,29 @@ def test_find_marks_boundary_day_hits_and_leaves_decided_ones_clean(vault) -> No
     assert marks.get("precise-after") == [], marks
 
 
+def test_find_marks_a_boundary_day_when_the_bound_arrives_inside_filters(vault) -> None:
+    """Moving the bound into `filters` must not lose the ambiguity provenance."""
+    from evermatter import find as find_module
+
+    path = vault / "Knowledge Base/Notes/Insights/filtered-boundary.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-08-05\n"
+        "updated: 2026-08-05\n---\n\n# filtered boundary\n\nBoundary probe body.\n",
+        encoding="utf-8",
+    )
+    find_module.clear_cache()
+
+    result = find_module.find(
+        vault,
+        query="boundary probe",
+        mode="keyword",
+        limit=20,
+        filters={"updated_after": "2026-08-05T09:00:00Z"},
+    )
+    assert [hit.order_indeterminate for hit in result] == [["updated_after"]]
+
+
 def test_find_payload_carries_the_flag_only_when_earned(vault) -> None:
     from evermatter import find as find_module
 

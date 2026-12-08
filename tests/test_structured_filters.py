@@ -569,6 +569,46 @@ def test_date_shortcuts_do_not_crash_when_lower_bounds_overlap() -> None:
     assert plan.leaf_count == 2
 
 
+def test_filter_object_date_shortcuts_compile_instead_of_unknown_field() -> None:
+    """The eval failure: a date bound inside `filters` must not be a dead end."""
+    exact_failure_shape = compile_filter({"updated_after": "2026-11-06"})
+    assert evaluate_filter(exact_failure_shape, page=_page(updated=date(2026, 11, 6)))
+    assert not evaluate_filter(exact_failure_shape, page=_page(updated=date(2026, 11, 5)))
+
+    plan = compile_filter(
+        {
+            "updated_after": "2026-01-01",
+            "updated_before": "2026-12-31",
+            "recency_days": 36500,
+            "page.status": {"$eq": "active"},
+        }
+    )
+    assert evaluate_filter(plan, page=_page(updated=date(2026, 6, 1)))
+    assert not evaluate_filter(plan, page=_page(updated=date(2027, 1, 1)))
+    assert not evaluate_filter(plan, page=_page(status="draft", updated=date(2026, 6, 1)))
+
+    with pytest.raises(FilterError) as invalid_recency:
+        compile_filter({"recency_days": -1})
+    assert invalid_recency.value.code == "INVALID_FILTER_VALUE"
+    assert invalid_recency.value.path == "$.recency_days"
+
+
+def test_filter_object_date_shortcut_conflicts_with_search_parameter() -> None:
+    with pytest.raises(FilterError) as conflict:
+        compile_filter(
+            {"updated_after": "2026-01-01"},
+            shortcuts=FilterShortcuts(updated_after="2026-01-02"),
+        )
+    assert conflict.value.code == "INVALID_FILTER_VALUE"
+    assert conflict.value.path == "$.updated_after"
+    assert "different values" in conflict.value.message
+
+    compile_filter(
+        {"updated_after": "2026-01-01"},
+        shortcuts=FilterShortcuts(updated_after="2026-01-01"),
+    )
+
+
 def test_shortcut_errors_keep_stable_paths_and_bound_recency_overflow() -> None:
     with pytest.raises(FilterError) as empty_kind:
         compile_filter(None, shortcuts=FilterShortcuts(kinds=(" ",)))
