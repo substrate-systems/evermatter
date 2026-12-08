@@ -27,8 +27,9 @@ from duplicate_fixtures import index
 from fastmcp.server import dependencies
 from test_link_acquisition import ARTICLE, Page, _pages, origin, upload_env  # noqa: F401 - fixtures
 
-from evermatter import acquisition_broker, cloud_artifact_transport, link_acquisition
+from evermatter import acquisition_broker, acquisition_fetch, cloud_artifact_transport, link_acquisition
 from evermatter import artifact_broker as broker_module
+from evermatter import client_artifacts as artifacts
 from evermatter.cloud_artifact_transport import (
     ACQUIRE_MAX_BYTES,
     ACQUIRE_PATH,
@@ -257,6 +258,20 @@ def cell(upload_env, broker, gateway, monkeypatch):
             self.host, self.port = "127.0.0.1", port
             super().connect()
 
+    def _no_egress(real):
+        def guard(*args, **kw):
+            # A cell has no public egress: every fetch — item or site policy — is the broker's. A
+            # direct call on the job's thread marks a path a real Cloud deployment could not take.
+            # The broker runs in this process and still fetches from its own worker threads.
+            if threading.current_thread().name == "exomem-link-acquirer":
+                raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the cell has no public egress", cause="dns")
+            return real(*args, **kw)
+        return guard
+
+    monkeypatch.setattr(acquisition_fetch, "fetch_item", _no_egress(acquisition_fetch.fetch_item))
+    monkeypatch.setattr(acquisition_fetch, "site_policy", _no_egress(acquisition_fetch.site_policy))
+    monkeypatch.setattr(acquisition_fetch, "final_site_policy", _no_egress(acquisition_fetch.final_site_policy))
+
     grant = {"value": None}
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
@@ -350,6 +365,19 @@ def test_the_cell_checks_the_address_bound_before_it_looks_for_a_grant(cell, upl
 
 def _set_setting(monkeypatch, setting: dict) -> None:
     monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps(setting))
+
+
+def test_a_cross_origin_redirect_saves_with_no_cell_egress(cell, upload_env, origin):
+    """The broker reads the final origin's robots.txt and tdmrep.json; the cell's gate must not try again."""
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/go"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "saved"
+    # The broker read the site policy of the first and the final origin.
+    assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
 
 
 def test_a_redirect_onto_a_host_the_setting_keeps_link_only_files_only_the_link(

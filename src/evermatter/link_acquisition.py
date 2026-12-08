@@ -839,11 +839,17 @@ class _Job:
         header = policy.tdm_header(response.headers)
         if header is not None:
             self._reserved(header)
-        reservation = acquisition_fetch.final_site_policy(
-            self.address.fetch, response.url, scratch, stop=self.acquirer._stop)
-        if reservation is not None:
-            self._reserved(reservation)
-        self._verdict_for(row, host)  # records self.row; a row the service does not fetch ends the job here
+        # The verdict runs before the site-policy read: a row the service does not fetch ends the
+        # job here, so a kept-link final host costs no policy fetch and a bad robots.txt cannot
+        # turn a link-only outcome into a failure.
+        self._verdict_for(row, host)  # records self.row
+        if self.record["grant"] is None:
+            # The broker already read the final origin's robots.txt and tdmrep.json before it sent
+            # the head; a cell has no public egress and never fetches them itself.
+            reservation = acquisition_fetch.final_site_policy(
+                self.address.fetch, response.url, scratch, stop=self.acquirer._stop)
+            if reservation is not None:
+                self._reserved(reservation)
         declared = response.headers.get("content-length", "")
         size = int(declared) if declared.isascii() and declared.isdigit() else None
         needs_large = (size or row.max_bytes) > policy.SMALL_LANE_BYTES

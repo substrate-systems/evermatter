@@ -436,8 +436,6 @@ class _Fetch:
 
     def _gate(self, response: artifacts.FetchResponse) -> int | None:
         self._refuse_reservation(policy.tdm_header(response.headers))
-        self._refuse_reservation(acquisition_fetch.final_site_policy(
-            self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
         host = acquisition_fetch._origin(response.url)[0]
         row = policy.row_for(host, response.headers.get("content-type"))
         declared = response.headers.get("content-length", "")
@@ -445,8 +443,11 @@ class _Fetch:
         self.status, self.headers, self.final_url = response.status, dict(response.headers), response.url
         verdict = policy.verdict(row, host, self.admission.setting)
         # A row the cell will not keep is a cap of zero: the fetcher stages an empty artifact and reads no body.
+        # The verdict runs before the site-policy read so a kept-link final host costs no policy fetch.
         if verdict.state != "on":
             return 0
+        self._refuse_reservation(acquisition_fetch.final_site_policy(
+            self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
         # The request's cap is the largest a candidate row allows; the row this response picked narrows it.
         bound = min(row.max_bytes, self.admission.max_bytes)
         if (size or bound) > policy.SMALL_LANE_BYTES:
