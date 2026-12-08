@@ -291,6 +291,8 @@ def _base_args(repo: Path, workdir: Path, node: Path, escrow: Path | None = None
         "2026-01-01T00:00:00Z",
         "--work-dir",
         str(workdir),
+        "--state-dir",
+        str(workdir / "state"),
         "--repo-root",
         str(repo),
         "--node-command",

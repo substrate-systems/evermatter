@@ -11,3 +11,5 @@
 ## Rollout
 
 The operator converges the server first so the token files and environment file exist. The next rotation then runs only through the script, which pauses for the selection pull request before touching the running token.
+
+The EnvironmentFile to `AWS_*` path is proven by source reading and the CI rehearsal only. No alert fires on snapshot age; that gap belongs to a later change and is not built here.

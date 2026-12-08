@@ -1118,7 +1118,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--server", required=True)
     parser.add_argument("--since", required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/exomem/k3s-credential-rotation")
+    parser.add_argument("--state-dir", type=Path, default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "exomem/k3s-credential-rotation")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--node-command", default="")
     parser.add_argument("--escrow-source", default="sops")
@@ -1138,7 +1138,7 @@ def _parser() -> argparse.ArgumentParser:
     step.add_argument("step_id", choices=STEPS)
     _common(step)
     status = subparsers.add_parser("status")
-    status.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/exomem/k3s-credential-rotation")
+    status.add_argument("--state-dir", type=Path, default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "exomem/k3s-credential-rotation")
     return parser
 
 
