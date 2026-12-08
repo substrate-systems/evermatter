@@ -1,4 +1,4 @@
-"""Arm W's subject-page build: blindness, size caps, refusal and reuse."""
+"""Arm W's frozen subject-page input: build checks, cap enforcement, pairing and blindness."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from membench.outcome.vault import pages, run, state
-from membench.outcome.vault import suite as pages_suite
+from membench.outcome import workspace
+from membench.outcome.vault import __main__ as vault_main
+from membench.outcome.vault import compare, pages, run, state
 from membench.outcome.vault.report import build as report_build
 from membench.outcome.vault.report import markdown as report_markdown
 
@@ -23,12 +24,8 @@ def _write(path: Path, text: str) -> Path:
 
 def _vault(root: Path) -> Path:
     vault = root / "frozen"
-    _write(vault / "Notes" / "alpha.md", "Alpha holds the blue key. Alpha holds the blue key.\n")
-    _write(vault / "Notes" / "beta.md", "Beta keeps the spare lamp.\n")
-    _write(
-        vault / "Entities" / "blue-key.md",
-        "---\ntitle: Blue key\ntype: person\n---\nA neutral example entity.\n",
-    )
+    _write(vault / "Notes" / "alpha.md", "Alpha holds the blue key. " * 8)
+    _write(vault / "Notes" / "beta.md", "Beta keeps the spare lamp. " * 8)
     return vault
 
 
@@ -42,17 +39,17 @@ def _inputs(vault: Path) -> dict[str, str]:
 
 
 class _BuilderSession:
-    """Stands in for the CLI: the write passes write the served copy directly, as governed writes would."""
-
     instances = []
-    trim_repair = True
-    choice_type = "insight"
-    page_size = 30
+    write_plan = None
+    choose_subjects = None
+    modify_existing = False
+    repair = True
 
     def __init__(self, argv, env, cwd, transcript, *, model, exomem):
         self.argv, self.env, self.cwd, self.transcript = argv, env, cwd, transcript
         self.number = int(transcript.parent.name.rsplit("-", 1)[1])
         self.sent = []
+        self.mcp_config = (transcript.parent.parent.parent / "mcp-builder.json").read_text()
         type(self).instances.append(self)
         transcript.write_text('{"type": "result", "subtype": "success"}\n', encoding="utf-8")
 
@@ -63,42 +60,45 @@ class _BuilderSession:
         log.usage = {"output_tokens": 7}
         vault = self.cwd.parent / "work" / "vault"
         if self.number == 1:
+            subjects = self.choose_subjects or [{"title": "Blue key", "notes": ["Notes/alpha.md"]}]
             return (
-                "I found one recurring subject.\n\n"
-                "```json\n"
-                + json.dumps(
-                    {
-                        "page_type": self.choice_type,
-                        "subjects": [{"title": "Blue key", "notes": ["Notes/alpha.md"]}],
-                    }
-                )
-                + "\n```\n"
+                "```json\n" + json.dumps({"page_type": "insight", "subjects": subjects}) + "\n```\n"
             )
         if self.number == 2:
-            body = "x" * self.page_size + " [[Notes/alpha]] [[nowhere]]\n"
-            _write(vault / "Pages" / "blue-key.md", body)
+            if self.modify_existing:
+                with (vault / "Notes" / "alpha.md").open("a", encoding="utf-8") as handle:
+                    handle.write("builder changed this")
+            plan = self.write_plan or {
+                "Pages/blue-key.md": "small [[Notes/alpha]]\n",
+            }
+            for relative, body in plan.items():
+                _write(vault / relative, body)
             return "written"
-        if self.trim_repair:
-            page = vault / "Pages" / "blue-key.md"
-            if page.exists():
-                page.write_text("[[Notes/alpha]] [[nowhere]]\n", encoding="utf-8")
+        if self.repair:
+            for page in (vault / "Pages").glob("*.md"):
+                page.write_text(
+                    page.read_text(encoding="utf-8").replace("[[nowhere]]", "[[Notes/beta]]"),
+                    encoding="utf-8",
+                )
         return "repaired"
 
     def close(self):
         pass
 
 
-def _fake_build_harness(monkeypatch):
+def _fake_build_harness(monkeypatch, *, real_env: bool = False):
     _BuilderSession.instances = []
-    _BuilderSession.trim_repair = True
-    _BuilderSession.choice_type = "insight"
-    _BuilderSession.page_size = 30
+    _BuilderSession.write_plan = None
+    _BuilderSession.choose_subjects = None
+    _BuilderSession.modify_existing = False
+    _BuilderSession.repair = True
 
     def fake_prepare(root: Path, inputs, arm_env, *, settle=None):
         shutil.copytree(inputs["vault"], root / "work" / "vault")
         (root / "work" / "exomem-state").mkdir(parents=True)
+        _write(root / "work" / "exomem-state" / "store-rows.json", json.dumps({"pages": []}))
         shutil.copytree(root / "work" / "vault", root / "golden" / "vault")
-        (root / "golden" / "exomem-state").mkdir(parents=True)
+        shutil.copytree(root / "work" / "exomem-state", root / "golden" / "exomem-state")
         first = settle(root / "work" / "vault", object(), arm_env) if settle else None
         return {
             "snapshot_sha256": inputs["snapshot_sha256"],
@@ -120,29 +120,28 @@ def _fake_build_harness(monkeypatch):
 
     def fake_converge(vault, running_unit, arm_env):
         converges.append(str(vault))
-        return {"converge": len(converges)}
+        return {"converge": len(converges), "changed": False}
 
     def fake_side(root, command, *args, arm_env):
         if command == "subject-signals":
-            return {
-                "entity_recurrence": [
-                    {"title": "Blue key", "target": "Notes/alpha.md", "count": 3}
-                ],
-                "entity_registry": [{"title": "Blue key", "path": "Entities/blue-key.md"}],
-            }
+            return {"entity_recurrence": [], "entity_registry": []}
         if command == "page-type":
-            key = args[1]
-            role = {"insight": "compiled", "person": "entity"}.get(key)
-            return {"key": key, "registered": role is not None, "role": role}
-        if command == "check-pages":
-            return pages.check_pages(Path(args[0]), Path(args[1]))
+            return {"key": args[1], "registered": args[1] == "insight", "role": "compiled"}
+        if command == "remove-page":
+            page = Path(args[0]) / args[1]
+            page.unlink()
+            rows_file = root / "exomem-state" / "store-rows.json"
+            rows = json.loads(rows_file.read_text())
+            rows["pages"] = [row for row in rows["pages"] if row != args[1]]
+            rows_file.write_text(json.dumps(rows), encoding="utf-8")
+            return {"method": "delete_file", "path": args[1], "trash_path": None, "warnings": []}
         raise AssertionError(command)
 
     async def fake_builder_tools(config):
         return {
             "read": ["read_page", "search_memory"],
             "additive": ["create_note"],
-            "disallowed": ["delete_note"],
+            "disallowed": ["delete_note", "update_note"],
         }
 
     monkeypatch.setattr(state, "prepare", fake_prepare)
@@ -153,416 +152,133 @@ def _fake_build_harness(monkeypatch):
     monkeypatch.setattr(run, "converge_served_copy", fake_converge)
     monkeypatch.setattr(run, "ClaudeSession", _BuilderSession)
     monkeypatch.setattr(run, "subscription_declared", lambda: True)
-    monkeypatch.setattr(run, "claude_env", lambda: ({"SAFE_SESSION_ENV": "1"}, ()))
+    if not real_env:
+        monkeypatch.setattr(run, "claude_env", lambda: ({"SAFE_SESSION_ENV": "1"}, ()))
     monkeypatch.setattr(pages, "builder_tools", fake_builder_tools)
+    monkeypatch.setattr(pages, "create_note_rewrites", lambda vault: False)
     return converges
 
 
-def _ensure(tmp_path: Path, vault: Path, budget=None):
-    return pages.ensure(
-        tmp_path / "run",
-        _inputs(vault),
+def _build(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "run-root")
+    return pages.build_pages(
+        _inputs(_vault(tmp_path)),
         {"EXOMEM_DISABLE_EMBEDDINGS": ""},
-        pages.BuildSettings(subjects=4, subjects_per_pass=2, budget_usd_per_pass=0.5),
-        budget or run.Budget(total_usd=10, spent_usd=0),
+        pages.BuildSettings(subjects=4, subjects_per_pass=4, budget_usd_per_pass=0.5),
         model="builder-model",
         effort="high",
     )
 
 
-def test_the_size_cap_resolves_path_and_stem_links_and_marks_unlinked_pages_over_cap(
-    tmp_path: Path,
-):
-    """Fails when a page padding itself past its sources passes, or a resolved wikilink counts as broken."""
-    frozen = tmp_path / "frozen"
-    _write(frozen / "Notes" / "alpha.md", "1234567890")
-    _write(frozen / "Areas" / "deep" / "beta.md", "1234567890" * 5)
-    _write(frozen / "Notes" / "dated-note.md", "---\ntitle: Special Title\n---\n1234567890")
-    built = tmp_path / "built"
-    shutil.copytree(frozen, built)
-    _write(built / "Pages" / "by-path.md", "123456789 [[Notes/alpha]]")
-    _write(built / "Pages" / "by-stem.md", "12345 [[beta|Beta page]]")
-    _write(built / "Pages" / "unlinked.md", "")
-    _write(built / "Pages" / "broken.md", "[[nowhere]]")
-    _write(built / "Pages" / "other.md", "123")
-    _write(built / "Pages" / "to-new-page.md", "[[other]]")
-    _write(built / "Pages" / "by-title.md", "12345 [[Special Title]]")
-
-    checked = pages.check_pages(frozen, built)
-    rows = {row["path"]: row for row in checked["pages"]}
-
-    assert rows["Pages/by-path.md"]["cap"] == 10
-    assert rows["Pages/by-path.md"]["over_cap"] is True
-    assert rows["Pages/by-stem.md"]["linked_notes"] == ["Areas/deep/beta.md"]
-    assert rows["Pages/by-stem.md"]["over_cap"] is False
-    assert rows["Pages/unlinked.md"]["cap"] == 0
-    assert rows["Pages/unlinked.md"]["over_cap"] is True
-    assert rows["Pages/broken.md"]["broken_links"] == ["nowhere"]
-    assert rows["Pages/to-new-page.md"]["broken_links"] == []
-    assert rows["Pages/to-new-page.md"]["cap"] == 0
-    assert rows["Pages/by-title.md"]["linked_notes"] == ["Notes/dated-note.md"]
-    assert rows["Pages/by-title.md"]["cap"] == (frozen / "Notes" / "dated-note.md").stat().st_size
-
-
-def test_the_builder_never_sees_a_case_and_has_no_built_in_tool(tmp_path: Path, monkeypatch):
-    """Fails when a case id, turn, key fact, decisive reference, case file or config path reaches the builder."""
+def test_build_pages_writes_a_digest_addressed_frozen_input(tmp_path: Path, monkeypatch):
     _fake_build_harness(monkeypatch)
-    vault = _vault(tmp_path)
-    case_tokens = [
-        "case-CASETOKEN-41",
-        "TURNTOKEN where the blue key is",
-        "FACTTOKEN the key is blue",
-        "Notes/decisive-CASETOKEN.md",
-        str(tmp_path / "cases-CASETOKEN.json"),
-        str(tmp_path / "config-CASETOKEN.json"),
-    ]
+    built = _build(monkeypatch, tmp_path)
+    record = json.loads((built / "build.json").read_text())
 
-    build_dir = _ensure(tmp_path, vault)
-
-    assert (build_dir / "build.json").exists()
-    assert _BuilderSession.instances
-    for session in _BuilderSession.instances:
-        material = "\n".join(
-            session.argv + list(session.env) + list(session.env.values()) + session.sent
-        )
-        material += "\n" + str(session.cwd)
-        for token in case_tokens:
-            assert token not in material
-        assert "--plugin-dir" not in session.argv
-        assert "--append-system-prompt-file" not in session.argv
-        tools_at = session.argv.index("--tools")
-        assert session.argv[tools_at + 1] == ""
-        assert "mcp__exomem__create_note" in session.argv[session.argv.index("--allowedTools") + 1]
-        assert (
-            "mcp__exomem__delete_note" in session.argv[session.argv.index("--disallowedTools") + 1]
-        )
-        assert session.cwd.exists() and not any(session.cwd.iterdir())
+    assert built.parent == tmp_path / "run-root" / "pages"
+    assert built.name == record["digest"] == pages.golden_digest(built / "golden")
+    assert (built / "golden" / "vault" / "Pages" / "blue-key.md").exists()
+    assert not (built / "work").exists()
+    assert not (built / "prepared-vault").exists()
+    assert record["settings"]["subjects"] == 4
+    assert record["snapshot_sha256"] == "frosted-snapshot"
+    assert record["model"] == "builder-model"
+    assert record["effort"] == "high"
+    assert record["page_type"] == "insight"
+    assert record["pages"][0]["path"] == "Pages/blue-key.md"
+    assert record["sessions"]
+    assert record["total_cost_usd"] > 0
+    assert record["prepare"]["snapshot_sha256"] == "frosted-snapshot"
+    assert record["converges"]["final"]
+    assert len(record["product_revision"]) == 40
 
 
-def test_a_page_past_the_cap_that_repair_trims_is_recorded_as_trimmed(tmp_path: Path, monkeypatch):
-    """Fails when a page the final pass brings under its cap is kept as a refusal or dropped from the record."""
-    _fake_build_harness(monkeypatch)
-    vault = _vault(tmp_path)
-
-    build_dir = _ensure(tmp_path, vault)
-    record = json.loads((build_dir / "build.json").read_text())
-
-    assert record["refusals"] == []
-    assert [row["path"] for row in record["trimmed"]] == ["Pages/blue-key.md"]
-    assert record["over_cap_before_final"][0]["path"] == "Pages/blue-key.md"
-    assert record["pages"][0]["over_cap"] is False
-    assert record["pages"][0]["broken_links"] == ["nowhere"]
-    assert record["broken_links_before_final"][0]["path"] == "Pages/blue-key.md"
-    assert record["broken_links"][0]["path"] == "Pages/blue-key.md"
-    assert not (build_dir / "build-refused.json").exists()
-
-
-def test_a_page_past_the_cap_after_repair_refuses_the_build_and_is_recorded(
-    tmp_path: Path, monkeypatch
-):
-    """Fails when a page still past its cap becomes part of the arm's golden baseline."""
-    _fake_build_harness(monkeypatch)
-    _BuilderSession.trim_repair = False
-    vault = _vault(tmp_path)
-
-    with pytest.raises(pages.BuildError, match="refused"):
-        _ensure(tmp_path, vault)
-
-    build_dir = tmp_path / "run" / "builds" / "subject-pages"
-    refusal = json.loads((build_dir / "build-refused.json").read_text())
-    assert not (build_dir / "build.json").exists()
-    assert refusal["refusals"][0]["path"] == "Pages/blue-key.md"
-    assert "over_cap" in refusal["refusals"][0]["reasons"]
-
-
-@pytest.mark.parametrize("page_type", ["missing-type", "person"])
-def test_a_page_type_the_registry_lacks_or_does_not_compile_is_refused(
-    tmp_path: Path, monkeypatch, page_type
-):
-    """Fails when the builder can choose an unregistered type or an entity type for compiled pages."""
-    _fake_build_harness(monkeypatch)
-    _BuilderSession.choice_type = page_type
-    vault = _vault(tmp_path)
-
-    with pytest.raises(pages.BuildError, match="not a registered note type whose role is compiled"):
-        _ensure(tmp_path, vault)
-
-    assert not (tmp_path / "run" / "builds" / "subject-pages" / "build.json").exists()
-
-
-def test_a_finished_build_is_reused_a_changed_setting_refused_and_a_killed_build_rebuilt(
-    tmp_path: Path, monkeypatch
-):
-    """Fails when a resumed run pays for the build again, accepts another setting, or keeps a half-built copy."""
-    _fake_build_harness(monkeypatch)
-    vault = _vault(tmp_path)
-    settings = pages.BuildSettings(subjects=4, subjects_per_pass=2, budget_usd_per_pass=0.5)
-    budget = run.Budget(total_usd=10, spent_usd=0)
-
-    build_dir = pages.ensure(
-        tmp_path / "run", _inputs(vault), {}, settings, budget, model="builder-model", effort="high"
-    )
-    sessions_made = len(_BuilderSession.instances)
-    assert sessions_made == 3
-
-    again = pages.ensure(
-        tmp_path / "run", _inputs(vault), {}, settings, budget, model="builder-model", effort="high"
-    )
-    assert again == build_dir
-    assert len(_BuilderSession.instances) == sessions_made
-
-    with pytest.raises(SystemExit, match="settings"):
-        pages.ensure(
-            tmp_path / "run",
-            _inputs(vault),
-            {},
-            pages.BuildSettings(subjects=3, subjects_per_pass=2, budget_usd_per_pass=0.5),
-            budget,
-            model="builder-model",
-            effort="high",
-        )
-
-    (build_dir / "build.json").unlink()
-    _write(build_dir / "work" / "vault" / "half-built.md", "partial")
-    rebuilt = pages.ensure(
-        tmp_path / "run", _inputs(vault), {}, settings, budget, model="builder-model", effort="high"
-    )
-
-    assert rebuilt == build_dir
-    assert len(_BuilderSession.instances) == sessions_made * 2
-    assert not (build_dir / "work" / "vault" / "half-built.md").exists()
-    assert (build_dir / "build.json").exists()
-    assert (build_dir / "sessions" / "pass-1-attempt-1" / "session.json").exists()
-    assert (build_dir / "sessions" / "pass-1" / "session.json").exists()
-
-
-def test_building_arm_w_leaves_the_frozen_vault_byte_identical(tmp_path: Path, monkeypatch):
-    """Fails when writing subject pages or converging the served copy changes the frozen input."""
-    _fake_build_harness(monkeypatch)
-    vault = _vault(tmp_path)
-    before = {
-        p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
-    }
-
-    _ensure(tmp_path, vault)
-
-    after = {
-        p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
-    }
-    assert after == before
-
-
-def test_arm_w_prepares_its_copy_from_the_build_and_leaves_s_and_the_frozen_vault_identical(
-    tmp_path: Path, monkeypatch
-):
-    """Fails when arm W's pages leak into the frozen vault or arm S's copy, or arm W serves the frozen copy."""
-    vault = _vault(tmp_path)
-    s_copy = tmp_path / "s-copy"
-    shutil.copytree(vault, s_copy)
-    run_dir = tmp_path / "run"
-    build_dir = run_dir / "builds" / "subject-pages"
-    shutil.copytree(vault, build_dir / "golden" / "vault")
-    _write(build_dir / "golden" / "vault" / "Pages" / "blue-key.md", "[[Notes/alpha]]\n")
-    _write(build_dir / "golden" / "exomem-state" / "state" / "store.sqlite", "rows")
+def _frozen_build(root: Path, *, extra: bool = True) -> tuple[Path, str]:
+    directory = root / "pages" / "pending"
+    shutil.copytree(directory.parent.parent / "frozen", directory / "golden" / "vault")
+    if extra:
+        _write(directory / "golden" / "vault" / "Pages" / "subject.md", "[[Notes/alpha]]\n")
+    _write(directory / "golden" / "exomem-state" / "state.sqlite", "rows")
+    digest = pages.golden_digest(directory / "golden")
+    target = root / "pages" / digest
+    directory.rename(target)
     _write(
-        build_dir / "build.json",
-        json.dumps({"snapshot_sha256": "frosted-snapshot", "settings": {}, "sessions": []}),
+        target / "build.json",
+        json.dumps(
+            {"digest": digest, "snapshot_sha256": "frosted-snapshot", "pages": [], "sessions": []}
+        ),
     )
-    calls = []
+    return target, digest
 
-    def fake_ensure(*args, **kwargs):
-        calls.append((args, kwargs))
-        return build_dir
+
+def test_checked_build_refuses_missing_mismatched_and_tampered_inputs(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "run-root")
+    _vault(tmp_path / "run-root")
+    with pytest.raises(SystemExit, match="no digest in the configuration"):
+        pages.checked_build("subject-pages", None)
+    with pytest.raises(SystemExit, match="no subject-pages build record"):
+        pages.checked_build("subject-pages", "0" * 64)
+
+    build_dir, digest = _frozen_build(tmp_path / "run-root")
+    assert pages.checked_build("subject-pages", digest)[0] == build_dir
+
+    record = json.loads((build_dir / "build.json").read_text())
+    record["digest"] = "1" * 64
+    (build_dir / "build.json").write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(SystemExit, match="not the configured"):
+        pages.checked_build("subject-pages", digest)
+    record["digest"] = digest
+    (build_dir / "build.json").write_text(json.dumps(record), encoding="utf-8")
+    _write(build_dir / "golden" / "vault" / "Notes" / "tampered.md", "changed")
+    with pytest.raises(SystemExit, match="recomputes"):
+        pages.checked_build("subject-pages", digest)
+
+
+def test_two_arm_preparations_copy_the_same_pages_without_a_builder(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "run-root")
+    _vault(tmp_path / "run-root")
+    build_dir, digest = _frozen_build(tmp_path / "run-root")
+    calls = []
+    monkeypatch.setattr(run, "ClaudeSession", lambda *args, **kwargs: calls.append(args))
 
     @contextlib.contextmanager
-    def fail_after_prepare(*args, **kwargs):
+    def stop_after_prepare(*args, **kwargs):
         raise run.ServeError("stop once preparation is visible")
         yield
 
-    monkeypatch.setattr(pages, "ensure", fake_ensure)
-    monkeypatch.setattr(run, "serve", fail_after_prepare)
-    the_suite = type("FakeSuite", (), {"inputs": {"snapshot": _inputs(vault)}})()
-    settings = pages.BuildSettings(subjects=4, subjects_per_pass=2, budget_usd_per_pass=0.5)
-
-    records = run.run_arm(
-        run_dir,
-        {"code": "W", "inputs": "snapshot", "env": {}, "build": "subject-pages"},
-        [{"id": "case-CASETOKEN-41"}],
-        the_suite,
-        run.Budget(total_usd=5, spent_usd=0),
-        build_settings=settings,
-        model="builder-model",
-        effort="high",
-        budget_usd=1.0,
-        timeout=5,
+    monkeypatch.setattr(run, "serve", stop_after_prepare)
+    the_suite = SimpleNamespace(
+        inputs={"snapshot": _inputs(tmp_path / "run-root" / "frozen")}, builds={"subject-pages": digest}
     )
-
-    arm_dir = run_dir / "arms" / "W"
-    assert records == []
-    assert len(calls) == 1
-    args, kwargs = calls[0]
-    assert len(args) == 5
-    assert set(kwargs) == {"model", "effort"}
-    assert (arm_dir / "work" / "vault" / "Pages" / "blue-key.md").exists()
-    assert (arm_dir / "golden" / "vault" / "Pages" / "blue-key.md").exists()
-    assert not (vault / "Pages").exists()
-    assert not (s_copy / "Pages").exists()
-    assert {
-        p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
-    } == {
-        p.relative_to(s_copy).as_posix(): p.read_bytes() for p in s_copy.rglob("*") if p.is_file()
-    }
-    prepared = json.loads((arm_dir / "prepare.json").read_text())
-    assert prepared["build"] == str(build_dir)
-    assert len(prepared["build_record"]) == 64
-
-
-def test_a_resumed_run_counts_finished_and_interrupted_build_sessions_in_its_budget(tmp_path: Path):
-    """Fails when a resume treats paid builder sessions as free and starts work past the run's cap."""
-    run_dir = tmp_path / "run"
-    _write(
-        run_dir / "builds" / "subject-pages" / "sessions" / "pass-1" / "session.json",
-        json.dumps({"cost_usd": 0.2, "budget_usd": 0.5, "log": {"results": 1}}),
-    )
-    _write(
-        run_dir / "builds" / "subject-pages" / "sessions" / "pass-2" / "transcript.jsonl",
-        "{}\n",
-    )
-    found = run.session_files.read(run_dir)
-
-    assert run.committed_total(found, 1.0, run_dir=run_dir, build_cap_usd=0.5) == pytest.approx(0.7)
+    arm = {"code": "W", "inputs": "snapshot", "env": {}, "build": "subject-pages"}
+    for run_id in ("first", "second"):
+        records = run.run_arm(
+            tmp_path / run_id,
+            arm,
+            [{"id": "case-1"}],
+            the_suite,
+            run.Budget(total_usd=5, spent_usd=0),
+            model="model",
+            effort="high",
+            budget_usd=1.0,
+            timeout=5,
+        )
+        assert records == []
+        work = tmp_path / run_id / "arms" / "W" / "work"
+        assert (work / "vault" / "Pages" / "subject.md").read_bytes() == (
+            build_dir / "golden" / "vault" / "Pages" / "subject.md"
+        ).read_bytes()
+        assert not (tmp_path / run_id / "arms" / "W" / "golden").exists()
+    assert calls == []
 
 
-def test_a_resumed_run_refuses_other_build_settings_and_an_unknown_build_name(
-    tmp_path: Path, monkeypatch
-):
-    """Fails when a run id silently mixes two subject-page builds, or an arm names a build the harness lacks."""
-    stored = {
-        "build_settings": {"subjects": 40, "subjects_per_pass": 8, "budget_usd_per_pass": 3.0}
-    }
-    now = {"build_settings": {"subjects": 39, "subjects_per_pass": 8, "budget_usd_per_pass": 3.0}}
-    from membench.outcome import record
+def test_builder_tools_admit_only_read_tools_and_create_note(monkeypatch):
+    import asyncio
 
-    with pytest.raises(SystemExit, match="build_settings"):
-        record.require_same_run(tmp_path / "outcome.json", stored, now, run.RUN_KEYS)
-
-    the_suite = type("FakeSuite", (), {"inputs": {"snapshot": {}}})()
-    assert suite_arm_codes(the_suite) == ["S", "B", "W"]
-    bad = _write(
-        tmp_path / "arms.json",
-        json.dumps(
-            [
-                {
-                    "code": "X",
-                    "inputs": "snapshot",
-                    "surface": "shipped",
-                    "env": {},
-                    "build": "invented-build",
-                }
-            ]
-        ),
-    )
-    monkeypatch.setattr(pages_suite, "ARMS_FILE", bad)
-    with pytest.raises(pages_suite.SuiteError, match="invented-build"):
-        pages_suite.arms(["X"], the_suite)
-
-
-def suite_arm_codes(the_suite):
-    return [row["code"] for row in pages_suite.arms(None, the_suite)]
-
-
-def _report_run(run_dir: Path, *, sessions: bool = True) -> None:
-    outcome = {
-        "product_revision": "0" * 40,
-        "model": "a-model",
-        "effort": "high",
-        "budget_usd": 1.0,
-        "billing": {"actor": "credits"},
-        "arms": [
-            {"code": "S", "inputs": "snapshot"},
-            {"code": "W", "inputs": "snapshot", "build": "subject-pages"},
-        ],
-        "selection": {"selected": ["c1", "c2"], "served": [], "excluded": []},
-    }
-    _write(run_dir / "outcome.json", json.dumps(outcome))
-    if not sessions:
-        return
-    for arm in ("S", "W"):
-        session = {
-            "case": "c1",
-            "arm": arm,
-            "status": "unanswered",
-            "reply": "",
-            "tool_calls": 1,
-            "tokens": {},
-            "cost_usd": 0.1,
-            "budget_usd": 1.0,
-            "seconds": 1.0,
-            "wall_seconds": 2.0,
-            "budget_stop": False,
-            "observed": {"billing": "credits"},
-            "log": {"harness_faults": [], "results": 1},
-        }
-        _write(run_dir / "arms" / arm / "sessions" / "c1" / "session.json", json.dumps(session))
-
-
-def _report_case(case_id: str) -> dict:
-    return {
-        "id": case_id,
-        "turn": "A neutral question.",
-        "as_of": "2026-01-15",
-        "answer_facts": [{"fact": "A neutral fact.", "quote": "A neutral quote."}],
-        "decisive_refs": ["Notes/alpha.md"],
-        "ambiguous": False,
-    }
-
-
-def test_the_report_puts_the_mde_before_results_and_marks_an_interval_spanning_zero_as_not_shown(
-    tmp_path: Path,
-):
-    """Fails when the pair reads as a settled absence of effect, or the precision line follows the tables."""
-    run_dir = tmp_path / "run"
-    _report_run(run_dir)
-    cases = {"c1": _report_case("c1"), "c2": _report_case("c2")}
-
-    built = report_build(run_dir, cases)
-    text = report_markdown(built)
-
-    assert built["mde"]["W-S"]["mde"] == pytest.approx(1.9799)
-    assert built["mde"]["W-S"]["paired_cases"] == 1
-    assert built["mde"]["W-S"]["draws_per_case_arm"] == 1
-    mde_at = text.index("Minimum detectable effect for W-S:")
-    assert mde_at < text.index("| arm | group | cases scored |")
-    assert "for 1 paired cases and 1 draws per case and arm" in text
-    assert "| case | group | S score | W score | W-S |" in text
-    assert "| c1 | 1 decisive reference | 0.0 | 0.0 | 0.0 |" in text
-    assert "an effect is not shown" in text
-    assert "no effect" not in text
-
-
-def test_the_mde_says_when_it_uses_the_selected_cases_before_any_pair_is_scored(tmp_path: Path):
-    """Fails when an empty run presents the selected-case count as measured paired evidence."""
-    run_dir = tmp_path / "run"
-    _report_run(run_dir, sessions=False)
-    cases = {"c1": _report_case("c1"), "c2": _report_case("c2")}
-
-    built = report_build(run_dir, cases)
-    text = report_markdown(built)
-
-    assert built["mde"]["W-S"]["cases"] == "selected"
-    assert built["mde"]["W-S"]["paired_cases"] == 2
-    assert "the number selected; no case is scored on both arms yet" in text
-
-
-def test_builder_tools_admit_only_read_tools_and_explicitly_additive_writes(monkeypatch):
-    """Fails when a destructive or unannotated write reaches the builder, or an additive write is refused."""
     import fastmcp
 
-    def tool(name, read_only=None, destructive=None):
-        return SimpleNamespace(
-            name=name,
-            annotations=SimpleNamespace(read_only_hint=read_only, destructive_hint=destructive),
-        )
+    def tool(name, read_only=None):
+        return SimpleNamespace(name=name, annotations=SimpleNamespace(read_only_hint=read_only))
 
     class FakeClient:
         def __init__(self, config):
@@ -576,61 +292,328 @@ def test_builder_tools_admit_only_read_tools_and_explicitly_additive_writes(monk
 
         async def list_tools(self):
             return [
-                tool("read_page", read_only=True),
-                tool("create_note", read_only=False, destructive=False),
-                tool("delete_note", read_only=False, destructive=True),
-                tool("unspecified_write", read_only=False, destructive=None),
+                tool("read_page", True),
+                tool("create_note", False),
+                tool("delete_note", False),
+                tool("unspecified"),
             ]
 
     monkeypatch.setattr(fastmcp, "Client", FakeClient)
-
-    import asyncio
-
     assert asyncio.run(pages.builder_tools({})) == {
         "read": ["read_page"],
         "additive": ["create_note"],
-        "disallowed": ["delete_note", "unspecified_write"],
+        "disallowed": ["delete_note", "unspecified"],
     }
 
 
-def test_the_report_lines_the_build_and_counts_its_cost_in_the_run_total(tmp_path: Path):
-    """Fails when a built arm's cost or page-writing evidence vanishes from the report."""
-    run_dir = tmp_path / "run"
-    _report_run(run_dir)
+def test_no_create_note_or_an_existing_note_change_refuses_the_build(tmp_path: Path, monkeypatch):
+    converges = _fake_build_harness(monkeypatch)
+
+    async def no_create(config):
+        return {"read": ["read_page"], "additive": [], "disallowed": ["delete_note"]}
+
+    monkeypatch.setattr(pages, "builder_tools", no_create)
+    with pytest.raises(pages.BuildError, match="no create_note"):
+        _build(monkeypatch, tmp_path)
+
+    monkeypatch.undo()
+    converges = _fake_build_harness(monkeypatch)
+    _BuilderSession.modify_existing = True
+    with pytest.raises(pages.BuildError, match="existing notes changed"):
+        _build(monkeypatch, tmp_path / "second")
+    assert converges is not None
+
+
+def _four_subjects():
+    return [{"title": f"Subject {number}", "notes": ["Notes/alpha.md"]} for number in range(4)]
+
+
+def _four_page_plan(over_cap: int) -> dict[str, str]:
+    plan = {}
+    for number in range(4):
+        body = "x" * 500 if number < over_cap else "small"
+        plan[f"Pages/subject-{number}.md"] = body + " [[Notes/alpha]]\n"
+    return plan
+
+
+def test_one_over_cap_page_of_four_is_removed_and_the_store_stays_consistent(
+    tmp_path: Path, monkeypatch
+):
+    converges = _fake_build_harness(monkeypatch)
+    _BuilderSession.choose_subjects = _four_subjects()
+    _BuilderSession.write_plan = _four_page_plan(1)
+
+    built = _build(monkeypatch, tmp_path)
+    record = json.loads((built / "build.json").read_text())
+
+    assert [row["path"] for row in record["removals"]] == ["Pages/subject-0.md"]
+    assert not (built / "golden" / "vault" / "Pages" / "subject-0.md").exists()
+    rows = json.loads((built / "golden" / "exomem-state" / "store-rows.json").read_text())
+    assert "Pages/subject-0.md" not in rows["pages"]
+    assert len(record["pages"]) == 3
+    assert record["converges"]["removal"]["changed"] is False
+    assert len(converges) >= 3
+
+
+def test_two_over_cap_pages_of_four_refuse_the_build(tmp_path: Path, monkeypatch):
+    _fake_build_harness(monkeypatch)
+    _BuilderSession.choose_subjects = _four_subjects()
+    _BuilderSession.write_plan = _four_page_plan(2)
+
+    with pytest.raises(pages.BuildError, match="more than a quarter"):
+        _build(monkeypatch, tmp_path)
+
+    stagings = list((tmp_path / "run-root" / "pages").glob(".building-*"))
+    assert len(stagings) == 1
+    refusal = json.loads((stagings[0] / "build-refused.json").read_text())
+    assert len(refusal["removals"]) == 2
+    assert not (tmp_path / "run-root" / "pages" / refusal.get("digest", "none")).exists()
+
+
+def test_a_page_link_adds_no_cap_and_is_not_broken(tmp_path: Path):
+    frozen = tmp_path / "frozen"
+    _write(frozen / "Notes" / "alpha.md", "1234567890")
+    built = tmp_path / "built"
+    shutil.copytree(frozen, built)
+    _write(built / "Pages" / "target.md", "123")
+    _write(built / "Pages" / "linker.md", "[[target]]")
+
+    checked = pages.check_pages(frozen, built)
+    linker = next(row for row in checked["pages"] if row["path"] == "Pages/linker.md")
+    assert linker["linked_notes"] == []
+    assert linker["cap"] == 0
+    assert linker["broken_links"] == []
+
+
+def test_final_pass_skips_when_clean_and_create_only_prompt_has_no_trim_instruction(
+    tmp_path: Path, monkeypatch
+):
+    _fake_build_harness(monkeypatch)
+    built = _build(monkeypatch, tmp_path)
+    record = json.loads((built / "build.json").read_text())
+    assert record["final_pass"] == "skipped"
+    assert len(_BuilderSession.instances) == 2
+
+    monkeypatch.undo()
+    _fake_build_harness(monkeypatch)
+    _BuilderSession.write_plan = {"Pages/blue-key.md": "small [[Notes/alpha]] [[nowhere]]\n"}
+    built = _build(monkeypatch, tmp_path / "broken")
+    record = json.loads((built / "build.json").read_text())
+    assert record["final_pass"] == "ran"
+    repair_prompt = _BuilderSession.instances[-1].sent[0]
+    assert "create_note cannot write a new version" in repair_prompt
+    assert "trim every over-cap page" not in repair_prompt
+
+
+def _pair_run(
+    root: Path, run_id: str, scores: list[float], *, revision="rev", snap="snap", effect=0.1
+):
+    run_dir = root / "runs" / "vault" / run_id
+    outcome = {
+        "product_revision": revision,
+        "worthwhile_effect": effect,
+        "input_digests": {"snapshot": {"records": "r", "snapshot_sha256": snap}},
+        "selection": {
+            "selected": [f"c{n}" for n in range(len(scores))],
+            "served": [],
+            "excluded": [],
+        },
+    }
+    report = {
+        "worthwhile_effect": effect,
+        "cases": [
+            {"case": f"c{n}", "arm": "S", "score": score, "contradicted": 0}
+            for n, score in enumerate(scores)
+        ],
+    }
+    _write(run_dir / "outcome.json", json.dumps(outcome))
+    _write(run_dir / "report.json", json.dumps(report))
+
+
+def test_mde_calculates_from_baseline_scores_and_refuses_without_a_report(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(run, "RUN_ROOT", tmp_path / "root")
+    _pair_run(tmp_path / "root", "base", [0.2, 0.8])
+    text = compare.mde(["base"], cases=10, draws=2)
+    import statistics
+    expected = 2.80 * (2**0.5) * statistics.stdev([0.2, 0.8]) / (20**0.5)
+    assert f"minimum detectable effect: {round(expected, 4)}" in text
+    assert "sd_paired assumed √2 × the baseline's per-case score SD" in text
+    assert "smallest worthwhile effect: 0.1" in text
+    _pair_run(tmp_path / "root", "unreported", [0.1, 0.2])
+    (tmp_path / "root" / "runs" / "vault" / "unreported" / "report.json").unlink()
+    with pytest.raises(SystemExit, match="run report first"):
+        compare.mde(["unreported"], cases=10, draws=2)
+
+
+def test_compare_pairs_draws_formats_and_refuses_mismatched_run_identity(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(run, "RUN_ROOT", tmp_path / "root")
+    _pair_run(tmp_path / "root", "a1", [0.2, 0.4])
+    _pair_run(tmp_path / "root", "a2", [0.4, 0.6])
+    _pair_run(tmp_path / "root", "b1", [0.3, 0.5])
+    text = compare.compare(["a1", "a2"], ["b1"])
+    assert text.splitlines()[0] == "instrument evidence, not a decision run"
+    assert "paired minimum detectable effect:" in text
+    assert "| c0 | 0.3 | 0.3 | 0.0 | 2 | 1 |" in text
+    assert "paired mean difference:" in text
+    assert "an effect is not shown" in text
+
+    _pair_run(tmp_path / "root", "other", [0.3, 0.5], snap="different")
+    with pytest.raises(SystemExit, match="frozen input digests"):
+        compare.compare(["a1"], ["other"])
+    _pair_run(tmp_path / "root", "otherrev", [0.3, 0.5], revision="different")
+    with pytest.raises(SystemExit, match="product revision"):
+        compare.compare(["a1"], ["otherrev"])
+
+
+def test_report_carries_subject_page_coverage_per_case(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "root")
+    build_dir = tmp_path / "root" / "pages" / "d"
     record = {
-        "page_type": "insight",
-        "subjects": [
-            {"title": "One", "notes": ["Notes/alpha.md"]},
-            {"title": "Two", "notes": ["Notes/beta.md"]},
-        ],
-        "sessions": [
-            {"cost_usd": 0.2, "budget_usd": 0.5},
-            {"cost_usd": 0.3, "budget_usd": 0.5},
-        ],
-        "pages": [{"path": "Pages/one.md"}, {"path": "Pages/two.md"}, {"path": "Pages/three.md"}],
-        "trimmed": [{"path": "Pages/one.md"}],
-        "refusals": [],
-        "existing_changed": ["Notes/beta.md"],
+        "digest": "d",
+        "pages": [{"path": "Pages/subject.md", "linked_notes": ["Notes/alpha.md"]}],
+        "sessions": [],
     }
-    _write(run_dir / "builds" / "subject-pages" / "build.json", json.dumps(record))
-    cases = {"c1": _report_case("c1"), "c2": _report_case("c2")}
-
-    built = report_build(run_dir, cases)
-    text = report_markdown(built)
-
-    [line] = [row for row in built["builds"] if row["arm"] == "W"]
-    assert line["subjects"] == 2
-    assert line["pages"] == 3
-    assert line["trimmed"] == 1
-    assert line["existing_changed"] == 1
-    assert line["page_type"] == "insight"
-    assert line["sessions"] == 2
-    assert line["cost_usd"] == 0.5
-    assert built["cost"]["cost_usd"] == 0.2
-    assert built["cost"]["build_cost_usd"] == 0.5
-    assert built["cost"]["total_cost_usd"] == 0.7
-    assert (
-        "Build for arm W (subject-pages, finished): 2 subjects chosen, 3 pages written, 1 trimmed, 0 refused"
-        in text
+    _write(build_dir / "build.json", json.dumps(record))
+    run_dir = tmp_path / "root" / "runs" / "vault" / "run"
+    outcome = {
+        "product_revision": "0" * 40,
+        "model": "model",
+        "effort": "high",
+        "budget_usd": 1.0,
+        "billing": {"actor": "credits"},
+        "arms": [
+            {"code": "W", "inputs": "snapshot", "build": "subject-pages", "pages_digest": "d"}
+        ],
+        "selection": {"selected": ["c1"], "served": [], "excluded": []},
+    }
+    _write(run_dir / "outcome.json", json.dumps(outcome))
+    session = {
+        "case": "c1",
+        "arm": "W",
+        "status": "unanswered",
+        "tool_calls": 1,
+        "tokens": {},
+        "cost_usd": 0.1,
+        "budget_usd": 1.0,
+        "seconds": 1.0,
+        "wall_seconds": 1.0,
+        "budget_stop": False,
+        "observed": {"billing": "credits"},
+        "log": {"harness_faults": [], "results": 1},
+    }
+    _write(run_dir / "arms" / "W" / "sessions" / "c1" / "session.json", json.dumps(session))
+    _write(
+        run_dir / "arms" / "W" / "sessions" / "c1" / "transcript.jsonl",
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "t",
+                            "name": "read_page",
+                            "input": {"page": "Pages/subject.md"},
+                        }
+                    ]
+                },
+            }
+        )
+        + "\n",
     )
-    assert "Run total $0.7 (including $0.5 from 2 build sessions)" in text
+    case = {
+        "id": "c1",
+        "turn": "neutral",
+        "as_of": "2026-01-01",
+        "answer_facts": [{"fact": "fact"}],
+        "decisive_refs": ["Notes/alpha.md"],
+        "ambiguous": False,
+    }
+    built = report_build(run_dir, {"c1": case})
+    row = built["cases"][0]
+    assert row["pages_link_decisive"] is True
+    assert row["opened_subject_page"] is True
+    text = report_markdown(built)
+    assert "Subject-page coverage: 1/1" in text
+    assert "| c1 | W |" in text
+
+
+def test_builder_blindness_in_the_real_environment(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("EXOMEM_OUTCOME_X", "EXOMEMARKER")
+    config = _write(
+        tmp_path / "config-CONFIGMARKER.json",
+        json.dumps(
+            {
+                "inputs": {"snapshot": _inputs(_vault(tmp_path))},
+                "case_files": [str(tmp_path / "cases-CASEFILEMARKER.json")],
+                "builds": {},
+            }
+        ),
+    )
+    _write(
+        tmp_path / "cases-CASEFILEMARKER.json",
+        json.dumps(
+            [
+                {
+                    "id": "case-CASETOKEN-41",
+                    "turn": "TURNTOKEN where the blue key is",
+                    "as_of": "2026-01-01",
+                    "answer_facts": [{"fact": "FACTTOKEN the key is blue"}],
+                    "decisive_refs": ["Notes/decisive-CASETOKEN.md"],
+                    "ambiguous": False,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setenv("EVERMATTER_OUTCOME_VAULT_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_OUTCOME_ROOT", str(tmp_path / "outcome-ROOTMARKER"))
+    monkeypatch.setattr(workspace, "RUN_ROOT", tmp_path / "run-root")
+    _fake_build_harness(monkeypatch, real_env=True)
+
+    args = SimpleNamespace(
+        inputs="snapshot",
+        subjects=4,
+        subjects_per_pass=4,
+        budget_usd_per_pass=0.5,
+        model="builder-model",
+        effort="high",
+    )
+    assert vault_main.cmd_build_pages(args) == 0
+    markers = [
+        "EXOMEMARKER",
+        "CONFIGMARKER",
+        "CASEFILEMARKER",
+        "CASETOKEN",
+        "TURNTOKEN",
+        "FACTTOKEN",
+        "ROOTMARKER",
+    ]
+    assert _BuilderSession.instances
+    for session in _BuilderSession.instances:
+        material = "\n".join(
+            session.argv + list(session.env) + list(session.env.values()) + session.sent
+        )
+        material += "\n" + str(session.cwd) + "\n" + session.mcp_config
+        material += "\n" + "\n".join(str(path) for path in session.cwd.rglob("*"))
+        for marker in markers:
+            assert marker not in material
+        assert not any(
+            key.startswith(("EVERMATTER_OUTCOME_", "EXOMEM_OUTCOME_")) for key in session.env
+        )
+
+
+def test_building_leaves_the_frozen_vault_byte_identical(tmp_path: Path, monkeypatch):
+    _fake_build_harness(monkeypatch)
+    vault = _vault(tmp_path)
+    before = {
+        p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
+    }
+    _build(monkeypatch, tmp_path)
+    after = {
+        p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
+    }
+    assert after == before
