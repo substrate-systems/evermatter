@@ -39,6 +39,7 @@ from evermatter import (
     project_binding,
     project_keys,
     repository_identity,
+    unit_corrections,
     vocabulary_topics,
 )
 from evermatter._hooks import exomem_retrieve_nudge as hook
@@ -54,6 +55,13 @@ UNRELATED_TURN = "Fix the flaky test in the build"
 ATLAS_SSH = "git@github.com:Acme/Atlas.git"
 ATLAS_HTTPS = "https://github.com/acme/atlas"
 BEACON = "github.com/acme/beacon"
+
+
+@pytest.fixture(autouse=True)
+def _roomy_replacement_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests check what the block serves, not when: under parallel CI load the first activation's replacement
+    # coverage overran its 0.1 s deadline (`budget_exhausted`) and the whole block came back "unavailable".
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
 
 
 def _registry(root: Path, body: str) -> None:
