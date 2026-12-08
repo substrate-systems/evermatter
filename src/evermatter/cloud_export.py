@@ -15,15 +15,19 @@ import io
 import json
 import logging
 import os
+import signal
 import tempfile
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from . import cloud_containment, cloud_grant, cloud_job_failure, vault_portability
+from .cloud_export_protocol import MAX_PARTS, VERIFY_BLOCK_BYTES
 from .cloud_import_job import _check_cell
 from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
 from .vault_store import cli_fence
@@ -162,11 +166,6 @@ def run_export(vault: Path, staging: Path, *, export_id: str, cell_id: str,
             return sink.finish()
 
 
-# Each block is one ranged GET, so the block size sets how many round trips a
-# remote verification pays. Two cached blocks stay far inside the Job's memory limit.
-VERIFY_BLOCK_BYTES = 8 * 1024 * 1024
-
-
 def verify_planned_export(stream: BinaryIO, archive_bytes: int, *, cell_id: str, export_id: str,
                           max_bytes: int) -> vault_portability.VerifiedArchive:
     """Use the pack's identities and planned bounds when checking the canonical ZIP."""
@@ -268,7 +267,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--phase", choices=("pause", "pack", "upload"))
     parser.add_argument("--media-mode", choices=("served", "retained"))
     parser.add_argument("--max-parts", type=int)
+    # A protected export (D4): the Job reaches storage only through the protected executor, and `--grant` is the
+    # pack's signed recipient. `--deadline-seconds` bounds the pack's whole run, readback included.
+    parser.add_argument("--protected", action="store_true")
+    parser.add_argument("--deadline-seconds", type=int)
     args = parser.parse_args(argv)
+    if args.protected and args.phase is None:
+        parser.error("--protected needs --phase")
     cloud_containment.log_to_stderr()
     if args.phase is not None:
         return _run_phase(args)
@@ -317,10 +322,21 @@ def _run_phase(args: argparse.Namespace) -> int:
     from . import cloud_export_steps as steps
 
     usage: dict[str, int] = {}
+    executor = None
+    # Set when Kubernetes tells a protected Job to end; the pack and its waits on the executor read it.
+    stop = Event()
     try:
         cell_id = os.environ["EVERMATTER_CLOUD_CELL_ID"]
         if str(uuid.UUID(args.export_id)) != args.export_id or args.max_bytes <= 0:
             raise ExportRefused(EXPORT_FAILED)
+        if args.protected:
+            # The protected steps carry no part URL: the executor issues each one.
+            if args.part_urls or args.verify:
+                raise ExportRefused(EXPORT_FAILED)
+            executor = _protected_executor(args, stop)
+            if args.phase == steps.PAUSE:
+                # The executor checks the pause's mounts before the hold copies anything.
+                executor.admit()
         if args.phase != steps.UPLOAD:  # the upload sends the packed spool and reads no vault
             cli_fence.require("cell-export", args.vault)
         # The pause measures the cell volume. The pack and the upload measure their staging claim through
@@ -332,20 +348,31 @@ def _run_phase(args: argparse.Namespace) -> int:
         if args.phase == steps.PAUSE:
             _check_cell(args.vault.parent, cell_id)
             with request_scope(principal):
-                result = steps.pause(args.vault, args.staging, export_id=args.export_id, cell_id=cell_id,
-                                     media_mode=args.media_mode, max_bytes=args.max_bytes).report()
+                paused = steps.pause(args.vault, args.staging, export_id=args.export_id, cell_id=cell_id,
+                                     media_mode=args.media_mode, max_bytes=args.max_bytes)
+            if executor is not None:
+                # The upload starts only once the executor holds the capture, so the copy must be complete.
+                executor.capture()
+            result = paused.report()
         elif args.phase == steps.PACK:
             if args.part_bytes <= 0 or not args.max_parts or args.max_parts <= 0:
                 raise ExportRefused(EXPORT_FAILED)
             with request_scope(principal):
-                result = steps.pack(args.vault, args.staging, export_id=args.export_id, cell_id=cell_id,
-                                    part_bytes=args.part_bytes, max_parts=args.max_parts, max_bytes=args.max_bytes)
+                if executor is not None:
+                    result = _protected_pack(args, cell_id, executor, stop)
+                else:
+                    result = steps.pack(args.vault, args.staging, export_id=args.export_id, cell_id=cell_id,
+                                        part_bytes=args.part_bytes, max_parts=args.max_parts,
+                                        max_bytes=args.max_bytes)
+        elif executor is not None:
+            result = steps.upload(args.staging, executor.part_url, max_parts=MAX_PARTS)
         else:
             # A plain-HTTP part URL would carry the owner's plaintext archive unencrypted.
             if not args.part_urls or not all(url.startswith("https://") for url in args.part_urls):
                 raise ExportRefused(EXPORT_FAILED)
             _authorize(args, cell_id, args.part_urls)
-            result = steps.upload(args.staging, args.part_urls)
+            urls = args.part_urls
+            result = steps.upload(args.staging, lambda number: urls[number - 1], max_parts=len(urls))
         result = {**result, **usage}
     except ExportRefused as error:
         result = {"error": error.code, "diagnostic": _failure_diagnostic(error), **usage}
@@ -355,6 +382,35 @@ def _run_phase(args: argparse.Namespace) -> int:
         result = {"error": refused.code, **usage}
     except Exception as error:  # noqa: BLE001 -- only code identifiers leave the Job
         result = {"error": EXPORT_FAILED, "diagnostic": _failure_diagnostic(error), **usage}
+    finally:
+        if executor is not None:
+            executor.close()
     result["phase"] = args.phase
     args.termination_log.write_text(json.dumps(result), encoding="ascii")
     return 1 if "error" in result else 0
+
+
+def _protected_executor(args: argparse.Namespace, stop: Event):
+    from .cloud_export_worker_client import ExportExecutor
+
+    deadline = None
+    if args.phase == "pack":
+        if not args.deadline_seconds or args.deadline_seconds <= 0 or not args.grant:
+            raise ExportRefused(EXPORT_FAILED)
+        deadline = time.monotonic() + args.deadline_seconds
+    return ExportExecutor(args.export_id, deadline=deadline, stop=stop)
+
+
+def _protected_pack(args: argparse.Namespace, cell_id: str, executor, stop: Event) -> dict:
+    """Pack, seal, read the sealed version back in full, and then ask the executor to publish it."""
+    from .cloud_export_pack import run_protected_pack
+
+    # Kubernetes ends a Pod with SIGTERM; the event stops the pack and any wait on the executor at once.
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    binding = run_protected_pack(
+        args.vault, args.staging, export_id=args.export_id, grant=args.grant, part_bytes=args.part_bytes,
+        max_parts=args.max_parts, max_bytes=args.max_bytes, deadline=executor.deadline, cancelled=stop.is_set,
+        report_seal=executor.seal, fetch=executor.fetch,
+    )
+    executor.verified(binding.version)
+    return {"phase": "pack", "bytes": binding.bytes, "sha256": binding.sha256, "version": binding.version}

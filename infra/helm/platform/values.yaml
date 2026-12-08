@@ -270,6 +270,10 @@ cellctl:
   exportPauseCopyFloorMiB: 25
   exportConcurrencyPerNode: 1
   exportTtlHours: 24
+  # A protected export's pack reads the whole ciphertext back through the executor, so its deadline grows by
+  # one second per this many MiB of archive on top of the plain deadline. Measure the relay before raising the
+  # archive size that protected exports accept.
+  exportReadbackFloorMiB: 8
   databaseDsnSecretName: exomem-cellctl-database-dsn
   databaseDsnSecretKey: dsn
   cellTokenKeySecretName: exomem-cloud-cell-token-key
@@ -323,6 +327,9 @@ cellData:
   backupBucketId: ""
   stagingBucketName: ""
   endpoint: ""
+  # The staging bucket hides an object this many days after it is written (Terraform staging_object_expiry_days).
+  # A protected export's link cannot outlive it, so the chart refuses an export TTL beyond it.
+  stagingObjectExpiryDays: 7
 
 # D9: the key custodian, the one workload that creates object-store keys. It runs its own image
 # from its own namespace and credential, so a compromise of cellctl reaches no key-creating
@@ -414,6 +421,9 @@ protectedExecutor:
   databaseDsnSecretKey: dsn
   restoreSecretName: exomem-restore-executor-secret
   restoreSecretKey: secret
+  # Protected exports only: the Secret that holds the executor_staging key of the cell-data account, as the
+  # fields keyId and applicationKey. Replacing the key ends every download link that it signed.
+  stagingSecretName: exomem-executor-staging-secret
   # Substrate's signing endpoint as an https origin without a path, and the addresses it is reached at when
   # they are private: the public HTTPS egress rule excludes every private range.
   substrateOrigin: ""
@@ -449,6 +459,11 @@ cellOperations:
   # the registration route, and a cell registers only after enrolment labels its namespace, so lifting this
   # changes nothing until enrolment runs.
   allowProtectedImportRegistration: false
+  # Admit the protected export Jobs and the executor's staging access. It needs protectedExecutor.enabled,
+  # closed pod templates and the cell-data endpoint. Only enrolment labels a cell namespace with
+  # exomem.io/protected-exports, after it creates the export worker account and the executor CA ConfigMap, so
+  # lifting this changes nothing until enrolment runs.
+  allowProtectedExports: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live
 # VolumeAttachments), never a chart constant or a Hetzner server id. The old

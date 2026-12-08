@@ -312,6 +312,8 @@ class ClusterObservation:
     namespace_exists: bool = False
     namespace_cell_label: str | None = None
     namespace_import_registration: bool = False
+    # D4: whether enrolment labelled the namespace for protected exports. The platform owns the label.
+    namespace_protected_exports: bool = False
     # D12: whether the namespace carries the label the media edge's network wall admits.
     namespace_media_edge_access: bool = False
     # D4: the operator's `exomem.io/volume-lost` mark on the namespace, naming

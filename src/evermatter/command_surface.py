@@ -31,6 +31,7 @@ from . import (
     operation_entries,
     request_budget,
     reserved_paths,
+    wire_headers,
 )
 from .call_spans import (  # noqa: F401 - re-exported for existing importers
     pop_call_spans,
@@ -1395,10 +1396,14 @@ def mcp_request_id() -> str:
     if dependencies is None:
         return str(uuid.uuid4())
     try:
-        value = dependencies.get_http_headers(include={"x-exomem-request-id"}).get(
-            "x-exomem-request-id", ""
+        # Accepted under the `x-evermatter-` spelling too; writers flip in a
+        # later release.
+        headers = dependencies.get_http_headers(
+            include=set(wire_headers.spellings("x-exomem-request-id"))
         )
-        canonical = canonical_request_id(value)
+        canonical = canonical_request_id(
+            wire_headers.read(headers.get, "x-exomem-request-id")
+        )
         if canonical is not None:
             return canonical
     except (LookupError, RuntimeError):
@@ -1459,8 +1464,10 @@ def mcp_caller_identity() -> dict[str, str | None]:
         identity["app_id"] = gateway_app_id()
         if not identity["client_name"]:
             if cloud_cell.cloud_mode_enabled():
+                # Accepted under the `x-evermatter-` spelling too; writers flip
+                # in a later release.
                 gateway_client = str(
-                    headers.get(cloud_cell.GATEWAY_CLIENT_HEADER, "") or ""
+                    wire_headers.read(headers.get, cloud_cell.GATEWAY_CLIENT_HEADER) or ""
                 ).strip()
                 identity["client_name"] = gateway_client or None
         agent = str(headers.get("user-agent", "") or "").strip()
@@ -1537,7 +1544,11 @@ def gateway_client_context() -> str | None:
     if dependencies is None:
         return None
     try:
-        value = dependencies.get_http_headers().get(cloud_cell.GATEWAY_CONTEXT_HEADER)
+        # Accepted under the `x-evermatter-` spelling too; writers flip in a
+        # later release.
+        value = wire_headers.read(
+            dependencies.get_http_headers().get, cloud_cell.GATEWAY_CONTEXT_HEADER
+        )
     except (LookupError, RuntimeError):
         return None
     return value if value in prominence.CONTEXTS else None
@@ -1575,7 +1586,11 @@ def gateway_service_notice() -> dict[str, typing.Any] | None:
     if dependencies is None:
         return None
     try:
-        value = dependencies.get_http_headers().get(cloud_cell.GATEWAY_SERVICE_NOTICE_HEADER)
+        # Accepted under the `x-evermatter-` spelling too; writers flip in a
+        # later release.
+        value = wire_headers.read(
+            dependencies.get_http_headers().get, cloud_cell.GATEWAY_SERVICE_NOTICE_HEADER
+        )
     except (LookupError, RuntimeError):
         return None
     if value is None:
@@ -1607,7 +1622,7 @@ def gateway_app_id() -> str | None:
     """The canonical id of the connected app that made this request, or None.
 
     Cloud mode only: the id is the gateway's authenticated grant UUID, which no caller can send
-    (the gateway refuses every caller header that starts with `x-exomem-`).
+    (the gateway forwards only allowlisted caller headers, `mcp-param-*`).
     """
     from . import cloud_cell
 
@@ -1617,7 +1632,13 @@ def gateway_app_id() -> str | None:
     if dependencies is None:
         return None
     try:
-        return cloud_cell.canonical_app_id(dependencies.get_http_headers().get(cloud_cell.GATEWAY_APP_ID_HEADER))
+        # Accepted under the `x-evermatter-` spelling too; writers flip in a
+        # later release.
+        return cloud_cell.canonical_app_id(
+            wire_headers.read(
+                dependencies.get_http_headers().get, cloud_cell.GATEWAY_APP_ID_HEADER
+            )
+        )
     except (LookupError, RuntimeError):
         return None
 

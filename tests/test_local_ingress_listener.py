@@ -81,7 +81,7 @@ def _internal(request: httpx.Request) -> dict[str, str]:
     return {
         name: value
         for name, value in request.headers.items()
-        if name.lower().startswith("x-exomem-internal-")
+        if name.lower().startswith(("x-exomem-internal-", "x-evermatter-internal-"))
     }
 
 
@@ -102,6 +102,33 @@ def test_public_listener_strips_every_inbound_internal_header() -> None:
                         (b"x-exomem-internal-ingress", b"local"),
                         (b"X-Exomem-Internal-Ingress-Proof", KEY.encode()),
                         (b"x-exomem-internal-anything", b"1"),
+                        (b"authorization", b"Bearer token"),
+                    ]
+                ),
+            )
+            await ingress.aclose()
+        assert len(seen) == 1
+        assert _internal(seen[0]) == {}
+        assert seen[0].headers["authorization"] == "Bearer token"
+
+    asyncio.run(scenario())
+
+
+def test_public_listener_strips_the_renamed_internal_spelling() -> None:
+    """`x-evermatter-internal-*` is as caller-unforgeable as `x-exomem-internal-*`."""
+    async def scenario() -> None:
+        seen: list[httpx.Request] = []
+        async with _recording_client(seen) as client:
+            ingress = ServiceIngress(ingress_key=KEY)
+            ingress.resume(client)
+            await _call(
+                ingress,
+                _scope(
+                    headers=[
+                        (b"host", b"memory.example"),
+                        (b"x-evermatter-internal-ingress", b"local"),
+                        (b"X-Evermatter-Internal-Ingress-Proof", KEY.encode()),
+                        (b"x-evermatter-internal-anything", b"1"),
                         (b"authorization", b"Bearer token"),
                     ]
                 ),
