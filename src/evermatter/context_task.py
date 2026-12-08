@@ -131,9 +131,42 @@ def _lead_excerpt(
     body = source.public.get("body")
     if not isinstance(body, str):
         return None
+    body = provenance.withheld_prose(body, owner_path=item["source_ref"])
     return find_results.query_excerpt(
-        provenance.withheld_prose(body, owner_path=item["source_ref"]), query
+        body, query, lowered=find_results.excerpt_fold(body)
     )
+
+
+def _excerpt_without_unreleased_wikilinks(
+    root: Path, text: str, caller: Any, keep: Any
+) -> str:
+    """`text` with every wikilink removed whose target is unresolved or refused for this caller."""
+    from . import find
+
+    resolver = find.borrow_query_resolver(Path(root), caller.visible)
+
+    def released(inner: str) -> bool:
+        _norm, _warning, candidate = vault._normalize_wikilink(
+            inner, root, resolver=resolver, strict=False
+        )
+        return candidate is not None and (keep is None or keep(candidate.path))
+
+    while True:
+        pieces: list[str] = []
+        cursor = 0
+        removed = False
+        for match in egress._WIKILINK_ANYWHERE.finditer(text):
+            pieces.append(text[cursor : match.start()])
+            if released(match.group(1)):
+                pieces.append(match.group(0))
+            else:
+                removed = True
+            cursor = match.end()
+        pieces.append(text[cursor:])
+        unlinked = "".join(pieces)
+        if not removed:
+            return text
+        text = unlinked
 
 
 def packet_chars(block: Mapping[str, Any]) -> int:
@@ -877,9 +910,9 @@ def compile_context(
     allowance = max_chars - protected - (len(RESET_ADVICE) + 1 if held and not reset else 0)
     if not turn.strip() and not conversation.focus:
         return block
-    excerpt_query = " ".join(
+    excerpt_query = find_results.excerpt_fold(" ".join(
         working_set_runtime.content_words(text) for text in (turn, conversation.focus or "") if text
-    ).lower()
+    ))
     if working_set.budget_exhausted("working_set.task_context"):
         # The map is already served and held methods were just revalidated: the block says the deadline cut
         # discovery short, and keeps the revalidated methods instead of resetting them for a budget reason.
@@ -1047,15 +1080,8 @@ def compile_context(
             if item["source_ref"] in selected_paths:
                 pass
             elif item["ref"] not in covered and item["source_ref"] not in covered:
-                excerpt = _lead_excerpt(sources.get(item["source_ref"]), item, excerpt_query)
-                if excerpt:
-                    item["excerpt"] = excerpt
                 block["candidates"].append(item)
-                over = packet_chars(block) > allowance
-                if over and "excerpt" in item:
-                    del item["excerpt"]
-                    over = packet_chars(block) > allowance
-                if over:
+                if packet_chars(block) > allowance:
                     block["candidates"].pop()
                     _add_missing(block, "budget")
                 elif links and _reasoned(block, links[0], reach):
@@ -1114,12 +1140,28 @@ def compile_context(
                     # A named lead without one listed link would only repeat the turn slice's route.
                     block["candidates"].remove(item)
                     _add_missing(block, "budget")
-        # A page the block serves as a method is read whole for applicability and exclusions; quoting its
-        # steps in a lead's excerpt would answer before that read.
+        # Excerpts are attached only after every lead, first link, method and links tail is seated: they
+        # fill what those lines leave, and a lead that does not fit with one keeps its place without it.
         method_sources = {method["source_ref"] for method in block["methods"]["items"]}
+        named_again = {id(item) for item, _links, named in linked if named}
+        keep = egress.release_walk_filter(root, purpose=caller.purpose)
         for item in block["candidates"]:
-            if item["source_ref"] in method_sources:
-                item.pop("excerpt", None)
+            if (
+                item["source_ref"] in method_sources
+                or id(item) in named_again
+                or item.get("kind") == SKILL_KIND
+            ):
+                continue
+            excerpt = _lead_excerpt(sources.get(item["source_ref"]), item, excerpt_query)
+            if not excerpt:
+                continue
+            if "[[" in excerpt:
+                excerpt = _excerpt_without_unreleased_wikilinks(root, excerpt, caller, keep)
+            if not excerpt.strip():
+                continue
+            item["excerpt"] = excerpt
+            if packet_chars(block) > allowance:
+                del item["excerpt"]
         if reach is not None:
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
         has_content = bool(block["candidates"] or block["methods"]["items"])

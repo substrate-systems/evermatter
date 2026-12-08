@@ -3,8 +3,9 @@
 ### Requirement: A task lead shows the part of its page that matches the turn
 
 A served `task_context` lead SHALL carry `excerpt`, chosen from its released page text without origin carriers as a
-search hit's excerpt is chosen, for the content words of the turn and the focus. A lead SHALL carry no `excerpt`
-when no such word occurs, when it is a skill lead, or when the caller's release changed the page's body.
+search hit's excerpt is chosen, for the content words of the turn and focus. It SHALL carry none when no query word
+occurs; it is a skill lead; the release changed the body; the page is served as a method; a named lead is re-added
+for links; case folding changes the text length; or no room remains after every lead, link and method.
 
 #### Scenario: A lead shows the line that answers the turn
 
@@ -18,11 +19,18 @@ when no such word occurs, when it is a skill lead, or when the caller's release 
 
 ### Requirement: A lead's excerpt is charged and never costs the lead
 
-A lead's excerpt SHALL count in the task block's allowance as part of the lead's line. A lead that fits only
-without its excerpt SHALL be served without it. The compact reply SHALL keep a lead's `excerpt` and no other
-block's. The start-of-turn hook SHALL show no excerpt.
+A lead's excerpt SHALL count in the task block's allowance. Every lead, link and method SHALL be seated before any
+excerpt is computed. A lead that fits only without its excerpt SHALL be served without it, and a later shorter
+excerpt MAY still be served. A lead excerpt SHALL remove every wikilink whose target is unresolved or refused by the
+task-link release walk. The compact reply SHALL keep a lead's `excerpt` and no other block's; the hook SHALL show none.
 
 #### Scenario: An excerpt never costs a lead
 
 - **WHEN** the allowance holds a lead only without its excerpt
 - **THEN** the lead is served without `excerpt`, and `budget.used_chars` stays within `budget.limit_chars`
+
+#### Scenario: An excerpt never displaces another lead, link or method
+
+- **WHEN** the allowance is tight
+- **THEN** the leads, their links and `links_omitted` counts, and the methods served are exactly those served
+  with excerpts off

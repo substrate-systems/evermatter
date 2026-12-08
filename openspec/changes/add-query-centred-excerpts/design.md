@@ -10,21 +10,24 @@ well, but the keyword lane reads it only under a term budget and does not hand i
 catalogue query to every search.
 
 The selector therefore works on the text the hit already holds. Each distinct query word, and its stem, is
-looked for at the start of a word. A word weighs one over the number of places it holds in this text: a word
-the page repeats everywhere, such as its subject or a function word, places the excerpt less than a word the
-page says once, which is where an answer usually is. The window holding the greatest weight of distinct words
-wins; among equals, the one whose words sit closest together, then the earliest. It opens at the start of
-the line holding its first matched word when that line starts within the window's slack, and it never cuts
-a word.
+looked for at the start of a word. A stem counts only where the whole text word at that place stems back to
+the same stem, or equals the query word's surface form. A word weighs one over the number of places it holds
+in this text: a word the page repeats everywhere, such as its subject or a function word, places the excerpt
+less than a word the page says once, which is where an answer usually is. Windows are anchored at each place
+and rank by the greatest summed weight of distinct words in the window; ties rank by the smallest span that
+covers those distinct words from the anchor, then by more places in the window, then by the earliest anchor.
+The excerpt opens no further back than half its length before the covering span and never more than forty
+characters before its first match. It opens at the nearest line start inside those bounds when one exists,
+and it never cuts an ASCII word.
 
-No word list is involved: the weight comes from the text, so the rule is the same in every language. A
-non-ASCII word matches anywhere, not only at a word start.
+No word list is involved: word-start matching and stemming apply to ASCII words, other scripts match
+anywhere, and a case fold that changes the text's length yields no lead excerpt.
 
 ## Bounds
 
-At most 16 distinct query words, 64 places per word and 256 substring scans per word form. The text is the
-page body or the matched chunk, already in memory. Predicate callers that only ask whether a page matches
-use a separate check and do no window work.
+At most 16 distinct query words, 64 accepted places per word and 256 stem-verification rejections per word
+form. The text is the page body or the matched chunk, already in memory. Predicate callers that only ask
+whether a page matches use a separate check and do no window work.
 
 ## Release plane
 
@@ -37,5 +40,8 @@ from.
 
 ## Allowance
 
-A lead's excerpt is charged in the task block's allowance as part of its line. A lead is admitted with its
-excerpt when both fit, and without it when only the lead fits, so excerpts never cost a lead.
+A lead's excerpt is charged in the task block's allowance as part of its line. Every lead, first link,
+method, named-lead pass and links-tail pass is seated first. Excerpts are then computed lazily for the
+served leads in lead order, skipping a page also served as a method, a named lead re-added for links, and a
+skill lead. When one excerpt does not fit it is dropped and the next lead is tried, so excerpts never cost a
+lead, a link or a method.

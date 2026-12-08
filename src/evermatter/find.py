@@ -8011,7 +8011,7 @@ def _find_semantic(
         # report a walk, so it contributes nothing to the walk sentinel, and
         # `WALKER_STAGES` in the gate now says so instead of counting it.
         _mark_source(timings, "filter_hits", find_types.SOURCE_INDEX)
-        def selected_page(rel_path: str) -> tuple[str, ParsedPage, str | None] | None:
+        def selected_page(rel_path: str) -> tuple[str, ParsedPage, Callable[[], str | None]] | None:
             needs_corroboration = _needs_corroboration(rel_path)
             page = _page_of(rel_path)
             if page is None:
@@ -8033,8 +8033,10 @@ def _find_semantic(
                 exclude_file_types=exclude_file_types,
             ):
                 return None
-            keyword_excerpt = _make_excerpt(page, query_norm)
-            if needs_corroboration and keyword_excerpt is None:
+            literal = find_results.query_matches(page, query_norm)
+            stem_corroborated = False
+            connected_fallback = False
+            if needs_corroboration and not literal:
                 # No literal match, not a graph hop, not vector-ranked, not in
                 # the keyword scan. Try stem match before dropping — recovers
                 # morphology ("regulation" matching a "regulator" page). The
@@ -8044,23 +8046,28 @@ def _find_semantic(
                 # phrasing without function-word overlap alone retaining junk.
                 if not _supported_stems(page):
                     return None
-                keyword_excerpt = _stem_anchored_excerpt(page, query_norm)
+                stem_corroborated = True
             elif (
                 rel_path in graph_set or rel_path in clip_set or rel_path in frame_attribution
-            ) and keyword_excerpt is None:
-                # Graph-hop neighbour, CLIP visual match, or frame-collapsed parent:
-                # no all-tokens-present requirement (the reason for surfacing is
-                # connectivity / visual similarity / a child frame's text, not this
-                # page's lexical overlap). Prefer the matched frame's OCR text as the
-                # "why", else the sidecar's leading body.
-                child_path = bundle.frame_sources.get(rel_path)
-                if child_path is not None:
-                    fpage = _page_of(child_path)
-                    if fpage is not None:
-                        keyword_excerpt = _make_excerpt(fpage, query_norm)
-                if keyword_excerpt is None:
-                    body = page.body_stripped
-                    keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
+            ) and not literal:
+                connected_fallback = True
+
+            def keyword_excerpt() -> str | None:
+                excerpt = _make_excerpt(page, query_norm)
+                if stem_corroborated and excerpt is None:
+                    return _stem_anchored_excerpt(page, query_norm)
+                if connected_fallback and excerpt is None:
+                    # Prefer the matched frame's OCR text as the "why", else the sidecar's leading body.
+                    child_path = bundle.frame_sources.get(rel_path)
+                    if child_path is not None:
+                        fpage = _page_of(child_path)
+                        if fpage is not None:
+                            excerpt = _make_excerpt(fpage, query_norm)
+                    if excerpt is None:
+                        body = page.body_stripped
+                        excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
+                return excerpt
+
             return rel_path, page, keyword_excerpt
 
         for rel_path in paths:
@@ -8096,7 +8103,7 @@ def _find_semantic(
                 if pair in texts:
                     chunk_text_by_path[rel_path] = texts[pair]
 
-        for rel_path, page, keyword_excerpt in selected:
+        for rel_path, page, build_keyword_excerpt in selected:
             sources = {page.rel_path: page.snapshot_hash}
             ref = chunk_refs.get(rel_path)
             if ref is not None:
@@ -8117,7 +8124,7 @@ def _find_semantic(
                     continue
                 sources[frame_page.rel_path] = frame_page.snapshot_hash
             chunk = chunk_text_by_path.get(rel_path)
-            excerpt = _semantic_excerpt(page, query_norm, chunk, keyword_excerpt)
+            excerpt = _semantic_excerpt(page, query_norm, chunk, build_keyword_excerpt)
             is_graph_only = (
                 rel_path in graph_set
                 and rel_path not in vector_rank_by_path

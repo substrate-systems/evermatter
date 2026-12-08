@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,10 +17,9 @@ EXCERPT_MAX_LEN = 220
 #: A matched chunk with less prose than this tells an agent nothing about the page. A recorded evaluation
 #: found headings and stubs under this length as 51% of the excerpts that agents had to choose pages by.
 MIN_CHUNK_EXCERPT_CHARS = 40
-#: Places of one query word that an excerpt weighs, and the scans spent finding them. A word on every line
-#: costs a bounded scan, and by then it is too common in the text to place the excerpt anyway.
+#: Places of one query word that an excerpt weighs; a word on every line is too common in the text to
+#: place the excerpt anyway. Stem verification rejects at most four times this many places.
 WINDOW_MAX_PLACES = 64
-WINDOW_MAX_SCANS = 4 * WINDOW_MAX_PLACES
 #: Distinct query words an excerpt weighs, so a long turn costs a bounded scan.
 WINDOW_MAX_TERMS = 16
 #: A longer query word is no word an excerpt can place: it would not fit a window with its context.
@@ -27,41 +28,72 @@ WINDOW_MAX_TERM_CHARS = 64
 WINDOW_LEAD = 40
 
 
-def _window_terms(query_norm: str) -> list[tuple[str, ...]]:
-    """Each distinct query word with its stem, the forms a window looks for at the start of a text word.
+def excerpt_fold(text: str) -> str:
+    """The one normalization excerpt selection applies to a query and a text."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _window_terms(query_norm: str) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Each distinct query word as `(surface, stem, forms)`, the forms a window looks for.
 
     A one-letter ASCII word places nothing: it starts too many words to say which part answers.
     """
     from . import bm25 as bm25_module
 
-    terms: list[tuple[str, ...]] = []
-    for token in dict.fromkeys(query_norm.split()):
-        if (token.isascii() and len(token) < 2) or len(token) > WINDOW_MAX_TERM_CHARS:
+    terms: list[tuple[str, str, tuple[str, ...]]] = []
+    seen: set[tuple[str, str]] = set()
+    for surface, stem in bm25_module.query_word_stems(query_norm):
+        if (surface.isascii() and len(surface) < 2) or len(surface) > WINDOW_MAX_TERM_CHARS:
             continue
-        forms = {token}
-        if token.isascii() and token.isalnum():
-            stem = bm25_module.stem_word(token)
-            if len(stem) >= 2:
-                forms.add(stem)
-        terms.append(tuple(sorted(forms)))
+        key = (surface, stem)
+        if key in seen:
+            continue
+        seen.add(key)
+        forms = {surface}
+        if surface.isascii() and surface.isalnum() and len(stem) >= 2:
+            forms.add(stem)
+        terms.append((surface, stem, tuple(sorted(forms))))
         if len(terms) >= WINDOW_MAX_TERMS:
             break
     return terms
 
 
-def _places(lowered: str, form: str, found: dict[int, int]) -> None:
-    """Record where `form` starts a word of `lowered` (anywhere, for a non-ASCII form), with the match's end."""
-    whole_words = form.isascii()
-    start = 0
-    for _ in range(WINDOW_MAX_SCANS):
-        if len(found) >= WINDOW_MAX_PLACES:
-            return
-        index = lowered.find(form, start)
-        if index == -1:
-            return
-        if not whole_words or index == 0 or not lowered[index - 1].isalnum():
+def _places(
+    lowered: str, form: str, found: dict[int, int], *, surface: str, stem: str
+) -> None:
+    """Record where `form` starts a verified word of `lowered` (anywhere, for a non-ASCII form).
+
+    An ASCII stem form counts only where the whole text word at that place stems back to it, or is the
+    query's surface word. In-word hits therefore never spend one of the accepted places. Verification
+    rejections stay bounded so a page dense in a shared prefix cannot keep the scan busy without bound.
+    """
+    from . import bm25 as bm25_module
+
+    if not form.isascii():
+        start = 0
+        while len(found) < WINDOW_MAX_PLACES:
+            index = lowered.find(form, start)
+            if index == -1:
+                return
             found[index] = max(found.get(index, 0), index + len(form))
-        start = index + 1
+            start = index + 1
+        return
+
+    pattern = re.compile(r"(?<![0-9a-z])" + re.escape(form))
+    rejections = 0
+    for match in pattern.finditer(lowered):
+        if len(found) >= WINDOW_MAX_PLACES or rejections >= 4 * WINDOW_MAX_PLACES:
+            return
+        index = match.start()
+        end = index + len(form)
+        word_end = end
+        while word_end < len(lowered) and lowered[word_end] in "0123456789abcdefghijklmnopqrstuvwxyz":
+            word_end += 1
+        word = lowered[index:word_end]
+        if word == surface or bm25_module.stem_word(word) == stem:
+            found[index] = max(found.get(index, 0), end)
+        else:
+            rejections += 1
 
 
 def query_excerpt(
@@ -70,53 +102,54 @@ def query_excerpt(
     *,
     limit: int = EXCERPT_MAX_LEN,
     lowered: str | None = None,
+    rarity: Mapping[str, float] | None = None,
 ) -> str | None:
     """The part of `text`, about `limit` characters, that holds the most of the query; None when no query word occurs.
 
-    Each query word weighs one over the number of places it holds in this text, so a word the text repeats
-    everywhere places the excerpt less than a word said once, where the answer usually is. The window that
-    holds the greatest weight of distinct words wins; among equals the one whose words sit closest together, then
-    the earliest. It opens at the start of the
-    line that holds its first matched word when that line starts close enough, and never cuts a word. The work
-    is a bounded number of substring scans of a text that is already in memory.
+    Each distinct query word weighs its corpus rarity when the caller already holds that in memory, and
+    otherwise one over the number of places it holds in this text. Windows anchored at each place rank by
+    greatest summed weight of distinct words, then the smallest span covering those words from the anchor,
+    then match density, then the earliest anchor. The excerpt opens no further back than the covering span
+    permits, at the nearest line start inside that slack when one exists, and never cuts an ASCII word.
     """
-    lowered = text.lower() if lowered is None else lowered
+    lowered = excerpt_fold(text) if lowered is None else lowered
     if len(lowered) != len(text):
         return None  # Case folding moved the offsets; the caller's first-match excerpt stands.
     places: list[tuple[int, int, int]] = []
     weights: list[float] = []
-    for term, forms in enumerate(_window_terms(query_norm)):
+    for term, (surface, stem, forms) in enumerate(_window_terms(query_norm)):
         found: dict[int, int] = {}
         for form in forms:
-            _places(lowered, form, found)
-        weights.append(1.0 / len(found) if found else 0.0)
+            _places(lowered, form, found, surface=surface, stem=stem)
+        textual = 1.0 / len(found) if found else 0.0
+        weights.append(textual if rarity is None else float(rarity.get(stem, textual)))
         places.extend((start, end, term) for start, end in found.items())
     if not places:
         return None
     places.sort()
-    counts = [0] * len(weights)
-    best = (-1.0, 0, 0, 0)  # (score, minus the span held, first place, end of the last place held)
-    score = 0.0
-    right = 0
-    for left, (start, _end, _term) in enumerate(places):
-        while right < len(places) and places[right][1] <= start + limit:
-            term = places[right][2]
-            if counts[term] == 0:
-                score += weights[term]
-            counts[term] += 1
-            right += 1
-        if right > left:
-            candidate = (round(score, 9), start - places[right - 1][1], start, places[right - 1][1])
-            if candidate[:2] > best[:2]:
-                best = candidate
-        term = places[left][2]
-        counts[term] -= 1
-        if counts[term] == 0:
-            score -= weights[term]
-    _score, _span, first, last = best
-    slack = max(0, limit - (last - first))
-    line = text.rfind("\n", max(0, first - slack), first)
-    begin = line + 1 if line != -1 else max(0, first - min(WINDOW_LEAD, slack))
+    best: tuple[float, int, int, int, int, int] | None = None
+    for anchor, _anchor_end, _anchor_term in places:
+        first_end: dict[int, int] = {}
+        distinct_weight = 0.0
+        density = 0
+        for start, end, term in places:
+            if start < anchor:
+                continue
+            if end > anchor + limit:
+                break
+            density += 1
+            if term not in first_end:
+                first_end[term] = end
+                distinct_weight += weights[term]
+        span = max(first_end.values()) - anchor
+        candidate = (round(distinct_weight, 9), -span, density, -anchor, anchor, anchor + span)
+        if best is None or candidate[:4] > best[:4]:
+            best = candidate
+    assert best is not None
+    _weight, _negative_span, _density, _negative_anchor, first, last = best
+    lower = max(0, first - WINDOW_LEAD, last - limit // 2)
+    line = text.rfind("\n", lower, first + 1)
+    begin = line + 1 if line != -1 else min(first, lower)
     while (
         0 < begin < first
         and not text[begin - 1].isspace()
@@ -249,7 +282,9 @@ def _query_stems_for_anchor(query_norm: str) -> set[str]:
     return stems
 
 
-def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
+def stem_anchored_excerpt(
+    page: ParsedPage, query_norm: str, *, rarity: Mapping[str, float] | None = None
+) -> str:
     """Snippet anchored on the first body word whose stem matches the query."""
     from . import bm25 as bm25_module
 
@@ -257,7 +292,7 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
     if not body:
         return ""
     if (
-        window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None))
+        window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None), rarity=rarity)
     ) is not None:
         return window
     anchor_idx = -1
@@ -308,27 +343,31 @@ def semantic_excerpt(
     page: ParsedPage,
     query_norm: str,
     best_chunk: str | None,
-    keyword_excerpt: str | None,
+    keyword_excerpt: str | Callable[[], str | None] | None,
+    rarity: Mapping[str, float] | None = None,
 ) -> str:
     """Prefer the matching chunk text, then fall back to the keyword excerpt."""
     if page.search_body != page.body:
         # A stored chunk may start inside a carrier, without its opening marker.
-        return make_excerpt(page, query_norm) or stem_anchored_excerpt(page, query_norm)
+        return make_excerpt(page, query_norm, rarity=rarity) or stem_anchored_excerpt(page, query_norm, rarity=rarity)
     if best_chunk:
         body = best_chunk
         title_prefix = (page.title or "").strip()
         if title_prefix and body.startswith(title_prefix + "\n\n"):
             body = body[len(title_prefix) + 2:]
-        if keyword_excerpt and not _chunk_carries_prose(body):
-            return keyword_excerpt
+        if not _chunk_carries_prose(body):
+            fallback = keyword_excerpt() if callable(keyword_excerpt) else keyword_excerpt
+            if fallback:
+                return fallback
         body = body.strip()
-        if (window := query_excerpt(body, query_norm)) is not None:
+        if (window := query_excerpt(body, query_norm, rarity=rarity)) is not None:
             return window
         snippet = body[:EXCERPT_MAX_LEN].strip()
         if len(body) > EXCERPT_MAX_LEN:
             snippet = snippet.rstrip() + "…"
         return collapse(snippet)
-    return keyword_excerpt or ""
+    fallback = keyword_excerpt() if callable(keyword_excerpt) else keyword_excerpt
+    return fallback or ""
 
 
 def literal_tokens_present(page: ParsedPage | RankingInputs, query_norm: str) -> bool:
@@ -377,7 +416,9 @@ def wikilink_references(body: str) -> tuple[WikilinkReference, ...]:
     return tuple(references)
 
 
-def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
+def make_excerpt(
+    page: ParsedPage, query_norm: str, *, rarity: Mapping[str, float] | None = None
+) -> str | None:
     """Return a short snippet anchored to the query, or None when no token matches."""
     body = page.body_stripped
     if not query_norm:
@@ -390,7 +431,7 @@ def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
         return collapse(snippet)
     if not literal_tokens_present(page, query_norm):
         return None
-    if (window := query_excerpt(body, query_norm, lowered=body_norm)) is not None:
+    if (window := query_excerpt(body, query_norm, lowered=body_norm, rarity=rarity)) is not None:
         return window
     anchor_idx = -1
     anchor_len = 0

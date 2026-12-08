@@ -268,6 +268,21 @@ def token_units(text: str, *, query: bool = False) -> list[TokenUnit]:
     return _scan_units(text, query)
 
 
+def query_word_stems(text: str) -> list[tuple[str, str]]:
+    """Each query word as `(surface, stem)`, scanned by the ranking tokenizer's own word grammar.
+
+    ASCII text uses the v1 lowercase scanner. Other text is NFKC-normalised and casefolded, then scanned
+    for token runs; a run whose script has no stemmer keeps its surface form as its stem.
+    """
+    if text.isascii():
+        return [(word, stem_word(word)) for word in _TOKEN_RE.findall(text.lower())]
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return [
+        (match.group(), stem_word(match.group()))
+        for match in _scanner()[0].finditer(normalized)
+    ]
+
+
 def tokenize(text: str, *, query: bool = False) -> list[str]:
     """The stems of `text`, in order: index side by default, query side on request.
 

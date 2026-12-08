@@ -6,7 +6,6 @@ catch: a neighbour that becomes a lead again, a plain link listed ahead of a typ
 caller may not see named in a link, and a graph failure that silently serves unlinked leads as complete.
 """
 
-import copy
 from pathlib import Path
 
 import pytest
@@ -165,12 +164,9 @@ def test_a_link_to_a_page_the_caller_may_not_see_is_not_listed(vault: Path, monk
     monkeypatch.setattr(egress, "release_walk_filter", refuse_hidden)
     task = _discover(vault, monkeypatch)
     assert [link["target_ref"] for link in _lead(task, lead)["links"]] == [shown]
-    # The lead's excerpt quotes the lead's own served body, which the caller reads with the links in it;
-    # the hidden page's name must stay out of everything discovery adds beside that text.
-    swept = copy.deepcopy(task)
-    for candidate in swept["candidates"]:
-        candidate.pop("excerpt", None)
-    assert "restricted-reference" not in str(swept)
+    # The lead's excerpt quotes the lead's own served body minus every link the caller may not resolve to a
+    # released page, so the hidden page's name stays out of everything discovery serves.
+    assert "restricted-reference" not in str(task)
 
 
 def test_source_access_narrowed_after_task_compilation_withholds_the_old_packet(

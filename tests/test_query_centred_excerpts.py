@@ -18,7 +18,14 @@ from test_context_catalogue import INSIGHTS, _built, _page, _write
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import context_task, find_corpus, find_results, lexstore, recall_summary
+from evermatter import (
+    context_task,
+    find_corpus,
+    find_results,
+    lexstore,
+    recall_summary,
+    served_context,
+)
 from evermatter import find as find_module
 
 GEAR_BODY = (
@@ -103,6 +110,8 @@ def test_a_task_lead_carries_the_line_that_answers_the_turn(
         entry for entry in projected["task_context"]["candidates"] if entry.get("excerpt")
     )
     assert "keep the winter schedule unchanged" in candidate["excerpt"]
+    recorded = served_context.metadata(packet)["task_context"]["candidates"]
+    assert next(entry for entry in recorded if entry.get("excerpt") is True)
 
 
 def test_a_lead_that_does_not_fit_with_its_excerpt_is_served_without_it(
@@ -159,3 +168,88 @@ def test_a_lead_under_a_release_strip_carries_no_excerpt(
     assert "winter schedule" not in str(
         [item.get("excerpt") for item in candidates if item.get("excerpt")]
     )
+
+
+def test_a_question_shaped_query_is_carried_by_its_content_words() -> None:
+    """Catches function words of a question outranking the line that names its subject."""
+    opening = (
+        "What did we decide about the lantern?\n"
+        "What did we decide about the harbour?\n"
+        "What did we decide about the roster?\n"
+    ) * 3
+    body = opening + "\nThe boat sale closed at the harbour office on Tuesday.\n"
+
+    excerpt = find_results.query_excerpt(body, "What did we decide about the boat sale?")
+
+    assert excerpt is not None and "boat sale closed" in excerpt
+
+
+def test_a_stem_places_only_a_word_that_stems_back_to_it() -> None:
+    """Catches a shared stem-shaped prefix placing the window on an unrelated word."""
+    body = (
+        "general notes about the workshop ledger. " * 30
+    ) + "\nThe generator room inspection passed on Tuesday.\n"
+
+    excerpt = find_results.query_excerpt(body, "generator inspection")
+
+    assert excerpt is not None and "generator room inspection passed" in excerpt
+
+
+def test_a_long_page_does_not_spend_its_place_cap_on_in_word_hits() -> None:
+    """Catches `ai` inside said/email/detail exhausting the scan before the real AI sentence."""
+    noise = "said email detail " * 3000
+    body = noise + "The AI rollout pilot starts in the north workshop on Friday.\n"
+    assert len(body) > 50_000
+
+    excerpt = find_results.query_excerpt(body, "ai rollout")
+
+    assert excerpt is not None and "AI rollout pilot starts" in excerpt
+
+
+def test_an_answer_mid_line_opens_near_the_answer_not_at_the_paragraph_start() -> None:
+    """Catches a one-line page opening at its first byte instead of the window that holds the answer."""
+    opening = "The workshop ledger opens with ordinary inventory notes and shelf records. " * 4
+    answer = "The beacon rotation decision keeps the winter schedule "
+    detail = "with blue lens markers and a Tuesday handover for the night crew. "
+    body = opening + answer + detail + "Ordinary closing notes. " * 5
+
+    excerpt = find_results.query_excerpt(body, "beacon rotation blue lens markers")
+
+    assert excerpt is not None
+    assert "blue lens markers" in excerpt
+    assert not excerpt.startswith("The workshop ledger opens")
+
+
+def test_equal_weight_windows_choose_the_tighter_covering_span() -> None:
+    """Catches the earliest window winning a tie only because it came first, not because it was tighter."""
+    loose = "alpha " + ("ordinary filler words " * 7) + "beta"
+    tight = "alpha beta beside the quay marker"
+    body = f"{loose}\n\n{'a line of unrelated text ' * 8}\n\n{tight}\n"
+
+    excerpt = find_results.query_excerpt(body, "alpha beta")
+
+    assert excerpt is not None and "alpha beta beside the quay marker" in excerpt
+
+
+def test_an_excerpt_never_displaces_a_lead_link_or_method(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches excerpt attachment changing which leads, links or methods the allowance admits."""
+    _lead_page(vault)
+    packet = _discover_packet(vault, monkeypatch, max_chars=1800)
+    normal = packet["task_context"]
+    assert any(item.get("excerpt") for item in normal["candidates"])
+    monkeypatch.setattr(context_task, "_lead_excerpt", lambda *_args: None)
+    without = _activate(vault, turn=TURN, max_chars=1800)["task_context"]
+
+    def shape(block: dict) -> tuple:
+        return (
+            [item["source_ref"] for item in block["candidates"]],
+            [
+                (item["source_ref"], item.get("links"), item.get("links_omitted"))
+                for item in block["candidates"]
+            ],
+            block["methods"]["items"],
+        )
+
+    assert shape(normal) == shape(without)
