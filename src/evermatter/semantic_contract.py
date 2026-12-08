@@ -2071,9 +2071,6 @@ _EnrichedMemo = tuple[
     tuple[tuple[str, str], tuple[str, str], tuple, tuple],
     SemanticCorpusContext,
     dict[str, SemanticPageState],
-    # The store census point the build stood at, or None where the census
-    # carries none: the order the memo write gate compares on overlap.
-    int | None,
 ]
 _ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
 # Only an exact matching publication can use these candidates. Two alternatives per resident
@@ -4816,7 +4813,7 @@ def advance_corpus_to_audit_point(
         if language_hash != f"{language.schema_version}:{language.content_hash}" or (
             entry[1].registry.core_version, entry[1].registry.extension_hash,
         ) != (relation_definitions.core_version, relation_definitions.extension_hash):
-            return declined("census_moved")
+            return declined("registries_changed")
         # A commit's hook reads past its caller's preflight pin, which can predate the commit.
         with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
             named = view.pages_changed_since(point)
@@ -4850,7 +4847,7 @@ def advance_corpus_to_audit_point(
                 if context is entry[1] and config == _stored_config_census(entry[0]):
                     return True
             if context is None:
-                return declined("census_moved")
+                return declined("delta_not_local")
             patched = _patch_markdown_census(
                 root, entry[0], changed_paths=changed, deleted_paths=()
             )
@@ -5574,7 +5571,7 @@ def build_corpus_context_with_census(
         request_budget.checkpoint()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             cached = _CORPUS_CONTEXT_CACHE.get(memo_key[0])
-            result = (context, dependency, enriched, states, None if census is None else _store_census_point(census))
+            result = (context, dependency, enriched, states)
             if prospective is not None:
                 if selection.applied_prospective and writer_visibility is None and cached is not None:
                     alternatives = _PREPARED_ENRICHMENT.setdefault(memo_key, {})
