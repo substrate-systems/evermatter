@@ -4813,7 +4813,7 @@ def advance_corpus_to_audit_point(
         if language_hash != f"{language.schema_version}:{language.content_hash}" or (
             entry[1].registry.core_version, entry[1].registry.extension_hash,
         ) != (relation_definitions.core_version, relation_definitions.extension_hash):
-            return declined("census_moved")
+            return declined("registries_changed")
         # A commit's hook reads past its caller's preflight pin, which can predate the commit.
         with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
             named = view.pages_changed_since(point)
@@ -4847,7 +4847,7 @@ def advance_corpus_to_audit_point(
                 if context is entry[1] and config == _stored_config_census(entry[0]):
                     return True
             if context is None:
-                return declined("census_moved")
+                return declined("reconcile_failed")
             patched = _patch_markdown_census(
                 root, entry[0], changed_paths=changed, deleted_paths=()
             )
