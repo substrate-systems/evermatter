@@ -882,8 +882,8 @@ def _service_state(service_id: str, platform: str) -> tuple[bool | None, int]:
     return _systemd_state(service_id)
 
 
-# systemd's specifier grammar is closed — `%` plus one letter, or `%%` — so this pair scan finds every specifier.
-_SPECIFIER = re.compile(r"%[A-Za-z%]")
+# systemd's specifier grammar is closed — `%` plus one ASCII letter or digit, or `%%` — so this pair scan finds every specifier.
+_SPECIFIER = re.compile(r"%[A-Za-z0-9%]")
 
 
 def _unit_value_description(context: str, value: str, unit: str) -> str:

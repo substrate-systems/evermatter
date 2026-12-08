@@ -1960,6 +1960,13 @@ def test_the_xdg_specifiers_fall_back_to_their_default_locations(
     assert expanded == f"{state}|{home / '.config'}|{home / '.cache'}|{state / 'log'}"
 
 
+def test_an_unsupported_numeric_specifier_is_named_in_the_refusal() -> None:
+    """Digits belong to systemd's closed specifier grammar too, so an unknown one is named rather than misread."""
+
+    with pytest.raises(service_state_binding.BindingError, match="unsupported systemd specifier %1"):
+        state_move._expand_unit_specifiers("%1/state", unit="helper")
+
+
 def test_the_runtime_directory_specifier_refuses_when_it_has_no_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
