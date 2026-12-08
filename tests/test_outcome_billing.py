@@ -155,6 +155,18 @@ def test_the_declaration_decides_whether_a_session_gets_the_key(monkeypatch, dec
     assert ("ANTHROPIC_API_KEY" in claude_env()[0]) is kept
 
 
+@pytest.mark.parametrize("declared", ["subscription", "credits"])
+def test_no_session_inherits_a_credential_that_outranks_the_declared_source(monkeypatch, declared):
+    """Fails when a shell's bearer token, cloud-provider switch or named profile reaches a session:
+    the CLI ranks each above both sources, so it, not the declaration, would decide who pays."""
+    monkeypatch.setenv(billing.ENV_VAR, declared)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
+    for name in billing.OVERRIDING_CREDENTIAL_VARIABLES:
+        monkeypatch.setenv(name, "inherited")
+    env = claude_env()[0]
+    assert [name for name in billing.OVERRIDING_CREDENTIAL_VARIABLES if name in env] == []
+
+
 def test_a_refused_judge_leaves_no_judge_record_behind(monkeypatch, tmp_path):
     """Fails when a judge that the guard refuses still writes judge.json, which then locks the
     directory to a billing declaration that never ran."""
