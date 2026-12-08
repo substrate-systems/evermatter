@@ -41,6 +41,7 @@ from cellctl.manifests import (
 from . import platform as platform_mod
 from . import substrate as substrate_mod
 from .build import BuiltImages
+from .custody import probe_source
 from .http import Resolver
 from .infra import BACKUP_BUCKET, STAGING_BUCKET, Stack
 from .mcp_client import (
@@ -804,8 +805,8 @@ async def step_6_write_after_pod_kill(ctx: Context, record: StepRecord) -> None:
     modes = ctx.exec_in(
         namespace, ctx.runtime_pod(ctx.a.cell_id)["metadata"]["name"],  # type: ignore[index]
         "python3", "-c",
-        "import os,stat,json;r='/data/host/.local/state/evermatter/standalone-host-control-v1';"
-        "print(json.dumps({p:oct(stat.S_IMODE(os.stat(p).st_mode)) for p in ['/data/vault','/data/host',r] if os.path.exists(p)}))",
+        "import os,stat,json;" + probe_source() +
+        "print(json.dumps({p:oct(stat.S_IMODE(os.stat(p).st_mode)) for p in ['/data/vault','/data/host',custody_root] if os.path.exists(p)}))",
     ).stdout
     record.evidence.update(
         {

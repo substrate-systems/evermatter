@@ -18,6 +18,7 @@ import yaml
 from cellctl.manifests import BACKUP_PATHS, JOB_KIND_LABEL, JOB_KIND_RESTORE, namespace_name
 
 from . import build, images
+from .custody import probe_source
 from .infra import Stack, docker_labels
 from .mcp_client import ToolResult
 from .platform import CLOUD_NAMESPACE, wait_rollout
@@ -114,14 +115,15 @@ if action == "seed":
     sentinel.write_text(run_id)
     sentinel.chmod(0o600)
 roots = [Path(p) for p in @roots@]
+@custody_probe@
 print(json.dumps({"roots": {str(p): {"uid": p.stat().st_uid, "mode": stat.S_IMODE(p.stat().st_mode)} for p in roots},
     "sentinel_preserved": sentinel.is_file() and sentinel.read_text() == run_id,
     "sentinel_uid": sentinel.stat().st_uid if sentinel.exists() else None,
     "sentinel_mode": stat.S_IMODE(sentinel.stat().st_mode) if sentinel.exists() else None,
     "partial_absent": all(not (p / ("restore-abort-" + run_id + ".partial")).exists() for p in roots),
     "prior_absent": not Path("/data/.restore-prior-" + run_id).exists(),
-    "custody_root_present": Path("/data/host/.local/state/evermatter/standalone-host-control-v1").exists()}))
-'''.replace("@roots@", repr(list(BACKUP_PATHS)))
+    "custody_root_present": Path(custody_root).exists()}))
+'''.replace("@roots@", repr(list(BACKUP_PATHS))).replace("@custody_probe@", probe_source())
 
 
 def _labels(stack: Stack, *, image: bool = False) -> list[str]:
