@@ -15,7 +15,12 @@ from pathlib import Path
 
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import write_pages
-from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_migration import (  # noqa: F401
+    build_indexes,
+    migrate_apply,
+    stop_writer,
+    vault,
+)
 from test_vault_store_read_surface import READ_INVOCATIONS
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
@@ -149,11 +154,11 @@ def backup_store(root, backup):
 
 
 def restore_store(root, backup):
-    """Put the backup back as another file, with no WAL of the store it replaces."""
+    """Put the backup back over the live store file, keeping its inode and dropping its WAL."""
     store = connection.store_path(root)
     for suffix in ("-wal", "-shm"):
         Path(str(store) + suffix).unlink(missing_ok=True)
-    os.replace(backup, store)
+    store.write_bytes(backup.read_bytes())
 
 
 def external_named_cut(root):
@@ -182,7 +187,11 @@ def test_a_store_restored_out_of_process_reuses_no_kept_page_cut(vault, tmp_path
     assert peach in first.paths
     assert admitted_view._KEPT_CUTS
 
+    before = os.stat(connection.store_path(vault))
+    stop_writer()
     restore_store(vault, backup)
+    after = os.stat(connection.store_path(vault))
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
     commit_page(vault, plum, note("Cache Plum", "cachefruit"))
     assert revision(vault) == diverged
     restored = external_named_cut(vault)

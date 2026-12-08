@@ -291,17 +291,8 @@ class AdmittedView:
             route = None if basis is None else (
                 basis.who.audience_id, basis.purpose, tuple(sorted(basis.denied)), basis.grants_hash,
             )
-            file_identity = None
-            if store is not None:
-                from ..collection_store.connection import store_file_identity, store_path
-
-                try:
-                    file_identity = store_file_identity(store_path(self._root))
-                except OSError:
-                    file_identity = None
-            # A raw restore replaces the file; when its identity cannot be read, no cut is safe to reuse.
-            key = None if store is None or file_identity is None else (
-                str(self._root), file_identity, store, self._epoch, self._fill, self._sets, self._over, route,
+            key = None if store is None else (
+                str(self._root), store, self._epoch, self._fill, self._sets, self._over, route,
             )
             cuts = None
             if key is not None:
