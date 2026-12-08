@@ -52,8 +52,12 @@ def _refuse_plan_item(mcp, item: str) -> dict:
 
 
 def _end_every_grace(vault: Path) -> None:
-    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+    conn = sqlite3.connect(write_intake.store_path(vault))
+    try:
         conn.execute("UPDATE intake SET told_at = told_at - ?", (kept.GRACE_SECONDS + 1,))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _search(mcp) -> dict:
@@ -233,6 +237,63 @@ def test_a_count_read_slower_than_the_reply_bound_reaches_a_later_reply(
 
     assert while_reading == "Evermatter could not check for failed saves; see review."
     assert later == "1 save failed; see review."
+
+
+def test_a_short_store_lock_during_a_refresh_still_yields_the_counts(
+    vault: Path, monkeypatch,
+) -> None:
+    """Defect: a store lock of a few milliseconds failed the background count read at once, so the reply
+    answered unknown and later replies backed off although the lock had already gone."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    lock_acquired, read_started = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+    stages: list[str] = []
+    limit_sqlite_work = write_intake._limit_sqlite_work  # noqa: SLF001
+
+    def marked_read_start(conn, deadline):
+        read_started.set()
+        return limit_sqlite_work(conn, deadline)
+
+    monkeypatch.setattr(write_intake, "_limit_sqlite_work", marked_read_start)
+
+    def hold_lock() -> None:
+        conn = sqlite3.connect(write_intake.store_path(vault), isolation_level=None)
+        try:
+            stages.append("connected")
+            conn.execute("PRAGMA journal_mode=DELETE")
+            stages.append("rollback-journal")
+            conn.execute("BEGIN EXCLUSIVE")
+            stages.append("writing")
+            conn.execute("UPDATE intake SET told_at = told_at WHERE 0")
+            stages.append("locked")
+            lock_acquired.set()
+            if read_started.wait(timeout=1):
+                time.sleep(0.05)
+            conn.commit()
+        except BaseException as error:  # noqa: BLE001 - the assertion reports whichever lock step failed
+            errors.append(error)
+            conn.rollback()
+        finally:
+            conn.close()
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert lock_acquired.wait(timeout=5), (stages, errors)
+    counter = write_intake_notice._counter(vault)  # noqa: SLF001
+    ask = write_intake_notice._Ask()  # noqa: SLF001
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+
+    counter._refresh(scopes, ask)  # noqa: SLF001
+
+    holder.join(timeout=5)
+    assert not holder.is_alive()
+    assert errors == []
+    assert read_started.is_set()
+    assert ask.fresh and ask.read is not None
+    counts = ask.read.counts(time.time())
+    assert (counts.failed, counts.unconfirmed, counts.unknown) == (1, 0, False)
 
 
 @pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])

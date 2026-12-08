@@ -341,6 +341,8 @@ class _Counter:
         """The caller's read at the store's current version: `hit` while no commit shows, else a new read."""
         from . import write_intake
 
+        # The background read may wait out a short lock, but only inside the refresh's own deadline.
+        conn.execute(f"PRAGMA busy_timeout={max(0, int((deadline - time.monotonic()) * 1000))}")
         write_intake._limit_sqlite_work(conn, deadline)  # noqa: SLF001
         try:
             version = conn.execute("PRAGMA data_version").fetchone()[0]
@@ -394,8 +396,6 @@ class _Counter:
             self._close()
             self.conn = write_intake.connect(self.vault_root, mode="read", deadline=deadline)
             self.conn.isolation_level = None
-            # A lock wait on each statement would spend the same deadline repeatedly.
-            self.conn.execute("PRAGMA busy_timeout=0")
             self.opened = (stat.st_dev, stat.st_ino)
         return self.conn
 
