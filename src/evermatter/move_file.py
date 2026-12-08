@@ -20,7 +20,7 @@ import hashlib
 import logging
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -54,6 +54,7 @@ from .kbdir import managed_split_parts
 from .vault import (
     BatchWriteError,
     ContentHashMismatchError,
+    FrontmatterError,
     InboundLink,
     LogWritePlan,
     PathGuard,
@@ -763,10 +764,13 @@ def _name_withholder(
     read the moved page at its new path (`name_disclosure.withholder`)."""
     from .governance import name_disclosure
 
+    frontmatter: dict[str, Any] | None = {}
     if old_rel.lower().endswith(".md"):
-        frontmatter = parse_frontmatter(moved_text)[0] if moved_text is not None else None
-    else:
-        frontmatter = {}
+        frontmatter = None
+        if moved_text is not None:
+            # Unreadable frontmatter may hide the selectors that withhold the page; judge it unknown.
+            with suppress(FrontmatterError):
+                frontmatter = parse_frontmatter(moved_text, strict=True)[0]
     return name_disclosure.withholder(vault_root, new_rel, frontmatter)
 
 

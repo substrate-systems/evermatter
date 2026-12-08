@@ -1326,3 +1326,27 @@ def test_a_move_that_makes_a_visible_page_withheld_writes_its_new_name_into_no_p
     ) == [(secret_linker,), (DELTA,)]
     # A linking page withheld from the same readers still gets the new name.
     assert b"[[Harbour Plan]]" in read.owned_bytes(served, secret_linker)
+
+
+def test_a_move_whose_moved_page_has_malformed_frontmatter_writes_its_new_name_into_no_page_a_restricted_reader_reads(
+    served,
+):
+    """A rename whose moved page has unreadable frontmatter: the repair judged it as a page with no selector
+    metadata, so a page the external audience reads would take the new name of a page that may be withheld.
+    The move's lineage write refuses such a page today; the disclosure judgment fails closed on its own."""
+    from test_vault_store_readers import restrict_external
+
+    restrict_external(served, 'types: ["entity"]')
+    renamed = "Knowledge Base/Notes/Harbour Plan.md"
+    malformed = "---\ntitle: Gamma\ntype: entity\nentity_type: [person\n---\n# Gamma\n\nThe tide ledger.\n"
+    vault_module.batch_atomic_write([
+        planned(served, GAMMA, malformed, create_only=True),
+        planned(served, DELTA, DELTA_TEXT, create_only=True),
+    ], vault_root=served, post_commit_fanout=False)
+
+    withholds = move_file._name_withholder(served, GAMMA, renamed, malformed)
+    assert withholds is not None and withholds(DELTA, DELTA_TEXT)
+    with library_scope(), pytest.raises(move_file.MoveFileError) as refused:
+        move_file.move_file(served, old_path=GAMMA, new_path=renamed)
+    assert refused.value.code == "INVALID_FRONTMATTER"
+    assert read.owned_bytes(served, DELTA) == DELTA_TEXT.encode()
