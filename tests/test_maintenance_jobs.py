@@ -2133,3 +2133,77 @@ def test_checkpoint_clears_progress_counts_when_the_phase_changes(vault) -> None
             assert maintenance_jobs.job_status(vault, run_id)["progress"] == {"done": None, "total": None}
     finally:
         maintenance_jobs._JOB.reset(token)
+
+
+def test_jobs_store_migration_preserves_rows_and_makes_done_nullable(vault) -> None:
+    from evermatter import state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    path = maintenance_jobs.store_path(vault)
+    assert not path.exists()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "CREATE TABLE jobs ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, "
+            "flags TEXT NOT NULL, plan_id TEXT NOT NULL, why TEXT NOT NULL, surface TEXT NOT NULL, "
+            "audience TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, "
+            "done INTEGER NOT NULL DEFAULT 0, total INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, "
+            "cancel_why TEXT, started_at REAL NOT NULL, ended_at REAL, error_code TEXT, notes TEXT, outcome TEXT)"
+        )
+        conn.execute("CREATE INDEX jobs_state ON jobs(state, started_at)")
+        conn.execute(
+            "CREATE INDEX jobs_source_preview_snapshot ON jobs(flags, plan_id, seq DESC) "
+            "WHERE mode = 'source-preview' AND state = 'completed'"
+        )
+        conn.execute(
+            "CREATE TABLE entries ("
+            "seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, chunk INTEGER NOT NULL, "
+            "kind TEXT NOT NULL, path TEXT NOT NULL, value TEXT)"
+        )
+        conn.execute("CREATE INDEX entries_run ON entries(run_id, seq)")
+        conn.execute(
+            "CREATE TABLE held_evidence ("
+            "run_id TEXT NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL, "
+            "PRIMARY KEY (run_id, path))"
+        )
+        columns = (
+            "seq, run_id, mode, flags, plan_id, why, surface, audience, owner, state, phase, done, total, "
+            "cancel_requested, cancel_why, started_at, ended_at, error_code, notes, outcome"
+        )
+        rows = [
+            (
+                7, "run-one", "reconcile", "{}", "plan-one", "why one", "library", "owner-a", "owner-a",
+                "completed", "scan", 3, 9, 0, None, 100.0, 125.0, None, "{\"first\":1}", "{\"result\":1}",
+            ),
+            (
+                11, "run-two", "fix", "{}", "plan-two", "why two", "mcp", "owner-b", "owner-b",
+                "failed", "encode", 5, 17, 1, "stop requested", 200.0, 250.0, "FAILED", "{\"second\":2}",
+                "{\"error\":2}",
+            ),
+        ]
+        conn.executemany(
+            f"INSERT INTO jobs ({columns}) VALUES ({', '.join('?' for _ in rows[0])})",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with maintenance_jobs._write(vault) as conn:
+        migrated = [tuple(row) for row in conn.execute("SELECT * FROM jobs ORDER BY seq")]
+        assert migrated == rows
+        done = next(row for row in conn.execute("PRAGMA table_info(jobs)") if row[1] == "done")
+        assert done[3] == 0
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        assert {"jobs_state", "jobs_source_preview_snapshot"} <= indexes
+        cursor = conn.execute(
+            "INSERT INTO jobs (run_id, mode, flags, plan_id, why, surface, audience, owner, state, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("run-three", "reconcile", "{}", "", "", "library", "owner", "owner", "running", 300.0),
+        )
+        assert cursor.lastrowid > 11
+        after_insert = [tuple(row) for row in conn.execute("SELECT * FROM jobs ORDER BY seq")]
+
+    with maintenance_jobs._write(vault) as conn:
+        assert [tuple(row) for row in conn.execute("SELECT * FROM jobs ORDER BY seq")] == after_insert
