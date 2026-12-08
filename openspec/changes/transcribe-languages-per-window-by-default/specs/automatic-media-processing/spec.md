@@ -35,7 +35,7 @@ When no request, pin or configured language names a language, an engine that sup
 
 ### Requirement: A Window Changes Language Only On A Confident Or Confirmed Detection
 
-On the faster-whisper batched path, a window whose top-1 language differs from the previous window's SHALL keep the previous language only when its top probability is below the policy's `switch_probability` and the next main window, across the batch boundary, is detected in the previous language. The first window SHALL compare with the language the engine resolved for the recording; a resumed tail with its own window. A held-back window SHALL be flagged `language_uncertain`.
+On faster-whisper's batched path, a changed window SHALL hold the previous language only when its top probability is below `switch_probability` (`tail_switch_probability` for a tail), the next main window detects that language, and that language scores at least `hold_min_probability` in it. The first window compares with the recording's language, a tail with its own window. The recording's last window takes a weak change only at `last_window_probability`. A hold is flagged `language_uncertain`.
 
 #### Scenario: A weak foreign detection in a one-language recording is held back
 
@@ -63,10 +63,25 @@ On the faster-whisper batched path, a window whose top-1 language differs from t
 - **WHEN** the last main window of a batch is detected in another language below the switch probability, and the first window of the next batch is detected in the previous language
 - **THEN** the window decodes in the previous language, exactly as if the flip had sat inside the batch
 
-#### Scenario: The recording's last window takes a weak change
+#### Scenario: The recording's last window holds a change below the last-window probability
 
-- **WHEN** the last main window of the recording is detected in another language below the switch probability
-- **THEN** it decodes in its own top-1 language, because no next window shows an isolated flip
+- **WHEN** the last main window of the recording is detected in another language below the switch probability and below `last_window_probability`
+- **THEN** it decodes in the previous window's language, because no next window can confirm the change
+
+#### Scenario: The recording's last window takes a change at the last-window probability
+
+- **WHEN** the last main window of the recording is detected in another language below the switch probability but at or above `last_window_probability`
+- **THEN** it decodes in its own top-1 language
+
+#### Scenario: A weak change is not held to a language the window barely scores
+
+- **WHEN** a window's top-1 language differs from the previous window's below the switch probability, the next window is detected in the previous language, and the previous language scores below `hold_min_probability` in the window itself
+- **THEN** the window decodes in its own top-1 language
+
+#### Scenario: A confident tail change is taken
+
+- **WHEN** a resumed tail is detected in another language with a top probability at or above `tail_switch_probability` but below `switch_probability`
+- **THEN** the tail decodes in its own top-1 language
 
 #### Scenario: A CPU decode batches and applies the rule
 
@@ -80,7 +95,7 @@ On the faster-whisper batched path, a window whose top-1 language differs from t
 
 ### Requirement: A Held Window Whose Decode Repeats Decodes Again In Its Own Language
 
-When a window the switch rule held back decodes into segments that repeat one normalised text in at least the policy's `redecode_repeats` adjacent segments, the window SHALL be decoded once more in its top-1 language, and the second decode SHALL be kept; the window SHALL keep its `language_uncertain` flag.
+When a window the switch rule held back decodes into segments that repeat one normalised text in at least the policy's `redecode_repeats` adjacent segments, or whose text exceeds the policy's `compression_ratio_threshold`, the window SHALL be decoded once more in its top-1 language, and the second decode SHALL be kept; the window SHALL keep its `language_uncertain` flag.
 
 #### Scenario: A held window whose decode repeats decodes again in its own language
 
@@ -88,14 +103,33 @@ When a window the switch rule held back decodes into segments that repeat one no
 - **THEN** the window decodes once more in its top-1 language, the second decode is kept
 - **AND** `asr_flags` keeps the window's span with reason `language_uncertain`
 
+#### Scenario: A held window whose decode loops decodes again in its own language
+
+- **WHEN** a held-back window's decoded text exceeds `compression_ratio_threshold`
+- **THEN** the window decodes once more in its top-1 language and the second decode is kept
+
 #### Scenario: A held window whose decode does not repeat keeps the held language
 
-- **WHEN** a held-back window's decoded segments show no run of identical normalised text
+- **WHEN** a held-back window's decoded segments show no run of identical normalised text and its text does not exceed `compression_ratio_threshold`
 - **THEN** the window keeps the language it was held in
+
+### Requirement: A Window Whose Decode Loops Decodes Again In The Previous Language
+
+When a window that was not held back decodes into text that exceeds the policy's `compression_ratio_threshold`, and the previous window's language differs from the window's own top-1, the window SHALL be decoded once more in the previous window's language. The second decode SHALL be kept only when its text does not exceed that threshold; otherwise the first decode SHALL be kept. When the previous window's language is the window's own top-1, the window SHALL NOT be decoded again.
+
+#### Scenario: A looping window keeps a clean re-decode in the previous language
+
+- **WHEN** a window that decoded in its own top-1 language loops, the previous window's language differs, and the re-decode in that language does not loop
+- **THEN** the re-decode is kept and the window's language is the previous window's language
+
+#### Scenario: A looping window keeps its first decode when the re-decode loops
+
+- **WHEN** a window that decoded in its own top-1 language loops and its re-decode in the previous window's language also loops
+- **THEN** the first decode is kept
 
 ### Requirement: Batched Decoding Resumes A Window That Stopped Early
 
-When a batched decoding window's last decoded segment ends more than the policy's tail threshold before the window's speech ends, the speech stage SHALL decode the rest of that window again, with its own language detection, up to the policy's round limit. A window with no decoded segment SHALL NOT be resumed. A resumed segment SHALL end no later than its window's speech. The threshold and the limit SHALL be policy data.
+When a batched window stops more than the tail threshold before its speech ends, the rest SHALL decode again with fresh detection, within the round limit; an empty window SHALL NOT be resumed. A resumed segment SHALL end inside its window. A held looping tail SHALL decode once more in its top-1. A tail that still loops, or a looping tail not held, SHALL keep no text and be flagged `language_uncertain`. A segment SHALL start at its first timestamp when inside it. Both are policy data.
 
 #### Scenario: A window that switches language mid-way keeps its second part
 
@@ -112,6 +146,36 @@ When a batched decoding window's last decoded segment ends more than the policy'
 
 - **WHEN** a resumed tail's last segment would end after its window's speech ends
 - **THEN** that segment ends where the window's speech ends
+
+#### Scenario: A held looping tail decodes once in its own language
+
+- **WHEN** a resumed tail was held back by the switch rule and its decoded text exceeds `compression_ratio_threshold`
+- **THEN** the tail decodes once more in its own top-1 language
+
+#### Scenario: A tail that still loops keeps no text
+
+- **WHEN** a resumed tail's decoded text still exceeds `compression_ratio_threshold` after its allowed re-decode, or a looping tail was not held back
+- **THEN** the tail region carries no text
+- **AND** `asr_flags` holds the tail region with reason `language_uncertain`
+
+#### Scenario: A segment starts at its first timestamp
+
+- **WHEN** a decoded segment's first timestamp token states a time after the window's start and inside the segment
+- **THEN** the segment starts at that timestamp rather than at the window's start
+
+### Requirement: Restored Segment Times Skip Removed Speech
+
+When voice-activity restoration leaves a segment's start within the policy's `start_snap_seconds` of the end of a speech interval, a later speech interval exists, and the segment ends after that later interval starts, the segment SHALL start at the later interval's start. The snap distance SHALL be policy data.
+
+#### Scenario: A start before a removed span moves to the next speech interval
+
+- **WHEN** a segment starts within `start_snap_seconds` of the end of one speech interval and ends after the next speech interval starts
+- **THEN** the segment starts at the next speech interval's start
+
+#### Scenario: A start away from a removed span is unchanged
+
+- **WHEN** a segment starts more than `start_snap_seconds` before or after the end of a speech interval
+- **THEN** the segment keeps its restored start
 
 ### Requirement: The ONNX Engine Follows Its Per-Window Switch
 
@@ -191,7 +255,7 @@ A completed speech sidecar SHALL record `asr_languages`, each detected language'
 
 ### Requirement: The Sidecar Flags Doubtful Speech Passages
 
-A completed speech sidecar SHALL record `asr_flags`, time spans that each carry one reason: `repetition` for a segment over the policy's `compression_ratio_threshold`; `language_uncertain` for a window detected below the policy's language threshold, held back by the switch rule, or decoded again in its top-1 language after the held decode repeated. The policy SHALL declare the thresholds and the bound; the decoder SHALL read the same compression threshold. Flags SHALL NOT change the text.
+A completed speech sidecar SHALL record `asr_flags`: `repetition` for a segment over `compression_ratio_threshold`; `language_uncertain` for a window below the language threshold, held by the switch rule, re-decoded after a held decode repeated, or dropped after a looping tail. A blank segment SHALL carry no speech seconds, language mass or span. The policy SHALL declare the thresholds and bound; the decoder SHALL read the same compression threshold. Flags SHALL NOT change the text.
 
 #### Scenario: A repetition loop is flagged
 
@@ -209,6 +273,16 @@ A completed speech sidecar SHALL record `asr_flags`, time spans that each carry 
 - **WHEN** a recording has more flagged passages than the policy's bound
 - **THEN** `asr_flags` holds the bound's number of entries
 - **AND** the sidecar records `asr_flags_truncated: true`
+
+#### Scenario: A segment with no text carries no language span
+
+- **WHEN** a decoded segment's text is blank
+- **THEN** it contributes no speech seconds, language mass or entry to `asr_language_spans`
+
+#### Scenario: A dropped tail region is flagged
+
+- **WHEN** a resumed tail still loops and its text is dropped
+- **THEN** `asr_flags` holds the tail region with reason `language_uncertain`
 
 ### Requirement: The Sidecar Flags A Window Whose Slices Disagree
 
