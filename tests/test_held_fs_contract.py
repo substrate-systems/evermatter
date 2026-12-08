@@ -20,10 +20,10 @@ _requires_native_route = pytest.mark.skipif(
 
 
 def _module():
-    assert importlib.util.find_spec("exomem.held_fs") is not None, (
+    assert importlib.util.find_spec("evermatter.held_fs") is not None, (
         "the held filesystem primitive must be available"
     )
-    return importlib.import_module("exomem.held_fs")
+    return importlib.import_module("evermatter.held_fs")
 
 
 @_requires_native_route
@@ -134,7 +134,7 @@ def test_bounded_read_rejects_oversized_input_without_returning_truncated_bytes(
 
 
 def test_windows_ffi_structures_construct_on_every_supported_interpreter() -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     string, buffer = backend._unicode("leaf.txt")
     attributes = backend.OBJECT_ATTRIBUTES(
         backend.ctypes.sizeof(backend.OBJECT_ATTRIBUTES),
@@ -153,7 +153,7 @@ def test_windows_ffi_structures_construct_on_every_supported_interpreter() -> No
 
 
 def test_windows_extended_rename_payload_binds_posix_replacement_flags() -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     payload = backend._name_payload(
         True,
         1,
@@ -169,7 +169,7 @@ def test_windows_extended_rename_payload_binds_posix_replacement_flags() -> None
 
 
 def test_windows_root_mutation_access_is_explicitly_refused() -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     filesystem = object.__new__(backend.WindowsHeldFilesystem)
     filesystem.descriptor = 7
     filesystem.closed = False
@@ -181,7 +181,7 @@ def test_windows_root_mutation_access_is_explicitly_refused() -> None:
 
 
 def test_windows_root_flush_reopens_only_the_held_directory(monkeypatch) -> None:
-    backend = importlib.import_module("exomem._held_fs_windows")
+    backend = importlib.import_module("evermatter._held_fs_windows")
     filesystem = object.__new__(backend.WindowsHeldFilesystem)
     filesystem.descriptor = 7
     filesystem._root = Path("root")

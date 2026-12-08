@@ -11,8 +11,8 @@ import pytest
 import yaml
 from _identity_pdf import make_pdf
 
-import exomem
-from exomem import (
+import evermatter
+from evermatter import (
     commands,
     extract,
     find_types,
@@ -24,16 +24,16 @@ from exomem import (
     prior_extraction,
     semantic_segments,
 )
-from exomem.find import find
-from exomem.governance import catalog_publication, egress
-from exomem.ocr_facts import (
+from evermatter.find import find
+from evermatter.governance import catalog_publication, egress
+from evermatter.ocr_facts import (
     MAX_EXTRACTION_ENGINE_BYTES,
     OcrFacts,
     engine_with_ocr_text,
     ocr_text_available,
 )
-from exomem.ocr_models import OcrReading, OcrWord
-from exomem.vault import parse_frontmatter
+from evermatter.ocr_models import OcrReading, OcrWord
+from evermatter.vault import parse_frontmatter
 
 # A Tesseract that writes the .txt and the 12-column .tsv real Tesseract writes (the header
 # row, then one row per word), so the whole path from the subprocess to `find` is ours.
@@ -79,9 +79,9 @@ def test_a_word_tesseract_doubts_is_kept_in_the_sidecar_but_never_found(
     vault, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     Image = pytest.importorskip("PIL.Image")
-    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", _fake_tesseract(tmp_path))
+    monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", _fake_tesseract(tmp_path))
     monkeypatch.delenv(ocr_models.WORD_FLOOR_ENV, raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     picture = tmp_path / "label.png"
     Image.new("RGB", (60, 20), "white").save(picture)
     stub = preserve.preserve_bytes(
@@ -114,18 +114,18 @@ def test_page_read_reports_image_ocr_text_availability(
     vault, tmp_path, monkeypatch: pytest.MonkeyPatch, word_floor: str, available: bool, extracted: str
 ) -> None:
     pytest.importorskip("PIL.Image")
-    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", _fake_tesseract(tmp_path))
+    monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", _fake_tesseract(tmp_path))
     monkeypatch.setenv(ocr_models.WORD_FLOOR_ENV, word_floor)
     # These settings used to enable both generators. Supply their dependencies so
     # a legacy call would emit text instead of silently falling back to OCR.
-    monkeypatch.setenv("EXOMEM_VISION_CAPTION", "1")
-    monkeypatch.setenv("EXOMEM_IMAGE_TAGS", "1")
+    monkeypatch.setenv("EVERMATTER_VISION_CAPTION", "1")
+    monkeypatch.setenv("EVERMATTER_IMAGE_TAGS", "1")
     monkeypatch.setitem(
         sys.modules, "transformers",
         SimpleNamespace(pipeline=lambda *args, **kwargs: lambda _image: [{"generated_text": "Automatic caption"}]),
     )
     monkeypatch.setattr(
-        exomem, "image_tags",
+        evermatter, "image_tags",
         SimpleNamespace(compute_tags=lambda _path: ["whiteboard"], format_tags_line=lambda _tags: "Tags: whiteboard"),
         raising=False,
     )
@@ -135,7 +135,7 @@ def test_page_read_reports_image_ocr_text_availability(
         vault, scope="Rental", category="image", filename="label.png", data=picture.read_bytes(),
         description=description,
     )
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     store = media_jobs.MediaJobStore(vault)
     store.enqueue(media_jobs.MediaJob(
         binary_path=vault / stored.path, sidecar_path=vault / stored.sidecar_path, media_type="image"
@@ -164,7 +164,7 @@ def test_page_read_reports_image_ocr_text_availability(
 
 def test_upgrade_publishes_an_old_image_extraction_receipt(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     """An image already computed by an old worker can publish through the upgraded worker."""
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     picture = Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.png"
     stored = preserve.preserve_bytes(
         vault, scope="Rental", category="image", filename="label.png", data=picture.read_bytes()

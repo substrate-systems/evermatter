@@ -1,7 +1,7 @@
 """Real-byte admission and cost probe for the `pair.relation` instrument.
 
 The lean suite collects this file but skips it. The dedicated frozen-verifier CI
-job sets `EXOMEM_RUN_REAL_NLI=1` after downloading the pin's exact declared files.
+job sets `EVERMATTER_RUN_REAL_NLI=1` after downloading the pin's exact declared files.
 """
 
 from __future__ import annotations
@@ -13,15 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from exomem import claims, sensing, sensing_nli
+from evermatter import claims, sensing, sensing_nli
 
 pytestmark = [
     pytest.mark.nli,
     # One CPU model load plus the fixture set is about 50 s on one thread.
     pytest.mark.timeout(600),
     pytest.mark.skipif(
-        os.environ.get("EXOMEM_RUN_REAL_NLI") != "1",
-        reason="real instrument gate requires EXOMEM_RUN_REAL_NLI=1",
+        os.environ.get("EVERMATTER_RUN_REAL_NLI") != "1",
+        reason="real instrument gate requires EVERMATTER_RUN_REAL_NLI=1",
     ),
 ]
 
@@ -68,7 +68,7 @@ def test_cost_per_judgement_stays_inside_the_hourly_budget() -> None:
 
 
 def test_a_recorded_green_verdict_skips_the_fixture_run(tmp_path, monkeypatch) -> None:
-    output = os.environ.get("EXOMEM_TEST_NLI_ADMISSION_OUTPUT")
+    output = os.environ.get("EVERMATTER_TEST_NLI_ADMISSION_OUTPUT")
     evidence = Path(output) if output else tmp_path / "admission.json"
     sensing_nli._ADMITTED.clear()
     sensing_nli._LOADED.clear()

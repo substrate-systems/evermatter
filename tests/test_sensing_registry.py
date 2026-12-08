@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import sensing
+from evermatter import sensing
 
 MAP = sensing.label_map("relation-v1")
 
@@ -168,7 +168,7 @@ def test_fixture_set_covers_every_decisive_label_with_a_twin() -> None:
 
 
 def test_admission_evidence_is_keyed_by_the_fixtures_and_label_map(monkeypatch) -> None:
-    from exomem import sensing_nli
+    from evermatter import sensing_nli
 
     identity = _identity()
     before = sensing_nli._fixture_digest(identity)
@@ -180,7 +180,7 @@ def test_admission_evidence_is_keyed_by_the_fixtures_and_label_map(monkeypatch) 
 def test_the_nli_identity_needs_no_model_import() -> None:
     import sys
 
-    from exomem import sensing_nli
+    from evermatter import sensing_nli
 
     loaded = set(sys.modules)
     identity = sensing_nli.identity()
@@ -193,17 +193,17 @@ def test_the_nli_identity_needs_no_model_import() -> None:
 
 def test_sensing_off_adds_no_per_read_config_io(monkeypatch) -> None:
     """The env var wins without touching the config file, and the config read is memoised."""
-    from exomem import mode
+    from evermatter import mode
 
     reads: list[int] = []
     real = mode.read_config
     monkeypatch.setattr(mode, "read_config", lambda: reads.append(1) or real())
-    monkeypatch.setenv("EXOMEM_SENSING", "off")
+    monkeypatch.setenv("EVERMATTER_SENSING", "off")
     sensing.clear_memo()
     for _ in range(50):
         assert sensing.enabled() is False
     assert reads == []
-    monkeypatch.delenv("EXOMEM_SENSING")
+    monkeypatch.delenv("EVERMATTER_SENSING")
     sensing.clear_memo()
     for _ in range(50):
         assert sensing.enabled() is False
@@ -215,13 +215,13 @@ def test_the_config_memo_follows_the_config_path(tmp_path: Path, monkeypatch) ->
     on, off = tmp_path / "on.json", tmp_path / "off.json"
     on.write_text('{"sensing": "on"}', encoding="utf-8")
     off.write_text('{"sensing": "off"}', encoding="utf-8")
-    monkeypatch.delenv("EXOMEM_SENSING", raising=False)
+    monkeypatch.delenv("EVERMATTER_SENSING", raising=False)
     sensing.clear_memo()
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(on))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(on))
     assert sensing.enabled() is True
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(off))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(off))
     assert sensing.enabled() is False
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(on))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(on))
     assert sensing.enabled() is True
     sensing.clear_memo()
 

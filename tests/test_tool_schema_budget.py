@@ -122,7 +122,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
 # measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# `recall_context.repository`, the key of the session's origin remote that a hook sends so a project's goals reach a
+# session in its repository, added 78 B on 2026-12-05 (serve-goals-for-the-working-subject); the wire measures
+# 36,286 B, and the total and that ceiling round up to 10.
+# The same change lets an agent bind a repository or a folder to its project without computing a hash: `repository`
+# takes the remote URL as well as the key, `workspace` says that a registered project key serves that project's
+# profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`. The
+# wire measures 36,412 B; the total, `recall_context` and `inspect_memory` round up to 10.
+# With `add_record.held` and the `evermatter://` save_episode wording from main, the total rounds the wire up to 10.
+# `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
+# 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
+# the merged wire up to 10.
+TOTAL_BUDGET = 36_980
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -143,7 +154,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2350,
+    "inspect_memory": 2370,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
@@ -155,7 +166,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 2930,
+    "recall_context": 3050,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B.
     "save_episode": 1610,
@@ -166,7 +177,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
+    "upload_files": 2260,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
@@ -180,8 +191,8 @@ CLOUD_ONLY_CEILINGS: dict[str, int] = {
 
 
 def _cloud_total_budget() -> int:
-    from exomem import commands
-    from exomem.public_surface import public_surface
+    from evermatter import commands
+    from evermatter.public_surface import public_surface
 
     surface = public_surface()
     ordinary = set(surface.listed_names(commands.product_commands_for("mcp")))
@@ -280,7 +291,7 @@ def test_published_schemas_do_not_advertise_optional_null(server) -> None:
 def test_compaction_preserves_required_and_array_item_nullability() -> None:
     from jsonschema import validate
 
-    from exomem.command_surface import compact_input_schema
+    from evermatter.command_surface import compact_input_schema
 
     nullable = {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
     schema = {
@@ -326,10 +337,10 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
     """CLI and REST are not agent context: one pointer line, never on the MCP wire."""
     from starlette.testclient import TestClient
 
-    from exomem import semantic_authoring
-    from exomem.__main__ import main
+    from evermatter import semantic_authoring
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-test-key")
     server = _build_server(monkeypatch, tmp_path)
     pointer = semantic_authoring.CLI_REST_POINTER
     assert 'bootstrap(profile="full")' in pointer and "evermatter bootstrap --profile full" in pointer
@@ -357,7 +368,7 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
 def test_a_schema_capture_leaves_the_callers_state_root_alone() -> None:
     """Run from an operator shell, the inherited state root is the live
     service's, and every capture left a `schema_vault-<digest>` directory in it."""
-    caller_root = Path(os.environ["EXOMEM_STATE_ROOT"])
+    caller_root = Path(os.environ["EVERMATTER_STATE_ROOT"])
 
     def entries() -> list[str]:
         return sorted(path.name for path in caller_root.iterdir()) if caller_root.exists() else []

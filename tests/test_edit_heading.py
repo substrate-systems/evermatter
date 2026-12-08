@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands
-from exomem import edit as edit_module
-from exomem import find as find_module
-from exomem import temporal
+from evermatter import commands
+from evermatter import edit as edit_module
+from evermatter import find as find_module
+from evermatter import temporal
 
 NOTE_REL = "Knowledge Base/Notes/Insights/heading-test.md"
 

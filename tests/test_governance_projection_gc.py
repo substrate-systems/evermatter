@@ -9,17 +9,17 @@ from pathlib import Path
 import pytest
 from governance_projection_support import verified_namespace
 
-from exomem import state_paths
-from exomem.governance import (
+from evermatter import state_paths
+from evermatter.governance import (
     projection_gc,
     projection_runtime,
     projection_store,
     projections,
     schema_v4,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.policy import Policy
-from exomem.governance.principal import RequestPrincipal
+from evermatter.governance.decisions import Decision
+from evermatter.governance.policy import Policy
+from evermatter.governance.principal import RequestPrincipal
 
 
 def _key(generation: int) -> projections.ProjectionNamespaceKey:

@@ -28,9 +28,9 @@ from _nag_governance_helpers import (
     seed_page,
 )
 
-from exomem import attention as attention_module
-from exomem import commands, corpus_aware, review_state
-from exomem import find as find_module
+from evermatter import attention as attention_module
+from evermatter import commands, corpus_aware, review_state
+from evermatter import find as find_module
 
 FAMILY = "prediction_window"
 FAMILY_REF = f"exomem://review/family/{FAMILY}"
@@ -68,7 +68,7 @@ def _default_union_paths(vault: Path) -> list[str]:
 
 
 def _carrier_categories(vault: Path) -> dict:
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     block = due_state_module.served(vault)
     return (block or {}).get("categories", {})
@@ -264,7 +264,7 @@ def test_a_quiet_family_removes_only_its_own_rows(vault: Path) -> None:
 
 @pytest.mark.usefixtures("obligations_only")
 def test_a_quiet_family_contributes_nothing_to_any_carrier(vault: Path) -> None:
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -289,8 +289,8 @@ def test_a_quiet_family_counts_zero_for_every_audience(
     second audience only because the first had already spent its emission would
     look identical here. The counts are read directly, before any governor.
     """
-    from exomem import due_state as due_state_module
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import due_state as due_state_module
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -398,7 +398,7 @@ def test_triage_of_an_item_in_a_quiet_family_is_still_allowed(vault: Path) -> No
 def test_a_disposition_survives_a_restart_and_prominence_changes(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import prominence as prominence_module
+    from evermatter import prominence as prominence_module
 
     overdue_prediction(vault)
     recorded = commands.op_triage_memory(vault, ref=FAMILY_REF, action="quiet", why=WHY)
@@ -406,7 +406,7 @@ def test_a_disposition_survives_a_restart_and_prominence_changes(
     # "Restart" for a file-backed store is a fresh store object over the same
     # bytes; nothing is cached in the process that could carry the decision.
     for level in (prominence_module.CANON[0], prominence_module.CANON[-1]):
-        monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+        monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
         assert prominence_module.resolve() == level
 
     store = review_state.ReviewStateStore(vault)
@@ -567,7 +567,7 @@ def test_removing_the_attention_filter_puts_the_quiet_family_back(
 def test_removing_the_carrier_filter_puts_the_quiet_family_back(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import due_state as due_state_module
+    from evermatter import due_state as due_state_module
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -604,7 +604,7 @@ def test_removing_the_advisory_filter_puts_the_quiet_kind_back(
 
 
 def _cli(argv: list[str], capsys) -> tuple[int, str, str]:
-    from exomem.__main__ import main
+    from evermatter.__main__ import main
 
     try:
         code = main(argv)
@@ -792,7 +792,7 @@ def test_the_effect_block_counts_what_each_family_surfaced_and_what_became_of_it
     owner could not tell whether sensing had any effect at all. The carriers
     stamped no family, and a family only an audit can list must say `unknown`
     rather than a `cleared` of 0 that reads as "nothing happened"."""
-    from exomem import due_state
+    from evermatter import due_state
 
     for slug in ("nag-open", "nag-dismissed", "nag-deleted"):
         overdue_prediction(vault, slug)
@@ -838,8 +838,8 @@ def test_the_effect_window_is_chosen_by_the_caller_within_one_to_ninety_days(vau
     range, never clamped into a window the owner did not ask for."""
     import datetime as dt
 
-    from exomem.command_surface import resolve_invocation
-    from exomem.writer_lease import invoke_command
+    from evermatter.command_surface import resolve_invocation
+    from evermatter.writer_lease import invoke_command
 
     def effect(**kwargs) -> dict:
         return commands.op_review_memory(vault, mode="dispositions", **kwargs)["effect"]
@@ -863,7 +863,7 @@ def test_the_effect_window_is_chosen_by_the_caller_within_one_to_ninety_days(vau
 def test_a_due_state_delivery_is_charged_to_its_family(vault: Path) -> None:
     """The carrier stamped no family, so a family that reached the agent only on
     a due-state block showed no effect at all."""
-    from exomem import due_state
+    from evermatter import due_state
 
     overdue_prediction(vault, "nag-carried")
     scratch_page(vault)
@@ -939,7 +939,7 @@ def test_an_unreadable_dreamer_sidecar_leaves_every_upkeep_family_unknown(
     healthy sidecar that a write was holding."""
     import sqlite3
 
-    from exomem import dreamer_families, dreamer_store
+    from evermatter import dreamer_families, dreamer_store
 
     sidecar = dreamer_store.sidecar_path(vault)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
@@ -975,8 +975,8 @@ def test_an_unreadable_dreamer_sidecar_leaves_every_upkeep_family_unknown(
 def test_the_dismissal_and_effect_counts_are_served_to_the_owner_only(vault: Path) -> None:
     """Both counts reduce every decision record, withheld pages' included, so a
     count served to another audience moves with pages it may not see."""
-    from exomem.governance import egress, membership, policy
-    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+    from evermatter.governance import egress, membership, policy
+    from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     overdue_prediction(vault)
     scratch_page(vault)
@@ -1017,7 +1017,7 @@ def test_the_dispositions_view_counts_dismissals_without_an_audit(
 ) -> None:
     """It ran the whole attention pass to count dismissals, and timed out after
     five minutes on the owner's vault. The records already carry the family."""
-    from exomem import audit as audit_module
+    from evermatter import audit as audit_module
 
     overdue_prediction(vault)
     scratch_page(vault)

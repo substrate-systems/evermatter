@@ -7,11 +7,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import lexstore, tag_variants
-from exomem.collection_store.preview import preview_store
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
-from exomem.vault_store import write
+from evermatter import lexstore, tag_variants
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import write
 
 
 def _note(name, tags):

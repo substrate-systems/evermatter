@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from exomem import query_compat, query_data
-from exomem import structured_collections as collections
-from exomem.collection_store.reader import StoreAdapter
-from exomem.query_engine import legacy, runtime, sqlite
+from evermatter import query_compat, query_data
+from evermatter import structured_collections as collections
+from evermatter.collection_store.reader import StoreAdapter
+from evermatter.query_engine import legacy, runtime, sqlite
 from test_collection_store_writer import CID, create
 from test_collection_store_writer import store as store
 from test_collection_store_writer import KEY, OTHER, manifest_path, manifest_text
@@ -136,7 +136,7 @@ def test_sum_preserves_python_compensated_reduction_not_sqlite_sum(store):
 
 def test_matching_withheld_sibling_is_absent_before_value_evaluation(store):
     """A secret matching row must not affect the filter, aggregate or projector, nor be decoded."""
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter.governance.principal import owner_principal, request_scope
     from test_governance_egress import _external, write_rule, write_scope
 
     create(store)

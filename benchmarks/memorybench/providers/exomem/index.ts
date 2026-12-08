@@ -23,8 +23,8 @@ import {
   type ServiceDescriptor,
 } from "../_guest_transport"
 
-// Launch provenance: EXOMEM_VAULT_PATH binds the owned vault and
-// EXOMEM_REST_API_KEY is generated for the isolated loopback service.
+// Launch provenance: EVERMATTER_VAULT_PATH binds the owned vault and
+// EVERMATTER_REST_API_KEY is generated for the isolated loopback service.
 
 type EnsureService = (containerTag: string) => Promise<ServiceDescriptor>
 type Post = (

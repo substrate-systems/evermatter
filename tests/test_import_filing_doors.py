@@ -13,8 +13,8 @@ import test_import_filing as filing_tests
 import test_single_purpose_tools_mcp as pilot_mcp
 from test_single_purpose_tools_mcp import _call, _session
 
-from exomem import import_filing
-from exomem.cloud_import_windows import McpCell
+from evermatter import import_filing
+from evermatter.cloud_import_windows import McpCell
 
 # Fixtures bound by name: the server over the fixture vault, and the private journal folder that filing needs.
 _private_journal_folder = filing_tests._private_journal_folder

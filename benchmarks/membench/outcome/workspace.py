@@ -1,6 +1,6 @@
 """Where the outcome suites keep their data, and which upstream commits they run against.
 
-One definition of each: the run root (``EXOMEM_OUTCOME_ROOT``) and the pinned upstream
+One definition of each: the run root (``EVERMATTER_OUTCOME_ROOT``) and the pinned upstream
 checkouts (``LOCKFILE.json``). Every suite module reads them from here.
 """
 
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_RUN_ROOT = "/var/tmp/exomem-outcome-evals"
-RUN_ROOT = Path(os.environ.get("EXOMEM_OUTCOME_ROOT", DEFAULT_RUN_ROOT))
+RUN_ROOT = Path(os.environ.get("EVERMATTER_OUTCOME_ROOT", DEFAULT_RUN_ROOT))
 LOCKFILE = Path(__file__).with_name("LOCKFILE.json")
 
 

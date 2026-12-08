@@ -108,7 +108,7 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 - **WHEN** the policy is blocked while a page is derived
 - **THEN** the derivation records no scope set for the page
 - **AND** the evaluation of a blocked policy never reads as an empty scope set
-- **AND** recovery from the blocked policy moves the epoch, because the blocked fingerprint differs from the recovered one, so the pass records the page
+- **AND** the store queues the page for the scope-set pass, so the pass records the page once the policy recovers, also when recovery returns an epoch that the pass already finished
 
 #### Scenario: A fail-closed access file changes no scope set
 
@@ -211,13 +211,19 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 
 ### Requirement: A restricted read equals the vault without the pages withheld from the reader
 
-In store mode, a read by a caller that a filter applies to SHALL return the result that the same read returns for that caller on the vault with the caller's withheld pages removed. A withheld page is a page that the read neither shows nor turns into a notice. The only differences SHALL be five effects and four exceptions, each named in the scenarios. An unfenced owner sees none of the five effects. A fenced owner is a filtering caller and sees them.
+In store mode, a read by a caller that a filter applies to SHALL return the result that the same read returns for that caller on the vault with the caller's withheld pages removed. A withheld page is a page that the read neither shows nor turns into a notice. The only differences SHALL be six effects, four exceptions and the listing exception, each named in the scenarios. An unfenced owner sees none of the six effects. A fenced owner is a filtering caller and sees them.
 
 #### Scenario: A withheld page does not take a candidate slot
 
 - **WHEN** a restricted caller runs `find` and many withheld pages match the query better than any released page
 - **THEN** the caller receives the released pages that the same read returns on the vault without the withheld pages
 - **AND** no withheld page uses a slot that a released page could fill
+
+#### Scenario: A match through a withheld child does not rank
+
+- **WHEN** in store mode a restricted caller runs `find`, and a page that the caller may see matches the query only through the text of a withheld child, such as a video whose only match is its withheld scene frame
+- **THEN** the page does not rank, as on the vault without the withheld pages
+- **AND** the result does not show that the withheld child matched
 
 #### Scenario: A graph hop through a withheld page breaks the path
 
@@ -276,7 +282,13 @@ In store mode, a read by a caller that a filter applies to SHALL return the resu
 
 - **WHEN** a filtering caller reads a bridge, a pending identity duplicate, or a derived name mention of a name that matches a released page and a withheld page, or a filtering writer's write-path check meets a withheld page
 - **THEN** the bridge discloses its abstraction of withheld sources as it does today, the duplicate follows today's identity rule, the name mention counts as ambiguous for every caller, and the write-path check sees the withheld page and refuses a colliding spelling
-- **AND** these four are the exceptions to the rule above
+- **AND** these four, with the listing exception below, are the exceptions to the rule above
+
+#### Scenario: A restricted listing leaves out entries it cannot tie to a released page
+
+- **WHEN** a filtering caller reads a generated listing that holds an entry naming no page (such as a moved page), an entry naming a folder that holds only withheld pages, or a `log.md` entry for a withheld page
+- **THEN** the listing omits each such entry, although the vault without the withheld pages could still show it
+- **AND** this is the listing exception: a listing entry is free text that the store cannot tie to a released page, and an append-only log keeps entries that deleting a page would not remove, so the restricted listing errs toward leaving such entries out
 
 ### Requirement: A read never uses a page's withheld state to choose its result
 

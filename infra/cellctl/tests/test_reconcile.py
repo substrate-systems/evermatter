@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
+import urllib3.exceptions
 
 from cellctl import alerts, db, reconcile
 from cellctl.capacity import CapacityObservation, LocalCapacityObservation
@@ -81,6 +82,17 @@ class FakeClusterGateway:
         # Server-side apply's field ownership of each StatefulSet's annotations, by namespace:
         # the keys a patch (an Update entry) owns, which an apply that omits them keeps.
         self.patch_owned: dict[str, set[str]] = {}
+        # The qualification record's backupRetentionFloor (None while unset); a read that is set to fail raises as
+        # the real client does on an unreachable API.
+        self.retention_floor: str | None = None
+        self.retention_floor_read_fails = False
+        self.retention_floor_reads = 0
+
+    def backup_retention_floor(self) -> str | None:
+        self.retention_floor_reads += 1
+        if self.retention_floor_read_fails:
+            raise TimeoutError("the API server did not answer")
+        return self.retention_floor
 
     def observe(self, cell_id: str, namespace: str) -> ClusterObservation:
         return self.observations.get(cell_id, ClusterObservation())
@@ -109,6 +121,9 @@ class FakeClusterGateway:
             self.applied[key] = manifest
             if manifest["kind"] == "StatefulSet":
                 self.events.append(("apply_statefulset", key[0], manifest["spec"]["replicas"]))
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.events.append(("probe_image_admission", namespace, image))
 
     def delete_namespace(self, name: str) -> None:
         self.deleted_namespaces.add(name)
@@ -382,6 +397,81 @@ async def test_an_old_cells_backup_job_keeps_its_stored_key_and_the_founder_buck
         assert not env["RESTIC_REPOSITORY"].startswith("s3:https://s3.cell-data.example")
         assert env["AWS_ACCESS_KEY_ID"] == {"name": "cell-credentials", "key": "b2-key-id"}
         assert env["AWS_SECRET_ACCESS_KEY"] == {"name": "cell-credentials", "key": "b2-key-secret"}
+    finally:
+        await connection.close()
+
+
+def _job_retention(job: dict) -> str:
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    command = container["command"] + container.get("args", [])
+    return command[command.index("--retention") + 1]
+
+
+async def _two_passes_of_one_backup_hold(connection, cluster: FakeClusterGateway, change_between_passes) -> list[str]:
+    """Run a qualified fleet's nightly backup hold through two passes that render the backup Job, and return the
+    retention of each. Between them the second pass observes the Job the first one created, as ClusterClient does."""
+
+    config = dataclasses.replace(_cluster_config(), require_qualified_images=True)
+    window = datetime(2026, 1, 1, 2, tzinfo=UTC)
+    cell_id = "aaaaaaaaaaaaaaaa"
+    hetzner = FakeHetznerVolumeProvider()
+    stopped = {"pod_exists": False, "pod_uses_volume": False, "pod_ready": False}
+    for now in (window - timedelta(hours=3),) * 3 + (window, window + timedelta(minutes=1)):
+        await reconcile.reconcile_once(connection, cluster, hetzner, _secrets_config(), config, now=now)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, **(stopped if now >= window else {}))
+    first = _job_retention(cluster.jobs[-1])
+    change_between_passes()
+    cluster.observations[cell_id] = _observed_from_applied(
+        cluster, cell_id, backup_job_running=True, backup_job_retention=first, **stopped)
+    await reconcile.reconcile_once(
+        connection, cluster, hetzner, _secrets_config(), config, now=window + timedelta(minutes=2))
+    return [first, _job_retention(cluster.jobs[-1])]
+
+
+async def test_a_qualified_fleet_backs_up_hourly_once_the_record_sets_the_floor(cell_db: CellDatabase) -> None:
+    # The floor reaches the Job cellctl creates: admission refuses a daily backup under it, so a Job that
+    # still said daily would be refused and the cell would never back up.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    cluster.retention_floor = "hourly"
+    try:
+        assert await _two_passes_of_one_backup_hold(connection, cluster, lambda: None) == ["hourly", "hourly"]
+        assert cluster.retention_floor_reads == 1
+    finally:
+        await connection.close()
+
+
+async def test_a_backup_hold_keeps_hourly_when_a_failed_read_clears_on_the_next_pass(cell_db: CellDatabase) -> None:
+    # A failed read renders hourly. A later pass that read daily would change the Job's immutable template,
+    # and the apiserver's 422 would park the cell for the rest of the hold.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    cluster.retention_floor_read_fails = True
+
+    def the_read_recovers_with_no_floor() -> None:
+        cluster.retention_floor_read_fails = False
+
+    try:
+        assert await _two_passes_of_one_backup_hold(
+            connection, cluster, the_read_recovers_with_no_floor) == ["hourly", "hourly"]
+    finally:
+        await connection.close()
+
+
+async def test_a_backup_hold_keeps_daily_when_the_operator_sets_the_floor_during_it(cell_db: CellDatabase) -> None:
+    # The Job that already runs keeps the retention it started with; the floor applies from the next hold.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+
+    def the_operator_sets_the_floor() -> None:
+        cluster.retention_floor = "hourly"
+
+    try:
+        assert await _two_passes_of_one_backup_hold(
+            connection, cluster, the_operator_sets_the_floor) == ["daily", "daily"]
     finally:
         await connection.close()
 
@@ -3541,5 +3631,159 @@ async def test_a_prepare_job_the_apiserver_fails_to_answer_stops_the_pass_creati
         assert cluster.prepare_attempts == 1
         rows = {row.cell_id: row for row in await db.select_all_rows(connection)}
         assert rows[first].hold_kind == "upgrade"  # the pass went on to start the owner's upgrade
+    finally:
+        await connection.close()
+
+
+class _ProbeErrorsGateway(FakeClusterGateway):
+    """The probe answers with the error scripted for a namespace, or admission otherwise."""
+
+    def __init__(self, errors: dict[str, BaseException]) -> None:
+        super().__init__()
+        self.errors = errors
+        self.probed: list[str] = []
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.probed.append(namespace)
+        if namespace in self.errors:
+            raise self.errors[namespace]
+        super().probe_image_admission(namespace, image)
+
+
+async def test_the_probe_pass_stops_after_the_first_error_that_is_not_a_refusal() -> None:
+    first, second = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+    rows = [_clean_row(first), _clean_row(second)]
+    cluster = _ProbeErrorsGateway({
+        namespace_name(first): ApiException(status=500, reason="the image policy webhook is unavailable"),
+    })
+
+    probed = await reconcile._probe_upgrade_candidates(cluster, rows, {first, second}, IMAGE_B)
+
+    assert probed == set()
+    assert cluster.probed == [namespace_name(first)]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib3.exceptions.MaxRetryError(None, "https://cluster.invalid", None),
+        urllib3.exceptions.ReadTimeoutError(None, "/", "read timed out"),
+    ],
+    ids=["connection", "timeout"],
+)
+async def test_a_probe_transport_error_defers_the_candidate_instead_of_raising(error) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    cluster = _ProbeErrorsGateway({namespace_name(cell_id): error})
+
+    probed = await reconcile._probe_upgrade_candidates(cluster, [_clean_row(cell_id)], {cell_id}, IMAGE_B)
+
+    assert probed == set()
+    assert cluster.probed == [namespace_name(cell_id)]
+
+
+async def test_a_refused_probe_logs_its_cell_status_and_reason(caplog) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    cluster = _ProbeErrorsGateway({
+        namespace_name(cell_id): ApiException(status=403, reason="refused by the test"),
+    })
+
+    with caplog.at_level(logging.ERROR, logger="cellctl"):
+        probed = await reconcile._probe_upgrade_candidates(cluster, [_clean_row(cell_id)], {cell_id}, IMAGE_B)
+
+    assert probed == {cell_id}
+    assert [record.getMessage() for record in caplog.records] == [
+        "cellctl: the image admission probe of cell aaaaaaaaaaaaaaaa was refused: "
+        "status=403 reason=refused by the test"
+    ]
+    assert [record.levelno for record in caplog.records] == [logging.ERROR]
+
+
+class _ImageProbeOutageGateway(FakeClusterGateway):
+    """The StatefulSet image admission webhook cannot answer until `admission_answers` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.probe_attempts = 0
+        self.admission_answers = False
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.probe_attempts += 1
+        if not self.admission_answers:
+            raise ApiException(status=500, reason="the image policy webhook is unavailable")
+        super().probe_image_admission(namespace, image)
+
+
+async def test_a_candidate_whose_image_probe_does_not_answer_starts_no_upgrade_until_it_answers(
+    cell_db: CellDatabase,
+) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _ImageProbeOutageGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", now, cell_id)
+        finally:
+            await owner.close()
+        await _set_cell_image(cell_db, IMAGE_B)
+
+        await _pass(connection, cluster, now)
+
+        row = (await db.select_all_rows(connection))[0]
+        statefulset = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+        assert cluster.probe_attempts == 1
+        assert row.hold_kind is None
+        assert statefulset["spec"]["replicas"] == 1
+        assert statefulset["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_A
+        assert ("apply_statefulset", namespace_name(cell_id), 0) not in cluster.events
+
+        cluster.admission_answers = True
+        await _pass(connection, cluster, now + timedelta(seconds=5))
+
+        row = (await db.select_all_rows(connection))[0]
+        assert cluster.probe_attempts == 2
+        assert row.hold_kind == "upgrade"
+    finally:
+        await connection.close()
+
+
+class _AdmissionRefusingGateway(_RefusingGateway):
+    """Both the probe and the real target apply refuse the image, as the deploy tier does for an unsigned one."""
+
+    def __init__(self, cell_id: str) -> None:
+        super().__init__(cell_id, 403, only_image=IMAGE_B)
+        self.probe_attempts = 0
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        self.probe_attempts += 1
+        raise ApiException(status=403, reason="refused by the test")
+
+
+async def test_a_refused_image_probe_still_reaches_the_existing_target_rejected_path(
+    cell_db: CellDatabase,
+) -> None:
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = _AdmissionRefusingGateway(cell_id)
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        await _set_cell_image(cell_db, IMAGE_B)
+        now = await _drive_to_first_target_apply(connection, cluster, cell_id, now)
+        assert cluster.probe_attempts == 1
+
+        cluster.armed = True
+        await _pass(connection, cluster, now)
+
+        rollout = await db.read_rollout(connection)
+        row = (await db.select_all_rows(connection))[0]
+        assert (rollout.paused, rollout.error_code, row.last_error_code) == (True, "TARGET_REJECTED", "TARGET_REJECTED")
+        statefulset = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+        assert statefulset["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_A
+        assert statefulset["spec"]["replicas"] == 1
     finally:
         await connection.close()

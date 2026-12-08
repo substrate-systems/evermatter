@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import epistemic_graph
+from evermatter import epistemic_graph
 
 A = "Knowledge Base/Notes/Insights/a.md"
 B = "Knowledge Base/Notes/Insights/b.md"
@@ -127,7 +127,7 @@ def test_empty_keys_available_noop(tmp_path: Path) -> None:
 
 def test_disabled_index_is_temporarily_unavailable(tmp_path: Path, monkeypatch) -> None:
     _built(tmp_path / "vault")
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     result = epistemic_graph.EpistemicGraphIndex(tmp_path / "vault").relation_participants(
         ["supports"]
     )
@@ -210,7 +210,7 @@ def test_participant_validation_is_bounded_by_unique_endpoints(tmp_path: Path, m
     idx = epistemic_graph.EpistemicGraphIndex(vault)
     idx.rebuild_all()
 
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     original = recall_policy._admitted_relative
     calls: list[str] = []
@@ -305,7 +305,7 @@ def test_relation_edges_reports_disabled_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     idx = _built(tmp_path / "vault")
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     result = idx.relation_edges(["supports"])
     assert result.status == "temporarily_unavailable"
     assert result.edges == ()

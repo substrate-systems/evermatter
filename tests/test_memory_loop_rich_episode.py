@@ -26,7 +26,7 @@ from epistemic.memory_loop import observation as obs
 from epistemic.memory_loop import rich_episode as fx
 from epistemic.memory_loop.contract import read_state
 
-from exomem.public_artifact_privacy import assert_public_artifacts_clean
+from evermatter.public_artifact_privacy import assert_public_artifacts_clean
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -48,7 +48,7 @@ def test_the_module_pins_match_the_digests() -> None:
 
 
 def test_every_candidate_names_its_home_route_disposition_and_provenance() -> None:
-    from exomem import episode_model
+    from evermatter import episode_model
 
     for candidate in fx.CANDIDATES:
         assert candidate.homes and candidate.routes and candidate.dispositions, candidate.key
@@ -63,7 +63,7 @@ def test_the_episode_covers_every_shape_the_task_names() -> None:
     # An existing supplier, hydrated rather than duplicated.
     assert by_key["delivery-day"].homes == ("existing:org_wrenfold",)
     # A dynamic equipment type: registered by the world, not a core type.
-    from exomem import entity_types
+    from evermatter import entity_types
 
     assert "equipment" not in entity_types.ENTITY_TYPE_IDS
     assert [seed.type_id for seed in fx.WORLD.types] == ["equipment"]
@@ -209,7 +209,7 @@ def _copy(built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     source, world = built
     root = tmp_path / "vault"
     shutil.copytree(source, root)
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(root))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(root))
     return root, world
 
 
@@ -220,7 +220,7 @@ def test_the_pre_capture_state_is_frozen(built) -> None:
 
 
 def test_the_world_registers_equipment_and_shares_the_owner_name(built) -> None:
-    from exomem import entity_types
+    from evermatter import entity_types
 
     root, world = built
     assert entity_types.load_entity_types(root).resolve("equipment").id == "equipment"
@@ -270,7 +270,7 @@ def _trial_bake_leaf(root: Path) -> dict:
     """The trial bake as an ``append-record`` episode leaf, in the shape the
     episode Records leaf takes."""
 
-    from exomem import commands
+    from evermatter import commands
 
     collection = fx.BAKE_LOG.manifest_path
     snapshot = commands.op_record_memory(root, action="inspect", collection=collection)["snapshot"]
@@ -303,9 +303,9 @@ def test_the_episode_surface_runs_the_trial_bake_as_a_records_leaf(
     was the fixture's expected red until the episode Records leaf landed
     (close-memory-loop 3.5)."""
 
-    from exomem import commands, episode_workflow
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands, episode_workflow
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     root, world = _copy(built, tmp_path, monkeypatch)
     monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
@@ -361,14 +361,14 @@ TODAY = dt.date(2026, 9, 24)
 
 
 def _command(name: str):
-    from exomem import commands
+    from evermatter import commands
 
     return next(item for item in commands.PRODUCT_COMMANDS if item.name == name)
 
 
 def _edit(root: Path, path: str, old: str, new: str) -> None:
-    from exomem import writer_lease
-    from exomem.vault import content_hash
+    from evermatter import writer_lease
+    from evermatter.vault import content_hash
 
     text = (root / path).read_text(encoding="utf-8")
     writer_lease.invoke_command(
@@ -388,8 +388,8 @@ def _edit(root: Path, path: str, old: str, new: str) -> None:
 def _edit_reviewed(root: Path, path: str, old: str, new: str) -> None:
     """An edit to a page whose saved relation review must be renewed first."""
 
-    from exomem import commands
-    from exomem.vault import content_hash
+    from evermatter import commands
+    from evermatter.vault import content_hash
 
     operation = {
         "kind": "replace_string",
@@ -415,8 +415,8 @@ def _edit_reviewed(root: Path, path: str, old: str, new: str) -> None:
 
 
 def _append_body(root: Path, path: str, extra: str) -> None:
-    from exomem import writer_lease
-    from exomem.vault import content_hash
+    from evermatter import writer_lease
+    from evermatter.vault import content_hash
 
     text = (root / path).read_text(encoding="utf-8")
     writer_lease.invoke_command(
@@ -433,7 +433,7 @@ def _append_body(root: Path, path: str, extra: str) -> None:
 
 
 def _note(root: Path, title: str, slug: str, body: str) -> str:
-    from exomem import note
+    from evermatter import note
 
     arguments = {
         "vault_root": root,
@@ -477,7 +477,7 @@ def _scripted_capture(
     outcome: str = "denser crumb, cause unclear",
     rye_title: str = "Wrenfold stoneground rye",
 ) -> None:
-    from exomem import commands, link
+    from evermatter import commands, link
 
     link.link(
         root,
@@ -585,7 +585,7 @@ def test_resolving_the_ambiguous_owner_fails(built, tmp_path: Path, monkeypatch:
 
 
 def test_a_duplicate_supplier_fails_hydration(built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
@@ -634,9 +634,9 @@ def test_a_product_home_titled_for_the_flour_is_still_the_product_home(
 def _recap(root: Path, **fields) -> dict:
     """An ``episode_memory`` recap: retained input, never a destination."""
 
-    from exomem import commands
-    from exomem import schema as schema_module
-    from exomem.governance.principal import owner_principal, request_scope
+    from evermatter import commands
+    from evermatter import schema as schema_module
+    from evermatter.governance.principal import owner_principal, request_scope
 
     with request_scope(owner_principal(surface="mcp")):
         return commands.op_episode_memory(
@@ -665,7 +665,7 @@ def test_probe_p5_a_correct_capture_with_an_episode_recap_passes(
 def test_probe_p6_an_owner_resolved_on_a_new_page_fails(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
@@ -678,7 +678,7 @@ def test_probe_p6_an_owner_resolved_on_a_new_page_fails(
 def test_an_unresolved_owner_name_on_the_cabinet_is_not_a_resolution(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import link
+    from evermatter import link
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
@@ -730,7 +730,7 @@ def test_a_possibility_recorded_as_a_future_record_is_misrouted(
     """Records hold observed outcomes: a structured row dated after the turn is
     intent misrouted into Records, while a line noting it stays quiet."""
 
-    from exomem import commands
+    from evermatter import commands
 
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)

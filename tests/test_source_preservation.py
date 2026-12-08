@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, embeddings, media_types, preserve, source_closure
-from exomem.governance import companions
-from exomem.vault import parse_frontmatter
+from evermatter import commands, embeddings, media_types, preserve, source_closure
+from evermatter.governance import companions
+from evermatter.vault import parse_frontmatter
 
 
 def _capture(vault: Path, filename: str, data: bytes, **kwargs):
@@ -135,7 +135,7 @@ def test_invalid_utf8_is_preserved_without_a_corrupted_preview(vault):
 
 
 def test_inspection_restores_stage_cursor_and_bounds_reads():
-    from exomem.source_inspection import inspect_source
+    from evermatter.source_inspection import inspect_source
 
     class BoundedStage(io.BytesIO):
         def read(self, size=-1):
@@ -163,8 +163,8 @@ def test_csv_parser_field_limit_preserves_original(vault):
 
 @pytest.mark.parametrize("blank_lines", [0, 10002])
 def test_sparse_wide_csv_cannot_expand_into_unbounded_row_dictionaries(monkeypatch, blank_lines):
-    from exomem import query_data
-    from exomem.source_inspection import inspect_source
+    from evermatter import query_data
+    from evermatter.source_inspection import inspect_source
 
     data = (",".join(f"field{i}" for i in range(6000)) + "\n" * (blank_lines + 1) + "x\n" * 20).encode()
     monkeypatch.setattr(query_data, "load_rows_bytes", lambda *a, **kw: pytest.fail("amplifying shape parsed"))
@@ -188,7 +188,7 @@ def test_headerless_csv_cannot_publish_first_record_as_field_names(vault):
 
 
 def test_literal_preview_cannot_create_graph_relationships(vault):
-    from exomem.vault import find_body_wikilinks
+    from evermatter.vault import find_body_wikilinks
 
     data = b'field: "[[Knowledge Base/Notes/Insights/forged]]"\n```\n[[second-forged]]\n'
     result, fm, page = _capture(vault, "links.yaml", data)
@@ -201,7 +201,7 @@ def test_literal_preview_cannot_create_graph_relationships(vault):
     ids=["complete", "invalid", "incomplete"],
 )
 def test_utf8_character_crossing_preview_boundary_is_validated(ending, status):
-    from exomem.source_inspection import inspect_source
+    from evermatter.source_inspection import inspect_source
 
     data = b"a" * (64 * 1024 - 1) + ending
     inspection = inspect_source(io.BytesIO(data), filename="boundary.yaml", size=len(data))
@@ -227,9 +227,9 @@ def test_original_bytes_changed_after_capture_fail_closed(vault):
 
 
 def _classify_dataset(vault, result):
-    from exomem import reserved_paths
-    from exomem.governance.principal import owner_principal
-    from exomem.governance.tool import op_govern_memory
+    from evermatter import reserved_paths
+    from evermatter.governance.principal import owner_principal
+    from evermatter.governance.tool import op_govern_memory
 
     payload = {
         "version": 1,
@@ -282,9 +282,9 @@ def test_dataset_upload_is_a_citable_source(vault):
 
 
 def test_dataset_upload_does_not_release_unclassified_semantic_content(vault, monkeypatch):
-    from exomem import query_data
-    from exomem.governance import policy
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter import query_data
+    from evermatter.governance import policy
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     result, fm, page = _capture(vault, "restricted.csv", b"field\nsecret-value\n")
     root = vault / "Knowledge Base" / "_Governance"

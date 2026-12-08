@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
+import urllib3.exceptions
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
@@ -98,6 +99,7 @@ from .manifests import (
     STORAGE_CLASS,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
+    BackupRetention,
     CellManifestSpec,
     ResourceSettings,
     backup_job_store,
@@ -586,6 +588,8 @@ class ClusterConfig:
     enforce_pod_templates: bool = False
     require_qualified_images: bool = False
     import_registration_url: str = ""
+    # The executor's export origin plus its path, which the chart sets with the protected-exports switch. "" is off.
+    export_executor_url: str = ""
     # The namespace of the protected executor, which the import registration policy names as its one peer.
     protected_executor_namespace: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
@@ -733,6 +737,11 @@ class ClusterConfig:
     def import_registration_for(self, observation: ClusterObservation) -> str:
         return self.import_registration_url if observation.namespace_import_registration else ""
 
+    def export_executor_for(self, observation: ClusterObservation) -> str:
+        """The executor URL for a cell's protected exports; "" until the switch is on and enrolment labelled the
+        namespace. It is not part of the render digest: only an export applies the policy and Jobs that use it."""
+        return self.export_executor_url if observation.namespace_protected_exports else ""
+
     def media_slot_for_cell(self, cell_id: str) -> str:
         selected = self.media_slot_all_cells or cell_id in self.media_slot_cell_ids
         return self.media_slot_url if selected else ""
@@ -766,7 +775,9 @@ class ClusterGateway:
         self, cells: dict[str, str]
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
+    def probe_image_admission(self, namespace: str, image: str) -> None: ...  # pragma: no cover
     def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
+    def backup_retention_floor(self) -> str | None: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
     def delete_cell_secrets(self, namespace: str, *, cell_id: str) -> bool: ...  # pragma: no cover
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool: ...  # pragma: no cover
@@ -877,6 +888,7 @@ def _augment_deletion_observation(
     storage: StorageConfig = DEFAULT_STORAGE,
     backup_listing=None,
     staging: Callable[[], StagedObjects] | None = None,
+    exports_purged: bool = True,
 ) -> ClusterObservation:
     """D10's absence proofs. The K8s Namespace's disappearance already shows
     up as `namespace_exists` on the base observation; the PV, the Hetzner
@@ -921,7 +933,10 @@ def _augment_deletion_observation(
     prefix = cell_object_prefix(row.cell_id)
     # Exports and imports are staged under the cell's prefix whichever cell it is, and no row tracks
     # them once the cell is gone: only a listing proves the staging bucket holds none of its data.
-    staging_objects_absent_confirmed = pv_absent_confirmed and staging is not None and staging().absent(prefix)
+    # An enrolled cell's `exports/` prefix is the executor's; cellctl's key cannot list it, so the executor's purge
+    # stamp stands for it (`exports_purged`).
+    staging_objects_absent_confirmed = (
+        pv_absent_confirmed and exports_purged and staging is not None and staging().absent(prefix))
     # The locked bucket holds no old cell's backups, so counting its versions says nothing for one.
     if staging_objects_absent_confirmed and backup_listing is not None and not row.has_stored_object_store_key:
         _log_locked_backup_versions(backup_listing, row.cell_id, prefix)
@@ -1237,6 +1252,47 @@ def _run_prepare_jobs(
                 # A slow or absent verifier makes every create wait the webhook's timeout (20 s) too, once per
                 # node and pass, so no more prepare Jobs are created in this pass. The next pass tries again.
                 return
+
+
+async def _probe_upgrade_candidates(
+    cluster: ClusterGateway,
+    rows: list[CellRow],
+    upgrade_candidates: set[str],
+    cell_image: str | None,
+) -> set[str]:
+    """The candidates whose target image change admission answered, bounded to one outage wait per pass."""
+
+    rows_by_id = {row.cell_id: row for row in rows}
+    probed: set[str] = set()
+    for candidate in sorted(upgrade_candidates):
+        target = target_image(rows_by_id[candidate], cell_image)
+        if target is None:
+            continue
+        try:
+            # A cell stopped for an upgrade that admission cannot admit stays down at least until the target apply.
+            await asyncio.to_thread(cluster.probe_image_admission, namespace_name(candidate), target)
+        except ApiException as error:
+            if _is_refusal(error):
+                logger.error(
+                    "cellctl: the image admission probe of cell %s was refused: status=%s reason=%s",
+                    candidate, error.status, error.reason,
+                )
+                # The real first target apply records the refusal through the existing TARGET_REJECTED path.
+                probed.add(candidate)
+                continue
+            logger.error(
+                "cellctl: the image admission probe of cell %s failed: status=%s reason=%s",
+                candidate, error.status, error.reason,
+            )
+            break
+        except urllib3.exceptions.HTTPError as error:
+            logger.error(
+                "cellctl: the image admission probe of cell %s could not reach the apiserver: %s",
+                candidate, type(error).__name__,
+            )
+            break
+        probed.add(candidate)
+    return probed
 
 
 def _select_backup_candidates(
@@ -2255,6 +2311,9 @@ async def reconcile_once(
             qualification=qualification,
         )
         _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config, qualification)
+        upgrade_candidates = await _probe_upgrade_candidates(
+            cluster, non_deleted_rows, upgrade_candidates, cell_image,
+        )
         await _publish_canary_wait(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
@@ -2322,6 +2381,7 @@ async def reconcile_once(
     export_slots = ExportSlots(config.export_concurrency_per_node, [
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
     managed_work: set[str] = set()
+    default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -2352,6 +2412,7 @@ async def reconcile_once(
                 export_slots=export_slots,
                 fleet_observations=observations,
                 managed_work=managed_work,
+                default_backup_retention=default_backup_retention,
             )
         except Exception as error:  # noqa: BLE001 - one bad row must not take the pass down
             if isinstance(error, _ROW_SESSION_ERRORS) or connection.is_closed():
@@ -3190,6 +3251,7 @@ async def _reconcile_row(
     export_slots: ExportSlots | None = None,
     crossing: bool = False,
     canary: bool = False,
+    default_backup_retention: DefaultBackupRetention,
 ) -> bool:
     """Returns whether the row's observation changed (and was written)."""
 
@@ -3319,8 +3381,11 @@ async def _reconcile_row(
         node = _export_node(row, observation)
         slot_free = export_slots is None or export_slots.free(node)
         export_decision = decide_export(row, export_item, observation, export_job, now=now, config=config,
-                                        volume_unavailable=volume_unavailable, slot_free=slot_free)
-        if export_decision is not None and export_decision.export_transport == "create" and export_slots is not None:
+                                        volume_unavailable=volume_unavailable, slot_free=slot_free,
+                                        protected_exports=bool(cluster_config.export_executor_for(observation)))
+        # The start of packing takes the slot. A protected row creates no upload, so "create" does not mark it.
+        if (export_decision is not None and export_slots is not None
+                and export_decision.export_updates.get("observed_state") == "packing"):
             export_slots.take(node)
         if export_decision is None and export_item.observed_state is None and not slot_free:
             await _note_export_waiting(connection, row, export_item)
@@ -3330,7 +3395,8 @@ async def _reconcile_row(
         # runtime, so routine reconciliation decides the cell meanwhile.
         jobs = {step: cluster.observe_export_job(namespace_name(row.cell_id), export_item.export_id, step=step)
                 for step in (UPLOAD, PACK, VERIFY)}
-        transfer = transfer_step(row, export_item, jobs, now=now, config=config)
+        transfer = transfer_step(row, export_item, jobs, now=now, config=config,
+                                 protected_exports=bool(cluster_config.export_executor_for(observation)))
         if transfer is not None:
             transfer_run = await _apply_transfer(connection, cluster, row, export_item, transfer, secrets_config,
                                                  cluster_config)
@@ -3393,6 +3459,7 @@ async def _reconcile_row(
         observation = _augment_deletion_observation(
             observation, row, cluster, volume_provider, now, memory, storage=cluster_config.storage,
             backup_listing=backup_listing, staging=lambda: _staged_objects(cluster_config, secrets_config),
+            exports_purged=await db.protected_exports_purged(connection, row.cell_id),
         )
         revocation_pending, revocation = _media_revocation(cluster_config, row, media_active, memory, now)
         if revocation is not None and revocation != _media_store_of(row):
@@ -3780,6 +3847,7 @@ async def _reconcile_row(
             grant_next_public_key=cluster_config.grant_next_public_key,
             enforce_pod_templates=cluster_config.enforce_pod_templates,
             import_registration_url=registration_url,
+            export_executor_url=cluster_config.export_executor_for(observation),
             protected_executor_namespace=cluster_config.protected_executor_namespace,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
@@ -3925,13 +3993,16 @@ async def _reconcile_row(
                 _run_cell_job(cluster, row.cell_id, render_clone_claim(
                     spec, snapshot_name=snapshot_name, clone_name=clone_name, clone_class=local.clone_class), job_refused)
             if decision.run_backup_job:
+                # One retention for the whole hold: this hold's Job keeps the retention it started with, because its
+                # template is immutable and a different read on a later pass would fail the re-apply as a refusal.
+                retention = observation.backup_job_retention or await default_backup_retention()
                 _run_cell_job(
                     cluster,
                     row.cell_id,
                     render_backup_job(
                         spec,
                         **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
-                        **_backup_source(decision, spec),
+                        **_backup_source(decision, spec, retention),
                     ),
                     job_refused,
                 )
@@ -4035,6 +4106,12 @@ def _staging_client(cluster_config: ClusterConfig, secrets_config: SecretsConfig
     return _staging_s3_client(cluster_config, secrets_config.staging_key_id, secrets_config.staging_application_key)
 
 
+def _row_storage(item: ExportRow, secrets_config: SecretsConfig, cluster_config: ClusterConfig) -> ExportStorage | None:
+    """The transport for a row's own object, or None for a protected row: the executor holds that object, and
+    cellctl never builds a client that could reach it."""
+    return None if item.protected else _export_storage(secrets_config, cluster_config)
+
+
 def _export_storage(secrets_config: SecretsConfig, cluster_config: ClusterConfig) -> ExportStorage:
     """The transport for every cell's exports, in the staging bucket under the cell's own prefix."""
 
@@ -4107,15 +4184,15 @@ async def _sync_restic_work(
 
 
 async def _remove_export(
-    connection: asyncpg.Connection, cluster: ClusterGateway, row: CellRow, item: ExportRow, storage: ExportStorage,
-    updates: dict[str, object],
+    connection: asyncpg.Connection, cluster: ClusterGateway, row: CellRow, item: ExportRow,
+    storage: ExportStorage | None, updates: dict[str, object],
 ) -> None:
     """Deletes the export's Jobs, staging claim and verification Secret, every
     version of its object and its uploads, then records `updates` with the
     upload released. A failure keeps
     upload_id, so every later pass retries the abort. On a deleted cell the
     outcome is recorded anyway; the staging bucket's lifecycle removes a
-    leftover object."""
+    leftover object. A protected row has no `storage`: the executor removes its object."""
 
     namespace = namespace_name(row.cell_id)
     try:
@@ -4126,7 +4203,8 @@ async def _remove_export(
         cluster.delete_export_staging(namespace, item.export_id)
         if not cluster.delete_secret(namespace, verification_secret_name(item.export_id), cell_id=row.cell_id):
             return
-        await asyncio.to_thread(storage.remove, item)
+        if storage is not None:
+            await asyncio.to_thread(storage.remove, item)
     except Exception as error:  # noqa: BLE001 - object storage may be down; the row keeps the retry
         logger.error("cellctl: removing export %s of cell %s failed: %s", item.export_id, row.cell_id,
                      _describe_error(error))
@@ -4148,7 +4226,7 @@ async def _settle_exports(
         if step is None:
             continue
         action, updates = step
-        storage = _export_storage(secrets_config, cluster_config)
+        storage = _row_storage(item, secrets_config, cluster_config)
         if action == "link":
             url = await asyncio.to_thread(storage.link, item, expires_in=int(config.export_link_ttl.total_seconds()))
             await db.write_export(connection, item.export_id, {**updates, "download_url": url}, link_issued=True)
@@ -4167,7 +4245,7 @@ async def _export_transport(
     before the hold is written and the StatefulSet applied."""
 
     namespace = namespace_name(row.cell_id)
-    storage = _export_storage(secrets_config, cluster_config) if decision.export_transport else None
+    storage = _row_storage(item, secrets_config, cluster_config) if decision.export_transport else None
     if decision.export_transport == "create":
         decision.export_updates["upload_id"] = await asyncio.to_thread(storage.create, item)
     await db.write_export(connection, item.export_id, decision.export_updates)
@@ -4191,7 +4269,7 @@ async def _apply_transfer(
 
     namespace = namespace_name(row.cell_id)
     updates, transport = dict(transfer.export_updates), transfer.transport
-    storage = _export_storage(secrets_config, cluster_config) if transport else None
+    storage = _row_storage(item, secrets_config, cluster_config) if transport else None
     if transport == "complete":
         try:
             version = await asyncio.to_thread(storage.complete, item, json.loads(updates["packing_report"]))
@@ -4227,7 +4305,8 @@ async def _run_transfer_job(
     deadline = max(1, int((transfer_deadline(item, config) - now).total_seconds()))
     job_spec = dataclass_replace(spec, image=state["image"])
     part_urls: list[str] = []
-    if step == UPLOAD:
+    # A protected row's Jobs ask the executor for each part, so cellctl presigns nothing for them.
+    if step == UPLOAD and not item.protected:
         part_urls = await asyncio.to_thread(_export_storage(secrets_config, cluster_config).part_urls, item,
                                             size.parts, expires_in=deadline)
     elif step == VERIFY:
@@ -4269,13 +4348,42 @@ def _note_growth(memory: LoopMemory, row: CellRow, observation: ClusterObservati
                f" to {decision.grow_storage_gib} GiB" if decision.grow_storage_gib is not None else "")
 
 
-def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
+class DefaultBackupRetention:
+    """The retention of a backup that keeps its claim and prunes, for one pass. It renders `daily` until the
+    operator sets the record's backupRetentionFloor, then `hourly`. Only qualified mode reads the record: the
+    floor lives beside the qualified-image record, and admission applies it only there. The read happens when a
+    backup Job is first rendered, so a pass that renders none makes no read, and the answer holds for the pass.
+    The retention of a hold that already has its Job comes from that Job, never from this read."""
+
+    def __init__(self, cluster: ClusterGateway, *, qualified: bool) -> None:
+        self._cluster = cluster
+        self._qualified = qualified
+        self._retention: BackupRetention | None = None
+
+    async def __call__(self) -> BackupRetention:
+        if self._retention is None:
+            self._retention = await self._read()
+        return self._retention
+
+    async def _read(self) -> BackupRetention:
+        if not self._qualified:
+            return "daily"
+        try:
+            floor = await asyncio.to_thread(self._cluster.backup_retention_floor)
+        except Exception as error:  # noqa: BLE001 - `hourly` keeps every point `daily` keeps and passes admission either way.
+            logger.error("cellctl could not read the backup retention floor, so backups render hourly: %s",
+                         _describe_error(error))
+            return "hourly"
+        return "daily" if floor is None else "hourly"
+
+
+def _backup_source(decision, spec: CellManifestSpec, default_retention: BackupRetention) -> dict[str, object]:
     """D3: the hourly hold reads its clone and prunes only on its first run
     after 02:00 UTC. No pre-upgrade backup prunes: on a cell without
     snapshot support the prune would hold restic's exclusive lock inside
     the stop (automate-cloud-releases D6). A planned move's stopped backup
     never prunes either. Every other backup keeps its claim and the nightly
-    prune, as before local storage."""
+    prune, with `default_retention`."""
 
     if decision.hold_kind == SNAPSHOT_BACKUP:
         return {
@@ -4291,7 +4399,7 @@ def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
         return {"retention": "none"}
     if decision.hold_kind == MOVE:
         return {"retention": "none"}
-    return {"retention": "daily"}
+    return {"retention": default_retention}
 
 
 def _touch_heartbeat(path: str) -> None:

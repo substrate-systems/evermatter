@@ -1,6 +1,6 @@
 """The host's explicit binding of one remote OAuth identity as the owner.
 
-`EXOMEM_OWNER_OAUTH_SUBJECT=github:<id>` makes a request resolve to the owner
+`EVERMATTER_OWNER_OAUTH_SUBJECT=github:<id>` makes a request resolve to the owner
 audience only when its token came from this install's durable session proxy,
 its issuer is this install's base URL, and its typed GitHub id is the bound
 one. Everything else resolves exactly as before. All ids, hosts and tokens
@@ -16,8 +16,8 @@ import pytest
 from fastmcp.server import dependencies as fastmcp_dependencies
 from fastmcp.server.auth.auth import AccessToken
 
-from exomem.governance import principal as principal_module
-from exomem.governance.principal import (
+from evermatter.governance import principal as principal_module
+from evermatter.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     OWNER_AUDIENCE,
     RequestPrincipal,
@@ -34,7 +34,7 @@ REMOTE_AUDIENCE = normalize_audience(subject=str(BOUND_ID), issuer=BASE_URL)
 
 
 def _session_token_class() -> type:
-    from exomem.session_oauth import ExomemSessionAccessToken
+    from evermatter.session_oauth import ExomemSessionAccessToken
 
     return ExomemSessionAccessToken
 
@@ -62,9 +62,9 @@ def _token(claims: dict[str, Any], *, cls: type | None = None) -> AccessToken:
 @pytest.fixture
 def remote_host(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """A personal host that admits BOUND_ID, with no binding yet."""
-    monkeypatch.setenv("EXOMEM_BASE_URL", BASE_URL)
-    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", str(BOUND_ID))
-    monkeypatch.delenv("EXOMEM_OWNER_OAUTH_SUBJECT", raising=False)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", BASE_URL)
+    monkeypatch.setenv("EVERMATTER_GITHUB_USER_ID", str(BOUND_ID))
+    monkeypatch.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT", raising=False)
     return monkeypatch
 
 
@@ -89,7 +89,7 @@ def test_unset_binding_keeps_the_remote_principal(remote_host: pytest.MonkeyPatc
 def test_bound_session_resolves_to_owner_labelled_remote(
     remote_host: pytest.MonkeyPatch,
 ) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     _present(remote_host, _token(_claims()))
     resolved = resolve_mcp_principal()
     assert resolved.audience_id == OWNER_AUDIENCE
@@ -104,8 +104,8 @@ def test_bound_session_resolves_to_owner_labelled_remote(
 def test_base_url_trailing_slash_and_whitespace_still_match(
     remote_host: pytest.MonkeyPatch,
 ) -> None:
-    remote_host.setenv("EXOMEM_BASE_URL", f"  {BASE_URL}/ ")
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f" github:{BOUND_ID} ")
+    remote_host.setenv("EVERMATTER_BASE_URL", f"  {BASE_URL}/ ")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f" github:{BOUND_ID} ")
     _present(remote_host, _token(_claims()))
     assert resolve_mcp_principal().audience_id == OWNER_AUDIENCE
 
@@ -128,8 +128,8 @@ def test_base_url_trailing_slash_and_whitespace_still_match(
 def test_claims_that_do_not_match_exactly_are_not_the_owner(
     remote_host: pytest.MonkeyPatch, claims: dict[str, Any]
 ) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
-    remote_host.setenv("EXOMEM_GITHUB_USER_ID", str(BOUND_ID))
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_GITHUB_USER_ID", str(BOUND_ID))
     _present(remote_host, _token(claims))
     resolved = resolve_mcp_principal()
     assert resolved.audience_id != OWNER_AUDIENCE
@@ -140,7 +140,7 @@ def test_plain_access_token_with_identical_claims_is_not_the_owner(
     remote_host: pytest.MonkeyPatch,
 ) -> None:
     """Provenance: only the durable session proxy's token type can match."""
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     _present(remote_host, _token(_claims(), cls=AccessToken))
     resolved = resolve_mcp_principal()
     assert resolved.audience_id == REMOTE_AUDIENCE
@@ -152,7 +152,7 @@ def test_owner_shaped_claims_without_a_verified_token_are_not_the_owner(
 ) -> None:
     """The header fallback (or any claims source other than a verified token)
     never reaches the binding, even with owner-shaped claims."""
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     remote_host.setattr(
         principal_module,
         "_mcp_identity_claims",
@@ -170,7 +170,7 @@ def test_owner_shaped_claims_without_a_verified_token_are_not_the_owner(
 def test_forged_bearer_header_is_not_the_owner(
     remote_host: pytest.MonkeyPatch, credential: str
 ) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     _present(remote_host, None)
     remote_host.setattr(
         fastmcp_dependencies,
@@ -207,7 +207,7 @@ MALFORMED_VALUES = [
 def test_malformed_binding_is_treated_as_unset(
     remote_host: pytest.MonkeyPatch, value: str
 ) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", value)
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", value)
     _present(remote_host, _token(_claims()))
     assert principal_module.remote_owner_binding() is None
     resolved = resolve_mcp_principal()
@@ -219,7 +219,7 @@ def test_trailing_newline_value_is_stripped_like_other_host_values(
     remote_host: pytest.MonkeyPatch,
 ) -> None:
     """Surrounding whitespace is the env file's, not the value's: stripped."""
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}\n")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}\n")
     binding = principal_module.remote_owner_binding()
     assert binding is not None
     assert binding.user_id == BOUND_ID
@@ -227,20 +227,20 @@ def test_trailing_newline_value_is_stripped_like_other_host_values(
 
 def test_nineteen_digit_id_is_well_formed(remote_host: pytest.MonkeyPatch) -> None:
     big = int("9" * 19)
-    remote_host.setenv("EXOMEM_GITHUB_USER_ID", str(big))
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{big}")
+    remote_host.setenv("EVERMATTER_GITHUB_USER_ID", str(big))
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{big}")
     binding = principal_module.remote_owner_binding()
     assert binding is not None and binding.user_id == big
 
 
 def test_empty_binding_is_unset(remote_host: pytest.MonkeyPatch) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "   ")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", "   ")
     assert principal_module.remote_owner_binding() is None
 
 
 def test_binding_without_a_base_url_is_unarmed(remote_host: pytest.MonkeyPatch) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
-    remote_host.delenv("EXOMEM_BASE_URL")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.delenv("EVERMATTER_BASE_URL")
     assert principal_module.remote_owner_binding() is None
 
 
@@ -249,8 +249,8 @@ def test_binding_that_is_not_the_allowed_account_never_applies(
 ) -> None:
     """A binding naming an account other than the one allowed to sign in is
     unreachable; it must not apply to a still-valid session of that account."""
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
-    remote_host.setenv("EXOMEM_GITHUB_USER_ID", str(OTHER_ID))
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_GITHUB_USER_ID", str(OTHER_ID))
     _present(remote_host, _token(_claims()))
     assert principal_module.remote_owner_binding() is None
     assert resolve_mcp_principal().audience_id == REMOTE_AUDIENCE
@@ -259,16 +259,16 @@ def test_binding_that_is_not_the_allowed_account_never_applies(
 def test_binding_without_an_allowed_account_never_applies(
     remote_host: pytest.MonkeyPatch,
 ) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
-    remote_host.delenv("EXOMEM_GITHUB_USER_ID")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.delenv("EVERMATTER_GITHUB_USER_ID")
     assert principal_module.remote_owner_binding() is None
 
 
 def test_binding_is_evaluated_on_every_request(remote_host: pytest.MonkeyPatch) -> None:
-    remote_host.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
+    remote_host.setenv("EVERMATTER_OWNER_OAUTH_SUBJECT", f"github:{BOUND_ID}")
     _present(remote_host, _token(_claims()))
     assert resolve_mcp_principal().audience_id == OWNER_AUDIENCE
-    remote_host.delenv("EXOMEM_OWNER_OAUTH_SUBJECT")
+    remote_host.delenv("EVERMATTER_OWNER_OAUTH_SUBJECT")
     after = resolve_mcp_principal()
     assert after.audience_id == REMOTE_AUDIENCE
     assert after.remote_owner is False
@@ -337,9 +337,9 @@ def test_remote_owner_is_never_produced_by_normalisation() -> None:
 def test_binding_state_is_one_of_four_words(
     value: str | None, allowed: str | None, expected: str
 ) -> None:
-    environ = {"EXOMEM_BASE_URL": BASE_URL}
+    environ = {"EVERMATTER_BASE_URL": BASE_URL}
     if value is not None:
-        environ["EXOMEM_OWNER_OAUTH_SUBJECT"] = value
+        environ["EVERMATTER_OWNER_OAUTH_SUBJECT"] = value
     if allowed is not None:
-        environ["EXOMEM_GITHUB_USER_ID"] = allowed
+        environ["EVERMATTER_GITHUB_USER_ID"] = allowed
     assert principal_module.remote_owner_binding_state(environ) == expected

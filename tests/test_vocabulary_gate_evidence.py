@@ -4,8 +4,8 @@ import sqlite3
 
 import pytest
 
-from exomem import vocabulary_gate_evidence as evidence
-from exomem.vocabulary_effects import CanonicalWriteImage
+from evermatter import vocabulary_gate_evidence as evidence
+from evermatter.vocabulary_effects import CanonicalWriteImage
 
 
 @pytest.mark.parametrize(("before_project", "after_project", "expected"), [

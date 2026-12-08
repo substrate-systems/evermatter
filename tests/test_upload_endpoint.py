@@ -18,12 +18,12 @@ import httpx
 import pytest
 from held_boundary import held_boundary
 
-from exomem import server
+from evermatter import server
 
 
 @pytest.fixture(autouse=True)
 def _isolated_writer_state(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state"))
 
 
 class _ASGIClient:
@@ -50,7 +50,7 @@ class _ASGIClient:
 
 
 def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> _ASGIClient:
-    from exomem import server_transfer
+    from evermatter import server_transfer
 
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
 
@@ -65,7 +65,7 @@ def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> _ASGIClient:
     # ambient shell may already have them set (the author's deployment box does).
     # Clear them first so a test that doesn't pass one sees the "disabled" default
     # instead of silently inheriting the ambient value (caught a false 401 vs 503).
-    for leaky in ("EXOMEM_UPLOAD_TOKEN", "EXOMEM_UPLOAD_MAX_BYTES"):
+    for leaky in ("EVERMATTER_UPLOAD_TOKEN", "EVERMATTER_UPLOAD_MAX_BYTES"):
         monkeypatch.delenv(leaky, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -74,9 +74,9 @@ def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> _ASGIClient:
 
 
 def test_upload_requires_auth(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     monkeypatch.setattr(
         writer_lease,
         "get_manager",
@@ -91,7 +91,7 @@ def test_upload_requires_auth(vault, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_upload_happy_path_lands_in_evidence(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     r = client.post(
         "/upload",
         files={"file": ("shot.png", b"\x89PNGrealbytes", "image/png")},
@@ -119,9 +119,9 @@ def test_upload_happy_path_lands_in_evidence(vault, monkeypatch: pytest.MonkeyPa
     ],
 )
 def test_structured_upload_search_and_unchanged_download(vault, monkeypatch, filename, data, query):
-    from exomem import commands, upload_tokens
+    from evermatter import commands, upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     response = client.post(
         "/upload", files={"file": (filename, data, "application/octet-stream")},
         data={"scope": "Test", "category": "exports"},
@@ -147,9 +147,9 @@ def test_structured_upload_search_and_unchanged_download(vault, monkeypatch, fil
 def test_upload_supported_media_routes_through_canonical_reconciliation(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_processing, server_runtime
+    from evermatter import media_processing, server_runtime
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     calls: list[tuple[Path, Path, bool]] = []
 
     class Worker:
@@ -162,7 +162,7 @@ def test_upload_supported_media_routes_through_canonical_reconciliation(
         "reconcile_media",
         lambda root, path, *, explicit=True, commit_guard=None: calls.append((root, path, explicit)),
     )
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
 
     response = client.post(
         "/upload",
@@ -187,8 +187,8 @@ def test_a_fresh_media_upload_is_stored_pending_so_reconciliation_commits_nothin
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The upload commits the original with its page once; reconciliation only queues the job."""
-    from exomem import media_jobs, preserve
-    from exomem.vault import parse_frontmatter
+    from evermatter import media_jobs, preserve
+    from evermatter.vault import parse_frontmatter
 
     sidecar_commits: list[object] = []
     real = preserve.commit_media_sidecar_writes
@@ -198,7 +198,7 @@ def test_a_fresh_media_upload_is_stored_pending_so_reconciliation_commits_nothin
         return real(*args, **kwargs)
 
     monkeypatch.setattr(preserve, "commit_media_sidecar_writes", counted)
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
 
     response = client.post(
         "/upload",
@@ -217,9 +217,9 @@ def test_a_fresh_media_upload_is_stored_pending_so_reconciliation_commits_nothin
 
 @pytest.mark.parametrize(("choice", "expected"), [("false", False), ("true", True)])
 def test_audio_upload_pins_its_speaker_label_choice(vault, monkeypatch, choice, expected) -> None:
-    from exomem.vault import parse_frontmatter
+    from evermatter.vault import parse_frontmatter
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="test-upload-token")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="test-upload-token")
     response = client.post(
         "/upload",
         files={"file": ("recording.m4a", b"original audio bytes", "audio/mp4")},
@@ -236,9 +236,9 @@ def test_audio_upload_pins_its_speaker_label_choice(vault, monkeypatch, choice, 
 
 @pytest.mark.parametrize("lane", ["evidence", "source"])
 def test_audio_upload_refuses_labeling_a_supplied_transcript(vault, monkeypatch, lane) -> None:
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="test-upload-token")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="test-upload-token")
     token = upload_tokens.mint_for_endpoint("test-upload-token", "https://example.invalid", lane=lane)["token"]
     response = client.post(
         "/upload", files={"file": ("recording.m4a", b"audio bytes", "audio/mp4")},
@@ -254,9 +254,9 @@ def test_audio_upload_refuses_labeling_a_supplied_transcript(vault, monkeypatch,
 def test_upload_reconciles_when_media_worker_is_unavailable(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_processing, server_runtime
+    from evermatter import media_processing, server_runtime
 
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: None)
     calls: list[tuple[Path, Path, bool]] = []
     monkeypatch.setattr(
@@ -264,7 +264,7 @@ def test_upload_reconciles_when_media_worker_is_unavailable(
         "reconcile_media",
         lambda root, path, *, explicit=True, commit_guard=None: calls.append((root, path, explicit)),
     )
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
 
     response = client.post(
         "/upload",
@@ -291,9 +291,9 @@ _OBSERVE_SECONDS = 30.0
 def test_upload_reconciliation_does_not_block_async_event_loop(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_processing, server_runtime, server_transfer
+    from evermatter import media_processing, server_runtime, server_transfer
 
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION")
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION")
     monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _vault: object())
     entered = threading.Event()
     release = threading.Event()
@@ -307,7 +307,7 @@ def test_upload_reconciliation_does_not_block_async_event_loop(
         release.wait(0.5)
 
     monkeypatch.setattr(media_processing, "reconcile_media", blocking_reconcile)
-    app = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret").app
+    app = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret").app
 
     async def real_threadpool(function, *args, **kwargs):
         return await asyncio.to_thread(function, *args, **kwargs)
@@ -349,9 +349,9 @@ def test_upload_reconciliation_does_not_block_async_event_loop(
 def test_upload_parses_before_guard_and_preserves_inside_it(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import preserve, writer_lease
+    from evermatter import preserve, writer_lease
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     events: list[str] = []
     real_manager = writer_lease.get_manager()
 
@@ -407,7 +407,7 @@ def test_upload_parses_before_guard_and_preserves_inside_it(
 def test_upload_media_reconciliation_holds_the_boundary_only_for_its_commit(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import media_processing, writer_lease
+    from evermatter import media_processing, writer_lease
 
     depth = 0
     seen: list[tuple[int, int]] = []
@@ -442,7 +442,7 @@ def test_upload_media_reconciliation_holds_the_boundary_only_for_its_commit(
         with commit_guard():
             seen.append((before, depth))
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     real_manager = writer_lease.get_manager()
     monkeypatch.setattr(writer_lease, "get_manager", lambda: Manager())
     monkeypatch.setattr(media_processing, "reconcile_media", reconcile)
@@ -465,10 +465,10 @@ def test_upload_media_reconciliation_holds_the_boundary_only_for_its_commit(
 def test_upload_maps_mutation_lock_errors(
     vault, monkeypatch: pytest.MonkeyPatch, code: str, status: int
 ) -> None:
-    from exomem import writer_lease
-    from exomem.cli_ops import OpError
+    from evermatter import writer_lease
+    from evermatter.cli_ops import OpError
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
 
     class RejectingManager:
         def ensure_writer(self) -> None:
@@ -500,9 +500,9 @@ def test_an_upload_waits_out_a_held_boundary_and_commits_once(
     vault, monkeypatch: pytest.MonkeyPatch, lane: str
 ) -> None:
     """Another writer holds the boundary past one acquire timeout; the client sees no 409."""
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     token = upload_tokens.mint("sekret", scope=upload_tokens.upload_scope(lane))
     data = b"bytes uploaded while another writer holds the boundary"
 
@@ -529,7 +529,7 @@ def test_every_upload_door_hands_its_commit_a_stage_filled_before_the_boundary(
     vault, monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
     """A commit that copies the bytes itself holds the boundary for the whole copy, and no result shows it."""
-    from exomem import add, preserve, server_transfer, upload_sessions, upload_stage, upload_tokens
+    from evermatter import add, preserve, server_transfer, upload_sessions, upload_stage, upload_tokens
 
     data = b"bytes copied once, before the boundary"
     digest = hashlib.sha256(data).hexdigest()
@@ -549,7 +549,7 @@ def test_every_upload_door_hands_its_commit_a_stage_filled_before_the_boundary(
     if door.startswith("upload"):
         lane = door.removeprefix("upload-")
         token = upload_tokens.mint("sekret", scope=upload_tokens.upload_scope(lane))
-        response = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret").post(
+        response = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret").post(
             "/upload",
             files={"file": ("door.bin", data, "application/octet-stream")},
             data={"scope": "Door", "category": "Stage", "title": "Door"},
@@ -584,10 +584,10 @@ def test_a_busy_raised_by_the_commit_body_is_not_run_again(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The commit may have installed before it raised, so only the acquire is waited out."""
-    from exomem import preserve
-    from exomem.cli_ops import OpError
+    from evermatter import preserve
+    from evermatter.cli_ops import OpError
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     runs = 0
 
     def busy_after_reading(_vault, *, staged, **_kwargs):
@@ -612,10 +612,10 @@ def test_a_busy_raised_by_the_commit_body_is_not_run_again(
 def test_identical_concurrent_uploads_serialize_before_append_only_check(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import preserve
+    from evermatter import preserve
 
-    first_client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
-    second_client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    first_client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
+    second_client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     original = preserve.preserve_stream
     state_lock = threading.Lock()
     first_entered = threading.Event()
@@ -661,7 +661,7 @@ def test_identical_concurrent_uploads_serialize_before_append_only_check(
 def test_spoofed_cf_access_header_is_not_trusted(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # A client-supplied Cf-Access-* header is spoofable and must NEVER authorize.
     # Regression for the spoofable-field auth-bypass finding.
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     r = client.post(
         "/upload",
         files={"file": ("a.bin", b"bytes", "application/octet-stream")},
@@ -685,7 +685,7 @@ def test_upload_disabled_ignores_spoofed_header(vault, monkeypatch: pytest.Monke
 
 def test_upload_rejects_oversize(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     client = _client(
-        vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret", EXOMEM_UPLOAD_MAX_BYTES="16"
+        vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret", EVERMATTER_UPLOAD_MAX_BYTES="16"
     )
     r = client.post(
         "/upload",
@@ -697,7 +697,7 @@ def test_upload_rejects_oversize(vault, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_upload_duplicate_is_conflict(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     headers = {"Authorization": "Bearer sekret"}
     first = client.post(
         "/upload",
@@ -716,9 +716,9 @@ def test_upload_duplicate_is_conflict(vault, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_minted_short_lived_token_authorizes(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     minted = upload_tokens.mint("sekret")  # valid ~15 min
     r = client.post(
         "/upload",
@@ -730,9 +730,9 @@ def test_minted_short_lived_token_authorizes(vault, monkeypatch: pytest.MonkeyPa
 
 
 def test_expired_minted_token_rejected(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import upload_tokens
+    from evermatter import upload_tokens
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     expired = upload_tokens.mint("sekret", ttl=-10)  # already past exp
     r = client.post(
         "/upload",
@@ -745,12 +745,12 @@ def test_expired_minted_token_rejected(vault, monkeypatch: pytest.MonkeyPatch) -
 
 def test_cf_access_valid_jwt_authorizes(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # No bearer token configured; a *verified* CF Access JWT is the credential.
-    monkeypatch.setattr("exomem.cf_access.verify", lambda *a, **k: True)
+    monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: True)
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
-        EXOMEM_CF_ACCESS_AUD="aud123",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="aud123",
     )
     r = client.post(
         "/upload",
@@ -762,12 +762,12 @@ def test_cf_access_valid_jwt_authorizes(vault, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_cf_access_invalid_jwt_rejected(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("exomem.cf_access.verify", lambda *a, **k: False)
+    monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: False)
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
-        EXOMEM_CF_ACCESS_AUD="aud123",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="aud123",
     )
     r = client.post(
         "/upload",
@@ -781,9 +781,9 @@ def test_cf_access_invalid_jwt_rejected(vault, monkeypatch: pytest.MonkeyPatch) 
 def test_upload_text_field_writes_searchable_sidecar(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     # The OCR companion over HTTP: the `text` form field becomes the embedded,
     # keyword-findable sidecar body so the binary is searchable by its content.
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     r = client.post(
         "/upload",
         files={"file": ("invoice.png", b"\x89PNGbytes", "image/png")},
@@ -810,7 +810,7 @@ def test_upload_of_a_markdown_file_is_preserved_byte_for_byte(
     # A `.md` artifact is written as bytes; the graph epoch must accept UTF-8
     # bytes as the Markdown the graph scan will read, not fail the whole upload.
     payload = "# Packing list\n\n- tent\n- lantern \u2014 spare batteries\n".encode("utf-8")
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     r = client.post(
         "/upload",
         files={"file": ("packing-list.md", payload, "text/markdown")},
@@ -825,7 +825,7 @@ def test_upload_of_a_markdown_file_is_preserved_byte_for_byte(
 
 
 def test_upload_get_serves_prefilled_form(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     r = client.get("/upload?scope=Rental&category=01%20-%20Check-in")
     assert r.status_code == 200
     assert "Add evidence" in r.text
@@ -838,13 +838,13 @@ def test_cf_access_upload_beside_a_non_ascii_bearer_is_not_a_server_error(
 ) -> None:
     # The bearer fails, Cloudflare Access authorizes, and the lane lookup that
     # re-reads the bearer must not raise on its non-ASCII bytes.
-    monkeypatch.setattr("exomem.cf_access.verify", lambda *a, **k: True)
+    monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: True)
     client = _client(
         vault,
         monkeypatch,
-        EXOMEM_UPLOAD_TOKEN="sekret",
-        EXOMEM_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
-        EXOMEM_CF_ACCESS_AUD="aud123",
+        EVERMATTER_UPLOAD_TOKEN="sekret",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="aud123",
     )
     r = client.post(
         "/upload",
@@ -888,9 +888,9 @@ def test_archive_members_upload_stores_each_distinct_member_once(
     import json
     import zipfile
 
-    from exomem.governance import raw_protection
+    from evermatter.governance import raw_protection
 
-    client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
     days = {f"export/device_days/day-{i:02d}.json": _day(i) for i in range(1, 7)}
     days["export/profile.json"] = b'{"units": "metric"}'
     first = _export_zip(days)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     _held_fs_posix,
     adopt,
     adoption_consume,
@@ -24,10 +24,10 @@ from exomem import (
     state_migration,
     state_paths,
 )
-from exomem import (
+from evermatter import (
     note as note_module,
 )
-from exomem.cli_progress import Progress
+from evermatter.cli_progress import Progress
 
 TODAY = dt.date(2026, 10, 27)
 PDF = b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n"
@@ -37,7 +37,7 @@ IMAGE = b"\x89PNG\r\n\x1a\n" + b"pixels" * 20
 @pytest.fixture(autouse=True)
 def _private_journal_folder(tmp_path, monkeypatch):
     """`exomem import` keeps its journals in the user's state folder; a test must never write the real one."""
-    monkeypatch.setattr(local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 def _vault(tmp_path: Path) -> Path:
@@ -471,7 +471,7 @@ def _twelve_filed_notes(tmp_path: Path) -> tuple[Path, str]:
 def test_a_finish_whose_search_index_is_warming_answers_pending_after_one_search_and_not_failed(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a tail that runs ten more searches against an index that cannot answer yet, and reports a warming index as failed."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     vault, run_id = _twelve_filed_notes(tmp_path)
     searches: list[str] = []
@@ -494,7 +494,7 @@ def test_a_finish_whose_search_index_is_warming_answers_pending_after_one_search
 def test_a_finish_starts_no_search_once_its_room_is_spent_and_counts_the_searches_it_did_not_reach_as_pending(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Catches a recall sample that starts all ten searches whatever room is left, and so holds the boundary past its limit."""
-    from exomem import find as find_module
+    from evermatter import find as find_module
 
     vault, run_id = _twelve_filed_notes(tmp_path)
     searches: list[str] = []

@@ -16,13 +16,13 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
 
-from exomem import commands, freshness, obsidian_links, reserved_paths, semantic_contract
-from exomem import find as find_module
-from exomem import schema as schema_module
-from exomem import vault as vault_module
-from exomem.governance.principal import library_scope
-from exomem.vault import walk_vault_md
-from exomem.vault_store import write
+from evermatter import commands, freshness, obsidian_links, reserved_paths, semantic_contract
+from evermatter import find as find_module
+from evermatter import schema as schema_module
+from evermatter import vault as vault_module
+from evermatter.governance.principal import library_scope
+from evermatter.vault import walk_vault_md
+from evermatter.vault_store import write
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"

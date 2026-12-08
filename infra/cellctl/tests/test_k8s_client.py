@@ -64,6 +64,38 @@ def test_apply_uses_the_cellctl_field_manager_for_server_side_apply() -> None:
     )
 
 
+def test_probe_image_admission_dry_runs_only_the_statefulset_image_change() -> None:
+    resource = Mock()
+    client = ClusterClient.__new__(ClusterClient)
+    client._dynamic = NS(resources=NS(get=Mock(return_value=resource)))
+
+    client.probe_image_admission(NAMESPACE, VERIFIER_IMAGE)
+
+    probe = {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "cell", "namespace": NAMESPACE},
+        "spec": {
+            "template": {
+                "spec": {
+                    "initContainers": [{"name": "cell-init", "image": VERIFIER_IMAGE}],
+                    "containers": [{"name": "exomem", "image": VERIFIER_IMAGE}],
+                },
+            },
+        },
+    }
+    client._dynamic.resources.get.assert_called_once_with(api_version="apps/v1", kind="StatefulSet")
+    resource.server_side_apply.assert_called_once_with(
+        body=probe,
+        name="cell",
+        namespace=NAMESPACE,
+        field_manager="cellctl-admission-probe",
+        content_type="application/apply-patch+yaml",
+        force_conflicts=True,
+        dry_run="All",
+    )
+
+
 def test_a_stale_statefulset_uid_cannot_patch_the_replacement() -> None:
     live = {"uid": "original-uid", "annotations": {HOLD_ANNOTATION: "backup"}}
     observed_uid = live["uid"]
@@ -107,9 +139,11 @@ def _matches(labels: dict[str, str], selector: str | None) -> bool:
 
 
 def _job(*, succeeded: bool = False, failed: bool = False, active: bool = False, created: datetime | None = None,
-         failed_reason: str | None = None):
+         failed_reason: str | None = None, retention: str = "daily"):
     conditions = [NS(type="Failed", status="True", reason=failed_reason)] if failed_reason else None
+    command = NS(command=["exomem", "cell-backup", "--retention", retention, "--captured-at", "x"], args=None)
     return NS(metadata=NS(creation_timestamp=created),
+              spec=NS(template=NS(spec=NS(containers=[command]))),
               status=NS(succeeded=1 if succeeded else None, failed=1 if failed else None,
                         active=1 if active else None, start_time=None, conditions=conditions))
 
@@ -376,6 +410,25 @@ def _client(*, hold_started_at: str | None, jobs: dict, pods: list) -> ClusterCl
     client._apps = _Apps(hold_started_at)
     client._batch = _Batch(jobs)
     return client
+
+
+def test_the_client_reads_the_floor_field_the_qualification_records_crd_declares():
+    """Defect: the Python key and the CRD's property drift apart, so a set floor reads as absent and cellctl
+    renders daily backups that admission then refuses."""
+    from pathlib import Path
+
+    import yaml
+
+    path = Path(__file__).parents[3] / "infra/image-admission/qualification-record.yaml"
+    crd = next(doc for doc in yaml.safe_load_all(path.read_text(encoding="utf-8"))
+               if doc["kind"] == "CustomResourceDefinition")
+    declared = crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+    assert "backupRetentionFloor" in declared
+    client = ClusterClient.__new__(ClusterClient)
+    client._custom = Mock(get_namespaced_custom_object=Mock(return_value={"spec": {"images": [], "backupRetentionFloor": "hourly"}}))
+    assert client.backup_retention_floor() == "hourly"
+    client._custom.get_namespaced_custom_object.return_value = {"spec": {"images": []}}
+    assert client.backup_retention_floor() is None
 
 
 def test_a_refused_part_uploads_status_survives_its_job(caplog):
@@ -654,6 +707,14 @@ def test_the_current_holds_failed_backup_is_observed() -> None:
     observation = _client(hold_started_at=CURRENT_HOLD, jobs=jobs, pods=[]).observe(CELL_ID, NAMESPACE)
     assert observation.backup_job_failed
     assert not observation.backup_job_succeeded
+
+
+def test_the_backup_job_reports_the_retention_it_was_created_with() -> None:
+    # The next pass of the hold renders this retention again: the Job's template is immutable.
+    jobs = {hold_job_name("cell-backup", CURRENT_HOLD): _job(active=True, retention="hourly")}
+    observation = _client(hold_started_at=CURRENT_HOLD, jobs=jobs, pods=[]).observe(CELL_ID, NAMESPACE)
+    assert observation.backup_job_retention == "hourly"
+    assert _client(hold_started_at=CURRENT_HOLD, jobs={}, pods=[]).observe(CELL_ID, NAMESPACE).backup_job_retention is None
 
 
 def test_no_job_state_is_read_outside_a_hold() -> None:

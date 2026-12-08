@@ -6,15 +6,15 @@ from __future__ import annotations
 import pytest
 from starlette.testclient import TestClient
 
-from exomem import metrics, server
+from evermatter import metrics, server
 
 
 def _client(vault, monkeypatch: pytest.MonkeyPatch, **env: str) -> TestClient:
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
     for leaky in (
-        "EXOMEM_REST_API_KEY", "EXOMEM_UPLOAD_TOKEN",
-        "EXOMEM_CF_ACCESS_TEAM_DOMAIN", "EXOMEM_CF_ACCESS_AUD",
-        "EXOMEM_DISABLE_METRICS",
+        "EVERMATTER_REST_API_KEY", "EVERMATTER_UPLOAD_TOKEN",
+        "EVERMATTER_CF_ACCESS_TEAM_DOMAIN", "EVERMATTER_CF_ACCESS_AUD",
+        "EVERMATTER_DISABLE_METRICS",
     ):
         monkeypatch.delenv(leaky, raising=False)
     for key, value in env.items():
@@ -48,7 +48,7 @@ def test_metrics_json_serves_counters_and_histograms(vault, monkeypatch: pytest.
 
 
 def test_metrics_json_disabled_via_env(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EXOMEM_DISABLE_METRICS="1")
+    client = _client(vault, monkeypatch, EVERMATTER_DISABLE_METRICS="1")
     response = client.get("/metrics.json")
     assert response.status_code == 404
     assert response.json()["error"] == "METRICS_DISABLED"
@@ -67,7 +67,7 @@ def test_health_ready_includes_observability_block(vault, monkeypatch: pytest.Mo
 def test_disabled_metrics_env_stops_counters_from_accumulating(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_METRICS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_METRICS", "1")
     metrics.inc_counter("exomem_tool_calls_total", {"tool": "x", "outcome": "success"})
     metrics.observe_duration_ms("exomem_tool_duration_ms", 5, {"tool": "x"})
     snap = metrics.snapshot()

@@ -15,9 +15,9 @@ from test_collection_store_writer import CID, KEY, create, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 from test_write_no_loss import _mcp, _mcp_call
 
-from exomem import commands, records
-from exomem import structured_collections as collections
-from exomem.collection_store import tokens
+from evermatter import commands, records
+from evermatter import structured_collections as collections
+from evermatter.collection_store import tokens
 
 
 def test_an_append_stores_each_exact_mismatch_in_its_field_type_and_says_so(

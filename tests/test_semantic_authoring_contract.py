@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import observe_memory, semantic_authoring, semantic_units
+from evermatter import observe_memory, semantic_authoring, semantic_units
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -45,8 +45,8 @@ COMPILED_DESTINATIONS = {
     "research-note": "Notes/Research",
 }
 EXPECTED_NORMATIVE_IDENTITY = (
-    12,
-    "sha256:982661221e4d00ca6f29fdfc598c364d58db5dd9c186dc56765e9a14b365c8f4",
+    13,
+    "sha256:68f1ebbbd1c228ffbc43295bfe79cddfdb9df99a61c9af3b3139d9e7e7372e3b",
 )
 PORTABLE_CORE_KEYS = [
     "action",
@@ -93,7 +93,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
     contract = semantic_authoring.build_semantic_authoring_contract().as_dict()
 
     assert contract["contract_id"] == "exomem.semantic-authoring"
-    assert contract["version"] == 12
+    assert contract["version"] == 13
     assert (contract["version"], contract["content_digest"]) == (
         EXPECTED_NORMATIVE_IDENTITY
     )
@@ -328,7 +328,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
                 "- id: commit-to-morning-training\n"
                 "- tags: health\n"
                 "- relations: supports: "
-                "[[Notes/Health/Morning training]]\n"
+                "[[Morning training]]\n"
                 "\n"
                 "Commit to a fixed 6am training block on weekdays so consistency "
                 "compounds and health stays the durable lens for this decision.\n"
@@ -599,7 +599,7 @@ def test_contract_is_deeply_immutable_and_as_dict_is_detached() -> None:
 def test_contract_and_renderers_are_stable_across_process_hash_seeds() -> None:
     script = """
 import json
-from exomem import semantic_authoring
+from evermatter import semantic_authoring
 
 contract = semantic_authoring.get_semantic_authoring_contract()
 print(json.dumps({

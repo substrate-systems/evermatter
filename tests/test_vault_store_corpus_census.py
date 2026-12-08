@@ -25,7 +25,7 @@ from test_vault_store_rederive import (
 )
 from test_vault_store_write_cost import create, edit, grow, page_count
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     delete_file,
     find,
@@ -34,11 +34,11 @@ from exomem import (
     recover_from_trash,
     semantic_units,
 )
-from exomem import semantic_contract as sc
-from exomem import vault as vault_module
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
-from exomem.vault_store import rederive, write
+from evermatter import semantic_contract as sc
+from evermatter import vault as vault_module
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import rederive, write
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -89,7 +89,7 @@ def cold(root, monkeypatch):
     """A cold build of the store state, as a process with the cache off reads it."""
     sc.reset_corpus_context_cache()
     with monkeypatch.context() as off:
-        off.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        off.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         return sc.build_corpus_context(root)
 
 

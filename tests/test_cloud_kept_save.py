@@ -12,8 +12,8 @@ from test_cloud_upload_bridge import LOGIN_A, LOGIN_B, _mcp_origin, _run, _tool
 from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
 from test_write_intake_redeem import _redeem
 
-from exomem import write_intake, write_intake_settle, writer_lease
-from exomem.cli_ops import OpError
+from evermatter import write_intake, write_intake_settle, writer_lease
+from evermatter.cli_ops import OpError
 
 
 def test_cloud_keeps_and_redeems_a_record_then_supersedes_a_refused_edit(cell):
@@ -63,8 +63,8 @@ def test_cloud_caps_count_the_login_and_cell_and_do_not_expire_kept_inputs(cell,
     """A different login can fill the cell, and the cleanup of applied receipts leaves old open rows."""
     key, app, vault = cell
     setup_ledger_collection(vault)
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
-    monkeypatch.setenv("EXOMEM_KEPT_WRITE_CELL_MAX_ROWS", "2")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_MAX_ROWS", "1")
+    monkeypatch.setenv("EVERMATTER_KEPT_WRITE_CELL_MAX_ROWS", "2")
 
     async def scenario(client):
         async def invalid(slug, login):

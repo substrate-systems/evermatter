@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import bm25, lexstore
-from exomem import find as find_module
+from evermatter import bm25, lexstore
+from evermatter import find as find_module
 
 
 def _write_page(
@@ -89,7 +89,7 @@ def _fresh_state(monkeypatch: pytest.MonkeyPatch):
     bm25.clear_cache()
     find_module.clear_cache()
     find_module.reset_degradation_counts()
-    monkeypatch.delenv("EXOMEM_LEXICAL_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_LEXICAL_BACKEND", raising=False)
     yield
     _wait_for_lexical_repair_idle()
     lexstore.reset_memo()
@@ -121,9 +121,9 @@ def test_fts5_serves_bm25_lane_with_unchanged_interface(tmp_path):
 
 @needs_fts5
 def test_kill_switch_forces_python_rung(tmp_path, monkeypatch):
-    """EXOMEM_LEXICAL_BACKEND=python restores today's behavior wholesale —
+    """EVERMATTER_LEXICAL_BACKEND=python restores today's behavior wholesale —
     results identical to the historical path, and no sidecar is created."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     _write_page(tmp_path, "Knowledge Base/a.md", "postgres index tuning")
     _write_page(tmp_path, "Knowledge Base/b.md", "postgres vacuum settings")
     _fill_corpus(tmp_path)
@@ -204,10 +204,10 @@ def test_stemming_pin_holds_under_both_backends(tmp_path, monkeypatch):
     _write_page(tmp_path, "Knowledge Base/noise.md", "issued tickets for parking")
     _fill_corpus(tmp_path)
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     py = bm25.search(tmp_path, "regulation decision", k=5, scope="kb")
     bm25.clear_cache()
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     ft = bm25.search(tmp_path, "regulation decision", k=5, scope="kb")
 
     assert py and py[0][0] == "Knowledge Base/reg.md"
@@ -226,10 +226,10 @@ def test_bm25_match_sets_agree_between_backends(tmp_path, monkeypatch):
     _write_page(tmp_path, "Knowledge Base/d.md", "alpha alpha alpha")
     _fill_corpus(tmp_path)
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     py = {p for p, _ in bm25.search(tmp_path, "alpha beta", k=50, scope="kb")}
     bm25.clear_cache()
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     ft = {p for p, _ in bm25.search(tmp_path, "alpha beta", k=50, scope="kb")}
     assert ft == py == {"Knowledge Base/a.md", "Knowledge Base/b.md", "Knowledge Base/d.md"}
 
@@ -239,7 +239,7 @@ def test_bm25_allowed_paths_are_applied_before_top_k(tmp_path, monkeypatch, back
     """An eligible lower-ranked page must not be buried by excluded hits."""
     if backend == "fts5" and not _HAS_FTS5:
         pytest.skip("SQLite build lacks FTS5")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", backend)
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", backend)
     excluded = "Knowledge Base/excluded.md"
     allowed = "Knowledge Base/allowed.md"
     _write_page(tmp_path, excluded, "needle " * 20)
@@ -327,10 +327,10 @@ def test_keyword_lane_parity_with_reference_scan(tmp_path, monkeypatch, query):
     _parity_corpus(tmp_path)
     query_norm = query.lower().strip()
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     reference = find_module._keyword_match_paths(tmp_path, query_norm, "kb")
     find_module.clear_cache()
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     indexed = find_module._keyword_match_paths(tmp_path, query_norm, "kb")
 
     assert indexed == reference
@@ -355,11 +355,11 @@ def test_a_bounded_keyword_lane_is_the_unbounded_prefix_on_both_backends(
     """
     _parity_corpus(tmp_path)
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     reference_all = find_module._keyword_match_paths(tmp_path, "employment", "kb")
     reference_k = find_module._keyword_match_paths(tmp_path, "employment", "kb", k=k)
     find_module.clear_cache()
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     indexed_all = find_module._keyword_match_paths(tmp_path, "employment", "kb")
     indexed_k = find_module._keyword_match_paths(tmp_path, "employment", "kb", k=k)
 
@@ -372,7 +372,7 @@ def test_a_bounded_keyword_lane_is_the_unbounded_prefix_on_both_backends(
 def test_an_unbounded_keyword_lane_is_unchanged(tmp_path, monkeypatch):
     """`k=None` is the existing contract, and every other caller still passes it."""
     _parity_corpus(tmp_path)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
 
     assert find_module._keyword_match_paths(
         tmp_path, "employment", "kb", k=None
@@ -383,10 +383,10 @@ def test_an_unbounded_keyword_lane_is_unchanged(tmp_path, monkeypatch):
 def test_keyword_parity_vault_scope(tmp_path, monkeypatch):
     _parity_corpus(tmp_path)
     _write_page(tmp_path, "Projects/outside.md", "employment beyond the kb", updated="2026-07-01")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     reference = find_module._keyword_match_paths(tmp_path, "employment", "vault")
     find_module.clear_cache()
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     indexed = find_module._keyword_match_paths(tmp_path, "employment", "vault")
     assert indexed == reference
     assert "Projects/outside.md" in indexed
@@ -396,7 +396,7 @@ def test_keyword_parity_vault_scope(tmp_path, monkeypatch):
 def test_keyword_parity_after_edit_and_delete(tmp_path, monkeypatch):
     """Parity holds across a write/delete cycle driven through the hooks —
     freshness, not just cold builds."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     _parity_corpus(tmp_path)
     assert find_module._keyword_match_paths(tmp_path, "contract", "kb")
 
@@ -407,7 +407,7 @@ def test_keyword_parity_after_edit_and_delete(tmp_path, monkeypatch):
     find_module.clear_cache()
 
     indexed = find_module._keyword_match_paths(tmp_path, "contract", "kb")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     find_module.clear_cache()
     reference = find_module._keyword_match_paths(tmp_path, "contract", "kb")
     assert indexed == reference
@@ -579,13 +579,13 @@ def test_a_declined_sidecar_is_still_reported_as_a_degradation(
 def test_the_python_rung_is_not_a_degradation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On `EXOMEM_LEXICAL_BACKEND=python` the scan IS the lane, not a fallback.
+    """On `EVERMATTER_LEXICAL_BACKEND=python` the scan IS the lane, not a fallback.
 
     Both rungs now reach the same scan, so the marker is the only thing that
     still distinguishes them -- and counting the configured backend as a
     degradation would make the counter fire constantly and mean nothing.
     """
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     _write_page(tmp_path, "Knowledge Base/just-written.md", "kubernetes ingress configuration")
     failed: list[str] = []
 
@@ -604,7 +604,7 @@ def test_a_page_written_this_second_is_visible_when_the_catalog_errors(
 ) -> None:
     """Read-after-write on the fts5 lane (#526 ask 3), through the real store.
 
-    The write gate pins `EXOMEM_LEXICAL_BACKEND=python` to keep its visibility
+    The write gate pins `EVERMATTER_LEXICAL_BACKEND=python` to keep its visibility
     assertion deterministic, so no CI surface measured this window on the
     backend that actually ships. Patched at `_serve_synced_live_catalog` rather
     than at the module function so the None travels the production route --
