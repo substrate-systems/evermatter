@@ -571,7 +571,7 @@ Contended saves are their own population, and this change gives it its own bound
 
 Added work per uncontended request:
 
-- A successful keyed save writes its arguments into a claim insert that already happens, and clears them in a terminal update that already happens. It makes two indexed point lookups when an intake store exists: one for a kept row of the same call (decision 15) and one for the target.
+- A successful keyed save writes its arguments into a claim insert that already happens, and clears them in a terminal update that already happens. It makes three indexed point lookups and one bounded indexed seek when an intake store exists. The lookups find the same call, another live save of the target, and a failure the target answers. The seek finds up to 64 matching failed calls of the registration, after one `sqlite_schema` index check. When another sign-in's failure matches, one stored-details admission check runs.
 - A refused covered save makes one intake upsert, bounded at 200 ms. Its triggers update the count rows in the same transaction. A refused `update` save whose call bound no version adds one read of its target; a refused `decide_review_item` accept refused before the leaf's binding binds through the review queues (decision 11).
 - A contended interactive save adds no queued row. Its busy answer adds one intake upsert and one claim delete, under the same 200 ms bound. The wait itself is the absorb, bounded by W, and holds a tool worker for at most W.
 - A reply reads the notice from memory, after one pragma; after an intake commit, a few point reads of count rows. The same read gives the cap state, so the full-cap line adds no read.
