@@ -223,6 +223,7 @@ def _darwin_running(label: str) -> tuple[bool, str]:
 
 def _managed_unit(text: str) -> bool:
     return (
+        # nosemgrep: ep-lexical-intent -- matches the ExecStart line this installer renders for a managed unit, not free text.
         re.search(r"(?:^|\s)-m\s+(?:evermatter|exomem)\.service_manager\s+serve(?:\s|$)", text)
         is not None
     )
@@ -487,7 +488,9 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
             for old_path, new_path in pairs:
                 text = _substitute(text, old_path, new_path)
             if platform == "Darwin":
-                text = re.sub(
+                # The installer renders this plist from its own template; plistlib would reformat it, and the
+                # undo must restore the exact bytes, so only the Label value is edited in place.
+                text = re.sub(  # nosemgrep: ep-regex-over-markup -- see the comment above.
                     r"(<key>Label</key>\s*<string>)com\." + re.escape(src_name) + r"(</string>)",
                     r"\1com." + dst_name + r"\2",
                     text,
