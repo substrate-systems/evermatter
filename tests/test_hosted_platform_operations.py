@@ -1757,8 +1757,8 @@ def test_external_probe_never_returns_response_body_or_target() -> None:
     assert insecure.reason == "transport-failed"
 
 
-def test_external_probe_reports_a_stale_backup_under_either_header_spelling() -> None:
-    # A stale backup must never read healthy, whichever spelling the cell sends.
+def test_external_probe_reads_one_freshness_header_under_either_spelling() -> None:
+    # A scalar v1 contract entry already covers both spellings while writers flip.
     module = _load("infra/scripts/external_blackbox.py", "external_blackbox_freshness_test")
 
     def probe(headers: dict[str, str]):
@@ -1774,25 +1774,32 @@ def test_external_probe_reports_a_stale_backup_under_either_header_spelling() ->
             target="https://probe.invalid/health",
             fetch=lambda _target, _timeout: Response(),
             timeout_seconds=5,
-            maximum_age_headers=["x-exomem-backup-age-seconds", "x-evermatter-backup-age-seconds"],
+            maximum_age_header="x-exomem-backup-age-seconds",
             maximum_age_seconds=3600,
         )
 
+    for headers in (
+        {"x-exomem-backup-age-seconds": "60"},
+        {"x-evermatter-backup-age-seconds": "60"},
+        {"x-exomem-backup-age-seconds": "60", "x-evermatter-backup-age-seconds": "60"},
+    ):
+        assert probe(headers).ok is True, headers
     assert probe({"x-exomem-backup-age-seconds": "999999"}).reason == "freshness-threshold-exceeded"
     assert probe({"x-evermatter-backup-age-seconds": "999999"}).reason == "freshness-threshold-exceeded"
-    assert probe({"x-evermatter-backup-age-seconds": "60"}).ok is True
     conflicting = probe({"x-exomem-backup-age-seconds": "60", "x-evermatter-backup-age-seconds": "999999"})
     assert (conflicting.ok, conflicting.reason) == (False, "freshness-signal-invalid")
 
 
-def test_the_shipped_observability_contract_names_both_header_spellings(monkeypatch) -> None:
-    # The contract's freshness fields list both spellings while writers flip.
+def test_the_shipped_observability_contract_keeps_scalar_legacy_headers(monkeypatch) -> None:
+    # v1 is a scalar contract; the probe derives the renamed spelling itself.
     module = _load("infra/scripts/external_blackbox.py", "external_blackbox_contract_test")
-    contract = json.loads((INFRA / "contracts" / "observability-v1.json").read_text(encoding="utf-8"))
-    seen: dict[str, list[str]] = {}
+    contract_path = INFRA / "contracts" / "observability-v1.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    assert (INFRA / "helm/platform/files/observability-v1.json").read_bytes() == contract_path.read_bytes()
+    seen: dict[str, str | None] = {}
 
     def observe(**kwargs):
-        seen[kwargs["name"]] = list(kwargs["maximum_age_headers"] or [])
+        seen[kwargs["name"]] = kwargs["maximum_age_header"]
         return module.Observation(name=kwargs["name"], ok=True, status_code=200, duration_ms=0, reason="ok")
 
     monkeypatch.setattr(module, "observe", observe)
@@ -1800,10 +1807,8 @@ def test_the_shipped_observability_contract_names_both_header_spellings(monkeypa
     monkeypatch.setenv("EXOMEM_BLACKBOX_BACKUP_FRESHNESS_URL", "https://b.invalid")
     monkeypatch.setenv("EXOMEM_BLACKBOX_SCHEDULER_URL", "https://c.invalid")
     module._contract_observations(contract)
-    assert seen["backup-freshness"] == [
-        "x-exomem-backup-age-seconds", "x-evermatter-backup-age-seconds"]
-    assert seen["scheduler-last-success"] == [
-        "x-exomem-scheduler-last-success-age-seconds", "x-evermatter-scheduler-last-success-age-seconds"]
+    assert seen["backup-freshness"] == "x-exomem-backup-age-seconds"
+    assert seen["scheduler-last-success"] == "x-exomem-scheduler-last-success-age-seconds"
 
 
 def test_new_operator_scripts_are_executable() -> None:
