@@ -2481,10 +2481,8 @@ def replace_identity_row(
         )
 
 
-def _scan_pages(
-    vault_root: Path, *, between: Callable[[], None] | None = None
-) -> list[tuple[str, str | None, str, str, str]]:
-    return _scan_directory(vault_root, managed_root(Path(vault_root)), between=between)
+def _scan_pages(vault_root: Path) -> list[tuple[str, str | None, str, str, str]]:
+    return _scan_directory(vault_root, managed_root(Path(vault_root)))
 
 
 def _scan_rows(
@@ -2524,10 +2522,7 @@ def _identity_and_bytes(
 
 
 def _scan_directory(
-    vault_root: Path,
-    directory: Path,
-    *,
-    between: Callable[[], None] | None = None,
+    vault_root: Path, directory: Path
 ) -> list[tuple[str, str | None, str, str, str]]:
     entries: list[tuple[str, str | None, str, str, str]] = []
     if not directory.is_dir():
@@ -2536,8 +2531,6 @@ def _scan_directory(
     # `rglob("*.md")` matches case-sensitively on POSIX and skipped `.MD` pages.
     markdown = (path for path in directory.rglob("*") if path.suffix.lower() == ".md")
     for path in sorted(markdown):
-        if between is not None:
-            between()
         row = _read_identity(vault_root, path)
         if row is not None:
             entries.append(row)
