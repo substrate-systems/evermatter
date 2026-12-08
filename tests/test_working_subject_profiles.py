@@ -56,13 +56,6 @@ ATLAS_HTTPS = "https://github.com/acme/atlas"
 BEACON = "github.com/acme/beacon"
 
 
-@pytest.fixture(autouse=True)
-def _roomy_activation_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    # These tests check what the block serves, not when: a cold CI worker's first activation can spend the
-    # shipped door budget before the profiles stage, which then serves them as "unavailable".
-    monkeypatch.setenv("EVERMATTER_ACTIVATION_BUDGET_SECONDS", "60")
-
-
 def _registry(root: Path, body: str) -> None:
     _write(root, REGISTRY, "projects:\n" + body)
     _refresh(root)
