@@ -1015,6 +1015,22 @@ those disks. Unless the wipe is confirmed,
 [the client CA](#rotate-the-client-ca): `blkdiscard` and an empty
 `blkid --probe` do not prove erasure.
 
+
+## Rotate the server token and etcd upload key
+
+Operator-only, outside any agent session. This procedure depends on the separate credential-custody programme: root SSH must have left agent enrolment and the SOPS age identity must be operator-only. Set `TF_CLOUD_ORGANIZATION` and `TF_TOKEN_app_terraform_io`, use a clean worktree from `origin/main`, and use a tmpfs work directory such as `/run/user/$UID/k3s-rotation`. Non-secret resume state lives in `--state-dir` (default `~/.local/state/exomem/k3s-credential-rotation`); secrets stay only in the tmpfs work directory.
+
+1. Search incident transcripts path-only for reads under `/var/lib/rancher/k3s/server/tls`, `/var/lib/rancher/k3s/server/cred` and `/var/lib/rancher/k3s/server/db`, using `grep -c`. A server token alone can fetch bootstrap data, including CA keys and the secrets-encryption key, from `/v1-k3s/server-bootstrap` over NetBird 6443. If CA exposure remains possible, stop and run “Rotate the client CA” and `k3s secrets-encrypt rotate-keys` as separate work; this procedure does not rotate CAs.
+2. Invoke `infra/scripts/rotate_k3s_credentials.py run` or `step <id>` with `--version`, `--previous-version`, `--server`, `--since` (the leak time checked for tampering), `--work-dir` (tmpfs secrets), `--state-dir` (persistent non-secret state), `--repo-root`, `--node-command` (JSON argv transport, default SSH as `exomem-admin` with sudo), `--escrow-source` (`sops`, or rehearsal-only `plain-dir:PATH`), `--restore-key-version`, `--group-vars` and one or more `--age-recipient` values. `status` takes `--state-dir`. Example: `infra/scripts/rotate_k3s_credentials.py run --version v2 --previous-version v1 --server <server> --since <RFC3339> --work-dir /run/user/$UID/k3s-rotation --age-recipient age1...`.
+3. Freeze production convergence in text: from step 13 until the merge, no session runs `site.yml` or a gate.
+4. When step 13 pauses, push the branch, open the selection pull request and get it reviewed, but do not merge. Resume with the same arguments.
+5. After step 12, update the key watcher pinned set as `cloud-key-custody.md` describes: replace the old upload key ID with the new one, run `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <file>`, then `gh workflow run b2-key-watcher.yml`.
+6. Immediately after step 17 succeeds, merge the pull request; nothing after step 17 can undo the rotation.
+7. After step 21, lift the freeze and run the governed gate. Expect the second pass to show no change.
+8. Only on the operator's explicit go after steps 18-21 pass, irreversibly delete the pre-rotation S3 snapshot objects in the B2 console (no etcd key has `deleteFiles`), delete the local `pre-credential-rotation` snapshot, and keep escrow of the previous version only while an S3 copy needs it.
+9. For the failure branches the script prints — wrong token, `newer than datastore` and re-save refusal — follow the failure-branch text elsewhere in this runbook.
+10. After a reboot, rerun the same command. Recorded ciphertext handoffs are accepted byte-for-byte and are not regenerated; a missing Terraform plan makes step 11 replan on the next run.
+
 ## Rotate the agent token
 
 Rotate `k3s_agent_token` when a disk that held it leaves your custody unwiped.

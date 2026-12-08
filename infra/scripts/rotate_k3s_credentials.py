@@ -94,6 +94,7 @@ class Options:
     server: str
     since: str
     work_dir: Path
+    state_dir: Path
     repo_root: Path
     node_command: tuple[str, ...]
     escrow_source: str
@@ -109,11 +110,14 @@ class State:
     server: str
     since: str
     completed: dict[str, str] | None = None
+    written: dict[str, str] | None = None
     options_sha256: str = ""
 
     def __post_init__(self) -> None:
         if self.completed is None:
             self.completed = {}
+        if self.written is None:
+            self.written = {}
 
     def document(self) -> dict[str, Any]:
         return {
@@ -123,6 +127,7 @@ class State:
             "server": self.server,
             "since": self.since,
             "completed": self.completed,
+            "written": self.written,
             "options_sha256": self.options_sha256,
         }
 
@@ -203,6 +208,7 @@ def _load_state(work_dir: Path) -> State | None:
         server=str(raw.get("server", "")),
         since=str(raw.get("since", "")),
                 completed={str(key): str(value) for key, value in completed.items()},
+        written={str(key): str(value) for key, value in (raw.get("written") or {}).items()},
         options_sha256=str(raw.get("options_sha256", "")),
     )
 
@@ -342,9 +348,22 @@ def _target_paths(stem: str, version: str, *, escrow: bool) -> list[Path]:
     return [root / f"{stem}.{version}.sops.json" for root in roots]
 
 
-def _require_new_targets(repo_root: Path, paths: list[Path]) -> None:
-    if any((repo_root / path).exists() for path in paths):
+def _require_new_targets(repo_root: Path, paths: list[Path], state: State | None = None) -> bool:
+    written = (state.written if state else None) or {}
+    unexpected = False
+    recorded = 0
+    for path in paths:
+        target = repo_root / path
+        if not target.exists():
+            continue
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if written.get(str(path)) == digest:
+            recorded += 1
+        else:
+            unexpected = True
+    if unexpected:
         raise RotationError("refused", "target files for the selected version already exist", 2)
+    return bool(paths) and recorded == len(paths)
 
 
 def _handoff(
@@ -355,6 +374,7 @@ def _handoff(
     destinations: list[str],
     source: str,
     input_text: str | None = None,
+    state: State | None = None,
 ) -> None:
     command = [
         sys.executable,
@@ -380,6 +400,16 @@ def _handoff(
     result = _run_quiet(command, input_text=input_text, env=env, timeout=300)
     if result.returncode != 0:
         raise RotationError("failed", f"exit {result.returncode}", 1)
+    if state is not None:
+        stem = secret.removeprefix("k3s_").replace("_", "-")
+        candidates = list((options.repo_root / "infra/secrets").glob(f"*/{stem}.{version}.sops.json"))
+        if secret.startswith("etcd_snapshot"):
+            stem = "etcd-s3-access-key" if secret.endswith("key_id") else "etcd-s3-secret-key"
+            candidates = list((options.repo_root / "infra/secrets/ansible").glob(f"{stem}.{version}.sops.json"))
+        for target in candidates:
+            relative = target.relative_to(options.repo_root)
+            state.written[str(relative)] = hashlib.sha256(target.read_bytes()).hexdigest()
+        _write_state(options.state_dir, state)
 
 
 def _escrow_secret(options: Options, stem: str, version: str, key: str) -> str:
@@ -557,7 +587,7 @@ def _step06(options: Options, state: State) -> str:
 
 def _step07(options: Options, state: State) -> str:
     paths = _target_paths("k3s-server-token", options.version, escrow=True)
-    _require_new_targets(options.repo_root, paths)
+    _require_new_targets(options.repo_root, paths, state)
     token = secrets.token_urlsafe(48)
     _handoff(
         options,
@@ -569,6 +599,7 @@ def _step07(options: Options, state: State) -> str:
         ],
         source="stdin",
         input_text=token,
+        state=state,
     )
     return "2 destinations"
 
@@ -642,13 +673,14 @@ def _step12(options: Options, state: State) -> str:
         ),
     ):
         paths = _target_paths(stem, options.version, escrow=False)
-        _require_new_targets(options.repo_root, paths)
+        _require_new_targets(options.repo_root, paths, state)
         _handoff(
             options,
             secret=secret,
             version=options.version,
             destinations=[destination],
             source="terraform",
+            state=state,
         )
     return "2 destinations; update the B2 key watcher's pinned set (docs/runbooks/cloud-key-custody.md)"
 
@@ -988,7 +1020,7 @@ def _execute_step(options: Options, state: State, step_id: str) -> str:
     facts = STEP_FUNCTIONS[step_id](options, state)
     assert state.completed is not None
     state.completed[step_id] = _utc_now()
-    _write_state(options.work_dir, state)
+    _write_state(options.state_dir, state)
     if step_id == "13-select-version":
         raise PauseRotation
     return facts
@@ -1018,7 +1050,7 @@ def _print_step(step_id: str, outcome: str, detail: str = "") -> None:
 
 
 def _load_or_create_state(options: Options) -> State:
-    state = _load_state(options.work_dir)
+    state = _load_state(options.state_dir)
     _require_matching_options(options, state)
     if state is None:
         state = State(
@@ -1037,7 +1069,7 @@ def _run_steps(options: Options, requested: str | None) -> int:
     exit_code = 0
     state: State | None = None
     try:
-        prior_state = _load_state(options.work_dir)
+        prior_state = _load_state(options.state_dir)
         state = _load_or_create_state(options)
         step_ids = (
             [requested]
@@ -1086,6 +1118,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--server", required=True)
     parser.add_argument("--since", required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/exomem/k3s-credential-rotation")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--node-command", default="")
     parser.add_argument("--escrow-source", default="sops")
@@ -1105,7 +1138,7 @@ def _parser() -> argparse.ArgumentParser:
     step.add_argument("step_id", choices=STEPS)
     _common(step)
     status = subparsers.add_parser("status")
-    status.add_argument("--work-dir", type=Path, required=True)
+    status.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/exomem/k3s-credential-rotation")
     return parser
 
 
@@ -1132,12 +1165,16 @@ def _options(args: argparse.Namespace) -> Options:
         node_command = ("ssh", "-T", f"exomem-admin@{args.server}", "sudo")
     work_dir = args.work_dir
     work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state_dir = args.state_dir
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state_dir.chmod(0o700)
     return Options(
         version=args.version,
         previous_version=args.previous_version,
         server=args.server,
         since=args.since,
         work_dir=work_dir,
+        state_dir=state_dir,
         repo_root=args.repo_root.resolve(),
         node_command=node_command,
         escrow_source=args.escrow_source,
@@ -1151,7 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     args = _parser().parse_args(argv)
     if args.command == "status":
-        return _status(args.work_dir)
+        return _status(args.state_dir)
     try:
         options = _options(args)
         _require_tmpfs(options.work_dir)
