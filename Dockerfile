@@ -504,7 +504,7 @@ ENV EVERMATTER_OCR_DEFAULT_LANGS=${EXOMEM_OCR_LANGS} \
     EVERMATTER_OCR_INVENTORY=/opt/exomem-ocr/inventory.json \
     OMP_THREAD_LIMIT=1 \
     EVERMATTER_ASR_BACKEND=onnx \
-    EVERMATTER_MEDIA_BUDGETS='{"speech":{"anon_mib":1024,"vmdata_mib":4096},"clip":{"anon_mib":256,"vmdata_mib":1792}}'
+    EVERMATTER_MEDIA_BUDGETS='{"speech":{"anon_mib":1024,"vmdata_mib":5120},"clip":{"anon_mib":256,"vmdata_mib":1792}}'
 # New media artifacts only fetch their pinned publication; a cell never builds them.
 RUN HF_HUB_OFFLINE=0 python -c "\
 from evermatter.media_models import ensure_media_model; \
@@ -539,6 +539,13 @@ RUN --network=none \
     mkdir -p /opt/exomem-ocr \
  && HOME=/tmp python /media-gate.py /samples "${EXOMEM_MEDIA_SHIPPED_ENGINES}" \
  && test -s "${EVERMATTER_OCR_INVENTORY}" \
+ && find /tmp -mindepth 1 -delete
+# The speech cache proof: with networking off, the pinned decoder's KV cache
+# must give the same decode as a full recompute on a long prompt, step for step.
+RUN --network=none \
+    --mount=type=bind,source=scripts/check-speech-cache.py,target=/cache-gate.py \
+    --mount=type=bind,source=tests/fixtures/media-samples/sample.wav,target=/cache-sample.wav \
+    HOME=/tmp python /cache-gate.py /cache-sample.wav \
  && find /tmp -mindepth 1 -delete
 
 # EVERMATTER_LOG_DIR: no runtime log ever lands on the tenant volume D8 backs up,

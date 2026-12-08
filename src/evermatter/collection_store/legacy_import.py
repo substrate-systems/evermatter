@@ -511,10 +511,35 @@ def _insert_envelope(conn, txn_id, envelope, original, receipt=None):
             ),
         )
     except sqlite3.IntegrityError as error:
-        raise CollectionStoreError(
-            "COLLECTION_LEGACY_IMPORT_TRANSITION_CONFLICT", "global transition identity collides"
-        ) from error
+        raise _transition_conflict() from error
     return digest
+
+
+#: Transition ids per lookup: far below SQLite's bound on parameters per statement.
+_TRANSITION_BATCH = 500
+
+
+def _transition_conflict():
+    return CollectionStoreError(
+        "COLLECTION_LEGACY_IMPORT_TRANSITION_CONFLICT",
+        "this collection's history repeats a transition that another collection's history holds, as a copied "
+        "collection folder does: remove this copy from the vault, then retry",
+    )
+
+
+def require_new_transitions(conn, collection_id, staged):
+    """Refuse, as the import's commit would, a collection in ``staged`` whose history repeats a transition of ``conn``.
+
+    Transition ids are global across a store, so a preview that imports into an empty staging store proves
+    nothing about the store the commit writes. ``staged`` holds the collection's imported transactions.
+    """
+    transitions = [row[0] for row in staged.execute(
+        "SELECT transition_id FROM txns WHERE collection_id=?", (collection_id,))]
+    for start in range(0, len(transitions), _TRANSITION_BATCH):
+        batch = transitions[start:start + _TRANSITION_BATCH]
+        if conn.execute(f"SELECT 1 FROM txns WHERE transition_id IN ({','.join('?' * len(batch))}) LIMIT 1",
+                        batch).fetchone():
+            raise _transition_conflict()
 
 
 # This version describes temporary import material and its proof, not canonical receipts.
@@ -641,6 +666,14 @@ def assemble(conn, material, check):
     cid = material.collection_id
     first = conn.execute("SELECT COALESCE(MAX(txn_id),0)+1 FROM txns").fetchone()[0]
     checkpoint = first + len(material.envelopes) - 1
+    # The transactions go in before any row that references one. A version identity row that names a
+    # transaction not yet inserted leaves a deferred key violation outstanding until COMMIT. While one is
+    # outstanding, SQLite looks up each txns insert in every table whose deferred key references txns, and
+    # reads whole a table with no index on that key, such as version_identity. So each event of a long
+    # history would read every stored version.
+    for index, (receipt, original) in enumerate(material.envelopes):
+        check()
+        _insert_envelope(conn, first + index, json.loads(receipt), original, receipt)
     types.register_builtins(conn, txn_id=checkpoint)
     conn.execute("INSERT INTO collections(collection_id,type_name,type_version,manifest_path,source_path,layout,"
                  "manifest_version,generation,audit_head,audit_reader_version,legacy_audit_status,log_frame_json,"
@@ -673,17 +706,38 @@ def assemble(conn, material, check):
         conn.execute("INSERT INTO projection_state(path,collection_id,row_id,kind,published_row_version,"
                      "published_sha256,state) VALUES(?,?,?,?,?,?,'current')",
                      (path, cid, row_ids.get(key), kind, version, digest))
-    for index, (receipt, original) in enumerate(material.envelopes):
-        check()
-        _insert_envelope(conn, first + index, json.loads(receipt), original, receipt)
     envelope = json.loads(material.envelopes[-1][0])
+    # Hashed once: the checkpoint lists every original item, so a hash per original grows with the square of them.
+    checkpoint_hash = _event_hash(envelope)
     for kind, identity, path, raw in material.originals:
         check()
-        legacy_originals.put(conn, cid, kind, identity, path, raw,
-                             (envelope["transition_id"], _event_hash(envelope)))
+        legacy_originals.put(conn, cid, kind, identity, path, raw, (envelope["transition_id"], checkpoint_hash))
     reference_index.seed_missing(conn)
     return LegacyImportResult(cid, len(material.items), len(material.envelopes) - 1, checkpoint,
-                              envelope["transition_id"], _event_hash(envelope), material.digest(check))
+                              envelope["transition_id"], checkpoint_hash, material.digest(check))
+
+
+NOT_RETAINABLE = "COLLECTION_IMPORT_NOT_RETAINABLE"
+
+
+def require_retained(conn, captured, result, *, check):
+    """The material of ``captured``'s fresh import into ``conn``, or a refusal when it does not read back.
+
+    The served import commits a collection only as this material, so its preview refuses the same collections.
+    """
+    manifest = captured.manifest
+    material = retained_material(conn, {
+        "material_version": MATERIAL_VERSION, "material_digest": result.material_digest,
+        "txn_id": result.checkpoint_txn_id, "manifest_path": manifest.path, "source_path": manifest.storage.source,
+        "layout": manifest.storage.strategy, "basis": captured.collection_basis,
+        "rows": result.item_count, "legacy_events": result.legacy_event_count}, check=check)
+    if material is None:
+        # The import wrote a shape that its own reader does not carry: a defect for this content, not the vault's.
+        raise CollectionStoreError(
+            NOT_RETAINABLE, "this collection's staged import does not read back as the rows it proved, so this "
+            "release cannot carry it into the collection store. The import leaves this collection in its files, "
+            "unchanged, and goes on with the others. Report this collection's path and this code")
+    return material
 
 
 def retained_material(conn, entry, *, check):

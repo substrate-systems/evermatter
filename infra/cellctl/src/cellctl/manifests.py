@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -314,6 +315,21 @@ class ResourceSettings:
 # it: requests.cpu, requests.memory and limits.cpu still equal the serving pod's
 # values, so a Job next to the serving pod is bounded by those.
 JOB_MEMORY_LIMIT_MIB = 1024
+# The decode budget of a cell pod that selects the `images` engine (spec
+# preserved-image-access, "Agents see stored images as image content": a Cloud
+# cell decodes each image in a bounded child): the child's
+# whole cap, measured against the image pixel ceiling with margin. It must
+# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB):
+# the scheduler sees the same number the child's VmData limit enforces.
+IMAGE_VIEW_MEMORY_MIB = 1024
+# The fraction of the pod's cgroup limit the media brakes admit work under —
+# media_brakes' default admission fraction, tied to it by test.
+MEDIA_ADMISSION_FRACTION = 0.8
+# The raise the scheduler sees. cgroup memory.max grows by the raise, but
+# admission takes only MEDIA_ADMISSION_FRACTION of it, so the raise is the
+# budget divided by the fraction: less, and ingestion loses headroom to the
+# image reserve the budget subtracts whole.
+IMAGE_VIEW_RAISE_MIB = math.ceil(IMAGE_VIEW_MEMORY_MIB / MEDIA_ADMISSION_FRACTION)
 # Requests of one backup/restore Job pod.
 JOB_CPU_REQUEST = "100m"
 JOB_MEMORY_REQUEST = "256Mi"
@@ -330,6 +346,16 @@ def _memory_mib(quantity: str) -> int:
 
 def _quota_memory_limit(memory_limit: str, jobs: int) -> str:
     return _memory(_memory_mib(memory_limit) + jobs * JOB_MEMORY_LIMIT_MIB)
+
+
+def raise_memory(quantity: str, mib: int) -> str:
+    """A Gi/Mi quantity raised by `mib` MiB."""
+    return _memory(_memory_mib(quantity) + mib)
+
+
+def memory_mib(quantity: str) -> int:
+    """A Gi/Mi memory quantity in MiB; anything else is a chart-value error."""
+    return _memory_mib(quantity)
 
 
 @dataclass(frozen=True)
@@ -1405,29 +1431,33 @@ HOURLY_RETENTION_ARGS = ["--keep-hourly", "24", *RETENTION_ARGS]
 # D8: what a backup covers and a restore rewrites. The volume root, including
 # lost+found, is never in scope.
 BACKUP_PATHS = ("/data/vault", "/data/host")
+# A cell keeps its state under the old or the new name until its state moves, so every backup
+# exclude covers both homes; each state-relative name is written once and composes onto each.
+_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
 # Closed SQLite runtime names, anchored outside the vault; no note can match them.
 # Mirrors reserved_paths' families: cellctl is a separate package; test_catalogue_build pins this boundary.
-CATALOGUE_BACKUP_EXCLUDES = tuple(
-    f"/data/host/.local/state/exomem/state/*/{name}{suffix}"
+_CATALOGUE_STATE_NAMES = tuple(
+    f"state/*/{name}{suffix}"
     for name in (".lexical-staged-*.sqlite", ".lexical.sqlite.rebuild-*.tmp")
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+CATALOGUE_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _CATALOGUE_STATE_NAMES)
 # The face index holds face vectors, which a re-scan rebuilds and no backup may keep. Mirrors the rebuildable
 # `face-index` family; tests/test_face_store.py pins this mirror to the registry.
-FACE_INDEX_BACKUP_EXCLUDES = tuple(
-    f"/data/host/.local/state/exomem/state/*/faces/index.sqlite{suffix}"
+_FACE_INDEX_STATE_NAMES = tuple(
+    f"state/*/faces/index.sqlite{suffix}"
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+FACE_INDEX_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _FACE_INDEX_STATE_NAMES)
 # restore-original-from-operator-offer D8: a pending kept copy holds an original's full bytes, which the backup already
 # holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
-ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = ("/data/host/.local/state/exomem/state/*/original-fixity/*.kept",)
-# A cell keeps its state under the old or the new name until its state moves, so every exclude covers both.
+_KEPT_COPY_STATE_NAMES = ("state/*/original-fixity/*.kept",)
+ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _KEPT_COPY_STATE_NAMES)
 # Mirrors `cell_backup`, which excludes under `machine_paths.NAME` and `LEGACY_NAME`; cellctl cannot import it.
-_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
 STATE_BACKUP_EXCLUDES = tuple(
-    pattern.replace(_OLD_STATE_HOME, home, 1)
+    home + name
     for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
-    for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
+    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES)
 )
 
 

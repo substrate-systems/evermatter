@@ -581,7 +581,9 @@ the data. If the command itself is killed between a location's rename and the li
 leaves behind, that location ends up renamed with no link at its old path, and the services
 it stopped stay stopped with their state root settings unchanged. `move-state` run again
 reports nothing to move because the data already sits under the new name; `move-state --undo`
-followed by `move-state` recreates the link and points the services at the new path. `--undo` renames everything back and leaves a link at each new path;
+followed by `move-state` recreates the link and points the services at the new path — start the
+stopped services only after both of those runs are done, because the first leaves the state back
+at the old name while the second renames it again. `--undo` renames everything back and leaves a link at each new path;
 `--dry-run` shows the moves and what happens to each service. The Windows
 machine-wide folder (`%PROGRAMDATA%\evermatter` on a new or moved install,
 `%PROGRAMDATA%\exomem` before the move, with the mode config, logs and
