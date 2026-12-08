@@ -474,6 +474,8 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
             return Failure("refused", "the page needs a login", f"Evermatter fetches public pages only; {_SAVE_TEXT}")
         if status == 403 and headers.get("cf-mitigated", "").lower() == "challenge":
             return Failure("failed", "the site asked for a bot check", f"Evermatter does not solve bot checks; open the page yourself and {_SAVE_TEXT}")
+        if status == 403:
+            return Failure("failed", "the site is refusing automated access", f"open the page yourself and {_SAVE_TEXT}")
         if status in (404, 410):
             return Failure("failed", "the item is gone", "check the address, or give a different one")
         if status in (429, 503) and "retry-after" in headers:
@@ -482,6 +484,10 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
                            None if seconds is None else seconds * 1000)
         if status == 451:
             return Failure("refused", "the site blocks this address for legal reasons", f"{_SAVE_TEXT}, or give a different address")
+        if status >= 500:
+            seconds = retry_after_seconds(headers)
+            return Failure("failed", "the site had an error; try again later", "call save_source again after the wait",
+                           (seconds or 60) * 1000, diagnostics={"status": status})
         return Failure("unclassified", "the site answered with an unexpected status", "check the address, or try again later",
                        diagnostics={"status": status})
     if cause == "too_large":

@@ -270,6 +270,27 @@ def test_a_site_that_asks_for_a_bot_check_is_reported_and_nothing_is_written(upl
     assert not _holding(upload_env[0], origin.url("/walled"))
 
 
+def test_a_403_without_a_bot_check_names_the_automated_access_refusal(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/walled", b"members only", status=403)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Walled", "url": origin.url("/walled")})
+
+    assert (reply["outcome"], reply["reason"]) == ("failed", "the site is refusing automated access")
+    assert not _holding(upload_env[0], origin.url("/walled"))
+
+
+def test_an_origin_error_is_a_named_retryable_failure(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/down", b"", status=503)  # no Retry-After: the caller waits a minute
+    origin.serve("/error", b"", status=500, headers={"Retry-After": "5"})
+
+    down = _save(upload_env, monkeypatch, tmp_path, {"title": "Down", "url": origin.url("/down")})
+    error = _save(upload_env, monkeypatch, tmp_path, {"title": "Error", "url": origin.url("/error")})
+
+    assert (down["outcome"], down["reason"], down["retry_after_ms"]) == (
+        "failed", "the site had an error; try again later", 60_000)
+    assert error["retry_after_ms"] == 5_000
+
+
 def test_a_long_throttle_is_reported_with_its_wait_and_is_not_retried(upload_env, origin, monkeypatch, tmp_path):
     origin.serve("/slow", b"", status=429, headers={"Retry-After": "120"})
 
