@@ -367,7 +367,7 @@ def test_the_script_mirrors_pick_the_same_name_as_the_package(machine: Machine, 
     ).stdout.strip()
 
     assert Path(shell) == machine_paths.resolved_state_home()
-    for hook in ("exomem_capture_nudge", "exomem_retrieve_nudge"):
+    for hook in ("evermatter_capture_nudge", "evermatter_retrieve_nudge"):
         assert _load_hook(hook)._config_path() == mode.config_path(), hook
 
 
