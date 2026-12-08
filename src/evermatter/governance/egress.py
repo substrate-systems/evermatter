@@ -72,7 +72,7 @@ from ..collection_store.preview import (
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_root_rel, managed_split
-from ..plan_row_release import PlanRowRelease
+from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
     AdmittedPredicate,
@@ -6738,9 +6738,16 @@ def _annotate_page(
         return ref_decision is None or ref_decision.level < RELEASE_FLOOR
 
     withheld = frozenset(rel for rel in referenced if rel != rel_path and _below_floor(rel))
+    listing = _released_listing_page(vault_root, rel_path, page, snapshot_content, who, purpose)
+    if listing is not None:
+        # The caller reads a generated listing as its own text, with a hash of that text (task 6.2).
+        listing_body, snapshot_content, listing_hash = listing
+        page = {**page, "body": listing_body, "content_hash": listing_hash}
     bound = page_text_bound(level)
     if bound is not None:
-        body = parsed.body if snapshot_content is not None else str(page.get("body") or "")
+        body = (
+            parsed.body if snapshot_content is not None and listing is None else str(page.get("body") or "")
+        )
         from .. import provenance
 
         # An excerpt is prose: no origin carrier, released or not, starts it,
@@ -6781,6 +6788,32 @@ def _annotate_page(
         out.pop("content", None)
         return out
     return _attach_raw_content(out, snapshot_content) if include_raw else out
+
+
+def _released_listing_page(
+    vault_root: Path,
+    rel_path: str,
+    page: Mapping[str, Any],
+    snapshot_content: str | bytes | None,
+    who: RequestPrincipal,
+    purpose: str | None,
+) -> tuple[str, str | None, str] | None:
+    """A generated listing's body, raw text and the hash of that text as `who` may read them; None for any other page
+    and for a caller who reads every page (`release_generated_listing`)."""
+    from .. import indexes
+
+    if indexes.generated_listing_kind(Path(vault_root), rel_path) is None:
+        return None
+    raw = bytes(snapshot_content).decode("utf-8") if isinstance(snapshot_content, (bytes, bytearray)) else snapshot_content
+    body = str(page.get("body") or "") if raw is None else vault.parse_frontmatter(raw)[1]
+    released = release_generated_listing(vault_root, rel_path, body, principal=who, purpose=purpose)
+    if released is None:
+        return None
+    if raw is None:
+        return released, None, hashlib.sha256(released.encode("utf-8")).hexdigest()
+    # The frontmatter names no listing entry; the body is the rest of the raw text.
+    released_raw = raw[: len(raw) - len(body)] + released if raw.endswith(body) else released
+    return released, released_raw, hashlib.sha256(released_raw.encode("utf-8")).hexdigest()
 
 
 def _iter_reference_targets(value: Any) -> Iterable[str]:
@@ -8873,8 +8906,11 @@ class _ArtifactReferenceGate:
         principal: RequestPrincipal | None,
         purpose: str | None,
         exempt: frozenset[str] = frozenset(),
+        release: Callable[[str], bool] | None = None,
     ) -> None:
         self.vault_root = Path(vault_root)
+        # The caller's release filter, when one decides each path in `_decide_path`'s place (`cut_release_filter`).
+        self.release = release
         self.policy = policy_module.load(self.vault_root)
         self.who = principal if principal is not None else effective_principal()
         # Canonical keys the caller themselves supplied. Substituting a marker
@@ -9052,6 +9088,8 @@ class _ArtifactReferenceGate:
         if self.fail_closed:
             _record_blocked_outcome(self.who.audience_id)
             allowed = False
+        elif self.release is not None:
+            allowed = self.release(rel_path)
         else:
             decision = _decide_path(
                 self.vault_root,
@@ -9170,6 +9208,50 @@ def redact_withheld_references(
     )
 
 
+def release_generated_listing(
+    vault_root: Path,
+    rel_path: str,
+    text: str,
+    *,
+    principal: RequestPrincipal,
+    purpose: str | None,
+) -> str | None:
+    """A generated listing's body as `principal` may read it (`indexes.released_listing`), or None when `rel_path` is
+    no generated listing or the caller reads every page.
+
+    An entry is withheld when the artifact gate would replace a reference in it. The gate and the folder counts decide
+    each page that the store holds from the caller's `released_pages` cut where one applies (D9).
+    """
+    from .. import indexes
+
+    # Most reads are of other pages: they build no release filter and no cut here.
+    if indexes.generated_listing_kind(Path(vault_root), rel_path) is None:
+        return None
+    keep = release_walk_filter(vault_root, principal=principal, purpose=purpose)
+    if keep is None:
+        return None
+    # A caller that the store releases every page to, such as the owner under a policy, reads the listing as it is
+    # stored: a rewrite would drop its entries for moved pages, zero its unregistered headings, and change the hash
+    # that guards its own edit of the listing.
+    if _request_caller_unfiltered(vault_root, keep, purpose):
+        return None
+    keep = cut_release_filter(vault_root, keep)
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+
+    def undecided(references: Iterable[tuple[str, ...]]) -> bool:
+        # A listing keeps the name of a page after it moved or went; with no page to decide, the entry is withheld.
+        for forms in references:
+            found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
+            if not found or not all(gate._permits(path) for path in found):
+                return True
+        return False
+
+    return indexes.released_listing(
+        Path(vault_root), rel_path, text, keep=keep,
+        withholds=lambda entry: gate.gate_text(entry) != entry, undecided=undecided,
+    )
+
+
 def gate_artifact_references(
     vault_root: Path,
     payload: Any,
@@ -9241,6 +9323,8 @@ def release_walk_filter(
     without parsing it.
     """
     policy = policy_module.load(Path(vault_root))
+    # A filter over supplied bytes or a handed-in tombstone set decides otherwise than its caller's own release.
+    whole_release = read_page is None and tombstones is None
     if tombstones is None:
         tombstones = lifecycle.tombstoned_paths(vault_root)
     if _file_policy_empty(vault_root, policy) and not tombstones:
@@ -9371,7 +9455,8 @@ def release_walk_filter(
             key = (named, who, policy.conflicted, membership_module.subject_inputs(vault_root, policy))
             return admission_memo.decide(vault_root, key, paths, decide_for_memo, who)
 
-    keep = AdmittedPredicate(Admission(identity, judge, judge_many, judge_kept))
+    admission = Admission(identity, judge, judge_many, judge_kept)
+    keep = CallerRelease(admission, who, declared_purpose) if whole_release else AdmittedPredicate(admission)
 
     owned = None if tombstones or fail_closed else _marker_owned_paths(vault_root, policy)
     if owned is not None:
@@ -9383,6 +9468,112 @@ def release_walk_filter(
             keep(rel_path) if owned(rel_path) else content_ok(rel_path)
         )
     return keep
+
+
+class CallerRelease(AdmittedPredicate):
+    """One caller's whole release decision from `release_walk_filter`, naming the caller and the declared purpose
+    that it decides for.
+
+    A request hands its caller's decision on to the readers after it. The names let `reader_view` prove that the
+    decision is the request caller's own, so the caller's page cut may decide the pages that the store holds (D9).
+    """
+
+    __slots__ = ("principal", "purpose")
+
+    def __init__(self, admission: Admission, principal: RequestPrincipal, purpose: str | None) -> None:
+        super().__init__(admission)
+        self.principal = principal
+        self.purpose = purpose
+
+
+def _release_decides_for(
+    vault_root: Path, keep: Callable[[str], bool], who: RequestPrincipal, purpose: str | None,
+) -> bool:
+    """Whether `keep` is `who`'s own whole release under the purpose that `purpose` declares for it: the decision
+    that `reader_view` would build itself. A purpose that cannot be read proves nothing."""
+    if isinstance(keep, PagesWithPlanRows):
+        # A caller view's page predicate, which also carries its Planning rows (`anchor_visible` decides those).
+        keep = keep.pages
+    if not isinstance(keep, CallerRelease) or keep.principal != who:
+        return False
+    try:
+        return keep.purpose == _declared_purpose(vault_root, who, purpose)
+    except AuthorizationSessionDecisionUnavailable:
+        return False
+
+
+def request_caller_cut(vault_root: Path, keep: Callable[[str], bool], purpose: str | None) -> Any:
+    """The request caller's `released_pages` cut as a reader of a sidecar applies it (`read.SidecarCut`), when `keep`
+    provably decides pages as that caller under `purpose`; None otherwise, and when no cut is available.
+
+    `keep` is a `ReaderView` that decides as the request caller, or a `CallerRelease` for the bound principal whose
+    declared purpose is the one that `purpose` declares. The cut then decides each page that the store holds in
+    `keep`'s place (D9). Any other `keep`, a request with no store snapshot and admission rows that are behind leave
+    the reader on `keep` for every path.
+    """
+    from ..vault_store import read as store_read
+
+    if isinstance(keep, ReaderView):
+        if not keep.decides_as_request_caller():
+            return None
+        purpose = keep.purpose
+    else:
+        who = effective_principal()
+        if not _release_decides_for(vault_root, keep, who, purpose):
+            return None
+        # The bound principal's own purpose is the cut's default; naming it again would open a second caller view.
+        purpose = None if purpose == who.purpose else purpose
+    return store_read.sidecar_cut(vault_root, "released_pages", purpose=purpose)
+
+
+def _request_caller_unfiltered(vault_root: Path, keep: Callable[[str], bool], purpose: str | None) -> bool:
+    """Whether `keep` is the request caller's own release and the store releases that caller every page it holds."""
+    from ..vault_store import read as store_read
+
+    who = effective_principal()
+    if isinstance(keep, ReaderView) or not _release_decides_for(vault_root, keep, who, purpose):
+        return False
+    return store_read.caller_unfiltered(vault_root, purpose=None if purpose == who.purpose else purpose)
+
+
+class CutRelease:
+    """A reader's release filter: the request caller's page cut decides each page that the store holds, and the
+    reader's own `keep` decides any other path (D9).
+
+    It is the one wrapper every cut reader uses: it carries what a consumer reads off `keep` beside the path decision,
+    the Planning-row release (`plan_rows`, which `working_set_resolve.anchor_visible` reads) and the declared purpose,
+    so a plan anchor whose row the store withholds stays withheld behind a cut.
+    """
+
+    __slots__ = ("cut", "keep")
+
+    def __init__(self, cut: Any, keep: Callable[[str], bool]) -> None:
+        self.cut = cut
+        self.keep = keep
+
+    def __call__(self, path: str) -> bool:
+        return self.cut.admits(path, self.keep)
+
+    @property
+    def plan_rows(self) -> Any:
+        return getattr(self.keep, "plan_rows", None)
+
+    @property
+    def purpose(self) -> str | None:
+        return getattr(self.keep, "purpose", None)
+
+
+def cut_release_filter(vault_root: Path, keep: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
+    """`keep` for a listing that serves page names, deciding each stored page from the caller's released pages (D9).
+
+    A listing then pays a set lookup, not a release decision, for each page that the store holds. It keeps `keep`
+    where no cut applies (`request_caller_cut`): outside a request snapshot, while admission rows are behind, for a
+    view that withholds every page, and for a `keep` that is not the request caller's own release.
+    """
+    if keep is None:
+        return None
+    cut = request_caller_cut(vault_root, keep, None)
+    return keep if cut is None else CutRelease(cut, keep)
 
 
 def policy_empty_without_writer(vault_root: Path, policy: Policy) -> bool:
@@ -10009,11 +10200,14 @@ class ReaderView:
         principal: RequestPrincipal | None,
         purpose: str | None,
         unit_identity_only: bool = False,
+        requests_own: bool = False,
     ) -> None:
         self._root = Path(vault_root)
         self._pages = pages
         self._principal = principal
         self._purpose = purpose
+        # Set only by `reader_view` for a view over the request's bound principal and its own release decision.
+        self._requests_own = requests_own
         # Profiles admit a unit by its own source and ref; mentions cannot change their view.
         self._unit_identity_only = unit_identity_only
         self._verdicts: dict[str, str] = {}
@@ -10027,6 +10221,22 @@ class ReaderView:
         if verdict is None:
             verdict = self._page_verdicts[rel_path] = bool(self._pages(rel_path))
         return verdict
+
+    @property
+    def purpose(self) -> str | None:
+        """The purpose that this view's page decisions were built for."""
+        return self._purpose
+
+    def decides_as_request_caller(self) -> bool:
+        """Whether this view decides pages exactly as the request's bound caller does, so that caller's page cut
+        (`vault_store.read.page_cut`) may decide the pages the store owns in its place.
+
+        True for a view that `reader_view` built over the principal bound at that time, with its own release decision
+        or a handed-in one that is that caller's own release under the view's purpose, and no explicit withheld set,
+        while that principal is still the one bound. A view for another caller, one over any other handed-in decision
+        (`keep`), or one with its own withheld set decides differently.
+        """
+        return self._requests_own and self._principal == effective_principal()
 
     @property
     def admission(self) -> Admission | None:
@@ -10101,7 +10311,9 @@ def reader_view(
     (`visible_page_filter`: the owner, or no bound caller). `withheld` is its
     argument of the same name. `keep` is a restricted caller's release
     decision that the request already built (`page_filter_over`), so its
-    verdicts are reused."""
+    verdicts are reused. A `keep` that is the bound caller's own release under
+    `purpose` (a `CallerRelease`) decides as that caller, as the view's own
+    filter would."""
     who = principal if principal is not None else current_principal()
     pages = (
         visible_page_filter(vault_root, principal=who, purpose=purpose, withheld=withheld)
@@ -10110,9 +10322,13 @@ def reader_view(
     )
     if pages is None:
         return None
+    viewer = who if who is not None else effective_principal()
     return ReaderView(
-        vault_root, pages, principal=who if who is not None else effective_principal(),
+        vault_root, pages, principal=viewer,
         purpose=purpose, unit_identity_only=unit_identity_only,
+        requests_own=principal is None and withheld is None and (
+            keep is None or _release_decides_for(vault_root, keep, viewer, purpose)
+        ),
     )
 
 

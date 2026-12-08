@@ -697,6 +697,50 @@ def test_a_restricted_planner_read_keeps_waiting_pages_and_never_decides_an_owne
     assert set(decided) <= {waiting}
 
 
+def test_a_restricted_move_or_delete_check_counts_its_links_without_deciding_an_owned_source(
+    vault, monkeypatch,  # noqa: F811
+):
+    """A restricted writer's move and delete checks count the links it may see. Filtered link by link, each
+    withheld linking page costs a decision; read through the caller's governed views, it costs none. The
+    commit still binds every linking page, and the owner still counts every link."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    seen = "Knowledge Base/Notes/Seen.md"
+    hidden = tuple(f"Knowledge Base/Notes/Hidden {number}.md" for number in range(3))
+    unowned = "Notes/Outside.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n", seen: link, unowned: link,
+        **{path: f"---\ntags: [secret]\n---\n{link}" for path in hidden},
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    decided: list[str] = []
+    release_filter = egress.restricted_release_filter
+
+    def recording(root, *args, **kwargs):
+        keep = release_filter(root, *args, **kwargs)
+        if keep is None:
+            return None
+
+        def visible(path):
+            decided.append(path)
+            return keep(path)
+
+        return visible
+
+    monkeypatch.setattr(egress, "restricted_release_filter", recording)
+    with request_scope(EXTERNAL):
+        checks = targets.inbound_links(vault, [target], governed=True)
+        counted = targets.visible_links(vault, checks)
+    assert {link.path for link in counted[target]} == {seen, unowned}
+    assert checks[target].bound == {seen, unowned, *hidden}
+    assert not set(hidden) & set(decided)
+    with library_scope():
+        owner = targets.visible_links(vault, targets.inbound_links(vault, [target], governed=True))
+    assert {link.path for link in owner[target]} == {seen, unowned, *hidden}
+
+
 def test_governed_recursive_walk_stops_at_a_withheld_intermediary(vault):  # noqa: F811
     start = "Knowledge Base/Notes/Launch.md"
     middle = "Knowledge Base/Notes/Midpoint.md"
@@ -2253,7 +2297,8 @@ def test_a_new_caller_views_first_find_checks_content_floors_only_for_exception_
             restrict_external(stored, f'tags: ["{cohort}"]')
         first = admission_sample(stored, "few withheld", "find")
         warm = admission_sample(stored, "few withheld", "find")
-        assert first["publication_decisions"] > links
+        # A store-mode find takes its admission from the page cut and publishes no verdict (D9).
+        assert first["publication_decisions"] == 0, first
         assert first["content_floor_checks"] == warm["content_floor_checks"], (first, warm)
         assert warm["ownership_classifications"] == warm["distinct_classified"], warm
 
@@ -2523,6 +2568,10 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                                 resolver=lambda: find.recall_resolver_snapshot(root),
                             )
                         size = len(answer.paths)
+                    elif operation == "unit_find":
+                        # The semantic lane, whose parents come from the page cut; keyword mode, since the drill runs without embeddings.
+                        size = len(find.find(root, query="lantern", mode="keyword", scope="kb-only",
+                                             result_level="unit", limit=15))
                     else:
                         size = len(GRAPH_CALLS["find relation_of"](root))
                     owned.finish()
@@ -2573,9 +2622,10 @@ def store_load_verdicts(report):
             and caller in scopes[bar.id]["callers"] and state in scopes[bar.id]["states"]
         ]
         assert len(covering) <= 1, f"{caller}/{tool}/{state} has two bars: {[bar.id for bar in covering]}"
+        spread = {"min_ms": min(millis), "max_ms": max(millis)}
         if not covering:
             return {"bar": None, "verdict": "unbudgeted", "samples": len(millis),
-                    "p50_ms": statistics.median(millis), "ceiling_ms": None}
+                    "p50_ms": statistics.median(millis), "ceiling_ms": None, **spread}
         [bar] = covering
         samples = [
             latency_watch.make_sample(
@@ -2586,7 +2636,7 @@ def store_load_verdicts(report):
         ]
         [row] = latency_watch.summarize(samples, now=now, contract=contract)
         return {"bar": bar.id, "verdict": row["verdict"], "samples": row["samples"],
-                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"]}
+                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"], **spread}
 
     def worse(row, other):
         return (row["verdict"] != "observed-within-bar", row["p50_ms"]) > (
@@ -2618,6 +2668,74 @@ def assert_store_load_budgets(budgets):
     assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
     over = {name: row for name, row in judged.items() if row["verdict"] != "observed-within-bar"}
     assert not over, f"cells outside their budget: {over}"
+    assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
+
+
+# A cell fails only when its p50 is both more than 10% and more than 25 ms slower than main's and its samples do not
+# overlap main's (its fastest is slower than main's slowest). The ratio and the floor are assumed; the overlap test
+# uses the two runs' own spread, so a cell whose samples vary as much as the difference is not called a regression.
+REGRESSION_RATIO = 1.10
+REGRESSION_FLOOR_MS = 25
+
+def judge_against_base(budgets, base_budgets):
+    """Judge every cell of this run against main's run of the same drill on the same runner, bar or no bar.
+
+    The workflow runs this branch's drill module on main's code, so both runs time each cell the same way.
+    ``budgets`` and ``base_budgets`` are the `budgets` of this run's report and of the base run's. Each cell keeps
+    its row and gains an `acceptance`:
+    - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar, and with even its
+      fastest sample slower than main's median, so one fast or slow sample of three does not decide the cell;
+    - "unmeasured": has a bar but its verdict is neither within nor measured over it — insufficient, partial,
+      unavailable or pending — so nothing was judged;
+    - "debt": measured over its bar on both this run and main, and no worse than main;
+    - "over-bar": measured over its bar while main has no cell or was not measured over it, so judged on its bar alone;
+    - "within-bar": inside its bar and no regression;
+    - "unbudgeted": no bar and no regression; `base_p50_ms` is None when main has nothing to compare it with.
+    """
+    judged = {}
+    for name, row in budgets["cells"].items():
+        base = base_budgets["cells"].get(name)
+        slower_by = row["p50_ms"] - base["p50_ms"] if base else 0
+        regressed = (
+            bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
+            and row.get("min_ms", row["p50_ms"]) > base["p50_ms"]
+        )
+        if row["bar"] and row["verdict"] not in ("observed-within-bar", "failed"):
+            acceptance = "unmeasured"
+        elif regressed:
+            acceptance = "regression"
+        elif not row["bar"]:
+            acceptance = "unbudgeted"
+        elif row["verdict"] == "observed-within-bar":
+            acceptance = "within-bar"
+        else:
+            acceptance = "debt" if base and base["verdict"] == "failed" else "over-bar"
+        judged[name] = {**row, "acceptance": acceptance, "base_p50_ms": base["p50_ms"] if base else None}
+    return judged
+
+
+def assert_no_regression(budgets, base_budgets):
+    """Fail on a regression against main, a declared cell that was not judged, or a run below the load target.
+
+    A cell measured over its bar on both sides that is no worse than main is latency debt: it is printed so the log
+    records it, and it passes.
+    """
+    from evermatter.request_latency_contract import load_contract
+
+    judged = judge_against_base(budgets, base_budgets)
+    unjudged = [name for name in declared_store_load_cells(load_contract()) if not judged.get(name, {}).get("bar")]
+    assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    unmeasured = {name: row["verdict"] for name, row in judged.items() if row["acceptance"] == "unmeasured"}
+    assert not unmeasured, f"cells that could not be judged against their bar: {unmeasured}"
+    for name, row in judged.items():
+        if row["acceptance"] == "debt":
+            print(f"latency debt: {name} p50 {row['p50_ms']:.0f} ms, base {row['base_p50_ms']:.0f} ms, ceiling {row['ceiling_ms']} ms")
+        elif row["base_p50_ms"] is None:
+            print(f"no main baseline: {name} p50 {row['p50_ms']:.0f} ms, {row['acceptance']}")
+    regressed = {name: row for name, row in judged.items() if row["acceptance"] == "regression"}
+    assert not regressed, f"cells slower than main: {regressed}"
+    over = {name: row for name, row in judged.items() if row["acceptance"] == "over-bar"}
+    assert not over, f"cells outside their budget that main was not also measured outside: {over}"
     assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
 
 
@@ -2665,6 +2783,7 @@ def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a
     # The decision sets no budget for an owner's later request, so it is reported and never judged.
     assert verdicts["owner/find/warm"] == {
         "bar": None, "verdict": "unbudgeted", "samples": 3, "p50_ms": owner_first * 100, "ceiling_ms": None,
+        "min_ms": owner_first * 100, "max_ms": owner_first * 100,
     }
     # recall_context is judged by its own activation bars, not by the store-load read bars, so here it is only reported.
     assert verdicts["owner/recall_context/cold service"]["verdict"] == "unbudgeted"
@@ -2690,6 +2809,162 @@ def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts
     assert_store_load_budgets({"target_reached": True, "cells": every_verdict})
     with pytest.raises(AssertionError, match="below the load target"):
         assert_store_load_budgets({"target_reached": False, "cells": every_verdict})
+
+
+def drill_budgets(cells, target_reached=True):
+    """A report's `budgets` for the given cells, each a drill series, judged against the contract's bars."""
+    return {"target_reached": target_reached, "cells": store_load_verdicts({"samples": cells})}
+
+
+def declared_within_bar():
+    """Every declared cell at one millisecond. The warm-up cells come from the cold service cells."""
+    from evermatter.request_latency_contract import load_contract
+
+    return {cell: drill_series(1.0) for cell in declared_store_load_cells(load_contract()) if "/warm_all/" not in cell}
+
+
+def test_a_cell_over_its_bar_that_main_also_misses_at_the_same_p50_passes_as_debt(capsys):
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+    base = drill_budgets(declared_within_bar() | slow)
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+    assert "latency debt: owner/find/cold service" in capsys.readouterr().out
+
+
+def test_a_cell_within_its_bar_that_is_slower_than_main_beyond_both_tolerances_is_a_regression():
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 0.9)})
+    base = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 0.5)})
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("observed-within-bar", "regression")
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_and_slower_than_main_is_a_regression():
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 3)})
+    base = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "regression"
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_noise_inside_the_tolerance_passes():
+    # Slower by more than 10% but by less than the floor: a cell of a few milliseconds.
+    # Slower by more than the floor but by less than 10%: a cell of a second, inside its 2 s bar.
+    cases = (("owner/find/cold service", 1.0, 2.0), ("few withheld/find/cold service", 1000.0, 1050.0))
+    for cell, base_ms, now_ms in cases:
+        budgets = drill_budgets(declared_within_bar() | {cell: drill_series(now_ms)})
+        base = drill_budgets(declared_within_bar() | {cell: drill_series(base_ms)})
+        assert judge_against_base(budgets, base)[cell]["acceptance"] == "within-bar", cell
+        assert_no_regression(budgets, base)
+
+
+def test_a_slower_median_with_a_sample_at_main_median_is_not_a_regression():
+    """One of three samples as fast as main's median: the medians differ by more than the ratio inside the cell's
+    own spread."""
+    cell = "owner/recall_context/warm"
+    base = drill_budgets(declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (4400, 4450, 4500)]})
+    budgets = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (4420, 4950, 5000)]}
+    )
+
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "unbudgeted"
+    assert_no_regression(budgets, base)
+
+
+def test_a_slow_first_sample_of_main_does_not_excuse_a_slower_cell():
+    """Defect: the judge compared this run's fastest sample with main's slowest, so main's cold first sample let a
+    cell half as slow again pass."""
+    cell = "owner/recall_context/first after commit"
+    base = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9000, 4400, 4450)]}
+    )
+    budgets = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9500, 6600, 6700)]}
+    )
+
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "regression"
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
+    base = {"target_reached": True, "cells": {}}
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "over-bar"
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_branch_cell_with_too_few_samples_fails_the_comparison():
+    """Defect: a cell below its bar's min_samples became debt against any base, so a run that measured
+    nothing passed."""
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(1.0, count=2)})
+    base = drill_budgets(declared_within_bar())
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("insufficient", "unmeasured")
+    with pytest.raises(AssertionError, match="'owner/find/cold service': 'insufficient'"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_is_debt_only_when_main_was_measured_over_it_too():
+    """Defect: a cell over its bar became debt whenever main had any cell, even one that measured nothing."""
+    from evermatter.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+
+    base = drill_budgets(declared_within_bar() | slow)
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+
+    thin_base = drill_budgets(
+        declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2, count=2)}
+    )
+    assert judge_against_base(budgets, thin_base)["owner/find/cold service"]["acceptance"] == "over-bar"
+    with pytest.raises(AssertionError, match="main was not also measured outside"):
+        assert_no_regression(budgets, thin_base)
+
+
+def test_a_cell_with_no_bar_that_is_slower_than_main_is_a_regression():
+    """Defect: the judge skipped every cell without a bar, so a slower activation or unit lane passed."""
+    cell = "few withheld/recall_context/warm"
+    budgets = drill_budgets(declared_within_bar() | {cell: drill_series(6000.0)})
+    base = drill_budgets(declared_within_bar() | {cell: drill_series(4000.0)})
+
+    row = judge_against_base(budgets, base)[cell]
+    assert (row["bar"], row["acceptance"]) == (None, "regression")
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+@pytest.mark.skipif(not os.environ.get("EVERMATTER_DRILL_REPORT"), reason="Judges a finished drill report")
+def test_store_load_drill_acceptance():
+    """The workflow's judge: a branch passes when it is no worse than main's merge base, or on its bars for a main dispatch."""
+    budgets = json.loads(Path(os.environ["EVERMATTER_DRILL_REPORT"]).read_text())["budgets"]
+    if base_report := os.environ.get("EVERMATTER_DRILL_BASE_REPORT"):
+        assert_no_regression(budgets, json.loads(Path(base_report).read_text())["budgets"])
+    else:
+        assert_store_load_budgets(budgets)
 
 
 def fitted_slope(samples):
@@ -3587,5 +3862,5 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
     print(f"target_reached: {report['budgets']['target_reached']}")
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
-    if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS"):
+    if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS") == "1":
         assert_store_load_budgets(report["budgets"])

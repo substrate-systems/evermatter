@@ -4,9 +4,17 @@
 #
 # Dispatch it by hand, at most once a week. It has no schedule and no pull_request trigger: one
 # run holds a hosted runner for hours, and hosted runners are a shared, finite pool. It gates no pull request
-# and no release. It fails when a budgeted cell is over its bar, when a cell that a bar declares was not
-# judged, or when the run is below the load target, and it uploads the full report. The log and the report's
-# `budgets.target_reached` say whether the run reached the target.
+# and no release. A dispatch on a branch runs the drill twice on the same runner, once on the branch and once on
+# the merge base with main, with this branch's drill module in both, and judges every cell against main, bar or no bar:
+# a cell more than 10% and more than 25 ms slower than main fails, whether or not it is inside its bar. A
+# cell over its bar is latency debt and passes only when main's run was also measured over that bar and the
+# branch is no worse; a budgeted cell that has too few samples or otherwise could not be judged fails; a cell
+# over its bar with no main cell, or where main was not measured over it, is judged on its bar alone, and the
+# log names it. The branch always runs first; any bias from that order is not measured.
+# A dispatch on main has no other baseline, so it keeps the absolute judgement: it fails when a budgeted cell is
+# over its bar. Either way it fails when a cell that a bar declares was not judged or when the run is below the
+# load target, and it uploads both full reports. The log and the report's `budgets.target_reached` say whether
+# the run reached the target.
 #
 # The second job is the Records contention drill: a Records collection at 5,000 and 100,000 rows read by eight
 # clients, one of them restricted, while a synthetic maintenance job holds the store thread and saves arrive at
@@ -26,7 +34,7 @@ on:
         type: number
         default: 10000
       repeats:
-        description: Samples per cell. A bar needs at least three.
+        description: Samples per cell. A dispatch with fewer than the store-load bars' min_samples is refused.
         type: number
         default: 3
 
@@ -41,7 +49,9 @@ jobs:
   store-load-drill:
     name: store-mode load drill
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    # Hosted runners end a job at 360 minutes, so each of the two drill runs gets 170 and the rest
+    # covers setup, the base worktree, judging and uploads.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,25 +62,78 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
-      - name: Run the drill and judge each cell against its bar
-        timeout-minutes: 230
+      - name: Refuse fewer repeats than a store-load bar needs
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          uv run --frozen --python 3.13 python - <<'EOF'
+          import os
+          import sys
+
+          from evermatter.request_latency_contract import load_contract
+
+          need = max(bar.min_samples for bar in load_contract().bars if bar.reference == "store-load-drill")
+          repeats = int(os.environ["REPEATS"])
+          if repeats < need:
+              sys.exit(
+                  f"repeats is {repeats}: fewer than the {need} samples a store-load bar needs leaves "
+                  "every budgeted cell insufficient, so nothing would be judged"
+              )
+          EOF
+      - name: Run the drill on this ref
+        timeout-minutes: 170
+        env:
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_READERS_DRILL_PAGES: ${{ inputs.pages }}
-          EXOMEM_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
-          EXOMEM_ADMISSION_DRILL_REPEATS: ${{ inputs.repeats }}
-          EXOMEM_ADMISSION_DRILL_UNITS: "5"
-          EXOMEM_ADMISSION_DRILL_OPERATIONS: participants,find,recall_context
-          EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS: "1"
-          EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS: "13800"
-          EXOMEM_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EVERMATTER_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EVERMATTER_ADMISSION_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_ADMISSION_DRILL_UNITS: "5"
+          EVERMATTER_ADMISSION_DRILL_OPERATIONS: participants,find,unit_find,recall_context
+          # The judging step decides; the drill only measures and writes `budgets` to its report. Empty reads as off
+          # in every revision of the drill, including a merge base from before "0" meant off.
+          EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS: ""
+          EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
+          EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
           -k restricted_admission_drill -p no:randomly -q -rP
+      - name: Add a worktree of the merge base with main
+        if: github.ref != 'refs/heads/main'
+        # The base runs this branch's drill module on main's code, so both runs time each cell the same way.
+        run: |
+          git worktree add --detach "${{ runner.temp }}/base" "$(git merge-base HEAD origin/main)"
+          cp tests/test_vault_store_graph_readers.py "${{ runner.temp }}/base/tests/"
+      - name: Run the same drill on the merge base
+        if: github.ref != 'refs/heads/main'
+        timeout-minutes: 170
+        # Main's code and lockfile with this branch's drill module (copied in the step above).
+        working-directory: ${{ runner.temp }}/base
+        env:
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EVERMATTER_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EVERMATTER_ADMISSION_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_ADMISSION_DRILL_UNITS: "5"
+          EVERMATTER_ADMISSION_DRILL_OPERATIONS: participants,find,unit_find,recall_context
+          EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS: ""
+          EVERMATTER_ADMISSION_DRILL_TIMEOUT_SECONDS: "10200"
+          EVERMATTER_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill-base.json
+        run: >-
+          uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
+          -k restricted_admission_drill -p no:randomly -q -rP
+      - name: Judge the run against main's merge base
+        env:
+          EVERMATTER_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
+          EVERMATTER_DRILL_BASE_REPORT: ${{ github.ref != 'refs/heads/main' && format('{0}/store-load-drill-base.json', runner.temp) || '' }}
+        run: >-
+          uv run --frozen --python 3.13 python -m pytest tests/test_vault_store_graph_readers.py
+          -k store_load_drill_acceptance -p no:randomly -q -rP
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v4
@@ -79,6 +142,14 @@ jobs:
           path: ${{ runner.temp }}/store-load-drill.json
           if-no-files-found: warn
           # The report is read in the days after a dispatch; the 90-day default keeps it for nothing.
+          retention-days: 7
+      - name: Upload the merge base report
+        if: always() && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-load-drill-base
+          path: ${{ runner.temp }}/store-load-drill-base.json
+          if-no-files-found: warn
           retention-days: 7
 
   records-contention-drill:
@@ -97,15 +168,14 @@ jobs:
       - name: Run the contended and idle Records cells
         timeout-minutes: 230
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_RECORDS_DRILL_ROWS: "5000,100000"
-          EXOMEM_RECORDS_DRILL_SECONDS: "60"
-          EXOMEM_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
-          EXOMEM_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
+          EVERMATTER_RECORDS_DRILL_ROWS: "5000,100000"
+          EVERMATTER_RECORDS_DRILL_SECONDS: "60"
+          EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
+          EVERMATTER_RECORDS_DRILL_REPORT: ${{ runner.temp }}/records-contention-drill.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_records_contention_drill.py
           -p no:randomly -q -rP --timeout 13800
@@ -134,17 +204,16 @@ jobs:
       - name: Run the paired served save drill
         timeout-minutes: 230
         env:
-          KB_MCP_DISABLE_EMBEDDINGS: "1"
-          KB_MCP_DISABLE_MEDIA_EXTRACTION: "1"
-          EXOMEM_DISABLE_CLIP: "1"
-          EXOMEM_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           PYTHONDONTWRITEBYTECODE: "1"
-          EXOMEM_READERS_DRILL_PAGES: ${{ inputs.pages }}
-          EXOMEM_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
-          EXOMEM_ADMISSION_DRILL_UNITS: "5"
-          EXOMEM_SERVED_WRITE_DRILL_REQUIRE_TARGET: "1"
-          EXOMEM_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
-          EXOMEM_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
+          EVERMATTER_READERS_DRILL_PAGES: ${{ inputs.pages }}
+          EVERMATTER_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
+          EVERMATTER_ADMISSION_DRILL_UNITS: "5"
+          EVERMATTER_SERVED_WRITE_DRILL_REQUIRE_TARGET: "1"
+          EVERMATTER_SERVED_WRITE_DRILL_TIMEOUT_SECONDS: "13800"
+          EVERMATTER_SERVED_WRITE_DRILL_REPORT: ${{ runner.temp }}/served-write-load.json
         run: >-
           uv run --frozen --python 3.13 python -m pytest tests/test_served_write_load.py
           -p no:randomly -q -rP
