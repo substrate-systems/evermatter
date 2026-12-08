@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.231.0](https://github.com/substrate-systems/evermatter/compare/v0.230.0...v0.231.0) (2026-12-08)
+
+
+### Features
+
+* **cloud:** give a person a download link from Cloud ([#3853](https://github.com/substrate-systems/evermatter/issues/3853)) ([fdc1ca4](https://github.com/substrate-systems/evermatter/commit/fdc1ca4c982c5bf308b8478dda8cee01397f87d9))
+* **media:** show stored images to agents on Cloud cells that select images ([#3864](https://github.com/substrate-systems/evermatter/issues/3864)) ([d2ac7ff](https://github.com/substrate-systems/evermatter/commit/d2ac7ffb87e411585c4ee443f72c95560750d5e0))
+* **store-mode:** move leftover file collections into a store-mode vault ([#3805](https://github.com/substrate-systems/evermatter/issues/3805)) ([5145670](https://github.com/substrate-systems/evermatter/commit/51456705dcb46a647fb8cd649e13227ec0d796ca))
+
+
+### Bug Fixes
+
+* **bench:** play every vault suite case on a real store-mode copy ([#3875](https://github.com/substrate-systems/evermatter/issues/3875)) ([7b982df](https://github.com/substrate-systems/evermatter/commit/7b982df2c2a299445755553319570c7acf5eb7f8))
+* **layout:** name folders in index pages and drop nested-only text ([#3870](https://github.com/substrate-systems/evermatter/issues/3870)) ([6bd6bd0](https://github.com/substrate-systems/evermatter/commit/6bd6bd0fd7faf228862e72420a1747d6a9398380))
+* **sources:** send a recording's transcript fix to reprocessing ([#3883](https://github.com/substrate-systems/evermatter/issues/3883)) ([7a870d0](https://github.com/substrate-systems/evermatter/commit/7a870d07b31e223bfed661ef8b68856b7800edef))
+* **speech:** stop offline transcripts from dropping speech ([#3882](https://github.com/substrate-systems/evermatter/issues/3882)) ([0e7bd7d](https://github.com/substrate-systems/evermatter/commit/0e7bd7de17343e60d6ee72605a5e1f77f17ca5ff))
+
 ## [0.230.0](https://github.com/substrate-systems/evermatter/compare/v0.229.0...v0.230.0) (2026-12-08)
 
 
