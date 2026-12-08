@@ -286,13 +286,13 @@ def _version(version: held_fs.FileVersion | None) -> str | None:
         return None
     return json.dumps(asdict(version), sort_keys=True, separators=(",", ":"))
 
+
 def _still_settling(version: held_fs.FileVersion | None) -> bool:
     """Whether the file's bytes may still be moving: the ordinary import path's settle rule."""
     if version is None:
         return False
     latest = max(version.mtime_ns, version.change_time_ns)
     return time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
-
 
 
 class Importer:
