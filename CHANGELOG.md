@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.230.0](https://github.com/substrate-systems/evermatter/compare/v0.229.0...v0.230.0) (2026-12-08)
+
+
+### Features
+
+* **cloud:** call the Substrate API at its evermatter routes and host ([#3847](https://github.com/substrate-systems/evermatter/issues/3847)) ([63f35fa](https://github.com/substrate-systems/evermatter/commit/63f35fa0ee3e3af4c295a39f7b91dce928f4af62))
+* **platform:** route the OpenAI domain challenge to the Cloud gateway ([#3816](https://github.com/substrate-systems/evermatter/issues/3816)) ([3f77646](https://github.com/substrate-systems/evermatter/commit/3f77646865e97844f75cf26dd64cdd18b106e04f))
+* Serve a project's goals to the sessions that work in it ([#3768](https://github.com/substrate-systems/evermatter/issues/3768)) ([1caeb9e](https://github.com/substrate-systems/evermatter/commit/1caeb9e93a32b299076a8d6f75f3ec5491d823e8))
+* **store:** re-land restricted reads from one page cut per request ([#3792](https://github.com/substrate-systems/evermatter/issues/3792)) ([d29c31d](https://github.com/substrate-systems/evermatter/commit/d29c31da6686ac6bcf17e0fa92fe3ba8c9a6b46e))
+
+
+### Bug Fixes
+
+* **budget:** hold the request budget on the stages that ran past it ([#3828](https://github.com/substrate-systems/evermatter/issues/3828)) ([d197175](https://github.com/substrate-systems/evermatter/commit/d197175c2c925ae3e0472e28a862852bdf848fcc))
+* **cloud:** start no upgrade while the deploy tier's admission is down ([#3865](https://github.com/substrate-systems/evermatter/issues/3865)) ([2bd33aa](https://github.com/substrate-systems/evermatter/commit/2bd33aa806334ebe299bf49372607a5dd0cfac0f))
+* **intake:** refuse a busy save that its commit is certain to refuse before it queues ([#3744](https://github.com/substrate-systems/evermatter/issues/3744)) ([5b94d6d](https://github.com/substrate-systems/evermatter/commit/5b94d6de70689e2a4c3e3e05fdf5022bf7801429))
+* **layout:** wait for a readable layout before media children start, and fix root-layout leftovers ([#3787](https://github.com/substrate-systems/evermatter/issues/3787)) ([6560330](https://github.com/substrate-systems/evermatter/commit/656033073beb6d4aecf21e76ededf79303b16a31))
+* **records:** retry a store-mode flip while an import reads its source ([#3863](https://github.com/substrate-systems/evermatter/issues/3863)) ([7552ae0](https://github.com/substrate-systems/evermatter/commit/7552ae059f27dff2009848bc7886f54eda1f6a89))
+* **state:** make move-state count a service as up only when it stays running ([#3855](https://github.com/substrate-systems/evermatter/issues/3855)) ([81b1f07](https://github.com/substrate-systems/evermatter/commit/81b1f0792a536e55b2992b55c85287603816ef55))
+* **uploads:** keep originals until the disk is full, and take several files per ticket call ([#3767](https://github.com/substrate-systems/evermatter/issues/3767)) ([8849b73](https://github.com/substrate-systems/evermatter/commit/8849b7319fb7e3512f6e703abff5a3fa2d7ec349))
+
 ## [0.229.0](https://github.com/substrate-systems/evermatter/compare/v0.228.0...v0.229.0) (2026-12-08)
 
 
