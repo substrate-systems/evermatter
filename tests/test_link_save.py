@@ -7,6 +7,7 @@ provider, and a test pack row gives it the `original` policy. Everything else is
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import io
 import json
@@ -363,6 +364,37 @@ def test_the_same_media_under_another_address_is_reported_as_already_saved_not_a
     assert out.startswith("Already saved: the same media is kept as") and "were not added" in out
     assert first in out and not list((vault / "Knowledge Base/Sources").rglob("*743934*"))
     assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
+
+
+def test_a_link_only_source_does_not_stop_the_download_that_gives_the_link_its_content(
+    site, service, capsys
+):
+    """A `citation-record` holds no content, so the duplicate check lets the command download the item."""
+    vault, client, _transport = service
+    canonical = f"http://127.0.0.1:{site.port}/posts/743933"
+
+    async def cite() -> None:
+        async with client:
+            await client.call_tool(
+                "save_source",
+                {
+                    "title": "A paid video post",
+                    "url": canonical,
+                    "content": f"{canonical}\n\nread later",
+                    "document_form": "citation-record",
+                    "detail": "full",
+                },
+            )
+
+    asyncio.run(cite())
+    index(vault)
+
+    code, out, err = _save(site, service, capsys, "--note", "for the talk")
+
+    assert code == 0, err
+    assert out.startswith("Saved:") and site.media_requests > 0
+    front, _body, *_ = parse_frontmatter((vault / _source_path(out)).read_text(encoding="utf-8"))
+    assert front["url"] == canonical
 
 
 def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_the_source(

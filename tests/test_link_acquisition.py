@@ -12,6 +12,7 @@ import datetime
 import ipaddress
 import json
 import ssl
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -290,6 +291,35 @@ def test_robots_txt_that_disallows_the_agent_refuses_the_fetch(upload_env, origi
 
     assert (reply["outcome"], reply["reason"]) == ("refused", "the site asks not to be fetched")
     assert "/private/post" not in [path for path, _agent in origin.requests]
+
+
+def test_a_redirect_to_an_origin_that_asks_not_to_be_fetched_is_refused_before_the_body(
+        upload_env, origin, monkeypatch, tmp_path):
+    """A cross-origin redirect reads the final origin's site policy too, before a body byte is read."""
+    origin.serve("/robots.txt", b"User-agent: Evermatter\nDisallow: /article\n", content_type="text/plain")
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert (reply["outcome"], reply["reason"]) == ("refused", "the site asks not to be fetched")
+    # The same server answers for both origins: one robots.txt read for each, and nothing was filed.
+    assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
+    assert not _pages(upload_env[0])
+
+
+def test_a_page_on_an_install_without_the_page_text_extractor_files_the_original(
+        upload_env, origin, monkeypatch, tmp_path):
+    """An install without trafilatura keeps the HTML original as `saved` with `text: none`, never `unclassified`."""
+    monkeypatch.setitem(sys.modules, "trafilatura", None)
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "none")
+    (page,) = _pages(upload_env[0])
+    assert page.with_suffix("").read_bytes() == ARTICLE
+    assert "neap tide" not in page.read_text(encoding="utf-8")
 
 
 def test_a_hosted_fetch_that_meets_a_reservation_in_the_header_keeps_only_the_link(upload_env, origin, monkeypatch, tmp_path):

@@ -158,6 +158,23 @@ def largest_cap(setting: Setting, host: str) -> int:
     return max((r.max_bytes for r in candidates if verdict(r, host, setting).state == "on"), default=0)
 
 
+def request_cap(setting: Setting, host: str) -> int:
+    """The `max_bytes` a request for a link on `host` carries: the matched row's cap where the request already names one.
+
+    A host suffix names the row at request time; a link that no host row covers is matched by the response's content
+    type after the request is sent, so the request carries the largest cap an `on` row allows, and the fetch gates
+    narrow it to the row the response picks.
+    """
+    row = host_row(host)
+    return row.max_bytes if row is not None else largest_cap(setting, host)
+
+
+def response_cap(host: str, content_type: str | None) -> int | None:
+    """The `max_bytes` of the row a response of `content_type` on `host` picks, or None when it picks none."""
+    row = host_row(host) or content_row(media_type(content_type)) or fallback_row()
+    return row.max_bytes or None
+
+
 def media_type(content_type: str | None) -> str | None:
     """The media type of a `Content-Type` value, without its parameters, lower-cased."""
     return (content_type or "").split(";", 1)[0].strip().lower() or None

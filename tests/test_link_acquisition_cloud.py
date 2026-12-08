@@ -201,6 +201,32 @@ def test_a_redirect_to_another_origin_gets_that_origins_site_policy_read_first(b
     assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
 
 
+def test_a_redirect_to_an_origin_that_asks_not_to_be_fetched_is_refused_before_the_body(broker, gateway, origin):
+    origin.serve("/robots.txt", b"User-agent: Evermatter\nDisallow: /article\n", content_type="text/plain")
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    response = _acquire(broker, gateway.grant(origin.url("/go")), origin.url("/go"))
+
+    assert response.status_code == 502 and response.json()["cause"] == "robots"
+    assert [path for path, _agent in origin.requests].count("/robots.txt") == 2
+
+
+def test_the_broker_aborts_a_feed_stream_at_the_rows_cap(broker, gateway, origin):
+    """The request cap is the largest a candidate row allows; the broker still enforces the picked row's own cap."""
+    origin.serve("/feed.xml", b"a" * (5 * 1024 * 1024), content_type="application/rss+xml")
+    origin.serve("/over.xml", b"a" * (5 * 1024 * 1024 + 1), content_type="application/rss+xml")
+
+    at = _acquire(broker, gateway.grant(origin.url("/feed.xml")), origin.url("/feed.xml"))
+    over = _acquire(broker, gateway.grant(origin.url("/over.xml")), origin.url("/over.xml"))
+
+    assert at.status_code == 200
+    assert over.status_code == 502 and over.json()["cause"] == "too_large"
+    # The origin's signals still reach the cell through the failure, so it can name the cap its row set.
+    assert over.headers["x-exomem-origin-status"] == "200"
+    assert over.headers["x-exomem-origin-content-type"] == "application/rss+xml"
+
+
 def _save(upload_env, arguments: dict) -> dict:
     """The reply of `save_source(title, url)` for the fixture's owner."""
     vault, who, *_ = upload_env

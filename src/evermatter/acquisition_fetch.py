@@ -72,6 +72,25 @@ def site_policy(
     return policy.tdm_rule(tdm_body, parts.path or "/")
 
 
+def final_site_policy(
+    requested_url: str, final_url: str, scratch: Path, *, stop: threading.Event,
+    allowed_ports: frozenset[int] | None = None,
+) -> policy.Reservation | None:
+    """The final origin's site policy, when a redirect moved the fetch to another origin.
+
+    A fetch that stayed on its first origin already read that origin's `robots.txt` and `tdmrep.json` before the
+    request; a cross-origin redirect reads the new origin's from the response gate, before a body byte is read.
+    """
+    if _origin(requested_url) == _origin(final_url):
+        return None
+    return site_policy(final_url, scratch, stop=stop, allowed_ports=allowed_ports)
+
+
+def _origin(url: str) -> tuple[str, int | None]:
+    parts = urlsplit(url)
+    return (parts.hostname or "").lower(), parts.port
+
+
 def fetch_item(
     url: str, scratch: Path, *, max_bytes: int, stop: threading.Event,
     gate: Callable[[artifacts.FetchResponse], int | None], allowed_ports: frozenset[int] | None = None,

@@ -227,6 +227,7 @@ class AcquisitionBroker:
         scratch: Path | None = None
         admitted = False
         started = False
+        fetch: _Fetch | None = None
         try:
             body = await self.broker._body(scope, receive)
             authorization = [value for key, value in scope.get("headers", []) if key.lower() == b"authorization"]
@@ -272,12 +273,12 @@ class AcquisitionBroker:
                             break
         except artifacts.SafeFetchError as error:
             if not started:
-                await self._answer(send, error, admitted=admitted)
+                await self._answer(send, error, admitted=admitted, fetch=fetch)
         except (OSError, ValueError, UnicodeError, TimeoutError):
             if not started:
                 await self._answer(
                     send, artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the broker could not fetch the link"),
-                    admitted=admitted)
+                    admitted=admitted, fetch=fetch)
         finally:
             cancelled.set()
             if disconnected is not None:
@@ -301,16 +302,19 @@ class AcquisitionBroker:
                 worker.exception()
             release()
 
-    async def _answer(self, send, error: artifacts.SafeFetchError, *, admitted: bool) -> None:
+    async def _answer(self, send, error: artifacts.SafeFetchError, *, admitted: bool, fetch: _Fetch | None = None) -> None:
         """A refusal that names nothing before admission; after it, the cause, the origin's status and its allow-listed headers."""
         if not admitted and error.cause is None:
             await self.broker._error(send)
             return
+        # An abort mid-stream holds no response of its own; the gate kept the origin's status and headers.
+        status = error.status if error.status is not None else (fetch.status if fetch is not None else None)
+        signals = error.headers or (fetch.headers if fetch is not None else {})
         payload = json.dumps({"code": error.code, CAUSE_KEY: error.cause}, separators=(",", ":")).encode()
         headers = [
             (b"content-type", b"application/json"),
             (b"content-length", str(len(payload)).encode()),
-            *_origin_headers(error.status, error.headers),
+            *_origin_headers(status, signals),
         ]
         async with asyncio.timeout(_SEND_SECONDS):
             await send({"type": "http.response.start", "status": _STATUS_OF_CAUSE.get(error.cause, 502), "headers": headers})
@@ -362,11 +366,6 @@ def _origin_headers(status: int | None, headers: Mapping[str, str]) -> list[tupl
     return found
 
 
-def _origin(url: str) -> tuple[str, int | None]:
-    parts = urlsplit(url)
-    return (parts.hostname or "").lower(), parts.port
-
-
 class _Fetch:
     """One fetch, run on a worker thread: the site policy, the item and the gate that checks the final response."""
 
@@ -399,18 +398,22 @@ class _Fetch:
 
     def _gate(self, response: artifacts.FetchResponse) -> int | None:
         self._refuse_reservation(policy.tdm_header(response.headers))
-        if _origin(response.url) != _origin(self.admission.url):
-            self._refuse_reservation(acquisition_fetch.site_policy(
-                response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
+        self._refuse_reservation(acquisition_fetch.final_site_policy(
+            self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
+        row = (policy.host_row(acquisition_fetch._origin(self.admission.url)[0])
+               or policy.content_row(policy.media_type(response.headers.get("content-type")))
+               or policy.fallback_row())
         declared = response.headers.get("content-length", "")
         size = int(declared) if declared.isascii() and declared.isdigit() else None
         self.status, self.headers = response.status, dict(response.headers)
-        if (size or self.admission.max_bytes) > policy.SMALL_LANE_BYTES:
+        # The request's cap is the largest a candidate row allows; the row this response picked narrows it.
+        bound = min(row.max_bytes or self.admission.max_bytes, self.admission.max_bytes)
+        if (size or bound) > policy.SMALL_LANE_BYTES:
             if self.slot.pool == "small":
                 self._promote()
-            return None
+            return bound
         # A small slot's scratch share is sized for the small lane: a body that outgrows its Content-Length stops there.
-        return policy.SMALL_LANE_BYTES
+        return min(bound, policy.SMALL_LANE_BYTES)
 
     def _promote(self) -> None:
         """Move from the small pool to the large one in place: this response cannot be fetched again under a spent grant."""

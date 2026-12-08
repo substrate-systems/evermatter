@@ -78,6 +78,21 @@ def test_an_override_for_a_host_beats_an_override_for_a_route() -> None:
     assert policy.verdict(row, "www.example.org", setting).state == "link-only"
 
 
+def test_the_cap_a_request_carries_is_the_matched_rows() -> None:
+    """Where the address names its row the request cap is that row's; elsewhere the largest an `on` row allows."""
+    assert policy.request_cap(_setting("personal"), "writer.substack.com") == 25 * 1024 * 1024
+    assert policy.request_cap(_setting("personal"), "example.org") == 200 * 1024 * 1024
+    assert policy.request_cap(_setting("business"), "example.org") == 0
+
+
+def test_the_cap_a_failure_names_is_the_picked_rows() -> None:
+    """The row the response picks names the cap in a `too_large` refusal, the same row the gate enforces."""
+    assert policy.response_cap("example.org", "application/rss+xml") == 5 * 1024 * 1024
+    assert policy.response_cap("example.org", "application/pdf") == 100 * 1024 * 1024
+    assert policy.response_cap("writer.substack.com", "text/html") == 25 * 1024 * 1024
+    assert policy.response_cap("example.org", "application/octet-stream") is None
+
+
 @pytest.mark.parametrize("raw", [
     "not json",
     '{"colour": "hosted"}',

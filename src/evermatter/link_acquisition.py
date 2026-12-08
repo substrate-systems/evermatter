@@ -568,7 +568,9 @@ class _Job:
             except artifacts.SafeFetchError as error:
                 if self.acquirer.stopped:
                     return None
-                failure = policy.classify(error, cap=self.cap or None)
+                failure = policy.classify(
+                    error, cap=self.cap or policy.response_cap(
+                        self.address.host, error.headers.get("content-type")))
                 return _failure_result(failure)
             except OpError as error:
                 # The write path refused the save; its error names the fix, and it holds no page content.
@@ -630,7 +632,7 @@ class _Job:
         chosen: dict[str, Any] = {}
 
         def gate(response: artifacts.FetchResponse) -> int | None:
-            return self._gate(response, chosen)
+            return self._gate(response, chosen, scratch)
 
         if self.record["grant"] is not None:
             staged = self._through_broker(scratch, gate)
@@ -640,7 +642,7 @@ class _Job:
             if reservation is not None:
                 self._reserved(reservation)
             staged = acquisition_fetch.fetch_item(
-                self.address.fetch, scratch, max_bytes=policy.largest_cap(self.setting, self.address.host), stop=stop, gate=gate)
+                self.address.fetch, scratch, max_bytes=policy.request_cap(self.setting, self.address.host), stop=stop, gate=gate)
         return _Fetched(staged, chosen["row"], chosen["headers"], self.reservation)
 
     def _through_broker(self, scratch: Path, gate: Callable[[artifacts.FetchResponse], int | None]) -> artifacts.StagedArtifact:
@@ -654,7 +656,7 @@ class _Job:
         self._note(grant={**grant, "presented": True})
         try:
             return cloud_artifact_transport.stage_cloud_acquisition(
-                self.address.raw, grant=grant["token"], max_bytes=policy.largest_cap(self.setting, self.address.host),
+                self.address.raw, grant=grant["token"], max_bytes=policy.request_cap(self.setting, self.address.host),
                 scratch=scratch, gate=gate, stop=self.acquirer._stop)
         except artifacts.SafeFetchError as error:
             if error.cause == "tdm_reserved":
@@ -668,19 +670,23 @@ class _Job:
             raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "")
         self.reservation = self.reservation or reservation
 
-    def _gate(self, response: artifacts.FetchResponse, state: dict[str, Any]) -> int | None:
+    def _gate(self, response: artifacts.FetchResponse, state: dict[str, Any], scratch: Path) -> int | None:
         """Choose the row from the final response, apply the policy to it, and return the byte cap, before a body byte is read."""
         content_type = response.headers.get("content-type")
         row = policy.host_row(self.address.host) or policy.content_row(policy.media_type(content_type)) or policy.fallback_row()
+        header = policy.tdm_header(response.headers)
+        if header is not None:
+            self._reserved(header)
+        reservation = acquisition_fetch.final_site_policy(
+            self.address.fetch, response.url, scratch, stop=self.acquirer._stop)
+        if reservation is not None:
+            self._reserved(reservation)
         verdict = policy.verdict(row, self.address.host, self.setting)
         if verdict.state == "link-only":
             raise _Stop(SAVED_LINK_ONLY, verdict.reason or row.reason or "this service keeps only the link for this kind of address", "")
         if verdict.state == "off":
             raise _Stop(REFUSED, verdict.reason or "this kind of link is turned off",
                         f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
-        header = policy.tdm_header(response.headers)
-        if header is not None:
-            self._reserved(header)
         declared = response.headers.get("content-length", "")
         size = int(declared) if declared.isascii() and declared.isdigit() else None
         needs_large = (size or row.max_bytes) > policy.SMALL_LANE_BYTES
@@ -719,7 +725,16 @@ class _Job:
             self._reserved(markup.tdm)
         if policy.marked_paid(markup):
             return self._file_link_only(principal, policy.REASON_PAYWALL)
-        text = policy.main_text(html)
+        try:
+            text = policy.main_text(html)
+        except ImportError:
+            # An install without the page-text extractor keeps the HTML original alone; its text is pending only
+            # where a stage can actually extract it.
+            from . import media_engines, media_types
+
+            media = media_types.media_type_for(fetched.staged.filename)
+            state = TEXT_PENDING if media_engines.stage_available(media) else TEXT_NONE
+            return self._file_original(principal, fetched, supplied=None, text_state=state)
         if text is None:
             return self._file_link_only(principal, policy.REASON_NO_TEXT)
         if len(text) > policy.MAX_SUPPLIED_TEXT_CHARS:
