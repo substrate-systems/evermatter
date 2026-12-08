@@ -1236,6 +1236,19 @@ def test_an_editor_backup_of_the_mode_config_moves_with_it(
     assert (machine.new()["config"].parent / "config.json~").read_text(encoding="utf-8") == '{"mode": "quiet"}'
 
 
+def test_a_config_backup_name_on_a_directory_does_not_move_with_the_config(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only a regular editor-backup file is the config's own; a directory with that name may be vault data."""
+    _install_old_layout(machine)
+    (machine.home / ".exomem" / "config.json~").mkdir()
+
+    assert cli.main(["move-state"]) == 2
+    refusal = capsys.readouterr().err
+    assert "config.json~" in refusal and "infrastructure tree" in refusal
+    assert _readers() == machine.old()
+
+
 def test_it_refuses_when_the_mode_config_directory_holds_more_than_the_config_file(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:

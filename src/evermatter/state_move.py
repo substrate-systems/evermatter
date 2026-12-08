@@ -1516,7 +1516,7 @@ def _check(run: Run, *, scan: bool) -> None:
                     for entry in os.scandir(move.old)
                     if entry.name != machine_paths.CONFIG_FILE
                     and not durable_write.is_temporary_name(entry.name, machine_paths.CONFIG_FILE)
-                    and entry.name != machine_paths.CONFIG_FILE + "~"
+                    and not (entry.name == machine_paths.CONFIG_FILE + "~" and entry.is_file(follow_symlinks=False))
                 )
             except OSError:
                 extra = []
