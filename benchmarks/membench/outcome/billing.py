@@ -20,18 +20,13 @@ from pathlib import Path
 #: The variable that makes the CLI bill API credits instead of the login.
 KEY_VARIABLE = "ANTHROPIC_API_KEY"
 
-#: Credentials the CLI ranks above both billing sources this runner declares, so an inherited one
-#: would decide who pays (Claude Code's authentication precedence: cloud-provider switches, then a
-#: bearer token, then a named Anthropic profile). Every session drops them here, whatever else
-#: strips the environment first. An ``apiKeyHelper`` setting is not in the environment; the init
-#: event's ``apiKeySource`` check still refuses it.
-OVERRIDING_CREDENTIAL_VARIABLES: tuple[str, ...] = (
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_PROFILE",
-)
+#: The CLI's own credential and routing namespaces. Claude Code ranks cloud-provider switches, a
+#: bearer token, a named profile and federation credentials above both billing sources this runner
+#: declares, and adds names to that list. So every session drops these whole namespaces instead of
+#: a list of names that goes stale, and gets back only the key a credit declaration needs. An
+#: ``apiKeyHelper`` setting is not in the environment; the init event's ``apiKeySource`` check
+#: still refuses it.
+CREDENTIAL_PREFIXES: tuple[str, ...] = ("ANTHROPIC_", "CLAUDE_CODE_USE_")
 
 #: The declaration: the billing name that this run's sessions must report. Absent means subscription.
 ENV_VAR = "EVERMATTER_OUTCOME_BILLING"
@@ -115,7 +110,7 @@ def claude_session_env(env: Mapping[str, str]) -> dict[str, str]:
     """``env`` as every Claude actor and judge session gets it: the declaration decides who pays.
 
     A subscription declaration drops ``ANTHROPIC_API_KEY``, so a shell that holds a key never bills it.
-    Every declaration drops ``OVERRIDING_CREDENTIAL_VARIABLES``, which would outrank either source.
+    Every declaration drops ``CREDENTIAL_PREFIXES``, whose variables would outrank either source.
     Credits use the environment key by default. An explicit managed launcher supplies its own key
     after this boundary, so the runner drops any inherited key and still declares credits.
     """
@@ -124,8 +119,7 @@ def claude_session_env(env: Mapping[str, str]) -> dict[str, str]:
     # These are the two credential transports this runner implements, not user vocabulary.
     if credit_auth not in ("environment", "launcher"):
         raise SystemExit(f"{CREDIT_AUTH_ENV_VAR} is {credit_auth!r}; it takes environment or launcher")
-    dropped = {KEY_VARIABLE, *OVERRIDING_CREDENTIAL_VARIABLES}
-    out = {k: v for k, v in env.items() if k not in dropped}
+    out = {k: v for k, v in env.items() if not k.startswith(CREDENTIAL_PREFIXES)}
     if KEY_SOURCES[name] == KEY_VARIABLE and credit_auth == "environment":
         if not env.get(KEY_VARIABLE):
             raise SystemExit(
