@@ -16,7 +16,7 @@ reads the cell id from either name.
 exo-cell-
 {{- end -}}
 
-{{- /* The prefix new cells take once cellctl's creation-time cutover is set. */ -}}
+{{- /* The prefix of cells created after D7's later cutover; readers accept it now, no cell takes it yet. */ -}}
 {{- define "exomem.newCellNamespacePrefix" -}}
 evm-cell-
 {{- end -}}
