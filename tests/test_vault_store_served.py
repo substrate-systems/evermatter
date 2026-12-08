@@ -940,7 +940,6 @@ def test_a_committed_save_queues_its_reply_when_the_coordinator_status_read_outl
     gate = threading.Event()
     gated = []
     filtered, spans = [], []
-    worker = threading.current_thread()
     postfilter = egress.postfilter
     slug = "coordinator-outlasts-open"
     real_read_json = writer_lease.LeaseCoordinatorClient._read_json
