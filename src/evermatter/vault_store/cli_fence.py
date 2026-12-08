@@ -122,6 +122,8 @@ ACCESS: dict[str, Declaration] = {
     "status": _NONE,
     # With --vault it warms the vault's lexical caches, which are file-mode projections.
     "warm": _retired("Run `evermatter` to start the service. It reads the store's rows directly."),
+    # Renames machine-local state folders; it reads no vault page and leaves the vault where it is.
+    "move-state": _NONE,
     # Per-machine settings.
     "mode": _NONE,
     "dreamer": _NONE,

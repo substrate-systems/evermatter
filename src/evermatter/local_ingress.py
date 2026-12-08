@@ -31,13 +31,14 @@ from typing import Any, ClassVar
 
 from fastmcp.server.auth.auth import AccessToken
 
+from . import wire_headers
 from .auth_sessions import SessionStoreUnavailable
 from .governance.principal import OriginSessionBinding
 from .service_ingress import (
     INGRESS_KEY_ENV,
     INGRESS_PROOF_HEADER,
     INGRESS_STAMP_HEADER,
-    INTERNAL_HEADER_PREFIX,
+    INTERNAL_HEADER_PREFIXES,
     local_refusal,
 )
 
@@ -276,8 +277,10 @@ class LocalIngressMiddleware:
 
     async def _gate(self, scope: Any, receive: Any, send: Any) -> None:
         headers = list(scope.get("headers") or [])
-        stamps = _values(headers, INGRESS_STAMP_HEADER)
-        proofs = _values(headers, INGRESS_PROOF_HEADER)
+        # The stamp, proof and strip cover the `x-evermatter-` spelling too;
+        # writers flip in a later release.
+        stamps = wire_headers.raw_values(headers, INGRESS_STAMP_HEADER)
+        proofs = wire_headers.raw_values(headers, INGRESS_PROOF_HEADER)
         if not stamps and not proofs:
             await self.app(scope, receive, send)
             return
@@ -286,7 +289,7 @@ class LocalIngressMiddleware:
         scope["headers"] = [
             (name, value)
             for name, value in headers
-            if not name.lower().startswith(INTERNAL_HEADER_PREFIX)
+            if not name.lower().startswith(INTERNAL_HEADER_PREFIXES)
         ]
         if not self._proven(stamps, proofs):
             _refused("unproven_stamp")

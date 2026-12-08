@@ -8,6 +8,7 @@ the page through a content-hash-guarded write of the page's frontmatter, and wri
 
 from __future__ import annotations
 
+import mimetypes
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -135,6 +136,17 @@ def _not_applied(
     )
 
 
+def _page_duplicate(
+    hit: duplicates.Duplicate, *, families: tuple[Family, ...], sha256: str, filename: str,
+    description: str | None, sensitivity: Sequence[str] | None = None,
+) -> DuplicateArtifact:
+    """The reuse receipt's artifact view of a found page: where the bytes live, and what the page did not take."""
+    return DuplicateArtifact(
+        hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref, families=families,
+        fields_not_applied=_not_applied(hit, filename=filename, description=description, sensitivity=sensitivity),
+    )
+
+
 def reuse(
     vault_root: Path, *, scope: str, category: str, sha256: str, protected: bool, filename: str,
     description: str | None = None, sensitivity: Sequence[str] | None = None,
@@ -155,9 +167,8 @@ def reuse(
         return EvidenceLookup(available=lookup.available)
     if families is None:
         return EvidenceLookup()
-    duplicate = DuplicateArtifact(
-        hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref, families=families,
-        fields_not_applied=_not_applied(hit, filename=filename, description=description, sensitivity=sensitivity),
+    duplicate = _page_duplicate(
+        hit, families=families, sha256=sha256, filename=filename, description=description, sensitivity=sensitivity,
     )
     if any(same_family(pair, wanted) for pair in families):
         return EvidenceLookup(duplicate)
@@ -167,3 +178,26 @@ def reuse(
     if not _add_family(vault_root, hit.path, extended, wanted):
         return EvidenceLookup()
     return EvidenceLookup(replace(duplicate, families=extended, family_added=True))
+
+
+def reuse_receipt(
+    vault_root: Path, *, scope: str, category: str, sha256: str, protected: bool, filename: str,
+    description: str | None = None, size: int | None = None, content_type: str | None = None,
+) -> dict | None:
+    """The `already_stored` receipt a committed save's hand-over left on an earlier page, or None.
+
+    Read-only: a recovery asks what a save did, so it adds no family and writes nothing. The
+    listed destination family proves the hand-over; whether the commit wrote it or found it
+    listed already cannot be told apart after the fact, so `family_added` reads the listing.
+    """
+    _lookup, hit, families, wanted = _find(
+        vault_root, scope=scope, category=category, sha256=sha256, protected=protected,
+    )
+    if hit is None:
+        return None
+    listed = families if families is not None else ()
+    duplicate = replace(
+        _page_duplicate(hit, families=listed, sha256=sha256, filename=filename, description=description),
+        family_added=any(same_family(pair, wanted) for pair in listed),
+    )
+    return duplicate.receipt(size=size, content_type=content_type or mimetypes.guess_type(duplicate.path)[0])

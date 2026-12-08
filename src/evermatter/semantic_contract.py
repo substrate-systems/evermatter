@@ -20,6 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from dataclasses import fields as dataclass_fields
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -4395,6 +4396,7 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
             flight.done.wait()
         return _store_resident_entry(root, key, registry, language) is not None
     try:
+        started = time.perf_counter()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             previous = _CORPUS_CONTEXT_CACHE.get(key)
         built = collect_store_corpus(root)
@@ -4419,6 +4421,11 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
                 _CORPUS_CONTEXT_LANGUAGE_HASHES[key] = built.language_hash
                 _drop_corpus_caption_locked(key)
                 _trim_corpus_cache_locked(key)
+        log.info(
+            "semantic store corpus published pages=%d build_ms=%.1f",
+            len(built.context.pages),
+            (time.perf_counter() - started) * 1000.0,
+        )
         flight.result = built.context
         flight.census = built.census
         return True
@@ -4773,8 +4780,12 @@ def advance_corpus_to_audit_point(
     """
     from .vault_store import read
 
-    if not corpus_context_cache_enabled():
+    def declined(reason: str) -> bool:
+        log.info("semantic corpus advance declined reason=%s", reason)
         return False
+
+    if not corpus_context_cache_enabled():
+        return declined("cache_disabled")
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
     moved = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
@@ -4782,23 +4793,27 @@ def advance_corpus_to_audit_point(
         # The walk runs before the update lock, so that a commit's hook never waits for it.
         with _CORPUS_CONTEXT_CACHE_LOCK:
             walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
-        if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
+        if walked is None:
+            # Nothing resident to advance is the routine decline: on threads that cannot build
+            # it fires on every read until a build lands, so it stays out of the INFO log.
             return False
+        if (found := _moved_unowned_pages(root, walked[0])) is None:
+            return declined("census_moved")
         moved = (*moved, *found)
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             language_hash = _CORPUS_CONTEXT_LANGUAGE_HASHES.get(cache_key)
         if entry is None or (point := _store_census_point(entry[0])) is None:
-            return False
+            return declined("entry_gone")
         if for_reader and entry is not walked:
-            return False
+            return declined("census_moved")
         relation_definitions = relation_registry.core_registry()
         language = semantic_language_registry.core_registry()
         if language_hash != f"{language.schema_version}:{language.content_hash}" or (
             entry[1].registry.core_version, entry[1].registry.extension_hash,
         ) != (relation_definitions.core_version, relation_definitions.extension_hash):
-            return False
+            return declined("registries_changed")
         # A commit's hook reads past its caller's preflight pin, which can predate the commit.
         with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
             named = view.pages_changed_since(point)
@@ -4808,11 +4823,11 @@ def advance_corpus_to_audit_point(
                 or _without_commit_point(config)
                 != _without_commit_point(_stored_config_census(entry[0]))
             ):
-                return False
+                return declined("too_many_audit_rows" if named is None else "census_moved")
             delta = set(named[1])
             delta.update(moved)
             if len(delta) > _PAGE_DELTA_LIMIT:
-                return False
+                return declined("too_many_pages_named")
             changed = tuple(sorted(delta))
             if changed:
                 context = _reconcile_markdown_delta(
@@ -4832,14 +4847,14 @@ def advance_corpus_to_audit_point(
                 if context is entry[1] and config == _stored_config_census(entry[0]):
                     return True
             if context is None:
-                return False
+                return declined("delta_not_local")
             patched = _patch_markdown_census(
                 root, entry[0], changed_paths=changed, deleted_paths=()
             )
         census = tuple(sorted((*(item for item in patched if _is_page_entry(item)), *config)))
         with _CORPUS_CONTEXT_CACHE_LOCK:
             if _CORPUS_CONTEXT_CACHE.get(cache_key) is not entry:
-                return False
+                return declined("census_moved")
             _CORPUS_CONTEXT_CACHE[cache_key] = (census, context)
             # A store-mode vault's registry never sees a file event (the watcher seeds none), so a
             # kept caption always matches and every build would be an event hit that never proves
@@ -5215,6 +5230,43 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
             )
 
 
+#: The ``SemanticPageState`` fields ``_same_raw_state`` never compares. The
+#: ``enrich_page_state`` outputs — every eligibility, lifecycle, collection and
+#: definitions verdict it stamps over a raw parse — a raw state holds at
+#: defaults, so they carry none of the input; ``type_basis`` is the caller's own.
+#: ``candidates`` and ``audit_occurrence_keys`` (their ``compare=False``) are
+#: complementary halves of one derivable residue, so which half a parse retained
+#: changes no enrichment input. Every other field — including a field added
+#: later — compares by default: a miss then costs speed, never a stale enrichment.
+_ENRICHMENT_OWNED_FIELDS = frozenset(
+    {
+        "eligible_governed", "eligible_compiled", "connectable_target",
+        "collection_target", "status_class", "status_unregistered",
+        "status_dependency", "status_unavailable", "definitions_unavailable",
+        "type_basis", "candidates", "audit_occurrence_keys",
+    }
+)
+
+#: The ``SemanticPageState`` field names ``_same_raw_state`` compares — every
+#: field the enrichment does not own, resolved once instead of per page pair.
+_RAW_COMPARED_FIELDS = tuple(
+    raw.name for raw in dataclass_fields(SemanticPageState)
+    if raw.name not in _ENRICHMENT_OWNED_FIELDS
+)
+
+
+def _same_raw_state(previous: SemanticPageState | None, state: SemanticPageState) -> bool:
+    """Whether the memo's earlier raw state stands for this one as enrichment's input.
+
+    A full corpus rebuild re-parses every page, so the identity check never meets
+    it; two parses of the same page still agree on every field that
+    ``enrich_page_state`` reads or keeps, and the source hash is the cheap gate.
+    """
+    if previous is None or previous.source_hash != state.source_hash:
+        return False
+    return all(getattr(previous, raw) == getattr(state, raw) for raw in _RAW_COMPARED_FIELDS)
+
+
 def build_corpus_context_with_census(
     vault_root: Path,
     *,
@@ -5277,9 +5329,29 @@ def build_corpus_context_with_census(
     writer_visibility = vault.writer_link_visibility(root)
     selection = instances.DefinitionsSelection(root, _PAGE_DEFINITION_SUBJECTS, prospective=prospective)
     definitions = None
+    # One line per build that reaches the memo phase, filled as it goes and
+    # emitted on each way out — closed values only, never a path, title or principal.
+    report = {
+        "memo": "absent", "reused": 0, "enriched": 0, "withheld": 0, "restricted": 0,
+        "kept": "no_key", "admit_ms": 0.0, "enrich_ms": 0.0, "derive_ms": 0.0,
+    }
+
+    def emit_enrichment() -> None:
+        # An exact hit is the happy path and fires on every build including reads; anything
+        # else — a build that enriched or a write it skipped — is worth the line at INFO.
+        emit = log.debug if report["memo"] == "exact" else log.info
+        emit(
+            "semantic corpus enrichment memo=%s reused=%d enriched=%d withheld=%d restricted=%d "
+            "kept=%s admit_ms=%.0f enrich_ms=%.0f derive_ms=%.0f",
+            report["memo"], report["reused"], report["enriched"], report["withheld"],
+            report["restricted"], report["kept"],
+            report["admit_ms"], report["enrich_ms"], report["derive_ms"],
+        )
+
     with egress.disclosure_boundary(root, "semantic_corpus_admission", sink=True):
         visible = egress.restricted_release_filter(root)
         restricted = visible is not None or writer_visibility is not None
+        report["restricted"] = int(restricted)
         memo = prepared = None
         # The memo that a kind or label save left behind, for the parses it keeps.
         stale = None
@@ -5288,25 +5360,44 @@ def build_corpus_context_with_census(
             with _CORPUS_CONTEXT_CACHE_LOCK:
                 memo = _ENRICHED_CONTEXT_MEMO.get(memo_key)
                 prepared = _PREPARED_ENRICHMENT.get(memo_key, {}).get((definitions, supplied))
-            if prepared is not None and not (basis.matches(prepared[1][0]) and type_basis.matches(prepared[1][1])):
-                prepared = None
+            if prepared is not None:
+                if not basis.matches(prepared[1][0]):
+                    report["memo"] = "discarded_status"
+                    prepared = None
+                elif not type_basis.matches(prepared[1][1]):
+                    report["memo"] = "discarded_type"
+                    prepared = None
             if prepared is not None:
                 memo = prepared
-            if memo is not None and memo is not prepared and not (
-                basis.matches(memo[1][0]) and type_basis.matches(memo[1][1])
-                and (memo[1][3] == supplied or memo[1][3] == previous_supplied)
-            ):
-                memo = None
+            if memo is not None and memo is not prepared:
+                if not basis.matches(memo[1][0]):
+                    report["memo"] = "discarded_status"
+                    memo = None
+                elif not type_basis.matches(memo[1][1]):
+                    report["memo"] = "discarded_type"
+                    memo = None
+                elif memo[1][3] != supplied and memo[1][3] != previous_supplied:
+                    report["memo"] = "discarded_supplied"
+                    memo = None
             if memo is not None and memo[1][2] != definitions:
                 stale = memo
                 memo = None
+                report["memo"] = "stale_definitions"
+            if memo is not None:
+                report["memo"] = "per_page"
             if memo is not None and memo[0] is context and not restricted:
                 if prospective is None and memo is prepared:
                     _admit_prepared_enrichment(memo_key, memo)
+                report["memo"] = "exact"
+                report["kept"] = "hit"
+                emit_enrichment()
                 return memo[2], census
             if prospective is not None and not selection.applied_prospective:
+                report["kept"] = "prospective"
+                emit_enrichment()
                 return context, census
         # A filter decides every page: as one set, under one snapshot.
+        admit_started = time.perf_counter()
         cache = None if visible is None else _bound_release_cache(root)
         decided = None if cache is None else (cache.view_decisions, cache.view_hits)
         admitted = None if visible is None else egress.admitted(visible, context.pages, kept=True)
@@ -5317,6 +5408,8 @@ def build_corpus_context_with_census(
                 cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
             )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
+        report["withheld"] = len(withheld)
+        report["admit_ms"] = (time.perf_counter() - admit_started) * 1000.0
         # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
         # test is whether this caller sees every page; any other caller re-parses its own.
         reuse = (
@@ -5332,13 +5425,19 @@ def build_corpus_context_with_census(
             enriched = memo[2]
             if writer_visibility is not None:
                 enriched = replace(enriched, writer_visibility=writer_visibility)
+            report["memo"] = "exact"
+            report["kept"] = "hit"
+            emit_enrichment()
             return enriched, census
         if prospective is not None and reuse is None:
+            report["kept"] = "prospective"
+            emit_enrichment()
             return context, census
         previous = memo[0].pages if memo is not None else {}
         reused = memo[3] if memo is not None else {}
 
         def enrich(path: str, state: SemanticPageState) -> SemanticPageState:
+            report["enriched"] += 1
             parse = None
             if reuse is not None and (previous_state := reuse.previous(path, state)) is not None:
                 prior, language_hash, language = previous_state
@@ -5359,16 +5458,19 @@ def build_corpus_context_with_census(
 
         # A page this caller may not see keeps its raw state and is enriched by no one on its behalf:
         # nothing it enriches reaches the caller's context, and the memo only ever holds a build of every page.
+        enrich_started = time.perf_counter()
         states = {
             path: (
                 state
                 if path in withheld
                 else reused[path]
-                if previous.get(path) is state
+                if (prior := previous.get(path)) is state or _same_raw_state(prior, state)
                 else enrich(path, state)
             )
             for path, state in foreground_priority.yielding_in_bulk(context.pages.items())
         }
+        report["reused"] = len(states) - report["enriched"] - report["withheld"]
+        report["enrich_ms"] = (time.perf_counter() - enrich_started) * 1000.0
     # Candidate validation owns target admission and requires classification.
     if candidate is not None:
         states[candidate.path] = enrich_page_state(
@@ -5437,21 +5539,31 @@ def build_corpus_context_with_census(
         )
 
     if candidate is not None:
+        emit_enrichment()
         return _context_from_state_map(
             root, states, corpus_registry, identity, writer_visibility=writer_visibility,
         ), census
     if withheld or memo_key is None:
         # This caller's context is its own: cut from the owner's memo when it validates it, else built in
         # full, and never kept.
-        return derive(states, writer_visibility, patching=memo[2] if memo is not None else None), census
+        report["kept"] = "withheld" if withheld else "no_key"
+        derive_started = time.perf_counter()
+        derived = derive(states, writer_visibility, patching=memo[2] if memo is not None else None)
+        report["derive_ms"] += (time.perf_counter() - derive_started) * 1000.0
+        emit_enrichment()
+        return derived, census
     # The shared enrichment stands for no caller: it carries no writer view.
+    derive_started = time.perf_counter()
     enriched = derive(states, None, patching=memo[2] if memo is not None else None)
+    report["derive_ms"] += (time.perf_counter() - derive_started) * 1000.0
     # The reused states keep this basis object, so record the dependency it will have once a
     # later read loads it.
     dependency = (basis.dependency, type_basis.loaded_dependency(), definitions, supplied)
     if prospective is not None and reuse is not None and stale is not None and dependency[:2] != stale[1][:2]:
         # A detached pass can meet a newer classification while it parses an affected page.
         # In that case the result cannot stand for the classifications it kept.
+        report["kept"] = "prospective"
+        emit_enrichment()
         return context, census
     # An "unavailable" overlay is one that this caller could not admit or read: no other caller can
     # match it, so it is no enrichment to share, and it must not replace one that others can.
@@ -5466,13 +5578,34 @@ def build_corpus_context_with_census(
                     alternatives[dependency[2:]] = result
                     if len(alternatives) > 2:
                         alternatives.pop(next(iter(alternatives)))
-            elif cached is not None and cached[1] is context:
-                _ENRICHED_CONTEXT_MEMO[memo_key] = result
-                alternatives = _PREPARED_ENRICHMENT.get(memo_key, {})
-                if alternatives.get(dependency[2:]) is memo and memo is not None:
-                    alternatives.pop(dependency[2:])
+                report["kept"] = "prospective" if cached is not None else "no_entry"
+            elif cached is not None:
+                # A commit or derivation batch that replaced the resident entry while this build
+                # ran must not discard a valid enrichment: exact hits still key the memo to its
+                # context. An overlapping build may already have left a memo for another context;
+                # it wins only while that context is the resident one and this build's is not —
+                # a memo on any other context serves only the builds already holding it (a census
+                # point cannot order contexts that different lineages produced).
+                existing = _ENRICHED_CONTEXT_MEMO.get(memo_key)
+                if existing is not None and existing[0] is cached[1] and context is not cached[1]:
+                    report["kept"] = "superseded"
+                else:
+                    _ENRICHED_CONTEXT_MEMO[memo_key] = result
+                    alternatives = _PREPARED_ENRICHMENT.get(memo_key, {})
+                    if alternatives.get(dependency[2:]) is memo and memo is not None:
+                        alternatives.pop(dependency[2:])
+                    report["kept"] = "written"
+            else:
+                report["kept"] = "no_entry"
+    else:
+        report["kept"] = (
+            "unavailable_status"
+            if vocabulary_registry.dependency_unavailable(dependency[0])
+            else "unavailable_type"
+        )
     if writer_visibility is not None:
         enriched = replace(enriched, writer_visibility=writer_visibility)
+    emit_enrichment()
     return enriched, census
 
 
