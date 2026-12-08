@@ -363,6 +363,20 @@ def _unit_show(service_id: str) -> dict[str, list[str]]:
     return props
 
 
+def _unit_cat(service_id: str) -> str:
+    """The unit's backing files in the order systemd loads them, from `systemctl --user cat`.
+
+    The command works without the service running, but not without the user manager: it is the
+    fallback for a stopped service whose merged `show` view cannot be read, never a partial
+    reimplementation of systemd's unit search path. Its `# /path` lines are file separators, not
+    unit text; comment lines in the files themselves may look alike and dropping them changes nothing.
+    """
+    out = _call(["systemctl", "--user", "cat", service_id])
+    if not re.search(r"(?m)^# /", out):
+        raise ServiceError(f"`systemctl --user cat {service_id}`: no backing unit files")
+    return "\n".join(line for line in out.splitlines() if not line.startswith("# /")) + "\n"
+
+
 def _execstart_words(props: dict[str, list[str]]) -> list[str]:
     """The argument words every merged `ExecStart=` record launches, from `argv[]=` fields."""
     return [
@@ -391,6 +405,21 @@ def _exec_vectors(text: str) -> list[list[str]]:
         else:
             merged[key.strip()] = []
     return [vector for key in _EXEC_KEYS for vector in merged[key]]
+
+
+def _environment_words(text: str) -> list[str]:
+    """The `Environment=` assignments of merged unit text: each directive appends, and an empty one resets."""
+    merged: list[str] = []
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if not sep or key.strip() != "Environment":
+            continue
+        words = _words(value)
+        if words:
+            merged.extend(words)
+        else:
+            merged.clear()
+    return merged
 
 
 def _launchd_state(service_id: str) -> tuple[bool, int]:
@@ -498,23 +527,36 @@ def _env_moving_args(lines: list[str], moves: list[Move]) -> list[str]:
 
 
 def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] = ()) -> list[str]:
-    """The words of a systemd unit file that name a moving path outside its EnvironmentFile.
+    """The words of merged systemd unit text that name a moving path outside its EnvironmentFile.
 
     `EnvironmentFile=` is skipped: its path resolves through the link the move leaves, and the pin
-    the file holds is the one thing this command rewrites. `skip_keys` drops directives the merged
-    `systemctl --user show` view already covered, so a path is never reported twice.
+    the file holds is the one thing this command rewrites. `Environment=` and the `ExecStart*` keys
+    are list settings whose empty assignment resets earlier values; scanning the merged values keeps
+    a reset drop-in from accusing a command or variable systemd no longer runs. `skip_keys` drops
+    directives the merged `systemctl --user show` view already covered, so a path is never reported twice.
     """
-    found = []
+    merged: dict[str, list[str]] = {}
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
             continue
         key, _, value = stripped.partition("=")
-        if key.strip() == "EnvironmentFile" or key.strip() in skip_keys:
+        key = key.strip()
+        if key == "EnvironmentFile" or key in skip_keys:
             continue
-        for word in _moving_args_in(_words(value), moves):
-            found.append(f"{key.strip()}: {word}")
-    return found
+        words = _words(value)
+        if key == "Environment" or key in _EXEC_KEYS:
+            if words:
+                merged.setdefault(key, []).extend(words)
+            else:
+                merged[key] = []
+        else:
+            merged.setdefault(key, []).extend(words)
+    return [
+        f"{key}: {word}"
+        for key, words in merged.items()
+        for word in _moving_args_in(words, moves)
+    ]
 
 
 def _plist_moving_args(payload: dict, moves: list[Move]) -> list[str]:
@@ -804,12 +846,6 @@ def _foreign_mentions(
         mentioned = True
     if _unit_moving_args(text, pending):
         mentioned = True
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == "Environment" and any(
-            word.partition("=")[0].strip() in service_state_binding.NAMES for word in _words(value)
-        ):
-            mentioned = True
     for env_path, ignore_errors in dict.fromkeys(env_files):
         try:
             lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -888,20 +924,31 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
             show_failed = False
             try:
                 props = _unit_show(service_id)
-            except ServiceError:
-                # What systemd would run cannot be read. Under --service-stopped the operator has
-                # already vouched for the service, so the unit's own file is the whole record.
-                props = {} if service_stopped else None
+            except ServiceError as show_error:
                 show_failed = True
+                if not service_stopped:
+                    props = None
+                else:
+                    try:
+                        text = _unit_cat(service_id)
+                    except ServiceError as cat_error:
+                        problems.append(
+                            f"Could not read the merged unit for {service_id} (systemctl --user show failed: "
+                            f"{show_error}; systemctl --user cat failed: {cat_error}). Nothing can prove which "
+                            "store the service uses. Start the systemd user manager so its bus is reachable, "
+                            "then run it again; if the unit is loaded only while the service runs, start it and "
+                            "run it again without --service-stopped."
+                        )
+                        continue
+                    # `cat` prints the backing unit and every drop-in in load order; parsing that text is
+                    # systemd's merge, never this command's partial reread of one sibling drop-in directory.
+                    vectors = _exec_vectors(text)
+                    unit_unreadable = False
+                    props = {}
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
             # `show` reports the merged `Environment=`, drop-ins included; when it cannot be read the
-            # unit's own files are the record, in the same order, each later setting winning.
-            pin_words = env_words or [
-                word
-                for line in text.splitlines()
-                if line.strip().startswith("Environment=")
-                for word in _words(line.partition("=")[2])
-            ]
+            # merged unit text is the record, in the same order, each later setting winning.
+            pin_words = env_words if "Environment" in (props or {}) else _environment_words(text)
             for word in pin_words:
                 key, _, value = word.partition("=")
                 # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.

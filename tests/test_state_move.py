@@ -662,6 +662,26 @@ def _spawn_worker() -> int:
     )
 
 
+def _systemctl_cat_only(directory: Path, outputs: dict[str, str]) -> Path:
+    """A `systemctl` whose user bus cannot answer, except that `cat` prints the given merged unit text."""
+    shim = directory / "systemctl"
+    shim.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        f"outputs = {outputs!r}\n"
+        "if 'cat' in sys.argv:\n"
+        "    text = outputs.get(sys.argv[-1].removesuffix('.service'))\n"
+        "    if text is not None:\n"
+        "        sys.stdout.write(text)\n"
+        "        raise SystemExit(0)\n"
+        "print('Failed to connect to bus', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim
+
+
 def test_every_unit_that_uses_the_state_is_stopped_repinned_and_started(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1059,25 +1079,57 @@ def test_the_name_decision_still_runs_when_no_home_directory_resolves(
     assert state_paths.platform_default_state_root() == machine.old()["state"]
 
 
-def test_a_drop_in_pin_still_refuses_when_systemd_cannot_be_asked(
+def test_it_refuses_when_systemd_can_neither_show_nor_cat_the_unit(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Under --service-stopped a failed `systemctl show` falls back to the files: the user's drop-in counts too."""
+    """With no merged systemd record the command refuses: a partial unit-file read is not evidence."""
     _install_old_layout(machine)
     unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
     unit.parent.mkdir(parents=True)
     unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
-    drop_in = unit.with_name("exomem.service.d") / "pin.conf"
-    drop_in.parent.mkdir()
-    drop_in.write_text(f"[Service]\nEnvironment=EVERMATTER_STATE_ROOT={machine.old()['state']}\n", encoding="utf-8")
     shim = tmp_path / "systemctl"
     shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     assert cli.main(["move-state", "--service-stopped"]) == 2
-    assert str(machine.old()["state"]) in capsys.readouterr().err
+    refusal = capsys.readouterr().err
+    assert "Could not read the merged unit for exomem" in refusal
+    assert "systemctl --user cat failed" in refusal
+    assert "Start the systemd user manager" in refusal
     assert _readers() == machine.old()
+
+
+def test_the_cat_fallback_parses_the_merged_unit_and_an_environment_reset(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`systemctl cat` supplies unit and drop-ins in load order: an empty Environment= resets the pin."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/usr/bin/other\n", encoding="utf-8")
+    pin = machine.old()["state"]
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\n"
+        f"Environment=EVERMATTER_STATE_ROOT={pin}\n"
+        "ExecStart=/venv/bin/exomem serve\n"
+        "# /run/systemd/user/exomem.service.d/reset.conf\n"
+        "[Service]\n"
+        "Environment=\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "service: exomem is not running and stays stopped" in out
+    assert "environment pins" not in out
+    assert _readers() == machine.old()
+
+    assert cli.main(["move-state", "--service-stopped"]) == 0
+    capsys.readouterr()
+    assert _readers() == machine.new()
 
 
 def test_a_drop_in_decides_what_the_unit_runs(
@@ -1095,7 +1147,7 @@ def test_a_drop_in_decides_what_the_unit_runs(
     )
     drop_in = unit_dir / "repointed.service.d" / "run.conf"
     drop_in.parent.mkdir()
-    drop_in.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    drop_in.write_text("[Service]\nExecStart=\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
     cleared_env = tmp_path / "cleared.env"
     cleared_env.write_text("OTHER=yes\n", encoding="utf-8")
     (unit_dir / "cleared.service").write_text(
@@ -1105,9 +1157,19 @@ def test_a_drop_in_decides_what_the_unit_runs(
     drop_in.parent.mkdir()
     # systemd: an empty `ExecStart=` clears the earlier values, and the next value is what runs.
     drop_in.write_text("[Service]\nExecStart=\nExecStart=/usr/bin/other\n", encoding="utf-8")
-    shim = tmp_path / "systemctl"
-    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    repointed_cat = (
+        "# /user-units/repointed.service\n"
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/usr/bin/other\n"
+        "# /run/systemd/user/repointed.service.d/run.conf\n"
+        "[Service]\nExecStart=\nExecStart=/venv/bin/exomem serve\n"
+    )
+    cleared_cat = (
+        "# /user-units/cleared.service\n"
+        f"[Service]\nEnvironmentFile={cleared_env}\nExecStart=/venv/bin/exomem serve\n"
+        "# /run/systemd/user/cleared.service.d/run.conf\n"
+        "[Service]\nExecStart=\nExecStart=/usr/bin/other\n"
+    )
+    _systemctl_cat_only(tmp_path, {"repointed": repointed_cat, "cleared": cleared_cat})
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     assert cli.main(["move-state", "--service-stopped"]) == 0
@@ -1131,9 +1193,13 @@ def test_a_drop_in_pin_outside_the_move_is_reported_as_pinned_not_unset(
     drop_in.parent.mkdir()
     elsewhere = tmp_path / "elsewhere" / "state"
     drop_in.write_text(f"[Service]\nEnvironment=EVERMATTER_STATE_ROOT={elsewhere}\n", encoding="utf-8")
-    shim = tmp_path / "systemctl"
-    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\nExecStart=/venv/bin/exomem serve\n"
+        "# /run/systemd/user/exomem.service.d/pin.conf\n"
+        f"[Service]\nEnvironment=EVERMATTER_STATE_ROOT={elsewhere}\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     assert cli.main(["move-state", "--service-stopped", "--dry-run"]) == 0
@@ -1615,9 +1681,11 @@ def test_an_environment_file_path_expands_the_home_specifier(
     (unit_dir / "exomem.service").write_text(
         "[Service]\nEnvironmentFile=%h/service.env\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8"
     )
-    shim = tmp_path / "systemctl"
-    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\nEnvironmentFile=%h/service.env\nExecStart=/venv/bin/exomem serve\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     assert cli.main(["move-state", "--service-stopped"]) == 0
@@ -1640,10 +1708,11 @@ def test_an_earlier_environment_files_pin_is_rewritten_when_a_later_one_is_silen
         f"[Service]\nEnvironmentFile={first}\nEnvironmentFile={second}\nExecStart=/bin/true\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(state_move, "_unit_show", lambda service_id: {})  # the merged view adds nothing
-    shim = tmp_path / "systemctl"
-    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
-    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        f"[Service]\nEnvironmentFile={first}\nEnvironmentFile={second}\nExecStart=/bin/true\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     assert cli.main(["move-state", "--service-stopped"]) == 0
