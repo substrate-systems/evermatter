@@ -21,9 +21,10 @@
 #   XDG_STATE_HOME                                     [$RUNS_DIR/xdg-state]
 #
 # One dispatch runs, in order and one job at a time in this one runner, for each case
-# dir it builds: S0-cpu (arm A0 --force-sequential, stand-in), P-cpu at the policy's
-# cpu_batch_size and P-cpu-half at half of it (checkout under test), then O0 (stand-in)
-# and O1 (checkout under test) on every case of the dir. S0-cpu and the P-cpu arms read
+# dir it builds: S0-cpu (arm A0 --force-sequential, stand-in) and P-cpu at the policy's
+# cpu_batch_size (checkout under test). The protocol-1 case sets also run P-cpu-half at
+# half of it, then O0 (stand-in) and O1 (checkout under test) on every case of the dir;
+# protocol 2 (heldout-2) lists neither. S0-cpu and the P-cpu arms read
 # the amendments 14-15 scope of the dir (run.py's cpu_scope_ids; all cases when a dir
 # has no scoped cases, which is the smoke set).
 #
@@ -126,8 +127,9 @@ for dir in "${BUILT_DIRS[@]}"; do
     all=$(ids_in_dir "$dir")
     run_arm "$STANDIN_BENCH" A0 S0-cpu "$dir" "$scope" --force-sequential
     run_arm "$BENCH" P P-cpu "$dir" "$scope"
-    run_arm "$BENCH" P P-cpu-half "$dir" "$scope" --batch-size "$HALF_BATCH"
-    if [ "$PROTOCOL" = 1 ]; then  # protocol 2 drops gate O (section 2 item 7)
+    if [ "$PROTOCOL" = 1 ]; then  # protocol 2 drops gate O (section 2 item 7) and lists no
+        # P-cpu-half arm, so the heldout-2 path runs exactly S0-cpu and P-cpu
+        run_arm "$BENCH" P P-cpu-half "$dir" "$scope" --batch-size "$HALF_BATCH"
         run_arm "$STANDIN_BENCH" O0 O0 "$dir" "$all"
         run_arm "$BENCH" O1 O1 "$dir" "$all"
     fi
