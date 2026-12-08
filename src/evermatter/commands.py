@@ -8632,7 +8632,14 @@ def _op_activate_context_body(
             # The resolver weighs a name against every anchor it is given, so a restricted caller is given
             # only the anchors it may see: a withheld namesake must not turn a visible anchor into a question.
             reader_view = None if caller.visible is None else egress_module.page_filter_over(vault_root, caller.visible)
-            visible_rows = anchor_rows if reader_view is None else tuple(row for row in anchor_rows if reader_view(row.path))
+            # The caller's cut decides an anchor on a page that the store holds by set membership (D9).
+            cut = None if reader_view is None else egress_module.request_caller_cut(
+                vault_root, caller.visible, caller.purpose
+            )
+            visible_rows = anchor_rows if reader_view is None else tuple(
+                row for row in anchor_rows
+                if (cut.admits(row.path, reader_view) if cut is not None else reader_view(row.path))
+            )
             # Cooperative stage checks leave time for the map's mandatory guard; a synchronous stage can overrun.
             # Task discovery leaves its own reserve around this call when it runs after the slice.
             with request_budget_module.leaving(request_budget_module.ACTIVATION_STAGE_RESERVE_SECONDS):
@@ -10916,6 +10923,7 @@ def op_transfer_artifact(
     description: str | None = None,
     filename: str | None = None,
     status: str | None = None,
+    batch: list[dict] | None = None,
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
 
@@ -10939,8 +10947,10 @@ def op_transfer_artifact(
         uploads: Cancellation only: held-upload references owned by this authenticated session.
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
-        description: Evidence upload with scope and category only: one caption for the saved file.
+        description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.
         status: Status read only: the `upload-` name a destination ticket's reply carried.
+        batch: Upload only: up to 8 files, each {filename, size_bytes, expected_sha256, description}, one ticket
+            each. Lane, scope and category are shared; give no top-level filename, size_bytes or digest with it.
     """
     from . import cloud_cell
     from .cli_ops import OpError
@@ -10964,6 +10974,21 @@ def op_transfer_artifact(
     if status is not None:
         raise ValueError(f"INVALID_MODE: `status` belongs to uploads.status; remove it for {operation}")
 
+    if batch is not None:
+        stray = next(
+            (name for name, value in (
+                ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
+                ("expected_sha256", expected_sha256), ("import_identity", import_identity),
+                ("size_bytes", size_bytes), ("filename", filename), ("description", description),
+            ) if value is not None),
+            None,
+        )
+        if operation != "upload" or stray is not None:
+            raise ValueError(
+                "INVALID_MODE: `batch` takes only an upload's lane, scope and category"
+                + ("" if stray is None else f"; remove `{stray}` and give it inside each item of `batch`")
+            )
+
     if import_identity is not None and (
         operation != "upload" or lane != "source" or expected_sha256 is None
         or artifact is not None or artifacts is not None or uploads is not None
@@ -10977,10 +11002,8 @@ def op_transfer_artifact(
         raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
-    if scope is not None or category is not None or description is not None:
-        given = next(name for name, value in
-                     (("scope", scope), ("category", category), ("description", description))
-                     if value is not None)
+    if scope is not None or category is not None:
+        given = next(name for name, value in (("scope", scope), ("category", category)) if value is not None)
         if operation != "upload" or lane != "evidence" or scope is None or category is None:
             raise ValueError(
                 f"INVALID_MODE: `{given}` belongs to an evidence upload that saves on arrival; "
@@ -10993,7 +11016,15 @@ def op_transfer_artifact(
                     f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
                 )
         destination = {"scope": scope, "category": category, "description": description}
+    elif description is not None and operation != "upload":
+        # An upload of any lane takes a description; only a save on arrival stores it, and the reply says where else it goes.
+        raise ValueError("INVALID_MODE: `description` belongs to an upload; remove it")
 
+    if batch is not None:
+        from . import upload_handoff
+
+        return upload_handoff.prepare_batch(
+            vault_root, batch, lane=lane, scope=scope, category=category, held_only=hold)
     if operation == "cancel":
         from . import held_uploads
 
@@ -11090,7 +11121,7 @@ def op_transfer_artifact(
 
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, import_identity=import_identity,
-            size_bytes=size_bytes, filename=filename, held_only=held_only,
+            size_bytes=size_bytes, filename=filename, held_only=held_only, description=description,
         )
     if artifact is not None or expected_sha256 is not None:
         if operation != "download" or not artifact:
@@ -11130,6 +11161,10 @@ def op_transfer_artifact(
     )
     if operation == "upload":
         handoff.update(handoff_status="handoff_prepared", committed=False)
+        if description is not None:
+            from . import upload_handoff
+
+            handoff["warnings"] = [upload_handoff.description_note(lane)]
         if lane == "source":
             # The unheld send is for a person or device that holds the file. It stores at once under the file name,
             # with no url, identity check or duplicate check; the held send lets save_source carry all of them.
@@ -11443,11 +11478,17 @@ def _process_media(
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
-        return {
+        result = {
             "operation": operation,
             **media_jobs.tool_status(vault_root),
             "index_refresh": index_sync.deferred_work_status(vault_root)["full_upserts"],
         }
+        if vault_root is not None and not cloud_cell_module.cloud_mode_enabled():
+            # A cloud cell's disk belongs to the host; the owner of a local vault sees where theirs goes.
+            from . import disk_report
+
+            result["disk"] = disk_report.report(vault_root)
+        return result
 
     selected_paths = _selected_media_paths(vault_root, path=path, paths=paths)
     if selected_paths is not None:
@@ -16686,6 +16727,15 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     if invocation_dispatches_write(command, kwargs):
         return True
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
+
+
+def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether the call only issues an upload ticket, whose row lives in session-private state.
+
+    It stays a write for the tool's effect and the read-only cell, but it commits no page: the file it
+    announces reaches the store on its own send. So it never waits for the store thread.
+    """
+    return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
 
 
 def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:

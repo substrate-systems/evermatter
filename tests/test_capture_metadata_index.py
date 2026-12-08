@@ -412,7 +412,7 @@ def test_a_capture_filter_scans_a_capture_index_not_the_whole_scope(filters, ind
     lexstore.LexicalStore._create_catalog_tables(conn)
     lexstore.LexicalStore._create_catalog_indexes(conn)
     eligibility = sf.plan_index_eligibility(sf.compile_filter(filters))
-    predicate, params = lexstore._eligibility_predicate(eligibility, "in_kb", None)
+    predicate, params = lexstore._eligibility_predicate(conn, eligibility, "in_kb", None)
     plan = conn.execute(
         "EXPLAIN QUERY PLAN SELECT p.path FROM pages p WHERE "
         f"{lexstore._scope_term(eligibility, 'in_kb')} AND ({predicate})", params

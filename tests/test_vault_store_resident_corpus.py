@@ -731,7 +731,7 @@ def test_the_catalogue_resolver_a_commit_leaves_equals_one_built_from_the_catalo
         held = resident_catalogue.held(warm, read.vault_triple(view.connection, view.revision))
     assert held is not None, "the last commit left no catalogue resolver at the store's triple"
     rows, resolver = held
-    with closing(connection.open_reader(connection.store_path(warm))) as reader:
+    with closing(connection.open_reader(connection.store_path(warm), governed=False)) as reader:
         assert rows == dict(reader.execute("SELECT path, title FROM pages WHERE in_vault = 1").fetchall())
     assert maps(resolver) == maps(vault_module.WikilinkResolver.from_entries(warm, rows.items()))
 

@@ -176,7 +176,7 @@ def registry_state(root):
 
 
 def page_count(root):
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         return reader.execute("SELECT count(*) FROM pages").fetchone()[0]
 
 
