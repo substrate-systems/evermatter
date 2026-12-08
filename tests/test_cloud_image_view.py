@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import io
 import os
+import select
+import signal
 import struct
 import subprocess
+import sys
+import time
+import warnings
 
 import pytest
 
@@ -267,6 +272,82 @@ def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images, m
     assert fired, "the deadline never passed while the child decoded: the kill never happened"
     left = [entry for entry in store.iterdir() if entry.is_file()]
     assert not left, f"spool files left behind by the killed child: {left}"
+
+
+def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images):
+    """Failure caught: a named spool file surviving a serving process killed mid-decode.
+    The decode child is controlled so it reports only after it has read the spool, then stays
+    inside the decode; no wall-clock guess decides when the serving process is mid-decode."""
+    from types import SimpleNamespace
+
+    from evermatter import private_state
+
+    path = _store_photo(vault)
+    ready_read, ready_write = os.pipe()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        server_pid = os.fork()
+    if server_pid == 0:
+        try:
+            os.close(ready_read)
+            real_popen = subprocess.Popen
+
+            def paused_decode(_args, **kwargs):
+                script = (
+                    "import os,sys,time; "
+                    "fd=int(sys.argv[1]); "
+                    "os.read(0,1); "
+                    "os.write(fd,str(os.getpid()).encode()+b'\\n'); "
+                    "time.sleep(30)"
+                )
+                kwargs["pass_fds"] = tuple(kwargs.get("pass_fds", ())) + (ready_write,)
+                return real_popen([sys.executable, "-c", script, str(ready_write)], **kwargs)
+
+            image_view.subprocess = SimpleNamespace(
+                Popen=paused_decode, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired
+            )
+            _read(vault, path=path, max_side=256)
+            os._exit(0)
+        except BaseException:
+            os._exit(2)
+
+    os.close(ready_write)
+    decode_pid = None
+    server_reaped = False
+    try:
+        ready = b""
+        deadline = time.monotonic() + 10
+        while not ready.endswith(b"\n"):
+            if time.monotonic() >= deadline:
+                pytest.fail("the decode child never reported reading the spool")
+            ended, _status = os.waitpid(server_pid, os.WNOHANG)
+            if ended:
+                server_reaped = True
+                pytest.fail("the forked read ended before its decode child started")
+            if select.select([ready_read], [], [], 0.1)[0]:
+                chunk = os.read(ready_read, 64)
+                if not chunk:
+                    pytest.fail("the readiness pipe closed before the decode child reported")
+                ready += chunk
+        decode_pid = int(ready.strip())
+        os.kill(server_pid, signal.SIGKILL)
+    finally:
+        if not server_reaped:
+            try:
+                os.kill(server_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(server_pid, 0)
+        if decode_pid is not None:
+            try:
+                os.kill(decode_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        os.close(ready_read)
+
+    store = private_state.store(vault, image_view._SPOOL_STORE)
+    left = [entry for entry in store.iterdir() if entry.is_file()]
+    assert not left, f"spool files left behind by the killed serving process: {left}"
 
 
 def test_cloud_surface_exposes_image_action_only_when_selected(vault, cloud_images, monkeypatch):
