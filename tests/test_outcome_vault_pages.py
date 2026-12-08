@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 from membench.outcome.vault import pages, run, state
 from membench.outcome.vault import suite as pages_suite
+from membench.outcome.vault.report import build as report_build
+from membench.outcome.vault.report import markdown as report_markdown
 
 
 def _write(path: Path, text: str) -> Path:
@@ -452,3 +454,86 @@ def test_a_resumed_run_refuses_other_build_settings_and_an_unknown_build_name(
 
 def suite_arm_codes(the_suite):
     return [row["code"] for row in pages_suite.arms(None, the_suite)]
+
+
+def _report_run(run_dir: Path, *, sessions: bool = True) -> None:
+    outcome = {
+        "product_revision": "0" * 40,
+        "model": "a-model",
+        "effort": "high",
+        "budget_usd": 1.0,
+        "billing": {"actor": "credits"},
+        "arms": [
+            {"code": "S", "inputs": "snapshot"},
+            {"code": "W", "inputs": "snapshot", "build": "subject-pages"},
+        ],
+        "selection": {"selected": ["c1", "c2"], "served": [], "excluded": []},
+    }
+    _write(run_dir / "outcome.json", json.dumps(outcome))
+    if not sessions:
+        return
+    for arm in ("S", "W"):
+        session = {
+            "case": "c1",
+            "arm": arm,
+            "status": "unanswered",
+            "reply": "",
+            "tool_calls": 1,
+            "tokens": {},
+            "cost_usd": 0.1,
+            "budget_usd": 1.0,
+            "seconds": 1.0,
+            "wall_seconds": 2.0,
+            "budget_stop": False,
+            "observed": {"billing": "credits"},
+            "log": {"harness_faults": [], "results": 1},
+        }
+        _write(run_dir / "arms" / arm / "sessions" / "c1" / "session.json", json.dumps(session))
+
+
+def _report_case(case_id: str) -> dict:
+    return {
+        "id": case_id,
+        "turn": "A neutral question.",
+        "as_of": "2026-01-15",
+        "answer_facts": [{"fact": "A neutral fact.", "quote": "A neutral quote."}],
+        "decisive_refs": ["Notes/alpha.md"],
+        "ambiguous": False,
+    }
+
+
+def test_the_report_puts_the_mde_before_results_and_marks_an_interval_spanning_zero_as_not_shown(
+    tmp_path: Path,
+):
+    """Fails when the pair reads as a settled absence of effect, or the precision line follows the tables."""
+    run_dir = tmp_path / "run"
+    _report_run(run_dir)
+    cases = {"c1": _report_case("c1"), "c2": _report_case("c2")}
+
+    built = report_build(run_dir, cases)
+    text = report_markdown(built)
+
+    assert built["mde"]["W-S"]["mde"] == pytest.approx(1.9799)
+    assert built["mde"]["W-S"]["paired_cases"] == 1
+    assert built["mde"]["W-S"]["draws_per_case_arm"] == 1
+    mde_at = text.index("Minimum detectable effect for W-S:")
+    assert mde_at < text.index("| arm | group | cases scored |")
+    assert "for 1 paired cases and 1 draws per case and arm" in text
+    assert "| case | group | S score | W score | W-S |" in text
+    assert "| c1 | 1 decisive reference | 0.0 | 0.0 | 0.0 |" in text
+    assert "an effect is not shown" in text
+    assert "no effect" not in text
+
+
+def test_the_mde_says_when_it_uses_the_selected_cases_before_any_pair_is_scored(tmp_path: Path):
+    """Fails when an empty run presents the selected-case count as measured paired evidence."""
+    run_dir = tmp_path / "run"
+    _report_run(run_dir, sessions=False)
+    cases = {"c1": _report_case("c1"), "c2": _report_case("c2")}
+
+    built = report_build(run_dir, cases)
+    text = report_markdown(built)
+
+    assert built["mde"]["W-S"]["cases"] == "selected"
+    assert built["mde"]["W-S"]["paired_cases"] == 2
+    assert "the number selected; no case is scored on both arms yet" in text

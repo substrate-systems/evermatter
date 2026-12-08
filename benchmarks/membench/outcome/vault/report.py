@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import statistics
 from pathlib import Path
 
@@ -103,6 +104,63 @@ def paired(rows: list[dict], base: str, other: str, field: str) -> dict:
     common = sorted(set(a) & set(b))
     found = paired_interval([b[c] - a[c] for c in common], seed=SEED, unit="case")
     return {k: v for k, v in found.items() if k != "verdict"}
+
+
+def minimum_detectable_effect(rows: list[dict], base: str, other: str, selected: int) -> dict:
+    """The independent-arms mean-difference bound one paired case and draw can detect.
+
+    ``n`` is the number of cases scored on both arms; before any case is scored on both it is the
+    number selected, marked as such. ``k`` is the observed number of sessions per case and arm, one
+    in the current runner.
+    """
+    a = {row["case"] for row in rows if row["arm"] == base and row["score"] is not None}
+    b = {row["case"] for row in rows if row["arm"] == other and row["score"] is not None}
+    common = sorted(a & b)
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows:
+        if row["score"] is not None:
+            key = (row["case"], row["arm"])
+            counts[key] = counts.get(key, 0) + 1
+    if common:
+        n = len(common)
+        basis = "scored"
+        draws = min(min(counts[(case, base)], counts[(case, other)]) for case in common)
+    else:
+        n = selected
+        basis = "selected"
+        positive = [count for count in counts.values() if count]
+        draws = min(positive) if positive else 1
+    value = 2.80 * math.sqrt(0.5**2 + 0.5**2) / math.sqrt(n * draws)
+    return {
+        "mde": round(value, 4),
+        "paired_cases": n,
+        "draws_per_case_arm": draws,
+        "cases": basis,
+    }
+
+
+def case_pairs(rows: list[dict], base: str, other: str) -> list[dict]:
+    """The per-case score rows of one arm pair."""
+    a = {row["case"]: row for row in rows if row["arm"] == base}
+    b = {row["case"]: row for row in rows if row["arm"] == other}
+    out = []
+    for case in sorted(set(a) & set(b)):
+        left, right = a[case], b[case]
+        difference = (
+            round(right["score"] - left["score"], 4)
+            if left["score"] is not None and right["score"] is not None
+            else None
+        )
+        out.append(
+            {
+                "case": case,
+                "group": left["group"],
+                "base_score": left["score"],
+                "other_score": right["score"],
+                "difference": difference,
+            }
+        )
+    return out
 
 
 def costs(sessions: list[dict], interrupted: int, cap_usd: float) -> dict:
@@ -192,6 +250,16 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
                     "score": paired(in_group, base, other, "score"),
                     "contradicted_facts": paired(in_group, base, other, "contradicted"),
                 }
+    mde = {}
+    build_case_pairs = {}
+    outcome_arms = {arm["code"]: arm for arm in outcome["arms"]}
+    for base, other in itertools.combinations(arm_codes, 2):
+        if outcome_arms[other].get("build"):
+            key = f"{other}-{base}"
+            mde[key] = minimum_detectable_effect(
+                rows, base, other, len(outcome["selection"]["selected"])
+            )
+            build_case_pairs[key] = case_pairs(rows, base, other)
     agreement = judge.agreement(run_dir)
     failed = judge.failed(run_dir)
     incomplete = []
@@ -234,6 +302,8 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "headline": HEADLINE,
         "arms": per_arm,
         "pairs": pairs,
+        "mde": mde,
+        "build_case_pairs": build_case_pairs,
         "servings": servings(run_dir),
         "cost": {
             **current,
@@ -324,6 +394,19 @@ def markdown(report: dict) -> str:
         *_graph_notes(report),
         "",
         f"Headline: the {report['headline']} group.",
+    ]
+    for name, entry in report.get("mde", {}).items():
+        cases = (
+            f"{entry['paired_cases']} paired cases"
+            if entry["cases"] == "scored"
+            else f"{entry['paired_cases']} paired cases (the number selected; no case is scored on both arms yet)"
+        )
+        lines.append(
+            f"Minimum detectable effect for {name}: {entry['mde']} share of key facts, for {cases} "
+            f"and {entry['draws_per_case_arm']} draws per case and arm (two-sided 5% test, 80% power, "
+            "assuming per-arm score SD at its 0.5 bound and independent arms)."
+        )
+    lines += [
         "",
         "| arm | group | cases scored | mean share of key facts stated | 95% interval "
         "| contradicted facts per case | 95% interval |",
@@ -347,11 +430,35 @@ def markdown(report: dict) -> str:
             f"| {arm} | {a['contradicted_facts']} | {a['unanswered']} | {a['budget_stops']} | "
             f"{a['unknown']} | {a['undecided']} | {len(a['never_played'])} |"
         )
+
+    def effect_say(pair: dict) -> str:
+        interval = pair.get("ci95")
+        if (
+            pair.get("mean_difference") is None
+            or interval is None
+            or interval[0] <= 0 <= interval[1]
+        ):
+            return "; an effect is not shown"
+        return ""
+
     for name, pair in report["pairs"].items():
         lines.append(
-            f"\n{name}, description only: score {_interval(pair['score'])}; "
-            f"contradicted facts {_interval(pair['contradicted_facts'])}."
+            f"\n{name}, description only: score {_interval(pair['score'])}"
+            f"{effect_say(pair['score'])}; "
+            f"contradicted facts {_interval(pair['contradicted_facts'])}"
+            f"{effect_say(pair['contradicted_facts'])}."
         )
+    for name, rows in report.get("build_case_pairs", {}).items():
+        base, other = name.rsplit("-", 1)[1], name.rsplit("-", 1)[0]
+        lines += [
+            "",
+            f"| case | group | {base} score | {other} score | {other}-{base} |",
+            "|---|---|---|---|---|",
+        ]
+        for row in rows:
+            lines.append(
+                f"| {row['case']} | {row['group']} | {row['base_score']} | {row['other_score']} | {row['difference']} |"
+            )
     replaced = cost["replaced_attempts"]
     cap = report["budget_usd_per_session"]
     lines += [
