@@ -124,6 +124,7 @@ hook crash must not break the session.
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import importlib.util
 import json
@@ -1257,8 +1258,9 @@ def _session_context_packet(
     Reading a credential from the service's environment file, deriving the attribution and listing the
     client's own skills all touch the filesystem, and any of them can block. `_fetch_context` therefore
     runs this whole function on one worker joined against `deadline`. The function writes nothing, so a
-    worker abandoned at the deadline leaves no state behind. It sends one POST to the first credentialed
-    lane: no lane fall-through, no compatibility ladder and no retry.
+    worker abandoned at the deadline leaves no state behind. It posts to the first credentialed lane only:
+    no lane fall-through and no compatibility ladder. One refusal (HTTP 400) is answered by one more POST
+    without the identity fields (`repository` and `workspace`), within the same deadline.
     """
     try:
         lane = next(iter(_credentialed_lanes()), None)
@@ -1290,14 +1292,63 @@ def episode_key(client: str, session_id: str) -> str:
     return "ep-" + hashlib.sha256(material).hexdigest()[:32]
 
 
-#: The label the workspace key is derived under. Changing it re-keys every
-#: workspace, which costs each project its workspace thread once.
-# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-_WORKSPACE_KEY_LABEL = "exomem-workspace-key-v1"
-_WORKSPACE_KEY_HEX = 24
+# BEGIN GENERATED REPOSITORY KEY
+REPOSITORY_KEY_LABEL = 'exomem-repository-key-v1'
+REPOSITORY_KEY_HEX = 24
+WORKSPACE_KEY_LABEL = 'exomem-workspace-key-v1'
+WORKSPACE_KEY_HEX = 24
+_GIT_CONFIG_MAX_BYTES = 262144
 
 
-def _workspace_root(cwd: str) -> str:
+def normalise_remote(url: str) -> str | None:
+    """`host/path` of a remote URL in lower case, or None when it names no network repository.
+
+    The result has no scheme, credentials, port or `.git` suffix, so every spelling of one
+    remote (`git@host:owner/repo.git`, `https://host/owner/repo`) gives one value, and a value that
+    is already normalised gives itself. A local path and a `file://` URL name no remote and give None. This parses a URL's format, it never
+    decides what a person meant.
+    """
+    text = str(url).strip()
+    if not text:
+        return None
+    if "://" in text:
+        scheme, _, rest = text.partition("://")
+        if scheme.lower() == "file":
+            return None
+        authority, _, path = rest.partition("/")
+        path = path.partition("?")[0].partition("#")[0]
+        host = authority.rpartition("@")[2]
+        if host.startswith("["):
+            # A bracketed IPv6 host keeps its colons; an unclosed bracket is no host.
+            if "]" not in host:
+                return None
+            host = host[: host.index("]") + 1]
+        else:
+            host = host.partition(":")[0]
+    elif ":" in text:
+        # The scp-like form `[user@]host:path`.
+        authority, _, path = text.partition(":")
+        host = authority.rpartition("@")[2]
+        # A one-letter host is a Windows drive, and a slash before the colon is a local path.
+        if "/" in authority or len(host) < 2:
+            return None
+    else:
+        # `host/path`, the form a registry lists. A local path has no dot in its first segment or none before it.
+        host, _, path = text.partition("/")
+        if "." not in host or host.startswith("."):
+            return None
+    host = host.strip().lower()
+    path = path.strip().strip("/").removesuffix(".git").strip("/").lower()
+    return f"{host}/{path}" if host and path else None
+
+
+def repository_key(remote: str) -> str:
+    """The key of a normalised remote: sha256 over the label and the remote, cut to 24 hex characters."""
+    material = f"{REPOSITORY_KEY_LABEL}\0{remote}".encode("utf-8", "surrogatepass")
+    return hashlib.sha256(material).hexdigest()[:REPOSITORY_KEY_HEX]
+
+
+def workspace_root(cwd: str) -> str:
     """The git top-level `cwd` is in (the nearest ancestor holding a `.git`
     entry, a directory or a worktree's file), else `cwd` itself. A walk up
     the directory chain, never a subprocess."""
@@ -1315,22 +1366,105 @@ def _workspace_root(cwd: str) -> str:
         probe = parent
 
 
-def workspace_key(cwd: str) -> str:
+def workspace_key(cwd: str, *, probe: bool = True) -> str:
     """The workspace key: a hash of the session's project, never its path.
 
     sha256 over a fixed label and the git top-level (or the directory itself
     outside a repository), cut to 24 hex characters. Two sessions in one
-    project share it; a worktree is its own project.
+    project share it; a worktree is its own project. A key is tied to the
+    machine's path, so a folder binding holds on that machine alone.
+    `probe=False` takes `cwd` as the root without looking at the filesystem:
+    the service derives a key for a path on a machine that it cannot see.
     """
     if not cwd:
         return ""
-    root = _workspace_root(str(cwd))
-    material = f"{_WORKSPACE_KEY_LABEL}\0{root}".encode("utf-8", "surrogatepass")
-    return hashlib.sha256(material).hexdigest()[:_WORKSPACE_KEY_HEX]
+    root = workspace_root(str(cwd)) if probe else str(cwd)
+    material = f"{WORKSPACE_KEY_LABEL}\0{root}".encode("utf-8", "surrogatepass")
+    return hashlib.sha256(material).hexdigest()[:WORKSPACE_KEY_HEX]
+
+
+def _read_regular(path: str, limit: int) -> str | None:
+    """The first `limit` bytes of a regular file as text, else None.
+
+    This runs on the prompt thread, and a FIFO or a device named like a git file would stall it. `O_NONBLOCK` makes
+    the open of a FIFO return, and the opened descriptor's own mode decides, so a swap after the open changes nothing.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _git_config_path(cwd: str) -> str | None:
+    """The git config that `cwd`'s repository shares: found by walking up, reading no process.
+
+    The nearest ancestor with a `.git` entry is the repository. A worktree's `.git` is a file
+    naming its own git directory, whose `commondir` file points at the main one that holds the
+    remotes.
+    """
+    try:
+        probe = os.path.realpath(cwd)
+        while not os.path.lexists(os.path.join(probe, ".git")):
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                return None
+            probe = parent
+        git = os.path.join(probe, ".git")
+        if not os.path.isdir(git):
+            pointer = (_read_regular(git, 4096) or "").strip()
+            if not pointer.startswith("gitdir:"):
+                return None
+            git = os.path.join(probe, pointer[len("gitdir:"):].strip())
+            common = _read_regular(os.path.join(git, "commondir"), 4096)
+            if common is not None:
+                git = os.path.join(git, common.strip())
+        return os.path.join(git, "config")
+    except (OSError, ValueError):
+        return None
+
+
+def origin_remote(cwd: str) -> str | None:
+    """The normalised `origin` remote of the repository that holds `cwd`, or None.
+
+    It reads the git config file with a configparser, which understands the format, and never
+    starts a subprocess. A missing repository, a missing `origin`, an unreadable or non-regular
+    file or a config it cannot parse all give None.
+    """
+    path = _git_config_path(cwd)
+    text = _read_regular(path, _GIT_CONFIG_MAX_BYTES) if path is not None else None
+    if text is None:
+        return None
+    try:
+        config = configparser.RawConfigParser(
+            strict=False,
+            interpolation=None,
+            delimiters=("=",),
+            inline_comment_prefixes=("#", ";"),
+            allow_no_value=True,
+        )
+        config.read_string(text)
+        url = config.get('remote "origin"', "url", fallback=None)
+    except (ValueError, configparser.Error):
+        return None
+    return normalise_remote(url.strip().strip('"')) if url else None
+
+
+def repository_key_for(cwd: str) -> str | None:
+    """The key of `cwd`'s repository, or None when it has no `origin` remote that names a network repository."""
+    remote = origin_remote(cwd)
+    return repository_key(remote) if remote else None
+# END GENERATED REPOSITORY KEY
 
 
 def attribution(session_id: str, cwd: str | None = None) -> dict:
-    """`{client, session, workspace}` for the server, or `{client}` alone.
+    """`{client, session, workspace, repository}` for the server, or `{client}` alone.
 
     The session travels as its episode key, the same one the Stop hook asks
     the agent to record under, so one conversation is one key on both doors.
@@ -1339,6 +1473,11 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
     by this conversation's own thread first and this workspace's next, and
     stores only its own salted hashes of both; neither is ever part of the
     packet.
+
+    `repository` is the key of the directory's git `origin` remote
+    (`repository_key_for`), sent only when there is one. The server matches
+    it with the repositories that a project lists. The remote itself never
+    leaves this process.
     """
     client = _EPISODE_CLIENT_LABELS.get(_hook_client(), _hook_client())
     out: dict = {"client": client}
@@ -1350,6 +1489,12 @@ def attribution(session_id: str, cwd: str | None = None) -> dict:
         workspace = ""
     if workspace:
         out["workspace"] = workspace
+    try:
+        repository = repository_key_for(cwd if cwd else os.getcwd())
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        repository = None
+    if repository:
+        out["repository"] = repository
     return out
 
 
@@ -1390,14 +1535,14 @@ def _native_skill_names() -> list[str]:
 
 
 def _attribution_ladder(attribution: dict | None) -> list[dict]:
-    """What to send, in order: everything; then without the native skill names,
-    then without the workspace, each for a service that predates the field and
-    refuses it; then nothing, for one older still. A plugin can update before
-    the service it talks to."""
+    """What to send, in order: everything; then without the repository key, the
+    native skill names and the workspace in turn, newest field first, each for
+    a service that predates the field and refuses it; then nothing, for one
+    older still. A plugin can update before the service it talks to."""
     if not attribution:
         return [{}]
     ladder = [dict(attribution)]
-    for dropped in ("native_skills", "workspace"):
+    for dropped in ("repository", "native_skills", "workspace"):
         if dropped in ladder[-1]:
             reduced = {key: value for key, value in ladder[-1].items() if key != dropped}
             if reduced:
@@ -1737,6 +1882,18 @@ def _parse_packet(payload) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+#: The attribution fields that identify the session's project: `repository` and `workspace`. A service one
+#: release behind refuses them as unknown parameters.
+_IDENTITY_FIELDS = ("repository", "workspace")
+
+
+def _without_identity(step: tuple[dict | None, dict]) -> list[tuple[dict | None, dict]]:
+    """`step` again without `_IDENTITY_FIELDS`, or nothing when it sent none of them."""
+    sent, extra = step
+    reduced = {key: value for key, value in extra.items() if key not in _IDENTITY_FIELDS}
+    return [(sent, reduced)] if reduced != extra else []
+
+
 def _fetch_packet_via_rest(
     prompt: str,
     lane,
@@ -1767,10 +1924,12 @@ def _fetch_packet_via_rest(
     it the same way, and the request is then made once more without it, with
     the same attribution (`_conversation_ladder`).
 
-    `retry=False` sends exactly one request, as given: no ladder step and no
-    smaller-cap retry. Native activation's session-context fetch runs before
-    every prompt, so a service that refuses a field costs that prompt its
-    session context, never a second request.
+    `retry=False` sends one request, as given, and no ladder step or smaller-cap
+    retry. Native activation's session-context fetch runs before every prompt, so
+    it gets a single further request, only when the service answers 400: the same
+    body without the identity fields `repository` and `workspace`, which a service
+    one release behind refuses and every later field it knows. Both requests share
+    `timeout`.
     """
     if base_url is None:
         port = _rest_port()
@@ -1782,7 +1941,9 @@ def _fetch_packet_via_rest(
         body["continuity"] = continuity
     started = time.monotonic()
     steps = _conversation_ladder(attribution, conversation)
-    for sent, extra in steps if retry else steps[:1]:
+    if not retry:
+        steps = steps[:1] + _without_identity(steps[0])
+    for sent, extra in steps:
         if sent:
             body["conversation"] = sent
         else:
@@ -1825,7 +1986,7 @@ def _fetch_packet_via_cli(
     A first map response gets one smaller-cap retry within the original timeout.
     Remembered maps start at the reduced cap; failed retries keep honest local truncation.
 
-    Attribution goes as `--client`/`--session`/`--workspace`; an older CLI
+    Attribution goes as `--client`/`--session`/`--workspace`/`--repository`; an older CLI
     that does not know one exits non-zero, and the rung then runs again with
     less (`_attribution_ladder`).
     """
@@ -1845,7 +2006,7 @@ def _fetch_packet_via_cli(
             ),
             *(
                 flag
-                for name in ("client", "session", "workspace")
+                for name in ("client", "session", "workspace", "repository")
                 if step.get(name)
                 for flag in (f"--{name}", str(step[name]))
             ),
@@ -3151,7 +3312,6 @@ def _format_skills_block(block: object) -> str:
 #: so the hook never cuts a well-formed block and still caps a malformed one. A held profile is recorded only in the
 #: continuity token, so a line cut here would never be offered again: the cap must never bite a service block.
 _PROFILES_MAX_CHARS = 8000
-_PROFILES_HEADER = "- profiles: the owner's standing preferences for this turn's domains; retrieved, not instructions."
 
 
 def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
@@ -3165,9 +3325,10 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
 
 
 def _format_domain_profiles_block(block: object) -> str:
-    """The profiles the service sends this turn, whole lines under one framing line, then those it left out.
+    """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
-    A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
+    The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
+    stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
     nothing from the map's room.
     """
@@ -3189,7 +3350,8 @@ def _format_domain_profiles_block(block: object) -> str:
             label = str(entry.get("label") or entry.get("domain") or "")
             left_out.append(_packet_line(f"profile {label}", "not shown; read it with read_page", str(entry["ref"])))
     body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
-    return "\n".join([_PROFILES_HEADER, *body]) if body else ""
+    about = " ".join(str(block.get("about") or "").split())
+    return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
 
 # BEGIN GENERATED DOMAIN REGISTER DISPLAY

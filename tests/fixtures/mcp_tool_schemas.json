@@ -776,6 +776,7 @@
             "schema.resolve_entity_type",
             "schema.propose_relation",
             "schema.census",
+            "schema.preview_binding",
             "governance.list",
             "governance.explain",
             "governance.simulate",
@@ -920,6 +921,8 @@
             "schema.save_conventions",
             "schema.save_relations",
             "schema.save_entity_types",
+            "schema.bind_project",
+            "schema.unbind_project",
             "governance.propose",
             "governance.commit",
             "governance.grant_standing",
@@ -1261,7 +1264,7 @@
         },
         "workspace": {
           "type": "string",
-          "description": "Project, if any."
+          "description": "Project; a registered project key serves that project's profiles."
         },
         "conversation": {
           "additionalProperties": false,
@@ -1345,6 +1348,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "repository": {
+          "type": "string",
+          "description": "Your repository's git remote, or its key."
         }
       },
       "type": "object"

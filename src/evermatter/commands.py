@@ -4377,6 +4377,8 @@ def op_audit(
       `project:` instead of plural `projects:`.
     - `unregistered_project_key`: a `project`/`projects` value not in the
       registry (typo or genuinely new scope).
+    - `project_binding`: a repository remote or working-folder key that two
+      projects of the registry list, so it binds neither. The finding names both.
     - `owner_identity`: two or more live pages carry the owner's self mark, so
       none is the owner's page. The finding names every page.
     - `embedding_drift`: vector sidecar rows out of sync with disk (a file
@@ -7646,6 +7648,7 @@ def op_activate_context(
     native_skills: list[str] | None = None,
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
+    repository: str | None = None,
 ) -> dict:
     """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
 
@@ -7657,12 +7660,13 @@ def op_activate_context(
         anchor: Ref of a subject already settled here, to keep recall on it.
         client: Your app's name, lowercase.
         session: Conversation id, if any.
-        workspace: Project, if any.
+        workspace: Project; a registered project key serves that project's profiles.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
+        repository: Your repository's git remote, or its key.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -7696,13 +7700,16 @@ def op_activate_context(
     # that abstains still resolved placement several times on its way there,
     # and the abstention paths are the ones a struggling server takes most.
     #
-    # `client`, `session` and `workspace` never reach resolution or the
+    # `client`, `session`, `workspace` and `repository` never reach resolution or the
     # continuity token. They rank the heat projection's tiers for a turn that
     # names nothing (ruling S5-1), enter the packet cache key only as the
     # digest of that ranking, and are recorded by the activation log after the
     # packet exists — the session as a vault-keyed hash, the workspace not at
     # all. `session` has one other reader, the upkeep carrier below, where it
     # names the caller whose session start may carry one upkeep item.
+    # `workspace` and `repository` have one other reader: the domain profiles
+    # block, which finds the project they name and touches its domains. Neither
+    # enters the packet, the token or the log, and `repository` reaches nothing else.
     from . import read_next_action
     from .vault_store import read as store_read_module
 
@@ -7802,6 +7809,7 @@ def op_activate_context(
                             client=client,
                             session=session,
                             workspace=workspace,
+                            repository=repository,
                             conversation=bounded,
                             observation_timings=observation_timings,
                             trigger=trigger,
@@ -8318,6 +8326,7 @@ def _op_activate_context_body(
     client: str | None = None,
     session: str | None = None,
     workspace: str | None = None,
+    repository: str | None = None,
     conversation: working_set_conversation_module.Conversation | None = None,
     observation_timings: find_types.FindTimings | None = None,
     trigger: str = "user_turn",
@@ -8701,6 +8710,7 @@ def _op_activate_context_body(
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
                         turn=turn, snapshot=snapshot,
+                        repository=repository, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
                         reached=lambda: reach.paths,
@@ -14382,6 +14392,7 @@ def op_schema_memory(
     version: str | None = None,
     registry_scope: str | None = None,
     review: str | None = None,
+    target: str | None = None,
 ) -> dict:
     """Infer, validate, diff, or save governed memory schemas and workflow contracts.
 
@@ -14399,7 +14410,7 @@ def op_schema_memory(
             source-kinds, domains, statuses, planning-values, note-types, homes,
             topic-carriers);
             traversal-profiles, context-roles, activation-conventions, or workflow-contracts.
-        project: Project scope for inference.
+        project: Project scope for inference, or the registered project that bind-project binds.
         page_type: Page-type scope for inference.
         save: Legacy inference flag; true is refused for workflow contracts.
         expected_hash: Current registry hash (relations, workflow save/refresh,
@@ -14425,9 +14436,21 @@ def op_schema_memory(
         version: Kept version from `history`, for `restore`.
         registry_scope: Public instance token or canonical private Scope ID; grants no authority.
         review: A registry save or restore that takes over headings returns a preview. Send the same call with its review_token.
+        target: bind-project, unbind-project, preview-binding: a repository's remote URL, or a folder's absolute path.
     """
     operation = operation.strip().lower()
     subject = subject.strip().lower()
+    if operation in _PROJECT_BINDING_OPERATIONS:
+        return _project_binding_operation(
+            vault_root, operation, project=project, target=target,
+            unexpected=(
+                name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
+                query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
+                save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
+            ),
+        )
+    if target is not None:
+        raise ValueError("INVALID_SCHEMA_ARGUMENT: target is only supported by the project binding operations")
     from .vocabulary import contract as vocabulary_contract
     from .vocabulary import registry_spec
 
@@ -15293,6 +15316,47 @@ def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: st
         lines.extend(made["vocabulary_receipt"])
         steps.extend([made["next_action"]] if "next_action" in made else [])
     return {"vocabulary_receipt": lines, **({"next_action": " ".join(steps)} if steps else {})}
+
+
+#: The operations that bind a repository or a working folder to a project (`serve-goals-for-the-working-subject`).
+_PROJECT_BINDING_OPERATIONS = frozenset({"bind-project", "unbind-project", "preview-binding"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+
+
+def _project_binding_operation(
+    vault_root: Path, operation: str, *, project: str | None, target: str | None, unexpected: tuple,
+) -> dict:
+    """List a repository or a working folder on a project of the project registry, remove it, or preview either.
+
+    The service does what `evermatter project bind` does on the owner's own machine, through the same core
+    (`project_binding`), so that a store-mode vault is bound without a local file. Only a caller that sees the
+    whole vault (RAW authority and no connector ceiling) edits or previews it: the registry names every project.
+    """
+    from . import project_binding
+
+    if any(value is not None for value in unexpected):
+        raise ValueError(f"INVALID_SCHEMA_ARGUMENT: {operation} accepts project and target only")
+    if not target:
+        raise ValueError(f"INVALID_SCHEMA_ARGUMENT: {operation} needs `target`, a repository's remote URL or a folder's absolute path")
+    if operation == "bind-project" and not project:
+        raise ValueError("INVALID_SCHEMA_ARGUMENT: bind-project needs `project`, a project key that the registry already holds")
+    if not egress_module.unrestricted_content_access(vault_root, principal_module.effective_principal()):
+        return {"subject": "project-bindings", "available": False, "reason": egress_module.AUDIENCE_RESTRICTED}
+    from .cli_ops import OpError
+
+    try:
+        if operation == "unbind-project" or (operation == "preview-binding" and not project):
+            plan, action = project_binding.plan_unbind(vault_root, target), "unbind"
+        else:
+            plan, action = project_binding.plan_bind(vault_root, str(project), target), "bind"
+        applied = operation != "preview-binding"
+        if applied:
+            project_binding.apply(vault_root, plan)
+    except project_binding.ProjectBindingError as refused:
+        raise OpError(refused.code, refused.message) from refused
+    return {
+        "subject": "project-bindings", "operation": "project_binding",
+        **project_binding.outcome(action, plan, project=project, applied=applied),
+    }
 
 
 #: The generic registry contract (`add-vocabulary-registries`). A registry

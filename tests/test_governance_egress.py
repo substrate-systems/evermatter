@@ -3265,6 +3265,9 @@ def test_conditional_mixed_selectors_are_in_the_same_registry() -> None:
         "save-conventions": "mutation",
         "history": "structure",
         "restore": "mutation",
+        "bind-project": "mutation",
+        "unbind-project": "mutation",
+        "preview-binding": "structure",
     }
     schema = product["schema_memory"]
     assert commands.invocation_is_read_only(schema, {"operation": "infer"})

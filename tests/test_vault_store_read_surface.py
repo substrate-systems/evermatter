@@ -148,6 +148,7 @@ SAMPLES = {
     "schema_memory:census": {"operation": "census", "subject": "relations"},
     "schema_memory:propose": {"operation": "propose", "subject": "categories", "proposal": {}},
     "schema_memory:history": {"operation": "history", "subject": "context-roles"},
+    "schema_memory:preview-binding": {"operation": "preview-binding", "target": "https://example.com/acme/lantern.git"},
     "record_memory:describe": {"action": "describe"},
     "record_memory:validate": {
         "action": "validate", "manifest_path": "Knowledge Base/Records/Harbour/_collection.md",
