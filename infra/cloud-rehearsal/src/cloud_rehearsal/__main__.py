@@ -85,6 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--steps", default=None, help="comma-separated step numbers to run (default: all)")
     run_parser.add_argument("--cloud-import", action="store_true", help="also run the native CLI import journey after provisioning")
     run_parser.add_argument("--owner-export", action="store_true", help="run the owner export workflow after provisioning (partial proof)")
+    run_parser.add_argument("--relay-throughput", action="store_true", help="measure the protected export relay after provisioning (reporting only; never gates)")
     run_parser.add_argument("--operator-restore-abort", action="store_true", help="interrupt the shipped in-place restore after provisioning and prove recovery (partial proof; never gates a node)")
     run_parser.add_argument("--keep", action="store_true", help="leave the stack running for inspection")
     run_parser.add_argument(
@@ -267,6 +268,7 @@ async def _run(args: argparse.Namespace) -> int:
         "local_storage_coexistence": args.local_storage_coexistence,
         "native_cloud_import": args.cloud_import,
         "owner_export": args.owner_export,
+        "relay_throughput": args.relay_throughput,
         "operator_restore_abort": args.operator_restore_abort,
         "large_import": args.large_import,
         "raw_import": args.raw_import,
@@ -368,6 +370,10 @@ async def _run(args: argparse.Namespace) -> int:
             with stage(report, "restore_writer_image"):
                 v1 = build_writer_image(stack, v1)
                 report.overlays.append("Cloud v1 image: restic delegates normally except this run's active in-place writer fixture")
+        executor_tag = None
+        if args.relay_throughput:
+            executor_tag = f"rehearsal.local/exomem-protected-executor:{run_id}"
+            build.build_protected_executor_image(executor_tag, labels=build.docker_labels(run_id, image=True))
         with stage(report, "images_into_k3s"):
             built = build.BuiltImages(
                 cell_v1=build.load_into_k3s(stack.k3s.container, v1),
@@ -377,6 +383,7 @@ async def _run(args: argparse.Namespace) -> int:
                 cellctl=build.load_into_k3s(stack.k3s.container, cellctl_tag),
                 gateway_build=args.gateway_build,
                 build_seconds={},
+                protected_executor=(build.load_into_k3s(stack.k3s.container, executor_tag) if executor_tag else None),
             )
             catalogue_images = tuple(build.load_into_k3s(stack.k3s.container, tag) for tag in catalogue_tags)
             run(["docker", "pull", "--quiet", images.TRAEFIK], timeout=900)
@@ -466,6 +473,7 @@ async def _run(args: argparse.Namespace) -> int:
                       raw_import=raw_plan,
                       home_import=home_plan,
                       owner_export_image=v1 if args.owner_export else None,
+                      relay_throughput=args.relay_throughput,
                       operator_restore_abort=args.operator_restore_abort, large_import=plan, release_rollout=args.release,
                       original_fixity=original_fixity.FixityPlan(
                           originals=args.original_fixity_originals, mean_bytes=args.original_fixity_mean_kib * 1024,
