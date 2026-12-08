@@ -349,7 +349,7 @@ def test_a_note_moved_after_the_rewrite_is_rolled_back_at_its_new_path(vault) ->
     assert _keys(vault, moved_rel) == {LEGACY: identity}
 
 
-@pytest.mark.parametrize("flag", ["EXOMEM_HOSTED_CELL", "EXOMEM_CLOUD_CELL"])
+@pytest.mark.parametrize("flag", ["EVERMATTER_HOSTED_CELL", "EVERMATTER_CLOUD_CELL"])
 def test_a_cloud_vault_previews_and_rolls_back_but_does_not_start_the_rewrite(
     vault, monkeypatch, flag
 ) -> None:
