@@ -96,3 +96,21 @@ def test_the_settings_load_from_the_chart_environment(monkeypatch) -> None:
 def test_a_malformed_setting_fails_when_the_settings_load(setting) -> None:
     with pytest.raises(ValueError, match="link acquisition setting"):
         dataclasses.replace(_cluster_config(), link_acquisition_fleet_default=setting)
+
+
+@pytest.mark.parametrize("setting", [
+    {"column": "platinum"},
+    {"routes": {"take-it-all": "off"}},
+])
+def test_a_name_the_pack_does_not_close_fails_when_the_settings_load(setting) -> None:
+    """The runtime refuses the same names cellctl does: a name it never heard must not reach a fleet value."""
+    with pytest.raises(ValueError, match="link acquisition (column|route)"):
+        dataclasses.replace(_cluster_config(), link_acquisition_fleet_default=setting)
+
+
+def test_the_name_sets_are_the_provider_packs() -> None:
+    """cellctl keeps a copy of the pack's closed names (the no-dev runtime cannot import it); this pins them equal."""
+    from evermatter import link_providers
+
+    assert reconcile.LINK_ACQUISITION_COLUMNS == frozenset(link_providers.COLUMNS)
+    assert reconcile.LINK_ACQUISITION_ROUTES == link_providers.ROUTES

@@ -22,6 +22,11 @@ import pytest
 from duplicate_fixtures import index
 from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
 
+# The `link` extra is not in the lean test environment; a job that installs it runs this module.
+# The skips run before the `evermatter` imports below because `link_save` itself imports `av` and `yt_dlp`.
+av = pytest.importorskip("av")
+pytest.importorskip("yt_dlp")
+
 from evermatter import (
     held_uploads,
     link_providers,
@@ -34,9 +39,6 @@ from evermatter.__main__ import _save_main
 from evermatter.governance import raw_protection
 from evermatter.vault import parse_frontmatter
 
-# The `link` extra is not in the lean test environment; a job that installs it runs this module.
-av = pytest.importorskip("av")
-pytest.importorskip("yt_dlp")
 from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
 from yt_dlp.globals import extractors  # noqa: E402
 

@@ -93,7 +93,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir:
-            sizeLimit: 1Gi
+            sizeLimit: {{ .Values.artifactBroker.acquire.scratchMiB }}Mi
 ---
 apiVersion: v1
 kind: Service

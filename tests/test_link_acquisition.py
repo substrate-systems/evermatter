@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import importlib.util
 import ipaddress
 import json
 import ssl
@@ -32,6 +33,13 @@ from test_agent_upload_handoff import (  # noqa: F401 - upload_env is a fixture
 )
 
 from evermatter import client_artifacts, link_acquisition
+
+# The page-text extractor is an optional extra (`media-cpu`): cases that assert `text: ready`
+# skip on a lean install, and `test_a_page_on_an_install_without_the_page_text_extractor`
+# keeps the `text: none` cover.
+_needs_trafilatura = pytest.mark.skipif(
+    importlib.util.find_spec("trafilatura") is None,
+    reason="the page-text extractor (trafilatura) is not installed")
 
 ARTICLE = (
     b"<html><head><title>Notes on tides</title></head><body><nav>Home About</nav><article>"
@@ -160,6 +168,7 @@ def _read(upload_env, monkeypatch, tmp_path, ref: str) -> dict:
     return _call(upload_env, monkeypatch, tmp_path, "read_page", {"page": ref})
 
 
+@_needs_trafilatura
 def test_a_page_address_saves_the_page_text_and_a_link_record(upload_env, origin, monkeypatch, tmp_path):
     origin.serve("/article", ARTICLE)
 
@@ -470,6 +479,7 @@ def _poll(upload_env, monkeypatch, tmp_path, ref: str) -> dict:
     raise AssertionError("the job never closed")
 
 
+@_needs_trafilatura
 def test_a_slow_fetch_answers_still_working_and_a_repeat_joins_it_until_the_ref_reads_saved(
         upload_env, origin, monkeypatch, tmp_path):
     monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.3)
@@ -538,6 +548,7 @@ def test_a_sixth_open_fetch_in_one_vault_is_answered_busy_with_a_retry_hint(uplo
     assert "the service is busy; call again" in replies[5]["reason"] and replies[5]["retry_after_ms"] > 0
 
 
+@_needs_trafilatura
 def test_a_stdio_call_with_no_client_binding_files_the_fetched_original(upload_env, origin, monkeypatch, tmp_path):
     """A plain stdio server resolves the owner with no client binding; its fetch still files the original."""
     from evermatter.governance import principal
@@ -682,3 +693,278 @@ def test_a_check_unready_at_the_jobs_budget_end_fetches_and_says_so(
 
     assert reply["outcome"] == "still_working"
     assert done["outcome"] == "saved" and done["diagnostics"]["earlier_save_check"] == "unknown"
+
+
+# --- round 4: hop and final-host verdicts -----------------------------------------------------------------
+
+
+def test_a_redirect_onto_a_host_the_setting_keeps_link_only_files_only_the_link(
+        upload_env, origin, monkeypatch, tmp_path):
+    """The row verdict applies to each hop's host: the link-only host is never asked for the page."""
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"hosts": {"127.0.0.1": "link-only"}}))
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "saved_link_only"
+    assert "/article" not in [path for path, _agent in origin.requests]
+
+
+def test_a_redirect_onto_a_host_the_setting_turns_off_is_refused(
+        upload_env, origin, monkeypatch, tmp_path):
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"hosts": {"127.0.0.1": "off"}}))
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "refused"
+    assert "/article" not in [path for path, _agent in origin.requests]
+
+
+def test_the_longest_host_suffix_wins_the_override(upload_env, origin, monkeypatch, tmp_path):
+    """A longer matching suffix is the more specific override, whatever order the setting lists them in."""
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"hosts": {"0.0.1": "off", "127.0.0.1": "link-only"}}))
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "saved_link_only"
+
+
+def test_a_redirect_target_with_a_fragment_is_fetched_without_the_fragment(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article#section-2"})
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "saved"
+    assert "/article#section-2" not in [path for path, _agent in origin.requests]
+    assert "/article" in [path for path, _agent in origin.requests]
+
+
+def test_an_https_to_http_redirect_is_refused_with_a_named_reason(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/go", status=302, headers={"Location": f"http://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "refused"
+    assert reply["reason"] == "the link redirects to a plain http address"
+    assert reply["next_step"] == "give the item's https address"
+    assert "/article" not in [path for path, _agent in origin.requests]
+
+
+# --- round 4: robots.txt (RFC 9309) -----------------------------------------------------------------------
+
+
+def test_a_robots_rule_with_a_wildcard_and_an_anchor_refuses_the_page(
+        upload_env, origin, monkeypatch, tmp_path):
+    """`*.pdf$` is a wildcard plus an end anchor: protego honours both where robotparser on 3.11/3.12 misses them."""
+    origin.serve("/robots.txt", b"User-agent: Evermatter\nDisallow: /*.pdf$\n", content_type="text/plain")
+    origin.serve("/files/paper.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n", content_type="application/pdf")
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "A paper", "url": origin.url("/files/paper.pdf")})
+
+    assert (reply["outcome"], reply["reason"]) == ("refused", "the site asks not to be fetched")
+    assert "/files/paper.pdf" not in [path for path, _agent in origin.requests]
+
+
+def test_an_allow_listed_before_a_disallow_still_refuses_the_longer_match(
+        upload_env, origin, monkeypatch, tmp_path):
+    """RFC 9309 picks the most specific rule, not the first: `/private/` beats `/` wherever each line sits."""
+    origin.serve("/robots.txt", b"User-agent: Evermatter\nAllow: /\nDisallow: /private/\n", content_type="text/plain")
+    origin.serve("/private/post", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/private/post")})
+
+    assert (reply["outcome"], reply["reason"]) == ("refused", "the site asks not to be fetched")
+    assert "/private/post" not in [path for path, _agent in origin.requests]
+
+
+def test_a_robots_txt_over_the_size_bound_is_cut_and_parsed(
+        upload_env, origin, monkeypatch, tmp_path):
+    """A robots.txt past the read bound is truncated and parsed, as crawlers do — it is not a failure."""
+    from evermatter import acquisition_policy
+
+    body = (b"User-agent: Evermatter\nDisallow: /private/\n" + b"#" * acquisition_policy.POLICY_FILE_BYTES)
+    origin.serve("/robots.txt", body, content_type="text/plain")
+    origin.serve("/private/post", ARTICLE)
+    origin.serve("/article", ARTICLE)
+
+    refused = _save(upload_env, monkeypatch, tmp_path, {"title": "Private", "url": origin.url("/private/post")})
+    saved = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert refused["outcome"] == "refused"
+    assert saved["outcome"] == "saved"
+
+
+# --- round 4: the fetched page ----------------------------------------------------------------------------
+
+
+@_needs_trafilatura
+def test_a_page_in_a_legacy_encoding_extracts_real_text(upload_env, origin, monkeypatch, tmp_path):
+    """trafilatura reads the charset from the raw bytes; a UTF-8 decode first would garble the text."""
+    body = ARTICLE.replace(b"the tides turn twice", "un caf\u00e9".encode("cp1252")).replace(
+        b'<meta charset="utf-8">', b'<meta charset="windows-1252">')
+    origin.serve("/article", body, content_type="text/html; charset=windows-1252")
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved" and reply["text"] == "ready"
+
+
+@_needs_trafilatura
+def test_main_text_reads_a_legacy_encoding_from_the_raw_bytes():
+    """The bytes go to trafilatura, which reads the charset itself; a UTF-8 decode first would garble cp1252."""
+    from evermatter import acquisition_policy
+
+    body = (b'<html><head><meta charset="windows-1252"></head><body><article>'
+            + "un caf\u00e9 au lait ".encode("cp1252") * 30 + b"</article></body></html>")
+    assert "un caf\u00e9" in acquisition_policy.main_text(body)
+
+
+def test_a_page_over_the_extraction_budget_files_the_original_with_text_none(
+        upload_env, origin, monkeypatch, tmp_path):
+    """Extraction runs in the serving process: a page over the budget is filed without the read."""
+    from evermatter import acquisition_policy
+
+    body = ARTICLE.replace(b"</article>", b"x" * acquisition_policy.MAX_EXTRACT_HTML_BYTES + b"</article>")
+    origin.serve("/article", body)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved" and reply["text"] == "none"
+    assert reply["diagnostics"]["main_text"] == "the page is over the extraction budget"
+
+
+# --- round 4: the call's own checks -----------------------------------------------------------------------
+
+
+def test_a_bad_sensitivity_label_is_refused_before_the_fetch(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Notes on tides", "url": origin.url("/article"), "sensitivity": ["not-a-class"]})
+
+    assert "SENSITIVITY" in reply["error"]["code"]
+    assert origin.requests == []
+
+
+def test_document_form_is_refused_before_the_fetch(
+        upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+
+    form = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Notes on tides", "url": origin.url("/article"), "document_form": "section"})
+
+    assert "document_form" in form["error"]["message"]
+    assert origin.requests == []
+
+
+def test_detail_is_refused_before_the_fetch(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {
+        "title": "Notes on tides", "url": origin.url("/article"), "detail": "full"})
+
+    assert "detail" in reply["error"]["message"]
+    assert origin.requests == []
+
+
+def test_fetch_link_with_content_or_files_is_refused(upload_env):
+    """A REST or CLI caller that sets fetch_link with content or files gets a refusal, not a silent drop."""
+    from evermatter import commands, schema
+
+    vault = upload_env[0]
+    source_schema = schema.load_source_schema(vault)
+    with pytest.raises(Exception) as content:
+        commands.op_capture_source(
+            vault, source_schema, title="T", content="text",
+            url="https://a.example/x", fetch_link=True)
+    with pytest.raises(Exception) as files:
+        commands.op_capture_source(
+            vault, source_schema, title="T",
+            files=[{"file_id": "f", "download_url": "https://a.example/f"}],
+            url="https://a.example/x", fetch_link=True)
+
+    assert "INVALID_FETCH_LINK" in str(content.value) and "INVALID_FETCH_LINK" in str(files.value)
+
+
+def test_a_malformed_setting_answers_failed_with_the_error_in_diagnostics(
+        upload_env, origin, monkeypatch, tmp_path):
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", "{not json")
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "failed"
+    assert "EVERMATTER_LINK_ACQUISITION" in reply["diagnostics"]["setting"]
+
+
+def test_a_link_only_source_that_moved_before_filing_is_not_returned(
+        upload_env, origin, monkeypatch, tmp_path):
+    """`existing_link_only` is re-asked at filing time: a Source gone by then is not returned."""
+    from evermatter import sources_by_url
+
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"hosts": {"127.0.0.1": "link-only"}}))
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+    calls = {"n": 0}
+
+    def stale_then_empty(vault, url, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"state": "ready", "sources": [
+                {"ref": "stale", "path": "Sources/gone.md", "holds_content": False}]}
+        return {"state": "ready", "sources": []}
+
+    monkeypatch.setattr(sources_by_url, "lookup", stale_then_empty)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "saved_link_only"
+    assert "gone.md" not in json.dumps(reply.get("source") or {})
+    assert "stale" not in json.dumps(reply.get("source") or {})
+
+
+def test_read_page_follows_a_queued_write_to_its_final_state(
+        upload_env, origin, monkeypatch, tmp_path):
+    """A job closed behind a queued write answers the write's settled outcome, not `still_working` forever."""
+    from evermatter import link_acquisition as module, write_intake
+
+    vault = upload_env[0]
+    monkeypatch.setattr(module, "WAIT_SECONDS", 0.5)
+    origin.hold = threading.Event()
+    origin.serve("/article", ARTICLE)
+
+    # A real job still mid-fetch gives the record the caller's real scopes.
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    assert first["outcome"] == "still_working"
+    # Stopping sets the job's abort flag; the held answer keeps it blocked on the socket so it
+    # cannot race a result over the record we write next. The hold releases after the read.
+    link_acquisition.stop_all(timeout=2)
+
+    job_id = first["ref"].rsplit("/", 1)[-1]
+    record = module._read(vault, job_id)
+    record.update(
+        state=module._CLOSED,
+        result={"outcome": "still_working",
+                "queued_write": {"ref": "wr-1", "status": "queued"},
+                "pending": {"outcome": "saved", "text": "ready"}})
+    module._write(vault, record)
+    monkeypatch.setattr(write_intake, "read", lambda *a, **kw: {
+        "queued_write": {"ref": "wr-1", "state": "applied",
+                         "outcome": {"files": [{"page": "Sources/notes-on-tides.md", "ref": "s-1"}]}}})
+    try:
+        reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+    finally:
+        origin.hold.set()
+
+    assert reply["outcome"] == "saved"
+    assert reply["source"]["path"] == "Sources/notes-on-tides.md"

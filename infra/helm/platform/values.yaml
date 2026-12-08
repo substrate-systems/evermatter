@@ -524,12 +524,15 @@ artifactBroker:
   publicKeySecretKey: public-key
   # acquire-sources-from-links D11: the link-fetch pools, apart from attachment fetches, and the table of
   # used acquire grants. The starting sizes serve the 10,000-cell target, where acquisitions are interactive
-  # and occasional, with the 1Gi scratch below: 4 large slots of 200 MiB and 8 small slots of 25 MiB. The
-  # saturation alert drives any resizing; raise the scratch size with the slots.
+  # and occasional. scratchMiB is the broker pod's /tmp emptyDir: at saturation it holds the link pools
+  # (4 large slots of 200 MiB, 8 small of 25 MiB) and the attachment fetches (4 of 100 MiB), about
+  # 1400 MiB, so the default leaves about 400 MiB of headroom. The saturation alert drives any
+  # resizing; raise scratchMiB with the slots.
   acquire:
     smallSlots: 8
     largeSlots: 4
     usedGrants: 16384
+    scratchMiB: 1792
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}

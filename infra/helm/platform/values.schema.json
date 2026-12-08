@@ -540,11 +540,12 @@
         "publicKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "publicKeySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "acquire": {
-          "type": "object", "additionalProperties": false, "required": ["smallSlots", "largeSlots", "usedGrants"],
+          "type": "object", "additionalProperties": false, "required": ["smallSlots", "largeSlots", "usedGrants", "scratchMiB"],
           "properties": {
             "smallSlots": {"type": "integer", "minimum": 1, "maximum": 64},
             "largeSlots": {"type": "integer", "minimum": 1, "maximum": 64},
-            "usedGrants": {"type": "integer", "minimum": 1024, "maximum": 1048576}
+            "usedGrants": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+            "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
           }
         },
         "resources": {

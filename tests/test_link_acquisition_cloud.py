@@ -10,6 +10,8 @@ client of the personal-path tests does not speak, so the cell cases call the com
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import json
 import threading
 import time
 import uuid
@@ -273,6 +275,12 @@ def cell(upload_env, broker, gateway, monkeypatch):
         thread.join(5)
 
 
+_needs_trafilatura = pytest.mark.skipif(
+    importlib.util.find_spec("trafilatura") is None,
+    reason="the page-text extractor (trafilatura) is not installed")
+
+
+@_needs_trafilatura
 def test_a_cell_saves_an_article_through_the_broker(cell, broker, origin, upload_env):
     origin.serve("/article", ARTICLE)
     arguments = {"title": "Notes on tides", "url": origin.url("/article")}
@@ -335,3 +343,89 @@ def test_the_cell_checks_the_address_bound_before_it_looks_for_a_grant(cell, upl
     with pytest.raises(ValueError, match="URL_TOO_LONG: shorten the address .remove tracking parameters. or save the text with content"):
         _save(upload_env, {"title": "Long address", "url": url})
 
+
+
+# --- round 4: the row applies to every hop's host, and the cell picks the lane from the head ---------------
+
+
+def _set_setting(monkeypatch, setting: dict) -> None:
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps(setting))
+
+
+def test_a_redirect_onto_a_host_the_setting_keeps_link_only_files_only_the_link(
+        cell, upload_env, origin, monkeypatch):
+    """The broker applies the row at each hop: the link-only hop target is never asked for its page."""
+    _set_setting(monkeypatch, {"hosts": {"127.0.0.1": "link-only"}})
+    origin.serve("/go", status=302, headers={"Location": f"https://127.0.0.1:{origin.port}/article"})
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/go"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/go")})
+
+    assert reply["outcome"] == "saved_link_only"
+    assert "/article" not in [path for path, _agent in origin.requests]
+
+
+def test_a_link_only_row_on_cloud_reads_no_body(cell, upload_env, origin, monkeypatch):
+    """A row the cell does not fetch gets a cap of 0: the broker stages no body and none is sent."""
+    _set_setting(monkeypatch, {"routes": {"page-capture": "link-only"}})
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/article"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved_link_only"
+    # The head still answered the row, but no fetched original was staged or filed —
+    # only the `.md` citation record exists under Sources.
+    originals = [p for p in (upload_env[0] / "Knowledge Base" / "Sources").rglob("*")
+                 if p.is_file() and not p.name.endswith(".md")]
+    assert originals == []
+
+
+def test_a_large_item_waits_for_the_large_lane_and_saves(cell, upload_env, origin, monkeypatch):
+    """The cell learns the size from the broker's head, then waits for the large lane instead of failing busy."""
+    from evermatter import acquisition_policy
+
+    monkeypatch.setattr(acquisition_policy, "SMALL_LANE_BYTES", 10)
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.5)
+    origin.serve("/article", ARTICLE, declared_length=len(ARTICLE))
+    acquirer = link_acquisition.acquirer_for(upload_env[0])
+    assert acquirer._large.acquire(timeout=1)
+    cell.sign(origin.url("/article"))
+    try:
+        first = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+        assert first["outcome"] == "still_working"
+    finally:
+        acquirer._large.release()
+
+    reply = first
+    for _ in range(200):
+        if reply["outcome"] != "still_working":
+            break
+        time.sleep(0.05)
+        reply = link_acquisition.read_reply(upload_env[0], first["ref"], upload_env[1])
+    assert reply["outcome"] == "saved"
+
+
+def test_a_broker_that_emits_the_renamed_headers_still_saves(cell, upload_env, origin, monkeypatch):
+    """Every reader goes through wire_headers: a head spelled `x-evermatter-*` parses exactly the same."""
+    real_head = acquisition_broker.artifact_head_headers
+    real_origin = acquisition_broker._origin_headers
+    monkeypatch.setattr(acquisition_broker, "artifact_head_headers", lambda staged: [
+        (name.replace(b"x-exomem-", b"x-evermatter-"), value) for name, value in real_head(staged)])
+    monkeypatch.setattr(acquisition_broker, "_origin_headers", lambda status, headers: [
+        (name.replace(b"x-exomem-", b"x-evermatter-"), value) for name, value in real_origin(status, headers)])
+    monkeypatch.setattr(acquisition_broker, "ORIGIN_URL_HEADER", "x-evermatter-origin-url")
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/article"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved"
+
+
+def test_a_bad_pool_setting_refuses_the_broker_at_start(monkeypatch):
+    monkeypatch.setenv(acquisition_broker.SMALL_SLOTS_ENV, "soon")
+
+    with pytest.raises(ValueError, match=acquisition_broker.SMALL_SLOTS_ENV):
+        acquisition_broker._setting(acquisition_broker.SMALL_SLOTS_ENV, 4)
