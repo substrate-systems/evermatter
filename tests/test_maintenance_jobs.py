@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -24,6 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastmcp import Client
 
@@ -31,12 +33,17 @@ from evermatter import (
     activation_manifest,
     capabilities,
     commands,
+    embedding_index,
     embeddings,
+    epistemic_graph,
+    lexstore,
     maintenance_jobs,
     memory_refs,
     mutation_lock,
     query_data,
+    readiness,
     request_budget,
+    semantic_index,
     writer_lease,
 )
 from evermatter import server as server_module
@@ -1556,6 +1563,103 @@ def test_an_ordinary_write_commits_between_two_holds_of_a_reconcile_job(server, 
     assert seen == (True, True)
     assert (final["state"], final["error_code"]) == ("completed", None)
     assert not (vault / _ORPHAN_FRAMES).exists()
+
+
+def _seed_drifted_unit_parents(vault: Path, count: int) -> list[str]:
+    """Several parents with complete unit sidecars, then vector rows stamped by an older parser."""
+    rels = []
+    for index in range(count):
+        rel = f"Knowledge Base/Sources/reconcile-unit-drift-{index}.md"
+        rels.append(rel)
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "---\n"
+            "type: source\n"
+            f"title: Reconcile unit drift {index}\n"
+            f"exomem_id: 66666666-6666-4666-8666-{index:012d}\n"
+            "---\n"
+            "# Reconcile unit drift\n\n"
+            "- [config] first observation ^first\n"
+            "- [rule] second observation ^second\n",
+            encoding="utf-8",
+        )
+        assert lexstore.search_semantic_units(vault, "observation", k=10, scope="kb")
+        state = semantic_index.build_parent_index_state(vault, path)
+        embedding_index.EmbeddingIndex(vault).upsert_semantic_units(
+            state,
+            np.zeros((2, embedding_index.VECTOR_DIM), dtype=np.float32),
+            path.stat().st_mtime,
+        )
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    conn = sqlite3.connect(embedding_index.index_paths.sidecar_path(vault))
+    try:
+        conn.execute(
+            "UPDATE semantic_unit_vectors SET parser_version = ? WHERE parent_path LIKE ?",
+            (semantic_index.PARSER_VERSION - 1, "Knowledge Base/Sources/reconcile-unit-drift-%"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return rels
+
+
+def test_a_reconcile_job_encodes_refreshed_unit_embeddings_outside_the_vault_boundary(
+    server, vault, monkeypatch
+) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
+    writer_lease.reset_managers_for_tests()
+    rels = _seed_drifted_unit_parents(vault, 3)
+    encoding, write_returned = threading.Event(), threading.Event()
+
+    def blocked_zeros(chunks):
+        encoding.set()
+        assert write_returned.wait(_DEADLINE_SECONDS)
+        return np.zeros((len(chunks), embedding_index.VECTOR_DIM), dtype=np.float32)
+
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    monkeypatch.setattr(embeddings, "_load_model", lambda: None)
+    monkeypatch.setattr(readiness, "should_defer", lambda *_args: False)
+    monkeypatch.setattr(embeddings, "_embed_live_chunks", blocked_zeros)
+    write_rel = "Knowledge Base/Records/written-during-unit-reconcile.md"
+    write = _ordinary_write(vault, write_rel)
+
+    async def scenario(client):
+        preview = await _reconcile_preview(client)
+        handle = await _reconcile_start(client, preview["plan_id"])
+        assert await asyncio.to_thread(encoding.wait, _DEADLINE_SECONDS)
+        blocked = await _status(client, handle["run_id"])
+        outcome = []
+
+        def attempt_write() -> None:
+            try:
+                outcome.append(write())
+            except OpError as error:
+                outcome.append(error)
+            finally:
+                write_returned.set()
+
+        writer = threading.Thread(target=attempt_write)
+        writer.start()
+        await asyncio.to_thread(writer.join, _DEADLINE_SECONDS)
+        if writer.is_alive():
+            write_returned.set()
+        assert not writer.is_alive()
+        final = await _until_terminal(client, handle["run_id"])
+        return preview, blocked, outcome[0], final
+
+    preview, blocked, written, final = _session(server, scenario)
+
+    assert isinstance(written, dict), written
+    assert written["diagnostics"]["operational"]["status"] == "committed"
+    assert (vault / write_rel).is_file()
+    assert (final["state"], final["error_code"]) == ("completed", None)
+    summary = final["receipt"]["notes"]["summary"]
+    assert summary["plan_id"] == preview["plan_id"]
+    assert summary["semantic_unit_parents_refreshed"] == len(rels)
+    assert blocked["phase"] == "units"
+    assert blocked["progress"]["total"] == len(rels)
 
 
 def test_the_wide_boundary_switch_makes_a_reconcile_job_hold_the_boundary_for_its_run(

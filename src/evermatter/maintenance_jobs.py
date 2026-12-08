@@ -1622,6 +1622,7 @@ def apply_in_holds(
     apply: Callable[[Sequence[Any]], bool | None],
     *,
     batch: int = BATCH_PAGES,
+    phase: str | None = None,
 ) -> None:
     """Run `apply` over `items`, `batch` at a time, in short holds of the mutation boundary.
 
@@ -1651,10 +1652,14 @@ def apply_in_holds(
         return True
 
     while position < len(items):
+        if phase is not None:
+            checkpoint(phase, done=position, total=len(items))
         # A writer that queued behind the last hold takes its turn before this job takes the next.
         foreground_priority.yield_to_foreground()
         if not in_hold(vault_root, operation, hold):
             return
+    if phase is not None:
+        checkpoint(phase, done=position, total=len(items))
 
 
 def commit_pages(

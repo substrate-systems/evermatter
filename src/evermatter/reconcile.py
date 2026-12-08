@@ -340,6 +340,7 @@ def _phase_holds(
     apply: Callable[[Sequence[Any]], bool | None],
     *,
     dry_run: bool,
+    phase: str | None = None,
 ) -> None:
     """`_phase_hold` for a phase whose work grows with the vault: `apply` takes `items` in short holds.
 
@@ -354,7 +355,21 @@ def _phase_holds(
     if dry_run or active_mutation_request_id() is None:
         apply(items)
         return
-    maintenance_jobs.apply_in_holds(vault_root, operation, items, apply)
+    maintenance_jobs.apply_in_holds(vault_root, operation, items, apply, phase=phase)
+
+
+def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool | None]) -> None:
+    """Run one item per step with no vault boundary held, publishing progress between them."""
+    from . import foreground_priority
+
+    ran = 0
+    for index, item in enumerate(items):
+        foreground_priority.yield_to_foreground()
+        maintenance_jobs.checkpoint(phase, done=index, total=len(items))
+        ran += 1
+        if step(item) is False:
+            break
+    maintenance_jobs.checkpoint(phase, done=ran, total=len(items))
 
 
 def _current_hash(vault_root: Path, rel: str) -> str | None:
@@ -877,7 +892,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
     if unit_drift:
         report.semantic_unit_indexes_status = "drifted" if dry_run else "repairing"
     if unit_drift and not dry_run:
-        from . import index_sync
+        from . import index_sync, mode
 
         affected = sorted(
             {
@@ -930,6 +945,7 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 index_sync.upsert_after_write(
                     vault_root,
                     [vault_root / path for path in kept],
+                    defer_semantic=True,
                     semantic_states={
                         path: semantic_index.from_semantic_page_state(corpus_pages[path])
                         for path in kept
@@ -939,8 +955,18 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
 
         # The fan-out costs each parent its own sidecar writes, so a vault with many drifted parents runs
         # it for minutes: in short holds, with a waiting writer let in between them.
-        _phase_holds(vault_root, "reconcile_units", orphans, remove_orphans, dry_run=dry_run)
-        _phase_holds(vault_root, "reconcile_units", affected, refresh_parents, dry_run=dry_run)
+        _phase_holds(vault_root, "reconcile_units", orphans, remove_orphans, dry_run=dry_run, phase="units")
+        _phase_holds(vault_root, "reconcile_units", affected, refresh_parents, dry_run=dry_run, phase="units")
+        if not mode.service_profile_enabled():
+            def encode(rel: str) -> None:
+                outcome = index_sync.refresh_embeddings(vault_root, [vault_root / rel])
+                if outcome.outcome in ("completed", "accepted"):
+                    index_sync.clear_deferred_work(vault_root, paths=[vault_root / rel])
+
+            # Encoding changes no canonical byte, so it takes no vault boundary. The embedding
+            # store's own write transaction re-checks signature, admission and policy identity,
+            # so a page that moved since publishes nothing.
+            _unheld_steps("units", refreshed, encode)
         report.semantic_unit_parents_moved = sorted(moved)
         report.semantic_unit_parents_refreshed = len(refreshed)
         report.semantic_unit_orphans_removed = len(removed)
@@ -1079,10 +1105,12 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                     refreshed_paths.extend(present)
                 return refresh_succeeded
 
-            # Encoding every drifted page took one hold for as long as the model ran, minutes on a vault
-            # that an import had just filled. Short holds let a waiting writer in between batches.
-            _phase_holds(vault_root, "reconcile_embeddings", missing_rels, remove_missing, dry_run=dry_run)
-            _phase_holds(vault_root, "reconcile_embeddings", list(drifted), refresh_drifted, dry_run=dry_run)
+            # Encoding changes no canonical byte, so it takes no vault boundary: one page per step,
+            # with progress published between pages.
+            _phase_holds(
+                vault_root, "reconcile_embeddings", missing_rels, remove_missing, dry_run=dry_run, phase="embeddings"
+            )
+            _unheld_steps("embeddings", list(drifted), lambda rel: refresh_drifted([rel]))
             drifted_abs = refreshed_paths
         # The pages refreshed so far, also when a later batch failed and the rest stays deferred.
         report.embeddings_refreshed = len(drifted_abs)
@@ -1430,6 +1458,7 @@ def _job_summary(report: ReconcileReport) -> dict[str, Any]:
         "graph_status": "pending" if report._graph_reconcile_registered is not None or report._graph_rebuild_handoff is not None else report.graph_status,
         "graph_rebuild_status": report.graph_rebuild_status,
         "references_refreshed": report.references_refreshed,
+        "semantic_unit_parents_refreshed": report.semantic_unit_parents_refreshed,
         "clip_orphans_removed": report.clip_orphans_removed,
         "frame_orphans_removed": report.frame_orphans_removed,
         "frame_orphans_kept": len(report.frame_orphans_kept),
