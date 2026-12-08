@@ -589,6 +589,8 @@ def _transaction(vault_root: Path, deadline: float, *, prepare: bool = False) ->
             # An empty store needs its scope index before the first retained row makes it non-empty.
             if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None and not write_intake_access.indexed(conn):
                 write_intake_access.ensure_index(conn)
+        # Every kept write may name the column, and a store from an older release lacks it.
+        _add_resend_digest(conn)
         yield conn
         if time.monotonic() >= deadline:
             raise TimeoutError
@@ -599,7 +601,6 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
     from . import write_intake, write_intake_pins
 
     with _transaction(vault_root, deadline, prepare=True) as conn:
-        _add_resend_digest(conn)
         now = time.time()
         if attempt.claim_key is not None:
             # A claim has one row: a sweep cut short after its write resumes here and writes no
@@ -1178,7 +1179,6 @@ def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id
 
     try:
         with _transaction(vault_root, time.monotonic() + WRITE_BOUND_SECONDS, prepare=True) as conn:
-            _add_resend_digest(conn)
             conn.execute(
                 f"CREATE INDEX IF NOT EXISTS {_FAILED_CALL_INDEX} ON intake(resend_digest) "
                 f"WHERE state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
@@ -1355,7 +1355,6 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
         return
     pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
-        _add_resend_digest(conn)
         now = time.time()
         if found is not None:
             settled = write_intake._json({"settled_by_resend": True})  # noqa: SLF001
