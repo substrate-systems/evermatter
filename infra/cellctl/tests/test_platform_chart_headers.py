@@ -1912,8 +1912,13 @@ def test_the_import_recipient_lookup_uses_the_trusted_gateway_without_upload_enr
 # --- Additional hostnames: the gateway serves and accepts a second host while the first keeps working ---
 
 OLD_HOST, NEW_HOST = "mcp.example.test", "mcp.new.example.test"
-# Uploads and the functional health route are optional routes; turn both on so every route renders.
-EVERY_ROUTE_ARGS = (*UPLOAD_ARGS, "--set", "cloudIngress.functionalHealthEnabled=true")
+# Uploads, the functional health route and the OpenAI domain challenge are optional routes;
+# turn all three on so every route renders.
+EVERY_ROUTE_ARGS = (
+    *UPLOAD_ARGS,
+    "--set", "cloudIngress.functionalHealthEnabled=true",
+    "--set-string", "cloudGateway.openaiAppsChallenge=domain-proof-test",
+)
 
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
@@ -1957,6 +1962,27 @@ def test_the_site_origin_reaches_the_gateway_only_when_set_and_must_be_an_https_
     result = _helm_template_result("--set-string", "cloudGateway.siteOrigin=https://new.example.test/")
     assert result.returncode != 0
     assert "siteOrigin" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_openai_challenge_reaches_the_gateway_and_its_route_only_when_set() -> None:
+    # OpenAI fetches the token from the MCP host, so the gateway needs both the value and the route.
+    plain = _helm_template()
+    assert "OPENAI_APPS_CHALLENGE" not in _container_env(plain, "exomem-cloud-gateway")
+    routes = _find(plain, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert not any("openai-apps-challenge" in rule["match"] for rule in routes)
+    documents = _helm_template("--set-string", "cloudGateway.openaiAppsChallenge=domain-proof-test")
+    env = _container_env(documents, "exomem-cloud-gateway")
+    assert env["OPENAI_APPS_CHALLENGE"]["value"] == "domain-proof-test"
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert any(
+        rule["match"]
+        == "Host(`mcp.example.test`) && Path(`/.well-known/openai-apps-challenge`) && (Method(`GET`) || Method(`HEAD`))"
+        for rule in routes
+    )
+    result = _helm_template_result("--set-string", "cloudGateway.openaiAppsChallenge=two words")
+    assert result.returncode != 0
+    assert "openaiAppsChallenge" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
