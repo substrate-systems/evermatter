@@ -12,6 +12,8 @@ from starlette.responses import JSONResponse
 from . import __version__, capabilities
 
 DISCOVERY_PATH = "/.well-known/exomem-cell"
+# Earlier cell images serve only the exomem spelling, so both stay routed.
+DISCOVERY_PATH_ALIAS = "/.well-known/evermatter-cell"
 # Concurrent discovery reads take one store lock in turn, each in milliseconds. This wait
 # lets them queue; a store a capture holds longer reports an unknown recall space.
 RECALL_SPACE_WAIT_SECONDS = 0.5
@@ -64,6 +66,7 @@ def register_identity_route(mcp, *, cell_id: str, vault_root: Path,
     software = software_identity()
 
     @mcp.custom_route(DISCOVERY_PATH, methods=["GET"])
+    @mcp.custom_route(DISCOVERY_PATH_ALIAS, methods=["GET"])
     async def identity(request: Request) -> JSONResponse:  # noqa: ARG001
         space = await asyncio.to_thread(recall_space_state, vault_root)
         return JSONResponse({"protocol_version": 1, "cell_id": cell_id, "software": software,
