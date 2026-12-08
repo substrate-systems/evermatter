@@ -2440,8 +2440,9 @@ def profile(vault_root: Path) -> HeatProfile:
         return build_profile((), state="empty")
     persisted = load(vault_root)
     watcher = fold_external(vault_root, persisted=persisted)
-    if watcher in ("seeded", "current", "behind", "partial"):
-        persisted = load(vault_root)
+    # Every state the fold returns here may follow a sidecar write (the store audit fold runs before the liveness
+    # check), and a reload with nothing moved is one token read.
+    persisted = load(vault_root)
     fold = _fold_for(vault_root)
     with _LOCK:
         pending = list(fold.pending)
