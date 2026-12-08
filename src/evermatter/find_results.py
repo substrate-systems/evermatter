@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import re
 import unicodedata
 from collections import deque
@@ -60,12 +59,6 @@ def _window_terms(query_norm: str) -> list[tuple[str, str, tuple[str, ...]]]:
     return terms
 
 
-@functools.lru_cache(maxsize=1024)
-def _word_start_pattern(form: str) -> re.Pattern[str]:
-    """Where `form` starts a word: no ASCII letter or digit right before it."""
-    return re.compile(r"(?<![0-9a-z])" + re.escape(form))
-
-
 def _places(
     lowered: str, form: str, found: dict[int, int], *, surface: str, stem: str
 ) -> None:
@@ -87,14 +80,22 @@ def _places(
             start = index + 1
         return
 
+    # str.find, not a look-behind regex: the regex cannot skip ahead on the literal and costs a full
+    # scan per form; the word-start check is the one character before the hit.
+    ascii_word = "0123456789abcdefghijklmnopqrstuvwxyz"
     rejections = 0
-    for match in _word_start_pattern(form).finditer(lowered):
-        if len(found) >= WINDOW_MAX_PLACES or rejections >= 4 * WINDOW_MAX_PLACES:
+    start = 0
+    while len(found) < WINDOW_MAX_PLACES and rejections < 4 * WINDOW_MAX_PLACES:
+        index = lowered.find(form, start)
+        if index == -1:
             return
-        index = match.start()
+        if index and lowered[index - 1] in ascii_word:
+            start = index + 1
+            continue
         end = index + len(form)
+        start = end
         word_end = end
-        while word_end < len(lowered) and lowered[word_end] in "0123456789abcdefghijklmnopqrstuvwxyz":
+        while word_end < len(lowered) and lowered[word_end] in ascii_word:
             word_end += 1
         word = lowered[index:word_end]
         if word == surface or bm25_module.stem_word(word) == stem:
