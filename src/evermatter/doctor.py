@@ -31,6 +31,7 @@ import sys
 import time
 import urllib.parse
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -969,6 +970,7 @@ def _check_store_lexical(vault_root: Path) -> DoctorCheck | None:
     A store-mode vault never reads the file-mode sidecar, which migration left frozen at the page count
     of the day it was migrated.
     """
+    from . import lexstore
     from .collection_store.connection import CollectionStoreError
     from .vault_store import mode, read
 
@@ -989,7 +991,8 @@ def _check_store_lexical(vault_root: Path) -> DoctorCheck | None:
         with read.request_snapshot(vault_root):
             state = read.readiness(vault_root)
             with read.snapshot(vault_root) as view:
-                pages = view.connection.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+                source = lexstore.lexical_source(view.connection, "pages")
+                pages = view.connection.execute(f"SELECT COUNT(*) FROM {source}").fetchone()[0]
     except (CollectionStoreError, OSError, sqlite3.Error) as error:
         return unreadable_store(getattr(error, "code", type(error).__name__))
     details = {"vault_store_revision": state.revision, "registry": state.registry}
@@ -2449,6 +2452,56 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
         "pass",
         f"Durable media runtime healthy ({queued} queued/running{waiting}).",
         details=status,
+    )
+
+
+def _check_disk_usage(vault_root: Path | None) -> DoctorCheck | None:
+    """Free space on the vault's volume and where the used bytes go; warns inside the owner's warning band."""
+    if vault_root is None:
+        return None
+    from . import disk_report
+
+    figures = disk_report.report(vault_root)
+    warned = disk_report.warning(vault_root)
+    return _check(
+        "disk.usage",
+        "warn" if warned else "pass",
+        warned or disk_report.describe(figures),
+        "Free disk space on the vault's volume, or lower the floor in the media store policy." if warned else None,
+        details=figures,
+    )
+
+
+def _check_media_blocking_companions(vault_root: Path | None) -> DoctorCheck | None:
+    """The companion notes that stop eviction and the media inventory, named by path, up to the limit shown.
+
+    It reads one row past the limit, so a vault with more notes says "at least" and never counts the notes it names
+    as all of them.
+    """
+    if vault_root is None:
+        return None
+    from . import media_allowance, media_bindings, media_jobs
+
+    shown = media_allowance.BLOCKERS_SHOWN
+    try:
+        ledger = media_jobs.MediaJobStore(vault_root, create=False)
+        if not ledger.path.exists():
+            return None
+        with closing(ledger._connect(readonly=True)) as conn:
+            flagged = media_bindings.flagged_pages(conn, limit=shown + 1)
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    if not flagged:
+        return _check("media.companions", "pass", "No companion note blocks eviction or the media inventory.")
+    more, flagged = len(flagged) > shown, flagged[:shown]
+    named = "; ".join(f"{path} ({reason})" if reason else path for path, reason in flagged)
+    count = f"At least {shown}" if more else str(len(flagged))
+    return _check(
+        "media.companions", "warn",
+        f"{count} companion note(s) stop eviction and the media inventory until repaired: {named}"
+        f"{', and more' if more else ''}.",
+        "Repair each named note's front matter (its original path, hash and size), or move it out of the vault.",
+        details={"pages": [{"path": path, "reason": reason} for path, reason in flagged], "more": more},
     )
 
 
@@ -5023,6 +5076,9 @@ def _doctor_report(
     media_child = _check_media_child(vault_root)
     if media_child is not None:
         checks.append(media_child)
+    for disk_check in (_check_disk_usage(vault_root), _check_media_blocking_companions(vault_root)):
+        if disk_check is not None:
+            checks.append(disk_check)
     media_gpu = _check_media_gpu(vault_root)
     if media_gpu is not None:
         checks.append(media_gpu)

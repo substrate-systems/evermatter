@@ -773,6 +773,8 @@ def test_a_hold_that_does_not_fit_on_disk_is_refused_before_copying(
 
     payload = _png(3, 3)
     real = shutil.disk_usage
+    # A served cell with no owner floor checks the free bytes against the file, which this test is about.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setattr(held_uploads.shutil, "disk_usage",
                         lambda path: real(path)._replace(free=len(payload) - 1))
     with _local_session("session-home"):

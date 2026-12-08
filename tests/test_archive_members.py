@@ -192,6 +192,8 @@ def test_an_expansion_needs_room_only_for_the_blobs_it_writes(vault: Path, monke
     def stored() -> int:
         return sum(path.stat().st_size for path in family.rglob("*") if path.is_file())
 
+    # A served cell with no owner floor checks the free bytes against each blob, which this test is about.
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     # 45,000 bytes free after the first export, which each later write uses up: room for
     # one 30,000-byte day beside the re-export's manifest and page, not for two.
     room, real = 45_000 + stored(), shutil.disk_usage
@@ -249,7 +251,7 @@ def test_archive_floor_counts_gzip_framing_and_rolls_back_only_new_blobs(
     with monkeypatch.context() as pressure:
         pressure.setenv(originals.CONFIG_ENV, str(config))
         pressure.setattr(shutil, "disk_usage", disk_usage)
-        with pytest.raises(OpError, match="Retry after eviction frees space") as refused:
+        with pytest.raises(OpError, match="byte floor") as refused:
             _preserve(vault, archive)
 
     assert refused.value.code == "MEDIA_SPACE_BUSY"

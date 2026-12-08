@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
+import urllib3.exceptions
 from keycustodian.storage.interface import cell_object_prefix
 from kubernetes.client.rest import ApiException
 
@@ -774,6 +775,7 @@ class ClusterGateway:
         self, cells: dict[str, str]
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
+    def probe_image_admission(self, namespace: str, image: str) -> None: ...  # pragma: no cover
     def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
     def backup_retention_floor(self) -> str | None: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
@@ -1250,6 +1252,47 @@ def _run_prepare_jobs(
                 # A slow or absent verifier makes every create wait the webhook's timeout (20 s) too, once per
                 # node and pass, so no more prepare Jobs are created in this pass. The next pass tries again.
                 return
+
+
+async def _probe_upgrade_candidates(
+    cluster: ClusterGateway,
+    rows: list[CellRow],
+    upgrade_candidates: set[str],
+    cell_image: str | None,
+) -> set[str]:
+    """The candidates whose target image change admission answered, bounded to one outage wait per pass."""
+
+    rows_by_id = {row.cell_id: row for row in rows}
+    probed: set[str] = set()
+    for candidate in sorted(upgrade_candidates):
+        target = target_image(rows_by_id[candidate], cell_image)
+        if target is None:
+            continue
+        try:
+            # A cell stopped for an upgrade that admission cannot admit stays down at least until the target apply.
+            await asyncio.to_thread(cluster.probe_image_admission, namespace_name(candidate), target)
+        except ApiException as error:
+            if _is_refusal(error):
+                logger.error(
+                    "cellctl: the image admission probe of cell %s was refused: status=%s reason=%s",
+                    candidate, error.status, error.reason,
+                )
+                # The real first target apply records the refusal through the existing TARGET_REJECTED path.
+                probed.add(candidate)
+                continue
+            logger.error(
+                "cellctl: the image admission probe of cell %s failed: status=%s reason=%s",
+                candidate, error.status, error.reason,
+            )
+            break
+        except urllib3.exceptions.HTTPError as error:
+            logger.error(
+                "cellctl: the image admission probe of cell %s could not reach the apiserver: %s",
+                candidate, type(error).__name__,
+            )
+            break
+        probed.add(candidate)
+    return probed
 
 
 def _select_backup_candidates(
@@ -2268,6 +2311,9 @@ async def reconcile_once(
             qualification=qualification,
         )
         _run_prepare_jobs(cluster, non_deleted_rows, observations, due, cell_image, now, config, qualification)
+        upgrade_candidates = await _probe_upgrade_candidates(
+            cluster, non_deleted_rows, upgrade_candidates, cell_image,
+        )
         await _publish_canary_wait(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
