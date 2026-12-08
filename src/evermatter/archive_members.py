@@ -554,7 +554,7 @@ def preserve_members(
         "bytes": size,
         "verified": verified,
     }
-    floor_enabled = media_capacity.upload_floor(vault_root) is not None
+    floor_enabled = media_capacity.managed_allocations(vault_root)
 
     def already_stored(filesystem: held_fs.HeldFilesystem) -> tuple[dict[str, Any], bool] | None:
         found = _recorded(vault_root, folder, sha256)

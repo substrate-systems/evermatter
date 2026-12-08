@@ -24,6 +24,7 @@ import re
 import stat
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -133,7 +134,7 @@ def _resolve_subtree(root: Path, path: str) -> tuple[Path, str]:
             from .governance import egress
 
             if egress.caller_restricted(root):
-                keep = egress.release_walk_filter(root)
+                keep = egress.cut_release_filter(root, egress.release_walk_filter(root))
                 if keep is not None and (
                     not keep(rel) or (resolved_rel is not None and not keep(resolved_rel))
                 ):
@@ -347,6 +348,9 @@ def _managed_has_file(root: Path, kb_path: str, include_hidden: bool, release_ke
         def any_admitted(paths: list[str]) -> bool:
             if not paths:
                 return False
+            if isinstance(keep, egress.CutRelease):
+                # The caller's page cut decides a stored page by membership, so no page body is read for it.
+                return any(keep(path) for path in paths)
             with published_admission.deciding(paths), view.prefetch(
                 paths, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
             ):
@@ -421,7 +425,17 @@ def overview(
     Works on vaults with no initialized managed root — the report simply
     carries `kb: {present: false}`.
     """
+    from .governance import egress as _egress
+
     root = Path(root)
+    # A restricted caller's walk and its page cut read one store snapshot, which the cut needs (D9).
+    restricted = store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
+    with store_read.request_snapshot(root) if restricted else nullcontext():
+        return _overview_report(root, path, max_depth, include_hidden, samples)
+
+
+def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool, samples: int) -> dict:
+    """`overview`'s report, read in the snapshot that `overview` holds."""
     if not root.is_dir():
         raise OverviewError("NOT_FOUND", f"no such directory: {root}")
     scan, rel = _resolve_subtree(root, path)
@@ -437,7 +451,7 @@ def overview(
     # and a count is a sharper oracle than the row it replaced.
     from .governance import egress as _egress
 
-    release_keep = _egress.release_walk_filter(root)
+    release_keep = _egress.cut_release_filter(root, _egress.release_walk_filter(root))
     restricted_store_read = (
         store_mode.store_mode_for_reads(root) and _egress.caller_restricted(root)
     )

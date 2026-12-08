@@ -10,6 +10,7 @@ every other path.
 
 from __future__ import annotations
 
+import functools
 import os
 import sqlite3
 import threading
@@ -32,7 +33,7 @@ from . import governed_views, kept, mode, ownership, path_keys
 
 if TYPE_CHECKING:
     from ..cli_ops import OpError
-    from ..governance.admitted_view import AdmittedView
+    from ..governance.admitted_view import AdmittedView, PageCut
     from ..governance.principal import RequestPrincipal
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
@@ -344,8 +345,13 @@ class StoreSnapshot:
             (prefix, min(upper, before) if before is not None else upper, limit),
         )
 
-    def index_folder_counts(self, directories: tuple[str, ...]) -> Iterator[tuple[str, str, int]]:
-        """Each area's direct Markdown count per parent, including parents with only indexes."""
+    def index_folder_counts(
+        self, directories: tuple[str, ...], keep: Callable[[str], bool] | None = None,
+    ) -> Iterator[tuple[str, str, int]]:
+        """Each area's direct Markdown count per parent, including parents with only indexes.
+
+        With ``keep``, only the paths it admits count, and a parent that holds none of them is absent (D9).
+        """
         for directory in directories:
             # "/" sorts immediately before "0". Bound the scan to the area's children.
             prefix, upper = directory + "/", directory + "0"
@@ -357,6 +363,8 @@ class StoreSnapshot:
                     (lower, upper, KEYS_PER_QUERY),
                 ).fetchall()
                 for (path,) in rows:
+                    if keep is not None and not keep(path):
+                        continue
                     parent, slash, leaf = path.rpartition("/")
                     folder = parent + slash
                     counted = leaf.endswith(".md") and leaf != "index.md"
@@ -1014,7 +1022,7 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
-    count, rows = conn.execute(statement).fetchone()
+    count, rows = conn.execute(statement.format(pages=trusted_views.source(conn, "pages_scopes"))).fetchone()
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
@@ -1022,11 +1030,11 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
 _KB_PAGES = (
     "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM pages WHERE in_kb = 1"
+    "FROM {pages} WHERE in_kb = 1"
 )
 _VAULT_PAGES = (
     "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM pages WHERE in_vault = 1"
+    "FROM {pages} WHERE in_vault = 1"
 )
 
 
@@ -1797,6 +1805,116 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
 def in_request(vault_root: Path) -> bool:
     """Whether this thread reads inside a request snapshot of this vault, which binds the request's caller."""
     return request_memo(vault_root) is not None
+
+
+def page_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> PageCut | None:
+    """The current caller's page cut at `floor` for this request (D9), or None when its reader keeps its own filter.
+
+    None outside a request snapshot of this vault, while the store's admission rows are behind, for an unfiltered
+    caller, and for a view that withholds every page at once (`governed_views.page_cut`). The caller is the one bound
+    now, so a purpose that the request declared after it began decides the cut; `purpose` names one that the reader
+    holds explicitly. A worker thread of the request reads the same cut, at the request's revision.
+    """
+    from ..governance.principal import effective_principal
+
+    root = Path(vault_root)
+    scope = _REQUEST.get()
+    if scope is None or scope.root != root:
+        return None
+    with snapshot(root) as view:
+        # Building the view reads the admission rows, so their state is checked first.
+        if governed_views.admission_rows_behind(view.connection):
+            return None
+        with view.governed(principal=effective_principal(), purpose=purpose) as conn:
+            return governed_views.page_cut(conn, floor)
+
+
+def caller_unfiltered(vault_root: Path, *, purpose: str | None = None) -> bool:
+    """Whether the current caller reads every page that the store holds at full release in this request.
+
+    False outside a request snapshot of this vault and while the store's admission rows are behind, since then the
+    store cannot say.
+    """
+    from ..governance.principal import effective_principal
+
+    root = Path(vault_root)
+    scope = _REQUEST.get()
+    if scope is None or scope.root != root:
+        return False
+    with snapshot(root) as view:
+        if governed_views.admission_rows_behind(view.connection):
+            return False
+        with view.governed(principal=effective_principal(), purpose=purpose) as conn:
+            return governed_views.unfiltered(conn)
+
+
+class SidecarCut:
+    """A request's page cut as a reader of a sidecar file applies it (D9): a sidecar has no governed view.
+
+    A row of a page that the store holds serves only when the cut admits the page. A row of any other path (a file
+    outside the store, a Records item, a page that the store no longer holds) is its reader's own to decide, as it
+    was before the cut. Each answer is a set lookup, so no page that the store holds costs a release decision.
+    """
+
+    def __init__(self, vault_root: Path, cut: PageCut, revision: int) -> None:
+        self._root = Path(vault_root)
+        self.cut = cut
+        #: What a memo of a reader's cut work is keyed on, never the caller: the cut's content and the revision whose
+        #: pages `withheld` names.
+        self.key = (cut.digest, revision)
+
+    @functools.cached_property
+    def withheld(self) -> frozenset[str]:
+        """The pages that the store holds and the cut leaves out, read once for each request and cut."""
+        memo = request_memo(self._root)
+        key = ("sidecar_cut_withheld", self.cut.digest)
+        held = None if memo is None else memo.get(key)
+        if held is None:
+            with snapshot(self._root) as view:
+                held = view.page_paths() - self.cut.paths
+            if memo is not None:
+                memo[key] = held
+        return held
+
+    def keeps(self, path: str) -> bool:
+        """Whether the cut leaves a row of `path` to serve; a path outside the store's pages is its reader's."""
+        return path in self.cut.paths or path not in self.withheld
+
+    def decides(self, path: str) -> bool:
+        """Whether the cut alone decides `path`: a page that the store holds."""
+        return path in self.cut.paths or path in self.withheld
+
+    def admits(self, path: str, check: Callable[[str], bool]) -> bool:
+        """Whether a row of `path` serves: the cut decides a page that the store holds, `check` any other path."""
+        return path in self.cut.paths or (path not in self.withheld and bool(check(path)))
+
+
+def sidecar_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> SidecarCut | None:
+    """The current caller's `page_cut` at `floor` as a sidecar reader applies it, or None when the reader keeps its
+    own filter (an unfiltered caller, no request, admission rows behind, or a view that withholds every page)."""
+    cut = page_cut(vault_root, floor, purpose=purpose)
+    if cut is None:
+        return None
+    with snapshot(vault_root) as view:
+        return SidecarCut(vault_root, cut, view.revision)
+
+
+def cut_admitted(
+    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool],
+) -> set[str]:
+    """The paths of `paths` that `cut` admits, and those that the store holds no page at and `check` admits.
+
+    The cut alone decides a page that the store owns. A path that it does not own (a file outside the store, an
+    artifact) keeps its reader's own check (D9). Ownership is read only for the paths outside the cut.
+    """
+    wanted = set(paths)
+    admitted = wanted & cut.paths
+    rest = wanted - admitted
+    if rest:
+        with snapshot(vault_root) as view:
+            owned = view.held_pages(rest)
+        admitted.update(path for path in rest - owned if check(path))
+    return admitted
 
 
 def request_memo(vault_root: Path) -> dict | None:

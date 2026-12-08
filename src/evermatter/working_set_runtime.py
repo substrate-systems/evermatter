@@ -1927,11 +1927,16 @@ def request_admission(
     from .governance import egress
 
     admitted = visible if visible is not None else egress.release_walk_filter(vault_root)
+    # The walk filter and a view that decides as the request's caller are that caller's own release, which its page
+    # cut decides for the store's pages. Any other view keeps its own decision for every page.
+    own_view = isinstance(visible, egress.ReaderView) and visible.decides_as_request_caller()
     return lexstore.RequestQueryContext(
         vault_root,
         admitted if admitted is not None else (lambda _path: True),
         status_basis,
         catalogue_ranking=admitted is None,
+        caller_release=own_view or (visible is None and admitted is not None),
+        release_purpose=visible.purpose if own_view else None,
     )
 
 
