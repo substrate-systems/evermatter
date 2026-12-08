@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import exomem
-from exomem import __version__ as release
-from exomem import canary_systemd as monitor
-from exomem import doctor
-from exomem.service_upgrade import PYPI_DISTRIBUTION
+import evermatter
+from evermatter import __version__ as release
+from evermatter import canary_systemd as monitor
+from evermatter import doctor
+from evermatter.service_upgrade import PYPI_DISTRIBUTION
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def test_systemd_verifies_rendered_units_with_literal_metacharacters(tmp_path, c
 def installed(tmp_path, configuration, monkeypatch):
     # The serving release and the managed service come from this test's own configuration.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(tmp_path / "managed-install.json"))
+    monkeypatch.setenv("EVERMATTER_MANAGED_INSTALL_MANIFEST", str(tmp_path / "managed-install.json"))
     units = tmp_path / "units"
     units.mkdir()
     for name in (monitor.SERVICE, monitor.TIMER):
@@ -106,7 +106,7 @@ def installed(tmp_path, configuration, monkeypatch):
         str(configuration["observer_python"]),
         "-I",
         "-m",
-        "exomem.recall_canary",
+        "evermatter.recall_canary",
         "--check",
         "availability",
         "--mcp-url",
@@ -517,7 +517,7 @@ def test_upgrade_builds_this_release_beside_the_installed_environment_and_moves_
         return SimpleNamespace(stdout="")
 
     monkeypatch.setattr(monitor, "_run", run)
-    monkeypatch.setenv("EXOMEM_UV", "uv-for-test")
+    monkeypatch.setenv("EVERMATTER_UV", "uv-for-test")
     assert monitor.upgrade(unit_dir=installed.units) == {"state": "scheduled"}
     # The released package, pinned to this release, goes into a new environment beside the installed one.
     assert any("venv" in command and str(environment) in command for command in commands)
@@ -549,7 +549,7 @@ def test_failed_moves_leave_no_environment_behind(installed, tmp_path, monkeypat
         "esac\n"
     )
     uv.chmod(0o755)
-    monkeypatch.setenv("EXOMEM_UV", str(uv))
+    monkeypatch.setenv("EVERMATTER_UV", str(uv))
     monkeypatch.setenv("REFUSING_PYTHON", str(refusing))
     environments = tmp_path / "recall-canary"
     installed_python = environments / "0.1.0" / "bin" / "python"
@@ -560,11 +560,11 @@ def test_failed_moves_leave_no_environment_behind(installed, tmp_path, monkeypat
     unit[0] = unit[1][0] = str(installed_python)
 
     for version in ("0.2.0", "0.3.0"):
-        monkeypatch.setattr(exomem, "__version__", version)
+        monkeypatch.setattr(evermatter, "__version__", version)
         assert monitor.upgrade(unit_dir=installed.units) == {**refused, "new_environment": "removed"}
     # A failed install leaves a partial environment, which goes too.
     monkeypatch.setenv("UV_PIP_EXIT", "1")
-    monkeypatch.setattr(exomem, "__version__", "0.4.0")
+    monkeypatch.setattr(evermatter, "__version__", "0.4.0")
     assert monitor.upgrade(unit_dir=installed.units) == {
         "state": "unchanged",
         "failure": "move-failed",
@@ -573,7 +573,7 @@ def test_failed_moves_leave_no_environment_behind(installed, tmp_path, monkeypat
     }
     # The environment the unit runs from stays, even when a move to its own release fails.
     monkeypatch.delenv("UV_PIP_EXIT")
-    monkeypatch.setattr(exomem, "__version__", "0.1.0")
+    monkeypatch.setattr(evermatter, "__version__", "0.1.0")
     assert monitor.upgrade(unit_dir=installed.units) == refused
     assert sorted(path.name for path in environments.iterdir()) == ["0.1.0"]
 
@@ -617,7 +617,7 @@ def test_a_failed_run_is_a_recall_failure_only_from_the_observer_of_the_serving_
     python.chmod(0o755)
     unit = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
     unit[0] = unit[1][0] = str(python)
-    Path(os.environ["EXOMEM_MANAGED_INSTALL_MANIFEST"]).write_text(
+    Path(os.environ["EVERMATTER_MANAGED_INSTALL_MANIFEST"]).write_text(
         json.dumps({"schema_version": 1, "service_version": serving})
     )
     report = {**installed.report, "check_verdict": "failed", "observer": _identity(writer)}
@@ -632,7 +632,24 @@ def test_a_failed_run_is_a_recall_failure_only_from_the_observer_of_the_serving_
     check = doctor._check_recall_canary()
     assert check.status == level
     assert ("not measuring the serving release" in check.message) == (state == "not-measuring")
+    # Release boundary: the doctor's remediation command runs under the service's interpreter, which an earlier release built; the D5 removal review flips it.
     assert ("-I -m exomem.canary_systemd upgrade" in check.remediation) == (state == "not-measuring")
+
+
+def test_a_failed_canary_warns_only_a_doctor_run_for_another_service(installed):
+    """The default service's failed canary must not fail the doctor run for a second service."""
+    units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    units.parent.mkdir(parents=True)
+    installed.units.rename(units)
+    report = {**installed.report, "check_verdict": "failed"}
+    installed.configuration["report_file"].write_text(json.dumps(report))
+    installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
+
+    other = doctor._check_recall_canary(observes_another_service=True)
+    assert (other.status, other.details["state"]) == ("warn", "failed")
+    assert "observes the default service" in other.message
+
+    assert doctor._check_recall_canary().status == "fail"
 
 
 def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):

@@ -8,11 +8,11 @@ from contextlib import contextmanager
 
 import pytest
 
-from exomem import generated_fragment_store as generated
-from exomem import memory_refs, writer_lease
-from exomem import vault as vault_module
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.source_custody import OwnerLocator, ProducerBirth
+from evermatter import generated_fragment_store as generated
+from evermatter import memory_refs, writer_lease
+from evermatter import vault as vault_module
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.source_custody import OwnerLocator, ProducerBirth
 
 
 def reference():
@@ -61,7 +61,7 @@ def test_copy_reservation_survives_partial_metadata_install_and_replica_census(s
     assert any("/copies/" in path for path in seen)
     store.close()
     # A different local state root models canonical replica transfer without the old lookup.
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "replica-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "replica-state"))
     replica = generated.GeneratedFragmentStore(store.root)
     assert replica.reconcile().state == "pending"
     for _ in range(30):
@@ -104,7 +104,7 @@ def test_direct_uncertainty_summary_survives_cache_loss_and_has_a_finite_global_
     missing_image = uuid.uuid4().hex if loss_scope == "missing-image" else None
     global_loss = store.mark_uncertain(missing_image)
     assert store.head().unknown_through_epoch == global_loss.unknown_through_epoch
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "lost-summary-cache"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "lost-summary-cache"))
     replica = generated.GeneratedFragmentStore(store.root)
     monkeypatch.setattr(replica, "_census_keys", lambda: pytest.fail("direct reads scanned history"))
     with monkeypatch.context() as no_cache:
@@ -123,7 +123,7 @@ def test_legacy_head_without_summary_uses_prior_epoch_once_without_history_scan(
     legacy.pop("unknown_through_epoch", None)
     legacy.pop("summarized_through_epoch", None)
     path.write_text(json.dumps(legacy))
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "legacy-summary-cache"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "legacy-summary-cache"))
     replica = generated.GeneratedFragmentStore(store.root)
     monkeypatch.setattr(replica, "_census_keys", lambda: pytest.fail("legacy read scanned history"))
     assert replica.image_header(image_id).unknown_through_epoch == prior_epoch
@@ -448,7 +448,7 @@ def test_owner_copy_selector_survives_replica_and_20000_unrelated_locators(store
     replacement = store.reserve_copy(replacement_image, owner=replacement_owner, origin_ledger=origin,
                                      expected_header=store.image_header(replacement_image).value, expected_root=store.root)
     store.close()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "replica-selector-state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "replica-selector-state"))
     replica = generated.GeneratedFragmentStore(store.root)
     assert replica.owner_copies(owner=old_owner.owner, locator=locator).state == "pending"
     for _ in range(40):
@@ -528,7 +528,7 @@ def test_whole_binary_original_copy_survives_a_cold_index(store, monkeypatch, tm
                               origin_ledger=writer_lease.active_manager().idempotency.capture_attempts.ledger_id,
                               expected_header=header, expected_root=store.root)
     store.close()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "whole-binary-replica"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "whole-binary-replica"))
     replica = generated.GeneratedFragmentStore(store.root)
     assert replica.lookup(ref, birth).state == "pending"
     for _ in range(20):
@@ -567,7 +567,7 @@ def test_opaque_multi_source_copy_survives_a_cold_index(store, monkeypatch, tmp_
         origin_ledger=writer_lease.active_manager().idempotency.capture_attempts.ledger_id,
         expected_header=header, expected_root=store.root)
     store.close()
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "opaque-result-replica"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "opaque-result-replica"))
     replica = generated.GeneratedFragmentStore(store.root)
     try:
         assert replica.lookup(first, birth).state == "pending"

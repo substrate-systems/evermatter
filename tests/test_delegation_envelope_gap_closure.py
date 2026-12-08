@@ -8,13 +8,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from exomem import commands, context_refs, corpus_aware, envelope, review_state
+from evermatter import commands, context_refs, corpus_aware, envelope, review_state
 
 
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     path = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(path))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(path))
     return path
 
 

@@ -23,12 +23,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
-from exomem.collection_store import connection  # noqa: E402
-from exomem.collection_store.writer import CollectionWriter  # noqa: E402
-from exomem.query_engine import legacy, runtime  # noqa: E402
-from exomem.query_engine import sqlite as qsqlite  # noqa: E402
-from exomem.query_engine.typed_rows import execute_rows  # noqa: E402
-from exomem.query_engine.validation import normalize_query  # noqa: E402
+from evermatter.collection_store import connection  # noqa: E402
+from evermatter.collection_store.writer import CollectionWriter  # noqa: E402
+from evermatter.query_engine import legacy, runtime  # noqa: E402
+from evermatter.query_engine import sqlite as qsqlite  # noqa: E402
+from evermatter.query_engine.typed_rows import execute_rows  # noqa: E402
+from evermatter.query_engine.validation import normalize_query  # noqa: E402
 
 CID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 PATH = "Knowledge Base/Records/Work/_collection.md"

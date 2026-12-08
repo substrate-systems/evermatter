@@ -14,9 +14,9 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 from test_vault_store_served import store_thread
 from test_vault_store_write_path import store_rows
 
-from exomem import memory_refs
-from exomem import vault as vault_module
-from exomem.vault_store import read
+from evermatter import memory_refs
+from evermatter import vault as vault_module
+from evermatter.vault_store import read
 
 pytestmark = pytest.mark.timeout(300)
 

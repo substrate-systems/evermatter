@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem.page_journal import PageJournal
+from evermatter.page_journal import PageJournal
 
 
 def test_a_line_cut_short_by_a_crash_does_not_swallow_the_next_line(vault) -> None:

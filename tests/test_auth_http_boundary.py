@@ -11,8 +11,8 @@ from key_value.aio.stores.memory import MemoryStore
 from pydantic import AnyHttpUrl
 from starlette.responses import JSONResponse
 
-from exomem.auth_sessions import SessionAuthority, SessionIdentity, SessionStoreUnavailable
-from exomem.session_oauth import ExomemSessionOAuthProxy, SessionStoreUnavailableMiddleware
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity, SessionStoreUnavailable
+from evermatter.session_oauth import ExomemSessionOAuthProxy, SessionStoreUnavailableMiddleware
 
 
 class Authority:

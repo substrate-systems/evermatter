@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import find as find_module
+from evermatter import find as find_module
 
 
 def _vault(root: Path) -> Path:
@@ -41,7 +41,7 @@ def _resident(root: Path) -> bool:
 
 
 def test_idle_reclamation_keeps_the_recall_resolver(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     root = _vault(tmp_path)
     find_module.recall_resolver_snapshot(root)
     assert _resident(root)
@@ -57,7 +57,7 @@ def test_correctness_eviction_still_clears_the_recall_resolver(
     tmp_path: Path, monkeypatch
 ) -> None:
     """`epistemic_graph` uses this to force a re-derivation, not to free memory."""
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     root = _vault(tmp_path)
     find_module.recall_resolver_snapshot(root)
     assert _resident(root)
@@ -77,7 +77,7 @@ def test_a_reader_after_idle_reclamation_does_not_reread_the_vault(
     consulted; the 39 seconds is the read-and-parse of every admitted page, and
     that happens only when the resolver is actually rebuilt.
     """
-    monkeypatch.setenv("EXOMEM_DISABLE_RESOLVER_WARM", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_RESOLVER_WARM", "1")
     root = _vault(tmp_path)
     find_module.recall_resolver_snapshot(root)
     find_module.release_idle_ram_caches()
@@ -106,7 +106,7 @@ def test_the_idle_reaper_and_quiet_mode_both_use_the_narrow_release() -> None:
     """
     import inspect
 
-    from exomem import epistemic_graph, mode, model_reaper
+    from evermatter import epistemic_graph, mode, model_reaper
 
     assert "release_idle_ram_caches" in inspect.getsource(model_reaper)
     assert "release_idle_ram_caches" in inspect.getsource(mode)

@@ -15,7 +15,7 @@ from _public_call import public_call
 from test_cloud_cell import LEGACY_VERSION, TOKEN
 from test_cloud_service_notice import run_cell as service_notice_cell
 
-from exomem import cloud_cell, commands, release_notes, state_paths
+from evermatter import cloud_cell, commands, release_notes, state_paths
 
 APP = "11111111-1111-4111-8111-111111111111"
 OTHER_APP = "22222222-2222-4222-8222-222222222222"
@@ -308,7 +308,7 @@ def test_a_personal_service_without_a_notes_file_logs_nothing(image, vault, capl
 def test_the_notes_file_round_trips_titles_and_refuses_a_note_it_cannot_read_whole():
     """The release build writes through `document` and the cell reads through `parse_document`: one reading
     of a note, with a null title kept and any other shape refused rather than served in part."""
-    from exomem import release_notes_format as fmt
+    from evermatter import release_notes_format as fmt
 
     release = fmt.Release("1.3.0", (1, 3, 0), "2026-11-20", (fmt.Note("Newest", "Newest change."), fmt.Note(None, "Old change.")))
 

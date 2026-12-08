@@ -27,7 +27,7 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 
-from exomem import (
+from evermatter import (
     brief_watermarks,
     context_catalogue,
     entity_evidence,
@@ -37,7 +37,7 @@ from exomem import (
     working_set_heat,
     working_set_index,
 )
-from exomem import vault as product_vault
+from evermatter import vault as product_vault
 
 from ..incidents.store import store_unit
 from ..isolation import REPO_ROOT, child_env, server_alive

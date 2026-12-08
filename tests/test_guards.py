@@ -7,8 +7,8 @@ import io
 
 import pytest
 
-from exomem import guards
-from exomem import preserve as preserve_module
+from evermatter import guards
+from evermatter import preserve as preserve_module
 
 
 # ---------------- the base64-blob heuristic ----------------

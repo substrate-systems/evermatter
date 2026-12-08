@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import pytest
 from fastmcp import Client
 
-from exomem import (
+from evermatter import (
     activation_manifest,
     capabilities,
     commands,
@@ -39,11 +39,11 @@ from exomem import (
     request_budget,
     writer_lease,
 )
-from exomem import server as server_module
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.governance import principal as principal_module
-from exomem.memory_refs import ID_FIELD
+from evermatter import server as server_module
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.governance import principal as principal_module
+from evermatter.memory_refs import ID_FIELD
 
 _DEADLINE_SECONDS = 50.0
 _OTHER_ID = "0" * 64
@@ -52,9 +52,9 @@ _OTHER_ID = "0" * 64
 @pytest.fixture
 def server(vault, monkeypatch, tmp_path):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-lease"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     yield server_module.build_server(require_auth=False)
     writer_lease.reset_managers_for_tests()
 
@@ -593,8 +593,8 @@ def test_remote_backfill_skips_readonly_files_and_canonical_views(vault, tmp_pat
     root = _served_vault(setup, monkeypatch)
     shutil.copytree(vault / "Knowledge Base/_Schema", root / "Knowledge Base/_Schema", dirs_exist_ok=True)
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     with coordinator(tmp_path / "coordinator.sqlite"):
         assert offline_create(root, setup / "c.md", manifest_path(), why="store fixture") == 0
         # Use the real published view so receipt visibility follows canonical records.
@@ -880,7 +880,7 @@ def test_a_remote_merge_of_folder_splits_runs_as_the_owners_previewed_job(server
 @pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
 def test_a_remote_merge_lists_each_refused_move_with_its_reason(server, vault, monkeypatch) -> None:
     """Defect: a remote owner sees only a count of skipped moves, never which files or why."""
-    from exomem import path_variants
+    from evermatter import path_variants
 
     evidence = vault / "Knowledge Base" / "Evidence"
     for folder, names in (("Garden", ("a", "b", "c")), ("garden", ("d", "e"))):
@@ -920,7 +920,7 @@ def test_a_remote_conversion_runs_only_as_the_owners_previewed_job(server, vault
     """Catches a remote conversion that starts without the reviewed plan, or that the job framework cannot run."""
     import datetime as dt
 
-    from exomem import artifact_lifecycle, originals, preserve
+    from evermatter import artifact_lifecycle, originals, preserve
 
     monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
 
@@ -1135,8 +1135,8 @@ def test_a_job_whose_process_died_reads_interrupted(server, vault, tmp_path) -> 
         """
         import sys, time
         from pathlib import Path
-        from exomem import capabilities, commands, writer_lease
-        from exomem.governance import principal
+        from evermatter import capabilities, commands, writer_lease
+        from evermatter.governance import principal
 
         command = next(c for c in commands.product_commands_for("mcp") if c.name == "maintain_memory")
         descriptor = capabilities.ActiveSurfaceDescriptor(
@@ -1320,7 +1320,7 @@ def test_a_failed_embedding_rebuild_is_reported_in_the_receipt(server, vault, mo
 
 
 def test_the_wide_boundary_switch_makes_a_job_hold_the_boundary_for_its_run(server, vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
 
     async def scenario(client):
         preview = await _preview(client)
@@ -1430,7 +1430,7 @@ def test_a_reconcile_job_waits_out_a_busy_boundary_in_mid_run_instead_of_failing
 ) -> None:
     # Short enough for the job's hold to meet the busy boundary at once; long enough for the job
     # store's brief reserved-identity contention, which shares this timeout.
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "1.0")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
     writer_lease.reset_managers_for_tests()
     _seed_reconcile(vault)
     armed, refused = threading.Event(), threading.Event()
@@ -1545,7 +1545,7 @@ def _ordinary_write(vault: Path, rel: str):
 
 
 def test_an_ordinary_write_commits_between_two_holds_of_a_reconcile_job(server, vault, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "1.0")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
     writer_lease.reset_managers_for_tests()
     rel = "Knowledge Base/Records/written-during-reconcile.md"
 
@@ -1563,8 +1563,8 @@ def test_an_ordinary_write_commits_between_two_holds_of_a_reconcile_job(server, 
 def test_the_wide_boundary_switch_makes_a_reconcile_job_hold_the_boundary_for_its_run(
     server, vault, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
-    monkeypatch.setenv("EXOMEM_MUTATION_TIMEOUT", "1.0")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "1.0")
     writer_lease.reset_managers_for_tests()
     rel = "Knowledge Base/Records/written-during-reconcile.md"
 
@@ -1580,7 +1580,7 @@ def test_the_wide_boundary_switch_makes_a_reconcile_job_hold_the_boundary_for_it
 def test_cancel_stays_narrow_under_the_wide_boundary_switch_while_a_job_holds_the_boundary(
     server, vault, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_WIDE_MUTATION_BOUNDARY", "1")
+    monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
     real_checkpoint = maintenance_jobs.checkpoint
     holding, proceed = threading.Event(), threading.Event()
 

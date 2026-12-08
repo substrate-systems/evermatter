@@ -10,7 +10,7 @@ disposable 3,789-page copy of a real vault, and each pinned here:
   `warming`. Same corpus, same host, ten samples each: the harness warm-up gave
   an edit median of 2,623ms with a 27,662ms first sample and 20/20 `warming`
   reads; the product's own warm-up (`warmup.warm_retrieval_catalog` under
-  `EXOMEM_EAGER_BOOT`) gave 377ms, a 6,613ms first sample and 20/20 `exact`
+  `EVERMATTER_EAGER_BOOT`) gave 377ms, a 6,613ms first sample and 20/20 `exact`
   reads. The gate script next door had already been bitten by exactly this and
   had the fix; the harness carried a second, abbreviated copy. So the two now
   share one object, because two copies of a warm-up is how one of them drifts.
@@ -56,7 +56,7 @@ from typing import Any
 
 import pytest
 
-from exomem import page_ids
+from evermatter import page_ids
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -175,7 +175,7 @@ def _seeded_store(vault_root: Path, rows: list[tuple[str, str, int, float, str |
     A `claimed` row gets a live lease, which is the state that is neither due
     nor stuck and has to be visible some other way.
     """
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     vault_root.mkdir(parents=True, exist_ok=True)
     deferred_index._connect(vault_root, create=True).close()
@@ -282,7 +282,7 @@ def test_a_warm_up_that_cannot_admit_fails_the_measure(
     live run did. So the failure must be loud, and the runtime must still be
     given back on the way out.
     """
-    from exomem import readiness, warmup
+    from evermatter import readiness, warmup
 
     module = _acceptance()
     monkeypatch.setattr(warmup, "warm_retrieval_catalog", lambda root: False)
@@ -317,19 +317,19 @@ def _enrol_store(
     from test_collection_store_summary import sqlite_text
     from test_collection_store_writer import manifest_path
 
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     state_dir.mkdir(parents=True)
     manifest = state_dir / "store-collection.md"
     manifest.write_text(sqlite_text(), encoding="utf-8")
     for name, value in {
-        "EXOMEM_STATE_ROOT": str(state_dir / "product"),
-        "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": module.LEASE_VAULT_ID,
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": module.LEASE_REPLICA_ID,
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease",
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state_dir),
-        "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN": "operator",
+        "EVERMATTER_STATE_ROOT": str(state_dir / "product"),
+        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": module.LEASE_VAULT_ID,
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": module.LEASE_REPLICA_ID,
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state_dir),
+        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "operator",
     }.items():
         monkeypatch.setenv(name, value)
     with coordinator(state_dir / module.LEASE_DATABASE_NAME):
@@ -337,7 +337,7 @@ def _enrol_store(
             "create", "--vault", str(vault), "--manifest-path", manifest_path(),
             "--manifest-file", str(manifest), "--why", "disposable acceptance store",
         ]) == 0
-    monkeypatch.delenv("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN")
+    monkeypatch.delenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
 
 
 def test_direct_mode_serves_a_collection_store_before_it_prepares_collections(
@@ -361,8 +361,8 @@ def test_direct_mode_serves_a_collection_store_before_it_prepares_collections(
         module.readiness.unmanage_runtime()
 
     assert [case["terminal_outcome"] for case in report["cases"]] == ["ok"] * 8
-    assert "EXOMEM_WRITER_LEASE_URL" in module.os.environ  # the caller's own value, put back
-    assert module.os.environ["EXOMEM_WRITER_LEASE_URL"] == "http://localhost"
+    assert "EVERMATTER_WRITER_LEASE_URL" in module.os.environ  # the caller's own value, put back
+    assert module.os.environ["EVERMATTER_WRITER_LEASE_URL"] == "http://localhost"
 
 
 def test_direct_mode_refuses_a_copied_store_with_the_products_adoption_instruction(
@@ -372,8 +372,8 @@ def test_direct_mode_refuses_a_copied_store_with_the_products_adoption_instructi
     module = _acceptance()
     _enrol_store(module, vault, tmp_path / "owner-state", monkeypatch)
     state_dir = tmp_path / "acceptance-state"
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state_dir / "product"))
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_dir / "product"))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(state_dir))
     before = {path: path.read_bytes() for path in vault.rglob("*.md")}
     try:
         with pytest.raises(SystemExit, match=r"COLLECTION_STORE_ADOPTION_REQUIRED.*adopt-local.*leases\.sqlite"):
@@ -418,7 +418,7 @@ def test_an_ordinary_retry_is_retrying_not_stuck(tmp_path: Path) -> None:
     will claim it on the very next pass. A predicate reading "attempted, and
     carrying a code" therefore condemned the healthy common case.
     """
-    from exomem import derived_receipts
+    from evermatter import derived_receipts
 
     module = _acceptance()
     now = time.time()
@@ -463,7 +463,7 @@ def test_a_live_claim_is_visible_rather_than_silently_converged(
     and to `stuck` (it has never been attempted), so a run would otherwise
     report a clean convergence over work nobody is doing.
     """
-    from exomem import derived_receipts
+    from evermatter import derived_receipts
 
     module = _acceptance()
     vault_root = tmp_path / "parked"
@@ -485,7 +485,7 @@ def test_converge_checks_the_deadline_after_every_pass(
 ) -> None:
     """A pass is bounded by the product's own allowance and then re-checked.
 
-    The allowance is per-machine -- `mode.resolve_mode()` reads `EXOMEM_MODE`,
+    The allowance is per-machine -- `mode.resolve_mode()` reads `EVERMATTER_MODE`,
     then `~/.exomem/config.json` -- so this asserts the harness uses whatever
     the scheduler would use here and *reports* it, rather than pinning a number
     that is only true on the box the test happens to run on. A hard-coded 32
@@ -790,17 +790,17 @@ def test_warm_p95_enforces_the_shared_strict_bar(operation: str) -> None:
 
 
 def test_installed_proof_refuses_the_source_import() -> None:
-    import exomem
+    import evermatter
 
     module = _acceptance()
     with pytest.raises(SystemExit, match="non-editable installed"):
         module._package_identity("installed")
     identity = module._package_identity("source")
     assert identity["mode"] == "source"
-    assert identity["version"] == exomem.__version__
+    assert identity["version"] == evermatter.__version__
     import hashlib
 
-    origin_hash = hashlib.sha256(str(Path(exomem.__file__).resolve()).encode()).hexdigest()
+    origin_hash = hashlib.sha256(str(Path(evermatter.__file__).resolve()).encode()).hexdigest()
     assert identity["origin_sha256"] == origin_hash
     assert identity["source_revision"]
 
@@ -809,7 +809,7 @@ def test_disposable_measurement_refuses_conflicting_ambient_vault(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _acceptance()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(tmp_path / "other-vault"))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path / "other-vault"))
     with pytest.raises(SystemExit, match="conflicting ambient vault"):
         module.measure(
             tmp_path / "vault", transport="direct", samples_per_operation=1,
@@ -821,7 +821,7 @@ def test_disposable_measurement_keeps_implicit_writer_state_private(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _acceptance()
-    for name in ("EXOMEM_VAULT_PATH", "EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR"):
+    for name in ("EVERMATTER_VAULT_PATH", "EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR"):
         monkeypatch.delenv(name, raising=False)
     state = tmp_path / "state"
 
@@ -888,11 +888,11 @@ def isolated_connector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     module = _acceptance()
     root, state = tmp_path / "vault", tmp_path / "state"
-    for key in ("EXOMEM_VAULT_PATH", "EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR"):
+    for key in ("EVERMATTER_VAULT_PATH", "EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR"):
         monkeypatch.delenv(key, raising=False)
     environment = {
-        "EXOMEM_VAULT_PATH": str(root), "EXOMEM_STATE_ROOT": str(state / "product"),
-        "EXOMEM_WRITER_LEASE_STATE_DIR": str(state), "EXOMEM_INSTANCE_ID": "disposable-test",
+        "EVERMATTER_VAULT_PATH": str(root), "EVERMATTER_STATE_ROOT": str(state / "product"),
+        "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state), "EVERMATTER_INSTANCE_ID": "disposable-test",
     }
     namespaces = {"/proc/self/ns/net": "net:[2]", "/proc/4321/ns/net": "net:[2]"}
     health = {"status": "ready", "instance_id": "disposable-test", "release": "test-release",
@@ -928,8 +928,8 @@ def isolated_connector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize("missing", [
-    "pid", "host-namespace", "url", "host-network", "other-network", "host-interface", "EXOMEM_VAULT_PATH",
-    "EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR", "EXOMEM_INSTANCE_ID", "health-instance",
+    "pid", "host-namespace", "url", "host-network", "other-network", "host-interface", "EVERMATTER_VAULT_PATH",
+    "EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR", "EVERMATTER_INSTANCE_ID", "health-instance",
 ])
 def test_connector_refuses_unproven_service_before_any_fixture_write(isolated_connector, monkeypatch, missing):
     module, root, state, environment, namespaces, health = isolated_connector
@@ -1280,6 +1280,6 @@ def test_write_acceptance_requires_an_explicit_vault() -> None:
 
 
 def test_connector_acceptance_requires_its_endpoint(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_CONNECTOR_URL", raising=False)
+    monkeypatch.delenv("EVERMATTER_CONNECTOR_URL", raising=False)
     with pytest.raises(SystemExit, match="connector transport requires"):
         _acceptance().main(["--transport", "connector", "--vault", str(tmp_path)])

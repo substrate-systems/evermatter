@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import note as note_module
-from exomem import relation_review
+from evermatter import note as note_module
+from evermatter import relation_review
 
 TODAY = dt.date(2026, 5, 18)
 
@@ -219,7 +219,7 @@ def test_note_slug_truncation_emits_warning(
         "opponent-controlled meetings spanning multiple jurisdictions "
         "and overlapping privilege regimes for the discovery period"
     )
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     result = note_module.note(
         vault,
         content="# title H1\n\n## Claim\n\nBody.\n",
@@ -270,7 +270,7 @@ def test_note_returns_authoritative_slug_when_title_truncated(
         "opponent-controlled meetings spanning multiple jurisdictions "
         "and overlapping privilege regimes for the discovery period"
     )
-    monkeypatch.setenv("EXOMEM_FILENAME_STYLE", "slug")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
     result = note_module.note(
         vault,
         content="# title H1\n\n## Claim\n\nBody.\n",

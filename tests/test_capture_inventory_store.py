@@ -13,16 +13,16 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import commands, embeddings, schema, semantic_contract, semantic_drain, source_capture
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import read
+from evermatter import commands, embeddings, schema, semantic_contract, semantic_drain, source_capture
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import read
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="The offline-owner lease is Linux-only")
 
 
 @pytest.fixture(autouse=True)
 def corpus_cache(monkeypatch):
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
 
 
 def test_repeated_capture_reuses_unprojected_canonical_source(served, encoder):
@@ -106,7 +106,7 @@ def test_bound_inventory_traverses_stored_revisions_and_recovers_without_encodin
     assert len(encoder.texts) == before
     assert reads == []
     record_property("inventory_store_request_source_reads", len(reads))
-    from exomem.embedding_index import StoreStamp
+    from evermatter.embedding_index import StoreStamp
 
     with read.snapshot(served) as view:
         metadata = view.page_meta(paths[0])
@@ -138,8 +138,8 @@ def test_store_bound_inventory_has_constant_sql_and_zero_source_reads_for_two_an
 
     import yaml
 
-    from exomem import vault as vault_module
-    from exomem.vault_store import write
+    from evermatter import vault as vault_module
+    from evermatter.vault_store import write
 
     saved = commands.op_capture_source(served, schema.load_source_schema(served), title="Inventory reference", source_kind="session",
                                        source_identity={"system": "inventory-reference", "record_id": "record-000", "revision": "one"},
@@ -191,8 +191,8 @@ def test_store_bound_inventory_has_constant_sql_and_zero_source_reads_for_two_an
 
 def test_slow_inventory_proof_yields_a_turn_to_real_store_mutation_debt(served, encoder, monkeypatch):
     """A backlog of expensive cold proofs must not postpone newly captured Source indexing indefinitely."""
-    from exomem import capture_inventory
-    from exomem.governance.principal import library_scope
+    from evermatter import capture_inventory
+    from evermatter.governance.principal import library_scope
 
     for record in ("older-a", "older-b"):
         commands.op_capture_source(served, schema.load_source_schema(served), title=record, source_kind="session",

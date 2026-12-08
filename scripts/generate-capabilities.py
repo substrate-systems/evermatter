@@ -14,7 +14,7 @@ SRC_PATH = REPO_ROOT / "src"
 
 def _load_commands():
     sys.path.insert(0, str(SRC_PATH))
-    from exomem import commands
+    from evermatter import commands
 
     return commands
 
@@ -76,7 +76,7 @@ def build_capabilities_markdown() -> str:
     cli_commands = list(commands.product_commands_for("cli", expose_tier2=True))
     hand_registered = sorted(commands.HAND_REGISTERED_EXCEPTIONS)
     mcp_tools = {}
-    from exomem.command_surface import listed_names
+    from evermatter.command_surface import listed_names
 
     for command in mcp_generated:
         for name in listed_names(command, "grouped"):
@@ -87,7 +87,7 @@ def build_capabilities_markdown() -> str:
         "",
         "# Capabilities",
         "",
-        "This file is generated from `src/exomem/commands.py`.",
+        "This file is generated from `src/evermatter/commands.py`.",
         "Run `uv run python scripts/generate-capabilities.py` to refresh it.",
         "Run `uv run python scripts/generate-capabilities.py --check` to verify it is current.",
         "",

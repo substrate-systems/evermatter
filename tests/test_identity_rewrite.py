@@ -22,10 +22,10 @@ from test_maintenance_jobs import (
 )
 from test_maintenance_jobs import server as maintenance_server  # noqa: F401 - the real door
 
-from exomem import commands, identity_rewrite, memory_refs, preserve
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
-from exomem.page_journal import PageJournal
+from evermatter import commands, identity_rewrite, memory_refs, preserve
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.page_journal import PageJournal
 
 NOTES = "Knowledge Base/Notes"
 LEGACY, CURRENT = "exomem_id", "evermatter_id"
