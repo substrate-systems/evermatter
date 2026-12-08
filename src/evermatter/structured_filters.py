@@ -325,6 +325,12 @@ FOREIGN_ENTRY = _ForeignEntry()
 #: Closed filter field names that the filter schema declares, not vocabulary.
 ENTRY_AXES: Final = frozenset({"unit.category", "unit.kind"})
 
+#: Date-bound keys a filter object may carry for the search shortcut of the same
+#: name. They compile into `page.updated` predicates rather than naming fields in
+#: the namespaced filter grammar.
+# nosemgrep: ep-word-set -- closed wire keys this module maps onto its own shortcuts, not customer vocabulary
+_FILTER_DATE_SHORTCUTS = frozenset({"updated_after", "updated_before", "recency_days"})
+
 
 def requires_one_of(plan: FilterPlan, field: str, allowed: AbstractSet[str]) -> bool:
     """Whether the plan admits only pages whose `field` is one of `allowed`.
@@ -351,6 +357,49 @@ def requires_one_of(plan: FilterPlan, field: str, allowed: AbstractSet[str]) -> 
     return False
 
 
+def _split_filter_date_shortcuts(expression: Any) -> tuple[Any, dict[str, Any]]:
+    """The top-level date shortcuts carried inside a filter object, and the rest.
+
+    They are request conveniences, not logical fields: extraction keeps them out
+    of `$and`/`$or` shape validation and compiles them once with the explicit
+    search parameters.
+    """
+    if not isinstance(expression, Mapping):
+        return expression, {}
+    carried: dict[str, Any] = {}
+    remainder: dict[Any, Any] = {}
+    for key, value in expression.items():
+        if isinstance(key, str) and key in _FILTER_DATE_SHORTCUTS:
+            carried[key] = value
+        else:
+            remainder[key] = value
+    return remainder, carried
+
+
+def _merge_date_shortcuts(
+    shortcuts: FilterShortcuts,
+    carried: Mapping[str, Any],
+) -> FilterShortcuts:
+    """One value for each date bound, whether it arrived in `filters` or as a parameter."""
+    if not carried:
+        return shortcuts
+    updates: dict[str, Any] = {}
+    for name, value in carried.items():
+        existing = getattr(shortcuts, name)
+        if existing is not None:
+            if type(existing) is type(value) and existing == value:
+                continue
+            raise _error(
+                "INVALID_FILTER_VALUE",
+                f"$.{name}",
+                f"{name} is set in filters and as a search parameter with different values",
+                "one value for the same date bound",
+                f"Keep only one {name} value or make both values identical.",
+            )
+        updates[name] = value
+    return dataclasses.replace(shortcuts, **updates) if updates else shortcuts
+
+
 def compile_filter(
     expression: Any,
     *,
@@ -361,6 +410,10 @@ def compile_filter(
     unit_instance: str = PUBLIC_INSTANCE,
 ) -> FilterPlan:
     """Validate and normalize a generic expression plus legacy shortcuts.
+
+    Top-level `updated_after`, `updated_before` and `recency_days` keys are
+    search conveniences rather than fields: they compile with the explicit
+    shortcut parameters, and a different value in both places is a conflict.
 
     `unit_instance` is the instance the resolvers read; unit values compile
     to its entries. `resolve_dimension` turns a dimension label into its key and refuses a name
@@ -376,8 +429,10 @@ def compile_filter(
             "Pass a namespaced field expression or logical object.",
         )
     _bounded_json(generic, path="$", code="FILTER_TOO_LARGE")
+    generic, carried_dates = _split_filter_date_shortcuts(generic)
 
-    active_shortcuts = shortcuts or FilterShortcuts()
+    requested_shortcuts = shortcuts or FilterShortcuts()
+    active_shortcuts = _merge_date_shortcuts(requested_shortcuts, carried_dates)
     _bounded_json(
         {
             key: value
@@ -404,7 +459,23 @@ def compile_filter(
 
     state = _ParseState()
     root = _parse_expression(generic, path="$", depth=0, state=state)
-    shortcut_nodes = _compile_shortcuts(active_shortcuts, state=state)
+    try:
+        shortcut_nodes = _compile_shortcuts(active_shortcuts, state=state)
+    except FilterError as error:
+        # A date bound that arrived inside `filters` keeps that location in its
+        # validation path; `$.shortcuts` is where the merged plan puts it, not
+        # a place the caller wrote.
+        for name in carried_dates:
+            prefix = f"$.shortcuts.{name}"
+            if error.path.startswith(prefix) and getattr(requested_shortcuts, name) is None:
+                raise FilterError(
+                    error.code,
+                    f"$.{name}{error.path[len(prefix):]}",
+                    error.message,
+                    expected=error.expected,
+                    remediation=error.remediation,
+                ) from error
+        raise
     children = ([root] if root is not None else []) + shortcut_nodes
     structural = _normalize_node(_all_of(children))
     if state.collection_value_count > MAX_TOTAL_VALUES:

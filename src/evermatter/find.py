@@ -2232,8 +2232,13 @@ def find(
         )
     # Keep the date bounds after the legacy arguments are cleared below: the
     # typed plan does the filtering, but reporting *which* bound could not be
-    # decided still needs the original values.
-    bound_after, bound_before = updated_after, updated_before
+    # decided still needs the original values. The same bound may have arrived
+    # inside `filters`; compilation has already validated it and refused any
+    # conflicting duplicate, so the raw value is safe to keep for reporting.
+    filter_bound_after = filters.get("updated_after") if isinstance(filters, Mapping) else None
+    filter_bound_before = filters.get("updated_before") if isinstance(filters, Mapping) else None
+    bound_after = updated_after if updated_after is not None else filter_bound_after
+    bound_before = updated_before if updated_before is not None else filter_bound_before
     if filter_plan.root is not None:
         # Every shortcut is now represented in the shared typed plan.  Clear
         # the legacy arguments so no lane applies a second, divergent filter.
