@@ -116,7 +116,7 @@ def seed_vault(vault_root: Path, *, unbound: bool = False) -> dict[str, str]:
     active work-item with no parent initiative, so the chain is what "committed
     work" means in this product.
     """
-    from exomem import planning, records
+    from evermatter import planning, records
 
     kb = vault_root / "Knowledge Base"
     kb.mkdir(parents=True, exist_ok=True)
@@ -145,7 +145,7 @@ def seed_vault(vault_root: Path, *, unbound: bool = False) -> dict[str, str]:
 
 def collections_plan_ref(plan_id: str) -> str:
     """The seeded initiative's reference, handed back by `seed_vault` itself."""
-    from exomem import structured_collections as collections
+    from evermatter import structured_collections as collections
 
     return collections.plan_ref(PLANNING_ID, plan_id)
 
@@ -155,8 +155,8 @@ INITIATIVE_TITLE = "Delivery initiative"
 
 
 def _seed_parent_chain(vault_root: Path) -> str:
-    from exomem import planning
-    from exomem import structured_collections as collections
+    from evermatter import planning
+    from evermatter import structured_collections as collections
 
     outcome = planning.add(
         vault_root,
@@ -195,8 +195,8 @@ def initiative_ref(vault_root: Path) -> str:
     vault asked about: a process-global kept the fixture from surviving a vault
     that was copied, restored, or seeded by anything but this call.
     """
-    from exomem import record_formats
-    from exomem import structured_collections as collections
+    from evermatter import record_formats
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(vault_root, vault_root / PLANNING_PATH)
     for record in record_formats.load_adapter(vault_root, manifest).read().records:
@@ -212,7 +212,7 @@ def queue_item(vault_root: Path, title: str, **fields: Any) -> dict[str, Any]:
     machine refuses to complete an uncommitted inbox item, and the case under
     test is an outcome landing on work the vault actually intends.
     """
-    from exomem import planning
+    from evermatter import planning
 
     item = {
         "title": title,
@@ -233,8 +233,8 @@ def settle_item(
     The guards are read fresh rather than carried from the `add` receipt: any
     other write moves the container, and a real caller reads before it writes.
     """
-    from exomem import planning, record_formats, records
-    from exomem import structured_collections as collections
+    from evermatter import planning, record_formats, records
+    from evermatter import structured_collections as collections
 
     manifest = collections.load_manifest(vault_root, vault_root / PLANNING_PATH)
     snapshot = record_formats.load_adapter(vault_root, manifest).read()
@@ -262,7 +262,7 @@ def report_event(
     collection: str = RECORDS_PATH,
 ) -> dict[str, Any]:
     """Append one observed event that joins to a queued deliverable by title."""
-    from exomem import records
+    from evermatter import records
 
     return records.append_record(
         vault_root,

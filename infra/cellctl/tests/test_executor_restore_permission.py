@@ -16,16 +16,16 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from exomem import cloud_executor_service as service
-from exomem import cloud_grant, cloud_restore_executor
-from exomem.cloud_restore_executor import (
+from evermatter import cloud_executor_service as service
+from evermatter import cloud_grant, cloud_restore_executor
+from evermatter.cloud_restore_executor import (
     EXECUTOR_SIGNATURE_HEADER,
     RestorePermissionIssuer,
     SubstrateSigner,
     WorkerNames,
 )
-from exomem.cloud_restore_permission import RESTORE_PERMISSION_PATH
-from exomem.cloud_writer_fence import WriterFenceJournal
+from evermatter.cloud_restore_permission import RESTORE_PERMISSION_PATH
+from evermatter.cloud_writer_fence import WriterFenceJournal
 from prometheus_client import CollectorRegistry
 
 from tests.test_writer_fence import _bind
@@ -108,7 +108,7 @@ async def _worker_route(cell_db):
             audience=AUDIENCE, grant_public_key=substrate.public_key, worker_names=lambda _fence: NAMES,
             physical_device_id=physical_device_id,
         )
-        app = service.restore_app(issuer, CollectorRegistry())
+        app = service.executor_app(service.restore_route(issuer, CollectorRegistry()))
         body = {"cell_id": cell, "operation_id": str(fence.attempt_id), "pod_uid": str(pod), "process_nonce": str(nonce)}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
             async def ask() -> httpx.Response:

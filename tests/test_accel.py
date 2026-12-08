@@ -1,4 +1,4 @@
-"""Device-selection matrix for `exomem.accel` — CUDA > MPS > CPU with per-model policy.
+"""Device-selection matrix for `evermatter.accel` — CUDA > MPS > CPU with per-model policy.
 
 Hardware-independent: `torch.cuda.is_available` and `accel._mps_available` are
 monkeypatched so every branch (CUDA / MPS / CPU / overrides / ASR-avoidance) is
@@ -13,31 +13,31 @@ import types
 
 import pytest
 
-from exomem import accel, cuda_containment
+from evermatter import accel, cuda_containment
 
 _ENV_KEYS = (
-    "EXOMEM_DEVICE",
-    "EXOMEM_TORCH_DEVICE",
-    "EXOMEM_EMBED_DEVICE",
-    "EXOMEM_CLIP_DEVICE",
-    "EXOMEM_VOICE_DEVICE",
-    "EXOMEM_ASR_DEVICE",
-    "EXOMEM_DIARIZE_DEVICE",
-    "EXOMEM_MODE",
-    "EXOMEM_QUIET_MODE",
-    "EXOMEM_GPU_MIN_FREE_GB",
-    "EXOMEM_DISABLE_MEDIA_EXTRACTION",
+    "EVERMATTER_DEVICE",
+    "EVERMATTER_TORCH_DEVICE",
+    "EVERMATTER_EMBED_DEVICE",
+    "EVERMATTER_CLIP_DEVICE",
+    "EVERMATTER_VOICE_DEVICE",
+    "EVERMATTER_ASR_DEVICE",
+    "EVERMATTER_DIARIZE_DEVICE",
+    "EVERMATTER_MODE",
+    "EVERMATTER_QUIET_MODE",
+    "EVERMATTER_GPU_MIN_FREE_GB",
+    "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
     "PYTORCH_ENABLE_MPS_FALLBACK",
-    "EXOMEM_ASR_BACKEND",
-    "EXOMEM_MLX_WHISPER_MODEL",
-    "EXOMEM_MPS_FP16",
+    "EVERMATTER_ASR_BACKEND",
+    "EVERMATTER_MLX_WHISPER_MODEL",
+    "EVERMATTER_MPS_FP16",
 )
 
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate every test from ambient device/env config. Mode resolves to `normal`
-    by default (conftest points EXOMEM_CONFIG_PATH at an empty tmp path)."""
+    by default (conftest points EVERMATTER_CONFIG_PATH at an empty tmp path)."""
     for key in _ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
 
@@ -63,9 +63,9 @@ def test_cloud_service_uses_cpu_even_with_stored_performance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _set_hw(monkeypatch, cuda=True, mps=True)
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert accel.select_device() == "cpu"
     assert accel.cuda_if_performance() == "cpu"  # diarizer uses this separate route
 
@@ -95,7 +95,7 @@ def test_no_torch_is_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_quiet_mode_forces_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=True)  # even with both accelerators present
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     assert accel.select_device() == "cpu"
 
 
@@ -103,26 +103,26 @@ def test_quiet_mode_forces_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_performance_mode_selects_cuda_when_capable(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=8.0)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert accel.select_device() == "cuda"
 
 
 def test_performance_mode_degrades_to_cpu_on_marginal_vram(monkeypatch: pytest.MonkeyPatch) -> None:
     """Marginal-VRAM guard: a GPU busy with a game (little free VRAM) → CPU, not OOM."""
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=0.5)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert accel.select_device() == "cpu"
 
 
 def test_performance_mode_falls_back_to_mps_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=False, mps=True)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert accel.select_device() == "mps"
 
 
 def test_mode_alias_gpu_maps_to_performance(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=8.0)
-    monkeypatch.setenv("EXOMEM_MODE", "gpu")  # alias for performance
+    monkeypatch.setenv("EVERMATTER_MODE", "gpu")  # alias for performance
     assert accel.select_device() == "cuda"
 
 
@@ -135,29 +135,29 @@ def test_auto_mps_false_skips_mps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_auto_mps_false_still_honors_explicit_override(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=False, mps=True)
-    monkeypatch.setenv("EXOMEM_VOICE_DEVICE", "mps")
-    assert accel.select_device(override_env="EXOMEM_VOICE_DEVICE", auto_mps=False) == "mps"
+    monkeypatch.setenv("EVERMATTER_VOICE_DEVICE", "mps")
+    assert accel.select_device(override_env="EVERMATTER_VOICE_DEVICE", auto_mps=False) == "mps"
 
 
 # ---- explicit device values: verbatim, with gpu/auto sentinels ----
 
 def test_per_model_override_short_circuits(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_CLIP_DEVICE", "cpu")
-    assert accel.select_device(override_env="EXOMEM_CLIP_DEVICE") == "cpu"
+    monkeypatch.setenv("EVERMATTER_CLIP_DEVICE", "cpu")
+    assert accel.select_device(override_env="EVERMATTER_CLIP_DEVICE") == "cpu"
 
 
 def test_global_override_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_DEVICE", "cpu")
     assert accel.select_device() == "cpu"
 
 
 def test_legacy_torch_device_alias_forces_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Back-compat door: an explicit EXOMEM_TORCH_DEVICE=cuda keeps GPU verbatim,
+    """Back-compat door: an explicit EVERMATTER_TORCH_DEVICE=cuda keeps GPU verbatim,
     unconditionally (no headroom probe) — existing GPU users are undisturbed."""
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=0.1)  # verbatim ignores headroom
-    monkeypatch.setenv("EXOMEM_TORCH_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_TORCH_DEVICE", "cuda")
     assert accel.select_device() == "cuda"
 
 
@@ -166,21 +166,21 @@ def test_a_process_with_no_visible_cuda_device_loads_an_explicit_cuda_model_on_t
 ) -> None:
     """The serving worker and a media child denied the GPU both list no device; a CUDA model would fail to load."""
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_DEVICE", "cuda:1")
+    monkeypatch.setenv("EVERMATTER_DEVICE", "cuda:1")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     accel._warn_cuda_unavailable.cache_clear()
 
     with caplog.at_level("WARNING", logger=accel.log.name):
         assert [accel.select_device(), accel.select_device()] == ["cpu", "cpu"]
 
-    assert [record.getMessage().count("EXOMEM_DEVICE=cuda:1") for record in caplog.records] == [1]
+    assert [record.getMessage().count("EVERMATTER_DEVICE=cuda:1") for record in caplog.records] == [1]
 
 
 def test_a_media_child_denied_the_gpu_says_why_when_it_loads_a_cuda_model_on_the_cpu(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_DEVICE", "cuda")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.setenv(
         cuda_containment.PREFLIGHT_FAILURE_ENV, "GPU preflight died with SIGSEGV during torch CUDA initialization"
@@ -196,24 +196,24 @@ def test_a_media_child_denied_the_gpu_says_why_when_it_loads_a_cuda_model_on_the
 
 
 def test_device_gpu_sentinel_is_probe_gated(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`EXOMEM_DEVICE=gpu` opts in politely: uses CUDA only if capable, else degrades."""
+    """`EVERMATTER_DEVICE=gpu` opts in politely: uses CUDA only if capable, else degrades."""
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=8.0)
-    monkeypatch.setenv("EXOMEM_DEVICE", "gpu")
+    monkeypatch.setenv("EVERMATTER_DEVICE", "gpu")
     assert accel.select_device() == "cuda"
-    monkeypatch.setenv("EXOMEM_GPU_MIN_FREE_GB", "16")  # now marginal
+    monkeypatch.setenv("EVERMATTER_GPU_MIN_FREE_GB", "16")  # now marginal
     assert accel.select_device() == "cpu"
 
 
 def test_per_model_override_beats_global(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=False, mps=False)
-    monkeypatch.setenv("EXOMEM_DEVICE", "cpu")
-    monkeypatch.setenv("EXOMEM_CLIP_DEVICE", "cuda")
-    assert accel.select_device(override_env="EXOMEM_CLIP_DEVICE") == "cuda"
+    monkeypatch.setenv("EVERMATTER_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_CLIP_DEVICE", "cuda")
+    assert accel.select_device(override_env="EVERMATTER_CLIP_DEVICE") == "cuda"
 
 
 def test_explicit_mps_override_arms_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_DEVICE", "mps")
+    monkeypatch.setenv("EVERMATTER_DEVICE", "mps")
     assert accel.select_device() == "mps"
     assert os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK") == "1"
 
@@ -251,9 +251,9 @@ def test_gpu_usable_false_on_marginal_vram(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_gpu_usable_threshold_env(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=1.5)
-    monkeypatch.setenv("EXOMEM_GPU_MIN_FREE_GB", "1")
+    monkeypatch.setenv("EVERMATTER_GPU_MIN_FREE_GB", "1")
     assert accel.gpu_usable() is True
-    monkeypatch.setenv("EXOMEM_GPU_MIN_FREE_GB", "3")
+    monkeypatch.setenv("EVERMATTER_GPU_MIN_FREE_GB", "3")
     assert accel.gpu_usable() is False
 
 
@@ -278,15 +278,15 @@ def test_gpu_usable_no_torch(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_avoid_cuda_when_asr_active_falls_to_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")  # so CUDA is even considered
-    # ASR active = EXOMEM_DISABLE_MEDIA_EXTRACTION unset (cleared by the fixture).
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")  # so CUDA is even considered
+    # ASR active = EVERMATTER_DISABLE_MEDIA_EXTRACTION unset (cleared by the fixture).
     assert accel.select_device(avoid_cuda_when_asr=True) == "cpu"
 
 
 def test_avoid_cuda_when_asr_disabled_keeps_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
-    monkeypatch.setenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", "1")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", "1")
     assert accel.select_device(avoid_cuda_when_asr=True) == "cuda"
 
 
@@ -311,7 +311,7 @@ def test_pipeline_device_mps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_pipeline_device_cuda_in_performance_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_hw(monkeypatch, cuda=True, mps=False, free_gb=8.0)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     assert accel.pipeline_device() == 0
 
 
@@ -327,7 +327,7 @@ def test_get_transcriber_is_faster_whisper_and_keeps_engine_label(
 ) -> None:
     """The seam ships one backend today; it must preserve the `faster-whisper:<model>`
     provenance label that sidecars and tests depend on."""
-    from exomem import extract
+    from evermatter import extract
 
     class _Seg:
         text, start, end = "hi", 0.0, 1.0
@@ -379,7 +379,7 @@ def test_mlx_backend_normalizes_segments_and_engine_label(monkeypatch: pytest.Mo
     the extractor consumes, and stamps an `mlx-whisper:<model>` provenance label."""
     from pathlib import Path
 
-    from exomem import extract
+    from evermatter import extract
 
     capture: dict = {}
     _fake_fw_decode(monkeypatch, [0.0, 0.0, 0.0])
@@ -403,7 +403,7 @@ def test_mlx_backend_normalizes_segments_and_engine_label(monkeypatch: pytest.Mo
 def test_mlx_backend_forwards_a_requested_language(monkeypatch: pytest.MonkeyPatch) -> None:
     from pathlib import Path
 
-    from exomem import extract
+    from evermatter import extract
 
     capture: dict = {}
     _fake_fw_decode(monkeypatch, [0.0])
@@ -419,7 +419,7 @@ def test_mlx_load_audio_falls_back_to_path_without_faster_whisper(
 ) -> None:
     from pathlib import Path
 
-    from exomem import extract
+    from evermatter import extract
 
     monkeypatch.setitem(sys.modules, "faster_whisper", None)
     monkeypatch.setitem(sys.modules, "faster_whisper.audio", None)
@@ -431,7 +431,7 @@ def test_mlx_backend_missing_dep_raises_extraction_unavailable(
 ) -> None:
     from pathlib import Path
 
-    from exomem import extract
+    from evermatter import extract
 
     monkeypatch.setitem(sys.modules, "mlx_whisper", None)  # import mlx_whisper → ImportError
     with pytest.raises(extract.ExtractionUnavailable):
@@ -439,16 +439,16 @@ def test_mlx_backend_missing_dep_raises_extraction_unavailable(
 
 
 def test_get_transcriber_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import extract
+    from evermatter import extract
 
     # Explicit override wins over auto-detection.
-    monkeypatch.setenv("EXOMEM_ASR_BACKEND", "mlx")
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "mlx")
     assert isinstance(extract.get_transcriber(), extract.MlxWhisperBackend)
-    monkeypatch.setenv("EXOMEM_ASR_BACKEND", "faster-whisper")
+    monkeypatch.setenv("EVERMATTER_ASR_BACKEND", "faster-whisper")
     assert isinstance(extract.get_transcriber(), extract.FasterWhisperBackend)
 
     # Auto: MLX on Apple Silicon (mlx-whisper importable), else faster-whisper.
-    monkeypatch.delenv("EXOMEM_ASR_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_ASR_BACKEND", raising=False)
     monkeypatch.setattr(extract, "_mlx_available", lambda: True)
     assert isinstance(extract.get_transcriber(), extract.MlxWhisperBackend)
     monkeypatch.setattr(extract, "_mlx_available", lambda: False)
@@ -459,8 +459,8 @@ def test_get_transcriber_selection(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_maybe_half_only_on_mps_and_respects_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
     """bge/CLIP run fp16 on MPS only (CPU fp16 is emulated; CUDA keeps fp32 for parity),
-    and EXOMEM_MPS_FP16=0 opts out."""
-    from exomem import embeddings
+    and EVERMATTER_MPS_FP16=0 opts out."""
+    from evermatter import embeddings
 
     class _Model:
         def __init__(self):
@@ -470,24 +470,24 @@ def test_maybe_half_only_on_mps_and_respects_toggle(monkeypatch: pytest.MonkeyPa
             self.halved = True
             return self
 
-    monkeypatch.delenv("EXOMEM_MPS_FP16", raising=False)
+    monkeypatch.delenv("EVERMATTER_MPS_FP16", raising=False)
     assert embeddings._maybe_half(_Model(), "mps").halved is True
     assert embeddings._maybe_half(_Model(), "cpu").halved is False
     assert embeddings._maybe_half(_Model(), "cuda").halved is False
 
-    monkeypatch.setenv("EXOMEM_MPS_FP16", "0")
+    monkeypatch.setenv("EVERMATTER_MPS_FP16", "0")
     assert embeddings._maybe_half(_Model(), "mps").halved is False
 
 
 def test_maybe_half_swallows_conversion_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failing .half() must never break model load — return the original model, fp32."""
-    from exomem import embeddings
+    from evermatter import embeddings
 
     class _Boom:
         def half(self):
             raise RuntimeError("mps fp16 unsupported for this op")
 
-    monkeypatch.delenv("EXOMEM_MPS_FP16", raising=False)
+    monkeypatch.delenv("EVERMATTER_MPS_FP16", raising=False)
     m = _Boom()
     assert embeddings._maybe_half(m, "mps") is m  # original returned, no raise
 
@@ -502,19 +502,19 @@ def test_cuda_if_performance_cpu_by_default(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_cuda_if_performance_quiet_is_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     assert accel.cuda_if_performance() == "cpu"
 
 
 def test_cuda_if_performance_performance_capable_is_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     assert accel.cuda_if_performance() == "cuda"
 
 
 def test_cuda_if_performance_performance_marginal_is_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: False)
     assert accel.cuda_if_performance() == "cpu"
 
@@ -539,7 +539,7 @@ def test_bulk_device_default_none_when_incapable(monkeypatch: pytest.MonkeyPatch
 
 
 def test_bulk_device_quiet_stays_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     assert accel.bulk_device() is None  # don't grab the GPU mid-game
 
@@ -547,29 +547,29 @@ def test_bulk_device_quiet_stays_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---- extract._device: ASR is now mode-aware (was bare torch.cuda.is_available) ----
 
 def test_asr_device_cpu_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import extract
+    from evermatter import extract
 
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     assert extract._device() == "cpu"  # normal mode → CPU even with a capable GPU
 
 
 def test_asr_device_cuda_in_performance(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import extract
+    from evermatter import extract
 
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     assert extract._device() == "cuda"
 
 
 def test_asr_device_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    from exomem import extract
+    from evermatter import extract
 
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: False)
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cuda")
     assert extract._device() == "cuda"  # explicit verbatim wins over mode+probe
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "cpu")
     assert extract._device() == "cpu"
-    monkeypatch.setenv("EXOMEM_ASR_DEVICE", "auto")
+    monkeypatch.setenv("EVERMATTER_ASR_DEVICE", "auto")
     assert extract._device() == "cpu"  # auto probes; gpu_usable False → cpu
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     assert extract._device() == "cuda"  # auto + capable → cuda

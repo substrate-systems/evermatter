@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capabilities
-from exomem.governance import authorization_sessions, egress, scrubber
+from evermatter import capabilities
+from evermatter.governance import authorization_sessions, egress, scrubber
 
 
 class _FakeAlias:
@@ -66,7 +66,7 @@ MEMORY_REF = "exomem://note/kb-rrf-fusion-beats-score-normalization-a1b2c3"
 
 @pytest.fixture(autouse=True)
 def _clear_caches():
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -304,7 +304,7 @@ def test_a_continuity_token_crosses_the_boundary_intact() -> None:
     credential patterns still apply to it. A typed query page's `next_cursor`
     round-trips the same way, but only as the result's own key: a row field of
     that name is data and keeps the entropy heuristic."""
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     token = working_set_runtime.encode_continuity(
         identity="7f3a9c2e41d85b06",
@@ -339,9 +339,9 @@ def test_issued_query_cursor_survives_mcp_while_equal_user_text_is_scrubbed(
 
     from fastmcp import FastMCP
 
-    from exomem import command_surface, commands
-    from exomem.governance.principal import library_scope
-    from exomem.query_engine.cursors import CursorCodec
+    from evermatter import command_surface, commands
+    from evermatter.governance.principal import library_scope
+    from evermatter.query_engine.cursors import CursorCodec
 
     codec = CursorCodec(base64.urlsafe_b64encode(bytes(32)))
     binding = {name: str(index) * 64 for index, name in enumerate(
@@ -824,7 +824,7 @@ def test_scrubber_stays_on_for_a_blocked_policy(vault: Path) -> None:
         "options:\n  credential_scrubber: off\n",
         encoding="utf-8",
     )
-    from exomem.governance import policy as policy_module
+    from evermatter.governance import policy as policy_module
 
     assert policy_module.load(vault).blocked is True
     assert scrubber.enabled(vault) is True
@@ -898,8 +898,8 @@ def test_postfilter_blocked_policy_returns_no_content(vault: Path) -> None:
         "scope_ids: [\"01ARZ3NDEKTSV4RRFFQ69G5FAV\"]\naudience: external\nceiling: 9\n",
         encoding="utf-8",
     )
-    from exomem.governance import policy as policy_module
-    from exomem.governance.principal import most_restrictive_principal, request_scope
+    from evermatter.governance import policy as policy_module
+    from evermatter.governance.principal import most_restrictive_principal, request_scope
 
     assert policy_module.load(vault).blocked is True
     result = {"hits": [{"path": "Knowledge Base/Notes/Insights/x.md", "excerpt": "secret"}]}
@@ -910,11 +910,11 @@ def test_postfilter_blocked_policy_returns_no_content(vault: Path) -> None:
 
 def test_postfilter_is_registered_at_the_shared_dispatcher() -> None:
     """D1: the terminal filter must sit in `writer_lease.invoke_command`, not
-    in `bind_vault` — `bind_vault` is MCP-only and the `EXOMEM_RETRIEVE_INJECT`
+    in `bind_vault` — `bind_vault` is MCP-only and the `EVERMATTER_RETRIEVE_INJECT`
     hook deliberately travels the REST-then-CLI paths that skip it."""
     import inspect
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     source = inspect.getsource(writer_lease)
     assert "postfilter" in source, (
@@ -927,7 +927,7 @@ def test_every_product_command_resolves_to_a_registered_projector() -> None:
     """Coverage is registry-derived and DEFAULT-DENY: every command needs a
     declared projector kind unless it is on the explicit metadata-only
     opt-out."""
-    from exomem import commands
+    from evermatter import commands
 
     registry = {command.name: command for command in commands.COMMANDS}
     assert egress.unprojected_commands(registry) == ()
@@ -939,7 +939,7 @@ def test_a_new_command_without_a_projector_fails_the_check() -> None:
     backstop is removed is not a backstop — the previous version of this test
     handed a TUPLE of Command objects to a signature that declares a mapping,
     so the string intersection was always empty and it passed vacuously."""
-    from exomem import commands
+    from evermatter import commands
 
     registry = {command.name: command for command in commands.COMMANDS}
     registry["brand_new_content_surface"] = object()
@@ -952,7 +952,7 @@ def test_removing_a_projector_makes_boot_fail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Remove an existing projector and the assertion must refuse."""
-    from exomem import commands
+    from evermatter import commands
 
     registry = {command.name: command for command in commands.COMMANDS}
     patched = dict(egress._PROJECTORS)
@@ -967,7 +967,7 @@ def test_removing_a_projector_makes_boot_fail(
 def test_coverage_check_rejects_a_non_mapping_loudly() -> None:
     """The exact defect that made the old test vacuous: a sequence silently
     intersected to nothing instead of being rejected."""
-    from exomem import commands
+    from evermatter import commands
 
     with pytest.raises(TypeError, match="mapping"):
         egress.unprojected_commands(commands.COMMANDS)
@@ -994,7 +994,7 @@ def test_the_product_alias_layer_is_invisible_to_the_leaf_coverage_check() -> No
     them. Any alias layer that dispatches to leaves is a second registry
     with no coverage guarantee unless it gets its own default-deny check.
     """
-    from exomem import commands
+    from evermatter import commands
 
     leaves = {command.name for command in commands.COMMANDS}
     aliases = {command.name for command in commands.PRODUCT_COMMANDS}
@@ -1005,7 +1005,7 @@ def test_every_product_alias_resolves_to_a_registered_projector() -> None:
     """Default-deny over the ALIAS registry: an alias is covered only when
     every route it dispatches to reaches a covered leaf, or when the alias
     itself is on the explicit metadata-only opt-out."""
-    from exomem import commands
+    from evermatter import commands
 
     aliases = {command.name: command for command in commands.PRODUCT_COMMANDS}
     leaves = {command.name: command for command in commands.COMMANDS}
@@ -1016,7 +1016,7 @@ def test_every_product_alias_resolves_to_a_registered_projector() -> None:
 def test_a_new_alias_without_a_projector_fails_the_check() -> None:
     """Planted defect, ALIAS layer: a product-facing name that routes nowhere
     and is not opted out must refuse the boot."""
-    from exomem import commands
+    from evermatter import commands
 
     aliases = {command.name: command for command in commands.PRODUCT_COMMANDS}
     leaves = {command.name: command for command in commands.COMMANDS}
@@ -1029,7 +1029,7 @@ def test_a_new_alias_without_a_projector_fails_the_check() -> None:
 def test_an_alias_routing_to_an_unprojected_leaf_fails_the_check() -> None:
     """The subtler defect: the alias HAS routes, but one of them reaches a
     leaf with no projector. Partial coverage is not coverage."""
-    from exomem import commands
+    from evermatter import commands
 
     aliases = {command.name: command for command in commands.PRODUCT_COMMANDS}
     leaves = {command.name: command for command in commands.COMMANDS}
@@ -1042,7 +1042,7 @@ def test_an_alias_routing_to_an_unprojected_leaf_fails_the_check() -> None:
 
 def test_alias_check_rejects_a_non_mapping_loudly() -> None:
     """Same vacuity trap the leaf check already closed."""
-    from exomem import commands
+    from evermatter import commands
 
     leaves = {command.name: command for command in commands.COMMANDS}
     with pytest.raises(TypeError, match="mapping"):
@@ -1054,7 +1054,7 @@ def test_removing_a_leaf_projector_breaks_the_aliases_that_route_to_it(
 ) -> None:
     """The alias check is not decorative: it inherits leaf coverage, so
     dropping the `hit` projector must surface at the alias that uses it."""
-    from exomem import commands
+    from evermatter import commands
 
     aliases = {command.name: command for command in commands.PRODUCT_COMMANDS}
     leaves = {command.name: command for command in commands.COMMANDS}
@@ -1069,7 +1069,7 @@ def test_alias_boot_assertion_runs_at_commands_import() -> None:
     must run the check at import so a bad alias fails the build."""
     import inspect
 
-    from exomem import commands
+    from evermatter import commands
 
     assert "assert_alias_projectors_registered" in inspect.getsource(commands)
 
@@ -1109,9 +1109,9 @@ def _seed_adoption_run(vault: Path, *, run_ref: str) -> None:
     run records which vault items it touched, and `status()` returns both
     verbatim.
     """
-    from exomem.adoption_run import AdoptionRunStore
+    from evermatter.adoption_run import AdoptionRunStore
 
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         AdoptionRunStore(vault).save(
@@ -1150,7 +1150,7 @@ def _read_import_resource(vault: Path, uri: str) -> str:
 
     from fastmcp import FastMCP
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     mcp = FastMCP("test-adoption")
     server_module.register_adoption_mcp(mcp, vault_root=vault, surface_descriptor=ADOPTION_SURFACE)
@@ -1166,7 +1166,7 @@ def _read_import_resource(vault: Path, uri: str) -> str:
 def _as_external_connector_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make `resolve_mcp_principal()` — the resolver the handler itself calls —
     answer with a remote `external` audience instead of local stdio owner."""
-    from exomem.governance import principal as principal_module
+    from evermatter.governance import principal as principal_module
 
     monkeypatch.setattr(
         principal_module,
@@ -1181,7 +1181,7 @@ def test_adoption_run_document_names_a_withheld_path_before_the_gate(
     """The hole, stated as a fact: `adoption_run.status()` — which the
     `exomem://adoption/run/{id}` resource returns verbatim — carries the
     governed path with no filtering of its own."""
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     _govern_patterns_shut(vault)
     _seed_adoption_run(vault, run_ref="exomem://adoption/run/x")
@@ -1231,7 +1231,7 @@ def test_continue_adoption_prompt_is_gated(
 
     from fastmcp import FastMCP
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     _as_external_connector_client(monkeypatch)
     _seed_adoption_run(vault, run_ref=f"ref {AWS_KEY}")
@@ -1283,7 +1283,7 @@ def test_no_hand_registered_mcp_handler_skips_the_gate() -> None:
     hand-registered handler in an ungated module fails this immediately."""
     import pathlib
 
-    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "exomem"
+    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "evermatter"
     offenders = []
     for path in sorted(src.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
@@ -1305,7 +1305,7 @@ def test_no_hand_registered_http_route_skips_the_gate() -> None:
     """
     import pathlib
 
-    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "exomem"
+    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "evermatter"
     offenders = []
     for path in sorted(src.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
@@ -1325,7 +1325,7 @@ def test_the_route_exemption_list_stays_honest() -> None:
     a module that gains a release consult should leave the list."""
     import pathlib
 
-    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "exomem"
+    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "evermatter"
     for name in _NO_VAULT_CONTENT_ROUTE_MODULES:
         module = src / name
         assert module.exists(), f"exemption names a module that no longer exists: {name}"
@@ -1371,7 +1371,7 @@ def test_continue_adoption_prompt_redacts_a_withheld_reference(
 
     from fastmcp import FastMCP
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     _as_external_connector_client(monkeypatch)
     _govern_patterns_shut(vault)
@@ -1399,7 +1399,7 @@ def test_continue_adoption_prompt_keeps_permitted_references(
 
     from fastmcp import FastMCP
 
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     permitted = "Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization.md"
     _as_external_connector_client(monkeypatch)
@@ -1425,8 +1425,8 @@ def test_nested_adoption_payload_gates_every_existing_artifact_kind_once(
     """
     from urllib.parse import quote
 
-    from exomem import call_spans
-    from exomem import server as server_module
+    from evermatter import call_spans
+    from evermatter import server as server_module
 
     _as_external_connector_client(monkeypatch)
     _govern_patterns_shut(vault)
@@ -1500,9 +1500,9 @@ def test_the_artifact_gate_index_span_says_whether_the_request_walked_the_vault(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slow census build shows in the call's spans; its field says which census the request resolved against."""
-    from exomem import call_spans
-    from exomem import server as server_module
-    from exomem.governance import artifact_census
+    from evermatter import call_spans
+    from evermatter import server as server_module
+    from evermatter.governance import artifact_census
 
     _as_external_connector_client(monkeypatch)
     _govern_patterns_shut(vault)
@@ -1530,7 +1530,7 @@ def test_the_artifact_gate_index_span_says_whether_the_request_walked_the_vault(
 def test_nested_adoption_payload_gates_artifact_references_in_mapping_keys(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import server as server_module
+    from evermatter import server as server_module
 
     _as_external_connector_client(monkeypatch)
     _govern_patterns_shut(vault)
@@ -1555,7 +1555,7 @@ def test_routes_are_derived_from_the_leaf_not_trusted() -> None:
     it claimed coverage through the very leaf that N1 showed leaking — while
     reaching its content by another path entirely. A coverage check that
     believes an annotation is checking the annotation, not the code."""
-    from exomem import commands
+    from evermatter import commands
 
     alias = {c.name: c for c in commands.PRODUCT_COMMANDS}["adoption_studio"]
     derived = egress.derived_routes(alias.leaf)
@@ -1566,7 +1566,7 @@ def test_routes_are_derived_from_the_leaf_not_trusted() -> None:
 def test_a_fabricated_route_cannot_grant_alias_coverage() -> None:
     """Planted defect: an alias whose leaf reaches nothing gated must stay
     uncovered no matter what its `routes` tuple claims."""
-    from exomem import commands
+    from evermatter import commands
 
     def _leaf_that_calls_nothing_gated(vault_root, **kwargs):
         return {"path": "Knowledge Base/Notes/Patterns/secret.md"}
@@ -1580,7 +1580,7 @@ def test_a_fabricated_route_cannot_grant_alias_coverage() -> None:
 def test_every_op_a_leaf_actually_calls_is_declared() -> None:
     """The dangerous divergence direction: an op that IS called but is not
     declared means the capability map understates what the alias reaches."""
-    from exomem import commands
+    from evermatter import commands
 
     leaf_names = {c.name for c in commands.COMMANDS}
     undeclared: dict[str, set[str]] = {}
@@ -1595,7 +1595,7 @@ def test_every_op_a_leaf_actually_calls_is_declared() -> None:
 def test_real_alias_registry_still_covered_under_derived_routes() -> None:
     """…and the shipped registry must still pass once coverage stops
     trusting declarations."""
-    from exomem import commands
+    from evermatter import commands
 
     aliases = {c.name: c for c in commands.PRODUCT_COMMANDS}
     leaves = {c.name: c for c in commands.COMMANDS}
@@ -1619,8 +1619,8 @@ def test_postfilter_runs_through_the_restructured_dispatcher(vault: Path) -> Non
     This drives a real command through the real dispatcher on a governed vault
     and asserts the credential never crosses the boundary.
     """
-    from exomem import commands
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.writer_lease import invoke_command
 
     leaky = f"key={AWS_KEY}"
     target = vault / "Knowledge Base" / "Notes" / "Insights" / "leaky.md"
@@ -1640,7 +1640,7 @@ def test_every_surface_adapter_still_routes_through_invoke_command() -> None:
     the manager directly, the terminal filter is bypassed for that surface."""
     import pathlib
 
-    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "exomem"
+    src = pathlib.Path(__file__).resolve().parent.parent / "src" / "evermatter"
     direct_manager_callers = []
     for path in sorted(src.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
@@ -1709,7 +1709,7 @@ def _raising_command(name: str, message: str, *, mutating: bool = False):
     """
     from dataclasses import replace
 
-    from exomem import commands
+    from evermatter import commands
 
     def _leaf(*_args, **_kwargs):
         raise ValueError(message)
@@ -1719,7 +1719,7 @@ def _raising_command(name: str, message: str, *, mutating: bool = False):
 
 
 def _external_scope():
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
     return request_scope(RequestPrincipal(audience_id="external", surface="mcp"))
 
@@ -1742,7 +1742,7 @@ def test_a_raised_payload_naming_a_withheld_item_is_filtered_at_the_dispatcher(
     vault: Path, form: str
 ) -> None:
     """Every form the reference can be written in, on the read-only path."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
     _seed_volunteered(vault)
@@ -1764,7 +1764,7 @@ def test_a_raised_payload_is_filtered_on_the_mutation_path_too(vault: Path) -> N
     """The read-only path takes the disclosure boundary and the mutation path
     does not, so the two are separate returns in the dispatcher — and the
     mutation path is the one a client reaches through every write command."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
     command = _raising_command("note", f"could not write {ERROR_WITHHELD}", mutating=True)
@@ -1783,9 +1783,9 @@ def test_a_raised_payload_is_filtered_in_its_structured_details(vault: Path) -> 
     parked there reaches a client without ever appearing in the message."""
     from dataclasses import replace
 
-    from exomem import commands
-    from exomem.cli_ops import OpError
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
 
@@ -1818,7 +1818,7 @@ def test_two_different_volunteered_items_raise_byte_identical_errors(
     Both references are ones the caller never named, so both must redact to the
     same marker. The caller's own path is held constant and is a THIRD path, so
     the exemption cannot mask the comparison."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
     _seed_volunteered(vault)
@@ -1850,9 +1850,9 @@ def test_a_caller_supplied_path_is_echoed_whether_or_not_it_exists(
     Comparing two DIFFERENT paths (as an earlier revision did) cannot fail: the
     error legitimately echoes whichever path the caller asked for, so differing
     inputs are expected to differ. Vary the condition, hold the input fixed."""
-    from exomem import commands
-    from exomem import find as find_module
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands
+    from evermatter import find as find_module
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
     target = vault / ERROR_WITHHELD
@@ -1945,7 +1945,7 @@ def test_a_path_the_command_does_not_declare_as_a_reference_stays_redacted(
 def test_an_ungoverned_vault_keeps_its_error_text(vault: Path) -> None:
     """The empty-policy fast path is untouched: no governance tree means no
     reference gating, and only the always-on scrubber may alter the text."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     message = f"could not read {ERROR_WITHHELD}"
     command = _raising_command("get", message)
@@ -1959,7 +1959,7 @@ def test_an_ungoverned_vault_still_scrubs_a_credential_out_of_an_error(
 ) -> None:
     """D7's always-on scrubber is policy-independent, and an error payload is
     exactly as capable of carrying a leaked key as a result is."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     command = _raising_command("get", f"upstream rejected {AWS_KEY}")
     with pytest.raises(ValueError) as excinfo:
@@ -1975,7 +1975,7 @@ def test_removing_the_dispatcher_error_filter_reopens_the_leak(
     """The planted-defect proof. A backstop whose test cannot fail when the
     backstop is removed is not a backstop: neutralise the dispatcher's error
     filter and the same probe must leak again."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
     _seed_volunteered(vault)
@@ -2001,8 +2001,8 @@ def test_the_error_guarantee_does_not_depend_on_the_raise_site(vault: Path) -> N
     """
     import inspect
 
-    from exomem import writer_lease
-    from exomem.writer_lease import invoke_command
+    from evermatter import writer_lease
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
 
@@ -2014,7 +2014,7 @@ def test_the_error_guarantee_does_not_depend_on_the_raise_site(vault: Path) -> N
 
     from dataclasses import replace
 
-    from exomem import commands
+    from evermatter import commands
 
     _seed_volunteered(vault)
     command = replace({c.name: c for c in commands.COMMANDS}["get"], leaf=_leaf)
@@ -2034,8 +2034,8 @@ def test_a_raised_payload_naming_a_withheld_memory_ref_is_filtered(
     """The immutable-reference form. `exomem://memory/<id>` resolves through
     the reference index, so a payload naming one must be gated exactly as a
     path is — the same alias set the result path already covers."""
-    from exomem import memory_refs
-    from exomem.writer_lease import invoke_command
+    from evermatter import memory_refs
+    from evermatter.writer_lease import invoke_command
 
     target = vault / ERROR_WITHHELD
     updated, identity = memory_refs.add_id_to_markdown(
@@ -2059,8 +2059,8 @@ def test_hidden_identity_collision_is_identical_to_physical_absence(
     vault: Path,
 ) -> None:
     """Ambiguity is computed from caller-visible candidates, never raw rows."""
-    from exomem import commands, memory_refs
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, memory_refs
+    from evermatter.writer_lease import invoke_command
 
     patterns = vault / "Knowledge Base" / "Notes" / "Patterns"
     identity = memory_refs.new_id()
@@ -2107,8 +2107,8 @@ def test_hidden_identity_collision_does_not_shadow_one_visible_page(
     vault: Path,
 ) -> None:
     """One visible candidate resolves as though its hidden twin did not exist."""
-    from exomem import commands, memory_refs
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, memory_refs
+    from evermatter.writer_lease import invoke_command
 
     identity = memory_refs.new_id()
     hidden = vault / ERROR_WITHHELD
@@ -2135,8 +2135,8 @@ def test_hidden_identity_collision_does_not_shadow_one_visible_page(
 
 def test_identity_collision_counts_only_visible_pages(vault: Path) -> None:
     """A genuine ambiguity retains its stable code and visible-only count."""
-    from exomem import commands, memory_refs
-    from exomem.writer_lease import invoke_command
+    from evermatter import commands, memory_refs
+    from evermatter.writer_lease import invoke_command
 
     identity = memory_refs.new_id()
     insights = vault / "Knowledge Base" / "Notes" / "Insights"
@@ -2165,7 +2165,7 @@ def test_a_blocked_policy_fails_the_error_path_closed(vault: Path) -> None:
     """The same three-state contract the result path carries: `empty` leaves
     the text alone, `blocked` (a cold-start compile refusal with no prior good
     state) cannot trust any decision, so every resolvable reference goes."""
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     gov = vault / "Knowledge Base" / "_Governance"
     (gov / "rules").mkdir(parents=True, exist_ok=True)
@@ -2243,7 +2243,7 @@ def test_a_copying_error_filter_reopens_the_leak_through_the_bare_reraise(
     is exactly the failure mode `test_postfilter_error_redacts_the_exception_
     in_place` exists to make impossible.
     """
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     _govern_patterns_shut(vault)
 

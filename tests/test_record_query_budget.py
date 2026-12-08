@@ -17,9 +17,9 @@ from test_agent_tool_surface import _call, _session
 from test_agent_tool_surface import build as build
 from test_collection_store_writer import store as store
 
-from exomem import command_surface
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import command_surface
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
 
 BUDGET = 32 * 1024
 COLLECTION = "Publications ledger"
@@ -169,7 +169,7 @@ def test_rows_that_fit_share_a_whole_page_even_if_the_estimate_reserves_a_cursor
 
 
 def test_full_and_browse_reads_handle_declared_fields_beyond_the_inference_window(build, vault) -> None:
-    from exomem import query_data, record_formats, structured_collections
+    from evermatter import query_data, record_formats, structured_collections
 
     path = record_fixtures.setup_ledger_collection(vault)
     path.write_text(MANIFEST.replace("    details:\n", "    memo: {type: string}\n    details:\n")
@@ -285,7 +285,7 @@ item_schema:
 
 
 def test_a_page_fits_with_the_short_ids_next_to_stored_ids(build, vault) -> None:
-    from exomem import record_formats, structured_collections
+    from evermatter import record_formats, structured_collections
 
     directory = vault / "Knowledge Base/Records/Archive"
     (directory / "Items").mkdir(parents=True)
@@ -332,7 +332,7 @@ def _serve_store(tmp_path, monkeypatch, scenario):
     """Run `scenario` on an MCP client of a vault that serves one store-backed collection."""
     from test_collection_store_service import _served_vault, coordinator, offline_create
 
-    from exomem import server, writer_lease
+    from evermatter import server, writer_lease
 
     root = _served_vault(tmp_path, monkeypatch, STORE_MANIFEST)
     scaffold = Path(server.__file__).with_name("_scaffold") / "_Schema"
@@ -377,7 +377,7 @@ def test_a_keyed_store_read_keeps_the_row_and_its_body_together(tmp_path, monkey
 def test_a_read_right_after_a_save_waits_out_a_brief_store_lock(tmp_path, monkeypatch) -> None:
     import sqlite3
 
-    from exomem.collection_store import connection
+    from evermatter.collection_store import connection
 
     key = "57119bcf-1213-463d-9f8c-f2a374fbbe91"
     locked = {"armed": False, "opens": 0}
@@ -410,7 +410,7 @@ def test_a_read_right_after_a_save_waits_out_a_brief_store_lock(tmp_path, monkey
 
 
 def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_further(tmp_path, monkeypatch) -> None:
-    from exomem.collection_store import reader
+    from evermatter.collection_store import reader
 
     rows = [{"edition": f"e{n:02d}", "notes": f"{n} " + "Archive prose with \"quotes\" and é. " * 300} for n in range(12)]
     rows.append({"edition": "huge", "notes": PROSE, "tags": [f"{n} {PROSE}" for n in range(3)],
@@ -472,9 +472,9 @@ def test_linked_store_rows_release_their_distinct_targets_in_one_batch(store, mo
     from test_collection_store_writer import CID, manifest_path, manifest_text
     from test_governance_egress import _through_dispatcher
 
-    from exomem import context_refs, structured_collections as collections
-    from exomem.collection_store import reader, tokens
-    from exomem.collection_store.row_labels import RowLabels
+    from evermatter import context_refs, structured_collections as collections
+    from evermatter.collection_store import reader, tokens
+    from evermatter.collection_store.row_labels import RowLabels
 
     original = manifest_text() if encoding == "json" else summary_text()
     source = original.replace("    count: {type: integer}",
@@ -496,7 +496,7 @@ def test_linked_store_rows_release_their_distinct_targets_in_one_batch(store, mo
         title = f"Source {number}"
         # A packed read of the unselected details can exceed SQLite's result cap and split to single rows.
         store.append_record(CID, item={"title": title, "links": links, "detail": "Details " * 3_000}, why="Record links")
-        expected[title] = links
+        expected[title] = [context_refs.emitted(ref), "Notes/Unwritten"]  # a read emits either spelling in the current scheme
 
     release = RowLabels._release
     batches = []
@@ -627,8 +627,8 @@ def test_a_fragment_cannot_resume_after_its_field_release_is_revoked(store) -> N
     from conftest import initialize_vault_state_offline
     from test_collection_field_admission import GRANT, GUEST, govern, release_document, tool
 
-    from exomem.governance.policy import governance_root
-    from exomem.init import _SCAFFOLD
+    from evermatter.governance.policy import governance_root
+    from evermatter.init import _SCAFFOLD
 
     initialize_vault_state_offline(store.root, source="field release fixture")
     policy_root = governance_root(store.root)

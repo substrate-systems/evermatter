@@ -9,16 +9,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import add as add_module
-from exomem import (
+from evermatter import add as add_module
+from evermatter import (
     client_artifacts,
     commands,
     mutation_terminal,
     note,
     vocabulary_resolution,
 )
-from exomem import reclassify_source as rc
-from exomem import schema as schema_module
+from evermatter import reclassify_source as rc
+from evermatter import schema as schema_module
 
 TODAY = dt.date(2026, 8, 18)
 SOURCES = Path("Knowledge Base") / "Sources"

@@ -68,9 +68,9 @@ from test_graph_post_handoff_writes import (  # noqa: E402
     _run_child,
 )
 
-import exomem.server  # noqa: F401 - a serving worker has loaded its MCP surface before its first write
-from exomem import graph_sync, lexstore, server_runtime, service_standby  # noqa: E402
-from exomem.epistemic_graph import EpistemicGraphIndex  # noqa: E402
+import evermatter.server  # noqa: F401 - a serving worker has loaded its MCP surface before its first write
+from evermatter import graph_sync, lexstore, server_runtime, service_standby  # noqa: E402
+from evermatter.epistemic_graph import EpistemicGraphIndex  # noqa: E402
 
 root = Path(sys.argv[1])
 retry_catalogue = len(sys.argv) > 2 and sys.argv[2] == "retry"
@@ -112,7 +112,7 @@ def count_calls(owner, name, kind, whole=lambda **kwargs: True):
     setattr(owner, name, wrapper)
 
 
-from exomem import epistemic_graph  # noqa: E402
+from evermatter import epistemic_graph  # noqa: E402
 
 count_calls(lexstore.LexicalStore, "_rebuild", "lexical rebuild")
 # A repair of named paths or a pending-only check is the cheap answer to a busy catalogue.
@@ -140,7 +140,7 @@ if retry_catalogue:
 if reprove_graph:
     # The candidate's first proof declines. A held proof is kept across a
     # publication, so the re-proof below runs only because none is held.
-    from exomem.epistemic_graph import SnapshotAdoption  # noqa: E402
+    from evermatter.epistemic_graph import SnapshotAdoption  # noqa: E402
 
     real_adopt = EpistemicGraphIndex.adopt_published_snapshot
 
@@ -152,7 +152,7 @@ if reprove_graph:
 
 # D7: warm as a standby. No lease, no publication, no scheduler, no watcher --
 # the old worker is still the one serving and still owns every repair.
-os.environ.pop("EXOMEM_DISABLE_FILE_WATCHER", None)
+os.environ.pop("EVERMATTER_DISABLE_FILE_WATCHER", None)
 service_standby.enter_standby()
 activation = server_runtime.LocalRuntimeActivation(root, deferred=True)
 if arm == "seed":
@@ -192,7 +192,7 @@ if arm == "residue-refused":
     apply_residue = EpistemicGraphIndex.apply_adopted_residue
     EpistemicGraphIndex.apply_adopted_residue = lambda self, paths: False
 if arm == "reproof-declined":
-    from exomem.epistemic_graph import SnapshotAdoption
+    from evermatter.epistemic_graph import SnapshotAdoption
 
     reproofs = []
 
@@ -202,7 +202,7 @@ if arm == "reproof-declined":
 
     service_standby._reprove = decline_reproof
 if arm == "no-observer":
-    os.environ["EXOMEM_DISABLE_FILE_WATCHER"] = "1"
+    os.environ["EVERMATTER_DISABLE_FILE_WATCHER"] = "1"
 if arm == "deadline":
     service_standby.PROMOTION_REPROOF_SHARE = 0.0
 if reprove_graph:
@@ -244,7 +244,7 @@ if promote_midproof:
         [sys.executable, "-c", """
 import sys
 from pathlib import Path
-from exomem import vault
+from evermatter import vault
 root = Path(sys.argv[1])
 page = root / sys.argv[2]
 text = page.read_text(encoding="utf-8") + chr(10) + "- landed unpublished" + chr(10)
@@ -255,7 +255,7 @@ vault.batch_atomic_write(
         capture_output=True, text=True, check=False,
     )
     assert landed.returncode == 0, landed.stderr[-4000:]
-    from exomem.epistemic_graph import SnapshotAdoption  # noqa: E402
+    from evermatter.epistemic_graph import SnapshotAdoption  # noqa: E402
 
     real_adopt = EpistemicGraphIndex.adopt_published_snapshot
 
@@ -278,7 +278,7 @@ elif arm == "cold":
     # Use real activation admission and drive the watcher after the first write.
     activation._activate = lambda: None
     activation.start()
-    from exomem import readiness as service_readiness
+    from evermatter import readiness as service_readiness
     for component in service_readiness.COMPONENTS:
         service_readiness.mark_ready(component)
     promotion = {{"carried_from_standby": [], "startup_validation": "pending"}}
@@ -316,7 +316,7 @@ if silent_edit:
     assert graph_sync.acknowledged_generation(root) == before_first_write
     assert not EpistemicGraphIndex(root).available()
     if fallback or arm == "silent":
-        os.environ.pop("EXOMEM_DISABLE_FILE_WATCHER", None)
+        os.environ.pop("EVERMATTER_DISABLE_FILE_WATCHER", None)
         activation._start_file_watcher(root)
         assert activation.file_watcher.wait_until_seeded(30)
         activation._finish_file_watcher_startup(root)
@@ -325,13 +325,13 @@ if promote_midproof:
     # The promoted worker's graph drain takes the landed batch's queued debt,
     # incrementally only while the held proof's origin is still this
     # registry's delta origin.
-    from exomem import index_sync  # noqa: E402
+    from evermatter import index_sync  # noqa: E402
 
     index_sync.drain_graph_work(root, limit=64)
 
 if retry_catalogue:
     # This arm adopted a detached catalogue, so activation heals it after seed.
-    from exomem import readiness as service_readiness, warmup  # noqa: E402
+    from evermatter import readiness as service_readiness, warmup  # noqa: E402
 
     service_readiness.manage_runtime()
     assert warmup.warm_retrieval_catalog(root)
@@ -341,7 +341,7 @@ if advanced:
     # and re-marks what promotion carried. Every other component a writer waits
     # on is marked ready, so the graph handoff alone decides admission, and an
     # unkeyed write that it holds is refused at once.
-    from exomem import readiness as service_readiness, warmup  # noqa: E402
+    from evermatter import readiness as service_readiness, warmup  # noqa: E402
 
     service_readiness.begin_warm()
     for component in service_readiness.COMPONENTS:
@@ -349,7 +349,7 @@ if advanced:
             service_readiness.mark_ready(component)
     warmup._carry_forward_standby_readiness()
 
-from exomem.cli_ops import OpError  # noqa: E402
+from evermatter.cli_ops import OpError  # noqa: E402
 
 import traceback  # noqa: E402
 
@@ -392,7 +392,7 @@ for index in range(WRITE_COUNT):
 graph_sync.drain_active_rebuilds(timeout=60.0)
 if advanced:
     service_readiness.finish_warm()
-from exomem import deferred_index  # noqa: E402
+from evermatter import deferred_index  # noqa: E402
 from test_graph_handoff_convergence import _drain_to_empty  # noqa: E402
 
 if arm == "noseed":
@@ -476,7 +476,7 @@ def test_a_promoted_standby_serves_its_first_ten_writes_incrementally(
     """
     _run_child(handoff_vault, tmp_path, ["outgoing"])
     if arm == "retry":
-        from exomem import lexstore
+        from evermatter import lexstore
 
         lexstore.ensure_fresh(handoff_vault)
         path = handoff_vault / GENERATED / "generated-note-0001.md"
@@ -551,8 +551,8 @@ def test_a_watcherless_restart_repairs_a_persisted_graph_fence_before_serving_re
 ) -> None:
     from test_product_e2e_helpers import e2e_product_loop
 
-    from exomem import graph_sync, vault
-    from exomem.epistemic_graph import EpistemicGraphIndex
+    from evermatter import graph_sync, vault
+    from evermatter.epistemic_graph import EpistemicGraphIndex
 
     root = handoff_vault
     path = root / GENERATED / "generated-note-0000.md"
@@ -569,7 +569,7 @@ def test_a_watcherless_restart_repairs_a_persisted_graph_fence_before_serving_re
     home = tmp_path / "worker"
     home.mkdir()
     environment = e2e_product_loop._clean_env(home, root)
-    environment["EXOMEM_STATE_ROOT"] = os.environ["EXOMEM_STATE_ROOT"]
+    environment["EVERMATTER_STATE_ROOT"] = os.environ["EVERMATTER_STATE_ROOT"]
     environment["PYTHONPATH"] = os.pathsep.join(
         (str(Path(__file__).resolve().parents[1] / "src"), str(Path(__file__).parent))
     )
@@ -577,7 +577,7 @@ def test_a_watcherless_restart_repairs_a_persisted_graph_fence_before_serving_re
         [sys.executable, "-c", '''
 import sys, time
 from pathlib import Path
-from exomem import deferred_index, epistemic_graph, graph_drain, graph_sync, index_sync, server_runtime
+from evermatter import deferred_index, epistemic_graph, graph_drain, graph_sync, index_sync, server_runtime
 from test_graph_post_handoff_writes import GENERATED, _governed_write
 
 root = Path(sys.argv[1])
@@ -714,8 +714,8 @@ from pathlib import Path
 
 sys.path.insert(0, {tests_dir!r})
 
-from exomem import deferred_index, service_standby, state_paths  # noqa: E402
-from exomem.epistemic_graph import EpistemicGraphIndex  # noqa: E402
+from evermatter import deferred_index, service_standby, state_paths  # noqa: E402
+from evermatter.epistemic_graph import EpistemicGraphIndex  # noqa: E402
 
 root = Path(sys.argv[1])
 state = state_paths.vault_state_dir(root)
@@ -777,10 +777,10 @@ def queued():
 before_bytes, before_rows = fingerprint(), queued()
 available_before = EpistemicGraphIndex(root).available()
 
-from exomem.server_runtime import LocalRuntimeActivation  # noqa: E402
+from evermatter.server_runtime import LocalRuntimeActivation  # noqa: E402
 import os  # noqa: E402
 
-os.environ.pop("EXOMEM_DISABLE_FILE_WATCHER", None)
+os.environ.pop("EVERMATTER_DISABLE_FILE_WATCHER", None)
 service_standby.enter_standby()
 activation = LocalRuntimeActivation(root, deferred=True)
 activation.start = lambda: None
@@ -886,9 +886,9 @@ from test_graph_post_handoff_writes import (  # noqa: E402
 
 import threading  # noqa: E402
 
-import exomem.server  # noqa: F401 - a serving worker has loaded its MCP surface before its first write
-from exomem import epistemic_graph, graph_sync, readiness, service_standby, warmup  # noqa: E402
-from exomem.epistemic_graph import EpistemicGraphIndex  # noqa: E402
+import evermatter.server  # noqa: F401 - a serving worker has loaded its MCP surface before its first write
+from evermatter import epistemic_graph, graph_sync, readiness, service_standby, warmup  # noqa: E402
+from evermatter.epistemic_graph import EpistemicGraphIndex  # noqa: E402
 
 root = Path(sys.argv[1])
 generated = root / GENERATED
@@ -936,13 +936,13 @@ class Capture(logging.Handler):
             pass
 
 
-logging.getLogger("exomem").addHandler(Capture())
-logging.getLogger("exomem").setLevel(logging.INFO)
+logging.getLogger("evermatter").addHandler(Capture())
+logging.getLogger("evermatter").setLevel(logging.INFO)
 
-from exomem.server_runtime import LocalRuntimeActivation  # noqa: E402
+from evermatter.server_runtime import LocalRuntimeActivation  # noqa: E402
 import os  # noqa: E402
 
-os.environ.pop("EXOMEM_DISABLE_FILE_WATCHER", None)
+os.environ.pop("EVERMATTER_DISABLE_FILE_WATCHER", None)
 service_standby.enter_standby()
 activation = LocalRuntimeActivation(root, deferred=True)
 activation.start = lambda: None
@@ -1088,10 +1088,10 @@ from pathlib import Path
 sys.path.insert(0, {tests_dir!r})
 from test_graph_post_handoff_writes import GENERATED  # noqa: E402
 
-from exomem import find as find_module  # noqa: E402
-from exomem import freshness, lexstore, readiness, service_standby, warmup  # noqa: E402
-from exomem.kbdir import kb_dirname  # noqa: E402
-from exomem.vault import walk_vault_md  # noqa: E402
+from evermatter import find as find_module  # noqa: E402
+from evermatter import freshness, lexstore, readiness, service_standby, warmup  # noqa: E402
+from evermatter.kbdir import kb_dirname  # noqa: E402
+from evermatter.vault import walk_vault_md  # noqa: E402
 
 root = Path(sys.argv[1])
 generated = root / GENERATED
@@ -1270,7 +1270,7 @@ def _older_schema_live_catalogue(vault: Path) -> None:
     """Publish the catalogue, then make it one an earlier release published."""
     import sqlite3
 
-    from exomem import lexstore
+    from evermatter import lexstore
 
     lexstore.ensure_fresh(vault)
     lexstore.clear_stores()
@@ -1326,7 +1326,7 @@ def test_writes_between_the_detached_build_and_promotion_heal_without_a_rebuild(
     """
     _run_child(handoff_vault, tmp_path, ["outgoing"])
     if compatible_stale:
-        from exomem import lexstore
+        from evermatter import lexstore
 
         lexstore.ensure_fresh(handoff_vault)
         path = handoff_vault / "Knowledge Base/Notes/Generated/generated-note-0000.md"

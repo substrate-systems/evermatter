@@ -33,7 +33,7 @@ for root in (paths["stdlib"], paths["purelib"], "src", "benchmarks"):
 '
 
 # Test modules with pytest's assertion rewriting: one disjoint share per CPU.
-# The tier (EXOMEM_TEST_TIER) and ignores match the test step's collection.
+# The tier (EVERMATTER_TEST_TIER) and ignores match the test step's collection.
 parts=$(nproc)
 pids=()
 for ((part = 0; part < parts; part++)); do

@@ -23,10 +23,10 @@ from test_collection_inventory_errors import (
 )
 from test_governance_egress import _receipt_records, write_scope
 
-from exomem import record_governance
-from exomem.governance import artifact_census
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.record_memory import record_memory
+from evermatter import record_governance
+from evermatter.governance import artifact_census
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.record_memory import record_memory
 
 _TRACKER = "Knowledge Base/Records/Legacy/Log.md"
 _TRACKER_BYTES = "---\ntype: tracker\n---\n\n| Date | Entry |\n|---|---|\n"

@@ -16,7 +16,9 @@
     {"if": {"required": ["cellctl"], "properties": {"cellctl": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}, "stagingBucketName": {"minLength": 1}, "endpoint": {"minLength": 1}}}}}},
     {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
     {"if": {"required": ["lockExtender"], "properties": {"lockExtender": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
-    {"if": {"required": ["protectedExecutor"], "properties": {"protectedExecutor": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl", "cellOperations"], "properties": {"protectedExecutor": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}, "substrateOrigin": {"minLength": 1}}}, "cellctl": {"properties": {"databaseEgressCidrs": {"minItems": 1}}}, "cellOperations": {"properties": {"grantPublicKeys": {"minItems": 1}}}}}}
+    {"if": {"required": ["releaseVerifier"], "properties": {"releaseVerifier": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl"], "properties": {"releaseVerifier": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}, "cellctl": {"properties": {"cellImageRepositories": {"minItems": 1}}}}}},
+    {"if": {"required": ["protectedExecutor"], "properties": {"protectedExecutor": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl", "cellOperations"], "properties": {"protectedExecutor": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}, "substrateOrigin": {"minLength": 1}}}, "cellctl": {"properties": {"databaseEgressCidrs": {"minItems": 1}}}, "cellOperations": {"properties": {"grantPublicKeys": {"minItems": 1}}}}}},
+    {"if": {"required": ["cellOperations"], "properties": {"cellOperations": {"required": ["allowProtectedExports"], "properties": {"allowProtectedExports": {"const": true}}}}}, "then": {"required": ["protectedExecutor", "cellData", "cellctl"], "properties": {"protectedExecutor": {"properties": {"enabled": {"const": true}}}, "cellOperations": {"properties": {"enforcePodTemplates": {"const": true}}}, "cellData": {"properties": {"stagingBucketName": {"minLength": 1}, "endpoint": {"pattern": "^https://[^\\s/?#@]+$"}}}}}}
   ],
   "properties": {
     "runtime": false,
@@ -344,6 +346,7 @@
         "exportPauseCopyFloorMiB": {"type": "integer", "minimum": 1},
         "exportConcurrencyPerNode": {"type": "integer", "minimum": 1},
         "exportTtlHours": {"type": "integer", "minimum": 1},
+        "exportReadbackFloorMiB": {"type": "integer", "minimum": 1},
         "databaseDsnSecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "databaseDsnSecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
         "cellTokenKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
@@ -397,7 +400,8 @@
         "backupBucketName": {"type": "string"},
         "backupBucketId": {"type": "string"},
         "stagingBucketName": {"type": "string"},
-        "endpoint": {"type": "string", "pattern": "^(|https?://[^\\s]+)$"}
+        "endpoint": {"type": "string", "pattern": "^(|https?://[^\\s]+)$"},
+        "stagingObjectExpiryDays": {"type": "integer", "minimum": 1}
       }
     },
     "keyCustodian": {
@@ -410,6 +414,20 @@
         "namespace": {"const": "exomem-key-custody"},
         "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+        "resources": {
+          "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
+        }
+      }
+    },
+    "releaseVerifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "namespace", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "namespace": {"const": "exomem-release-policy"},
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
@@ -453,6 +471,7 @@
         "databaseDsnSecretKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},
         "restoreSecretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "restoreSecretKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},
+        "stagingSecretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "substrateOrigin": {"type": "string", "pattern": "^(|https://[^\\s/?#@]+)$"},
         "substrateEgressCidrs": {
           "type": "array", "maxItems": 16, "uniqueItems": true,
@@ -482,7 +501,8 @@
         "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "proofPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "enforcePodTemplates": {"type": "boolean"},
-        "allowProtectedImportRegistration": {"type": "boolean", "const": false, "description": "Refused until the protected executor serves the import registration route; true would point serving Pods at a route that answers nothing."}
+        "allowProtectedExports": {"type": "boolean", "description": "Admit the protected export Jobs and the executor's staging access. It needs protectedExecutor.enabled, closed pod templates and an https cell-data endpoint. Only enrolment labels a cell namespace with exomem.io/protected-exports, after it creates the export worker account and the executor CA ConfigMap."},
+        "allowProtectedImportRegistration": {"type": "boolean", "description": "Admit the serving registration projection. It needs protectedExecutor.enabled and closed pod templates. Only enrolment labels a cell namespace with exomem.io/import-registration, after it creates the serving service account and the executor CA ConfigMap; a namespace labelled by hand without them cannot start its serving Pod."}
       }
     },
     "artifactBroker": {

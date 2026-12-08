@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import activation, commands, layout, lexstore
-from exomem import find as find_module
+from evermatter import activation, commands, layout, lexstore
+from evermatter import find as find_module
 
 MEETING_PAGE = "Knowledge Base/Notes/Meetings/2026-10-quillwort-sync.md"
 MEETING_SOURCE = (
@@ -63,7 +63,7 @@ def _eligible(vault: Path) -> bool:
 def _debt(vault: Path) -> set[str]:
     # maintain_memory's audit is owner-only, so a restricted caller reaches the
     # audit library entry; every case reads debt the same way.
-    from exomem import audit
+    from evermatter import audit
 
     return {
         finding.path
@@ -75,9 +75,9 @@ def _debt(vault: Path) -> set[str]:
 def test_a_vault_compiled_type_takes_compiled_behaviour_until_restored(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     page = vault / MEETING_PAGE
     page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text(MEETING_SOURCE, encoding="utf-8")
@@ -134,7 +134,7 @@ def test_a_vault_compiled_type_takes_compiled_behaviour_until_restored(
 
 
 def _save(vault: Path, delta: dict, why: str) -> dict:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     with library_scope():
         inspected = commands.op_schema_memory(vault, subject="note-types", operation="inspect")
@@ -149,8 +149,8 @@ def _save(vault: Path, delta: dict, why: str) -> dict:
 
 
 def test_a_saved_type_keeps_its_role_folder_and_period(vault: Path) -> None:
-    from exomem import note_types
-    from exomem.vocabulary import registry
+    from evermatter import note_types
+    from evermatter.vocabulary import registry
 
     _save(vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings are conclusions")
     overlay = note_types.registry_path(vault).read_bytes()
@@ -197,8 +197,8 @@ def test_a_saved_type_keeps_its_role_folder_and_period(vault: Path) -> None:
 def test_a_save_refuses_a_meaning_outside_the_closed_schema(
     vault: Path, delta: dict, code: str
 ) -> None:
-    from exomem import note_types
-    from exomem.vocabulary import registry
+    from evermatter import note_types
+    from evermatter.vocabulary import registry
 
     _save(vault, {"upsert": {"meeting-note": MEETING_TYPE}}, "meetings are conclusions")
     overlay = note_types.registry_path(vault).read_bytes()
@@ -209,7 +209,7 @@ def test_a_save_refuses_a_meaning_outside_the_closed_schema(
 
 
 def test_a_registered_folder_routes_like_a_shipped_one(vault: Path) -> None:
-    from exomem.governance.principal import library_scope
+    from evermatter.governance.principal import library_scope
 
     def filed_codes(frontmatter: dict[str, str]) -> set[str]:
         with library_scope():
@@ -233,7 +233,7 @@ def test_a_registered_folder_routes_like_a_shipped_one(vault: Path) -> None:
 
 
 def test_the_shipped_pack_reproduces_each_former_type_set() -> None:
-    from exomem import note_types
+    from evermatter import note_types
 
     compiled = {
         "research-note",
@@ -286,8 +286,8 @@ def test_the_shipped_pack_reproduces_each_former_type_set() -> None:
 
 def _withhold_note_types(vault: Path) -> None:
     """A governed policy that withholds the note-type overlay from `external`."""
-    from exomem import find as find_module
-    from exomem.governance import egress, membership, policy
+    from evermatter import find as find_module
+    from evermatter.governance import egress, membership, policy
 
     governance = vault / "Knowledge Base" / "_Governance"
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
@@ -310,8 +310,8 @@ def _withhold_note_types(vault: Path) -> None:
 
 
 def test_shipped_types_classify_the_same_under_any_overlay(vault: Path) -> None:
-    from exomem import note_types
-    from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+    from evermatter import note_types
+    from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 
     shipped_insight = note_types.shipped_registry().types["insight"]
     overlay = note_types.registry_path(vault)
@@ -340,9 +340,9 @@ def test_shipped_types_classify_the_same_under_any_overlay(vault: Path) -> None:
 
 
 def test_an_invalid_overlay_refuses_a_vault_type_write_until_fixed(vault: Path) -> None:
-    from exomem import capabilities, note_types
-    from exomem.cli_ops import OpError
-    from exomem.governance.principal import library_scope
+    from evermatter import capabilities, note_types
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import library_scope
 
     def _public_surface():
         return capabilities.ActiveSurfaceDescriptor(
@@ -368,8 +368,8 @@ def test_an_invalid_overlay_refuses_a_vault_type_write_until_fixed(vault: Path) 
 
 
 def test_an_invalid_overlay_never_refuses_a_move_for_a_page_it_only_relinks(vault: Path) -> None:
-    from exomem import note_types
-    from exomem.governance.principal import library_scope
+    from evermatter import note_types
+    from evermatter.governance.principal import library_scope
 
     target = vault / "Knowledge Base" / "Projects" / "tide-table.md"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -396,9 +396,9 @@ def test_an_invalid_overlay_never_refuses_a_move_for_a_page_it_only_relinks(vaul
 def test_a_denied_caller_cannot_tell_a_private_type_from_an_unknown_one(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.governance.principal import RequestPrincipal, request_scope
+    from evermatter.governance.principal import RequestPrincipal, request_scope
 
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     page = vault / MEETING_PAGE
     page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text(MEETING_SOURCE, encoding="utf-8")
@@ -445,8 +445,8 @@ def test_note_type_usage_is_unavailable_without_a_graph(vault: Path) -> None:
 
 
 def test_product_page_types_are_never_note_type_debt(vault: Path) -> None:
-    from exomem import collection_profiles, records
-    from exomem.collection_store import summary
+    from evermatter import collection_profiles, records
+    from evermatter.collection_store import summary
 
     # Every `type:` value a product writer emits, and an untyped page. Writers
     # that hold their type in a constant are read from it, so a new collection
@@ -485,8 +485,8 @@ def test_product_page_types_are_never_note_type_debt(vault: Path) -> None:
 
 
 def test_a_type_spelled_with_case_and_padding_is_the_same_type(vault: Path) -> None:
-    from exomem import claims, note_types
-    from exomem.find_types import ParsedPage
+    from evermatter import claims, note_types
+    from evermatter.find_types import ParsedPage
 
     body = "## Claim\n\nThe tide table is the authority.\n"
 

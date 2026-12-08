@@ -48,7 +48,7 @@ def _wait(predicate, *, timeout=120.0, what="condition", explain=None):
 
 
 def _missing_dependencies() -> list[str]:
-    from exomem.media_types import PDF_READERS
+    from evermatter.media_types import PDF_READERS
 
     modules = ("PIL", *PDF_READERS, "faster_whisper", "sentence_transformers", "av")
     missing = [name for name in modules if importlib.util.find_spec(name) is None]
@@ -73,15 +73,15 @@ def main() -> int:
 
     # Real engines on; throwaway vault from the test fixtures.
     for flag in (
-        "EXOMEM_DISABLE_MEDIA_EXTRACTION",
-        "EXOMEM_DISABLE_CLIP",
-        "EXOMEM_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
+        "EVERMATTER_DISABLE_CLIP",
+        "EVERMATTER_DISABLE_EMBEDDINGS",
     ):
         os.environ.pop(flag, None)
-    os.environ.setdefault("EXOMEM_WHISPER_MODEL", "tiny.en")
-    os.environ.setdefault("EXOMEM_EMBED_DEVICE", "cpu")
-    os.environ.setdefault("EXOMEM_CLIP_DEVICE", "cpu")
-    os.environ.setdefault("EXOMEM_ASR_DEVICE", "cpu")
+    os.environ.setdefault("EVERMATTER_WHISPER_MODEL", "tiny.en")
+    os.environ.setdefault("EVERMATTER_EMBED_DEVICE", "cpu")
+    os.environ.setdefault("EVERMATTER_CLIP_DEVICE", "cpu")
+    os.environ.setdefault("EVERMATTER_ASR_DEVICE", "cpu")
     with scratch_root.scratch_root("exomem-media-smoke-") as root:
         code = _smoke(root / "vault")
     # The server's shutdown does not join its background embedding work. A thread
@@ -95,12 +95,12 @@ def main() -> int:
 
 def _smoke(vault: Path) -> int:
     shutil.copytree(REPO / "tests" / "fixtures", vault)
-    os.environ["EXOMEM_VAULT_PATH"] = str(vault)
-    os.environ["EXOMEM_UPLOAD_TOKEN"] = TOKEN
+    os.environ["EVERMATTER_VAULT_PATH"] = str(vault)
+    os.environ["EVERMATTER_UPLOAD_TOKEN"] = TOKEN
 
     from starlette.testclient import TestClient
 
-    from exomem import server
+    from evermatter import server
 
     server.load_dotenv = lambda *a, **k: None  # don't let repo .env clobber the smoke vault
     print("building server (loads bge + CLIP; first time is slow)…")
@@ -113,8 +113,8 @@ def _smoke(vault: Path) -> int:
 def _lanes(vault: Path, client) -> int:
     from PIL import Image, ImageDraw
 
-    from exomem import embeddings, media_jobs, upload_tokens
-    from exomem import find as find_module
+    from evermatter import embeddings, media_jobs, upload_tokens
+    from evermatter import find as find_module
 
     def queue():
         return json.dumps(media_jobs.status(vault), indent=1, default=str)
@@ -190,7 +190,7 @@ def _lanes(vault: Path, client) -> int:
     print("  [3] PDF text -> extracted (PDFium) & searchable   PASS")
 
     # ---- 4. /download reverse channel (scoped token) ----
-    from exomem.governance.principal import OWNER_AUDIENCE
+    from evermatter.governance.principal import OWNER_AUDIENCE
 
     # A download capability names who it serves; this one is the owner's own.
     dtok = upload_tokens.mint_bound(TOKEN, audience=OWNER_AUDIENCE)
@@ -218,7 +218,7 @@ def _lanes(vault: Path, client) -> int:
         capture_output=True,
         timeout=30,
     )
-    from exomem import extract
+    from evermatter import extract
 
     transcript = extract.extract_text(audio)
     assert transcript.media_type == "audio"
@@ -251,7 +251,7 @@ def _lanes(vault: Path, client) -> int:
         capture_output=True,
         timeout=30,
     )
-    from exomem import video_frames
+    from evermatter import video_frames
 
     sampled = video_frames.get_frames(vault, video_rel, max_frames=3)
     vectors = embeddings.embed_video_frames(video)

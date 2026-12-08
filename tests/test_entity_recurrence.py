@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import audit as audit_module
-from exomem import find as find_module
+from evermatter import audit as audit_module
+from evermatter import find as find_module
 
 CATEGORY = "entity_recurrence"
 
@@ -105,7 +105,7 @@ def test_recurring_unresolved_identity_becomes_one_candidate(tmp_path: Path) -> 
 
     findings = _findings(tmp_path)
 
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     assert len(findings) == 1
     finding = findings[0]
@@ -179,7 +179,7 @@ def test_registry_resolved_alias_stays_quiet_at_five_pages(tmp_path: Path) -> No
 
 def test_below_spread_stays_quiet(tmp_path: Path) -> None:
     """D6.4 — one page short of the gate says nothing, however emphatic it is."""
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     for index in range(sensor.WIKILINK_SPREAD_MIN_PAGES - 1):
         _note(
@@ -199,7 +199,7 @@ def test_spread_gate_fires_exactly_at_the_constant(tmp_path: Path) -> None:
     below-gate corpus links the identity repeatedly on every page it has and is
     still silent, so only the page COUNT can be what flips this.
     """
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     def corpus(pages: int) -> Path:
         root = tmp_path / f"vault-{pages}"
@@ -340,7 +340,7 @@ def test_links_from_inside_entities_count_nothing(tmp_path: Path) -> None:
     note is the corpus paying attention, so this stays one page short of the
     gate; counting the profile would push it over.
     """
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     for index in range(sensor.WIKILINK_SPREAD_MIN_PAGES - 1):
         _note(
@@ -368,7 +368,7 @@ def test_a_page_reaching_for_its_own_name_counts_nothing(tmp_path: Path) -> None
     counted. One ordinary note carries the same spelling, leaving the corpus one
     page short of the gate unless the self-link is counted too.
     """
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     wide = "Ｚｅｔａ"  # "Zeta", full-width
     _note(tmp_path, "Knowledge Base/Notes/zeta-note.md", title="Zeta",
@@ -478,7 +478,7 @@ def test_a_misfiled_path_form_does_not_invent_an_unwritten_identity(
 
 def test_near_matches_are_capped_and_ordered_by_shared_tokens(tmp_path: Path) -> None:
     """D3 — bounded advice, ordered deterministically, strongest first."""
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     for index in range(3):
         _note(
@@ -588,8 +588,8 @@ def test_the_sweep_writes_nothing_at_all(tmp_path: Path) -> None:
 
 def test_category_is_registered_and_triageable(tmp_path: Path) -> None:
     """3.1 — registered, selectable, disposable against; derivationally, not restated."""
-    from exomem import attention as attention_module
-    from exomem import review_state as review_state_module
+    from evermatter import attention as attention_module
+    from evermatter import review_state as review_state_module
 
     assert CATEGORY in audit_module.ALL_CATEGORIES
     assert CATEGORY in audit_module.EPISTEMIC_REVIEW_CATEGORIES
@@ -606,8 +606,8 @@ def test_fingerprint_binds_to_the_identity_not_to_any_page(tmp_path: Path) -> No
     Editing a mentioning page, and even adding another one, leaves the signal
     version alone; a different identity gets a different one.
     """
-    from exomem import entity_recurrence as sensor
-    from exomem.vault import content_hash
+    from evermatter import entity_recurrence as sensor
+    from evermatter.vault import content_hash
 
     _recurring_vault(tmp_path)
     before = _findings(tmp_path)[0].meta["signal_version"]
@@ -637,7 +637,7 @@ def test_fingerprint_binds_to_the_identity_not_to_any_page(tmp_path: Path) -> No
 
 
 def _items(root: Path, *, state: str = "open") -> list:
-    from exomem import attention as attention_module
+    from evermatter import attention as attention_module
 
     report = attention_module.attention(
         root, categories=[CATEGORY], limit=0, state=state, record_surfacing=False
@@ -647,7 +647,7 @@ def _items(root: Path, *, state: str = "open") -> list:
 
 def test_family_disposition_off_silences_the_queue(tmp_path: Path) -> None:
     """D6.6 — "stop suggesting entities at me" is obeyed."""
-    from exomem import review_state as review_state_module
+    from evermatter import review_state as review_state_module
 
     _recurring_vault(tmp_path)
     assert len(_items(tmp_path)) == 1
@@ -668,7 +668,7 @@ def test_a_dismissed_candidate_stays_dismissed_across_incidental_edits(
     the same name: v1 defines no material-change reopen for spread growth (design
     D4, PROVISIONAL). A DIFFERENT identity is a different signal and still speaks.
     """
-    from exomem import review_state as review_state_module
+    from evermatter import review_state as review_state_module
 
     _recurring_vault(tmp_path)
     item = _items(tmp_path)[0]
@@ -713,7 +713,7 @@ def test_a_retired_page_neither_supplies_spread_nor_anchors(tmp_path: Path) -> N
     without the rule it would both push the corpus over the gate AND become the
     page the finding names.
     """
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     for index in range(sensor.WIKILINK_SPREAD_MIN_PAGES - 1):
         _note(
@@ -747,7 +747,7 @@ def test_an_excluded_page_neither_supplies_spread_nor_anchors(tmp_path: Path) ->
     and the moment it stops being excluded the anchor must land on it --
     pinning the spread half and the anchor half separately.
     """
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     _write(tmp_path, "Knowledge Base/_access.yaml", "excluded:\n  - Aaa-private\n")
     for index in range(sensor.WIKILINK_SPREAD_MIN_PAGES - 1):
@@ -839,7 +839,7 @@ def test_two_identities_sharing_an_anchor_are_triaged_independently(
     assert len(items) == 2, "one anchor, two identities, two decisions to make"
     assert len({item.item_id for item in items}) == 2
 
-    from exomem import review_state as review_state_module
+    from evermatter import review_state as review_state_module
 
     alpha = next(i for i in items if i.reasons[0]["meta"]["candidate"] == "Alpha One")
     review_state_module.apply_for_item(
@@ -870,7 +870,7 @@ def test_opening_the_review_item_shows_the_mentioning_pages(tmp_path: Path) -> N
     at all — the sentence "linked from three pages" and no way to see them.
     `review_context` draws group evidence from `meta["pages"]` for exactly this.
     """
-    from exomem import review_context as review_context_module
+    from evermatter import review_context as review_context_module
 
     _recurring_vault(tmp_path)
     item = _items(tmp_path)[0]
@@ -888,8 +888,8 @@ def test_the_identity_key_helper_is_the_one_entity_candidates_owns(tmp_path: Pat
     and `_aliases` is private — so a rename there must fail loudly here rather
     than leave this module quietly resolving no aliases at all.
     """
-    from exomem import entity_candidates as entity_candidates_module
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_candidates as entity_candidates_module
+    from evermatter import entity_recurrence as sensor
 
     assert sensor.identity_key is entity_candidates_module.identity_key
     assert sensor.alias_values is entity_candidates_module._aliases
@@ -921,7 +921,7 @@ def _shape(findings: list) -> list[tuple]:
 
 def test_findings_are_identical_across_page_insertion_orders(tmp_path: Path) -> None:
     """D6.7 — nothing may depend on the order the corpus was written or walked."""
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     forward_root, backward_root = tmp_path / "forward", tmp_path / "backward"
     _multi_identity_corpus(forward_root)
@@ -948,7 +948,7 @@ def test_the_sweep_walks_the_vault_once(tmp_path: Path, monkeypatch) -> None:
     walk would track the page count. The other half, that the walk opens nothing,
     is `test_the_sweep_opens_only_the_files_it_can_name` below.
     """
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     _recurring_vault(tmp_path)
     for index in range(12):
@@ -984,7 +984,7 @@ def _sweep_opens(tmp_path: Path, monkeypatch, root: Path) -> list[str]:
     """Every path the sweep itself opens, with the shared page parse excluded."""
     import builtins
 
-    from exomem import vault as vault_module
+    from evermatter import vault as vault_module
 
     pages = audit_module._parse_all(vault_module.kb_root(root), root)
     opened: list[str] = []
@@ -1027,7 +1027,7 @@ def test_a_dotted_candidate_costs_one_existence_probe_and_no_read(
     it asks whether a file is there without reading one. Below the gate it never
     runs at all, which is what keeps a corpus full of `v1.2` mentions cheap.
     """
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     root = tmp_path / "v"
     for index in range(sensor.SPREAD_MIN_PAGES):
@@ -1051,8 +1051,8 @@ def test_a_dotted_candidate_costs_one_existence_probe_and_no_read(
 
 def test_a_below_gate_dotted_name_is_never_probed(tmp_path: Path, monkeypatch) -> None:
     """The probe is post-gate, so a name nobody recurred on costs nothing."""
-    from exomem import entity_recurrence as sensor
-    from exomem import vault as vault_module
+    from evermatter import entity_recurrence as sensor
+    from evermatter import vault as vault_module
 
     root = tmp_path / "v"
     for index in range(sensor.WIKILINK_SPREAD_MIN_PAGES - 1):
@@ -1092,7 +1092,7 @@ def test_the_displayed_candidate_comes_from_the_anchor_page(tmp_path: Path) -> N
 def test_pending_evidence_does_not_supply_spread_but_abandoned_evidence_does(
     tmp_path: Path,
 ) -> None:
-    from exomem import entity_recurrence as sensor
+    from evermatter import entity_recurrence as sensor
 
     for index in range(sensor.WIKILINK_SPREAD_MIN_PAGES):
         _note(

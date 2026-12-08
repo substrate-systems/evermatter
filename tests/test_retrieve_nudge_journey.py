@@ -10,7 +10,7 @@ and the token file surviving between two processes that never share memory.
 No paid model session is involved, and no model at all: the service is a stub
 `http.server` bound to 127.0.0.1 that answers `/api/recall_context` from a
 script of packets. Nothing outside loopback is contacted and no state is written
-outside `tmp_path` — `HOME`, `EXOMEM_HOOK_HOME` and `EXOMEM_CONFIG_PATH` all
+outside `tmp_path` — `HOME`, `EVERMATTER_HOOK_HOME` and `EVERMATTER_CONFIG_PATH` all
 point into it, so the real `~/.cache` is never touched.
 
 The journey, in order:
@@ -38,10 +38,10 @@ from pathlib import Path
 import pytest
 from benchmark_capabilities import has_posix_file_modes
 
-import exomem
-from exomem._hooks import exomem_continuation_checkpoint as checkpoint
+import evermatter
+from evermatter._hooks import exomem_continuation_checkpoint as checkpoint
 
-HOOKS = Path(exomem.__file__).parent / "_hooks"
+HOOKS = Path(evermatter.__file__).parent / "_hooks"
 RETRIEVE_SCRIPT = HOOKS / "exomem_retrieve_nudge.py"
 CHECKPOINT_SCRIPT = HOOKS / "exomem_continuation_checkpoint.py"
 
@@ -254,7 +254,7 @@ def _unresolved() -> dict:
 
 
 def _env(home: Path, tmp_path: Path, port: int) -> dict[str, str]:
-    """A deliberately small environment. Nothing EXOMEM_* is inherited, so a real
+    """A deliberately small environment. Nothing EVERMATTER_* is inherited, so a real
     key or a real prominence setting on the developer's box cannot reach the
     subprocess, and every path that could escape tmp_path is pinned inside it."""
     env = {
@@ -262,18 +262,18 @@ def _env(home: Path, tmp_path: Path, port: int) -> dict[str, str]:
         "HOME": str(home),
         "USERPROFILE": str(home),
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-        "EXOMEM_HOOK_HOME": str(home),
-        "EXOMEM_HOOK_CLIENT": "claude",
-        "EXOMEM_RETRIEVE_INJECT": "working_set",
-        "EXOMEM_RETRIEVE_INJECT_CLI": "0",
-        "EXOMEM_REST_API_KEY": API_KEY,
-        "EXOMEM_HOST": "127.0.0.1",
-        "EXOMEM_REST_PORT": str(port),
-        "EXOMEM_PROMINENCE": "balanced",
-        "EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
-        "EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
-        "EXOMEM_SERVICE_ENV": str(tmp_path / "absent-service.env"),
-        "EXOMEM_CONFIG_PATH": str(tmp_path / "absent-config.json"),
+        "EVERMATTER_HOOK_HOME": str(home),
+        "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_RETRIEVE_INJECT": "working_set",
+        "EVERMATTER_RETRIEVE_INJECT_CLI": "0",
+        "EVERMATTER_REST_API_KEY": API_KEY,
+        "EVERMATTER_HOST": "127.0.0.1",
+        "EVERMATTER_REST_PORT": str(port),
+        "EVERMATTER_PROMINENCE": "balanced",
+        "EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC": "0",
+        "EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC": "0",
+        "EVERMATTER_SERVICE_ENV": str(tmp_path / "absent-service.env"),
+        "EVERMATTER_CONFIG_PATH": str(tmp_path / "absent-config.json"),
     }
     return {key: value for key, value in env.items() if value != ""}
 
@@ -429,7 +429,7 @@ def test_the_shipped_hook_stays_silent_behind_the_prominence_gate(
 
     with stub:
         env = _env(home, tmp_path, stub.port)
-        env["EXOMEM_PROMINENCE"] = "off"
+        env["EVERMATTER_PROMINENCE"] = "off"
 
         assert _prompt(RETRIEVE_SCRIPT, env, TURN_ONE) == ""
         assert stub.requests == [], "no transport behind a closed gate"
@@ -444,7 +444,7 @@ def test_the_mode_is_off_unless_the_switch_says_working_set(tmp_path: Path) -> N
 
     with stub:
         env = _env(home, tmp_path, stub.port)
-        del env["EXOMEM_RETRIEVE_INJECT"]
+        del env["EVERMATTER_RETRIEVE_INJECT"]
 
         assert _prompt(RETRIEVE_SCRIPT, env, TURN_ONE).startswith(REMINDER_HEAD)
         assert [item for item in stub.requests if item["path"] == ROUTE] == []

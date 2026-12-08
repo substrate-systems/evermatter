@@ -10,9 +10,9 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, OTHER, manifest_path, manifest_text
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import commands, due_state, writer_lease
-from exomem.collection_store import runtime
-from exomem.governance.principal import request_scope
+from evermatter import commands, due_state, writer_lease
+from evermatter.collection_store import runtime
+from evermatter.governance.principal import request_scope
 
 
 def test_inventory_rechecks_withheld_canonical_reflectors(service):

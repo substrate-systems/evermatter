@@ -17,16 +17,16 @@ import pytest
 from key_value.aio.stores.memory import MemoryStore
 from test_authorization_session_wire_reconnect import _configure_v4_authority
 
-from exomem import command_surface, server
-from exomem.auth_sessions import SessionAuthority, SessionIdentity
-from exomem.governance import (
+from evermatter import command_surface, server
+from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.governance import (
     authorization_custody,
     authorization_session_lifecycle,
     store,
 )
-from exomem.governance import principal as principal_module
-from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
-from exomem.session_oauth import ExomemSessionOAuthProxy
+from evermatter.governance import principal as principal_module
+from evermatter.governance.authorization_transport import AuthorizationSessionMiddleware
+from evermatter.session_oauth import ExomemSessionOAuthProxy
 
 LEGACY_VERSION = "2025-11-25"
 MODERN_VERSION = "2026-07-28"

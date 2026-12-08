@@ -35,7 +35,7 @@ SIDECAR_PROTOCOL_VERSION = 1
 SIDECAR_RELATIVE = Path("benchmarks/memorybench/providers/basic-memory/sidecar.py")
 
 #: Where the pinned, read-only Basic Memory checkout lives on this machine.
-BASIC_HOME_ENV = "EXOMEM_BM_DIRECT_BASIC_HOME"
+BASIC_HOME_ENV = "EVERMATTER_BM_DIRECT_BASIC_HOME"
 
 _READY_TIMEOUT_SECONDS = 60.0
 _REQUEST_TIMEOUT_SECONDS = 300.0

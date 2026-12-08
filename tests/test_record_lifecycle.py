@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture, copy_x3_fixture
 
-from exomem import record_formats, records
-from exomem import structured_collections as collections
+from evermatter import record_formats, records
+from evermatter import structured_collections as collections
 
 
 def _activity_log(root: Path) -> None:
@@ -216,7 +216,7 @@ def test_lifecycle_rejects_topology_gaps_and_duplicate_items(tmp_path: Path) -> 
 
 
 def test_v2_history_and_targeted_inspection_keep_closed_lifecycle_facts(tmp_path: Path) -> None:
-    from exomem import record_governance
+    from evermatter import record_governance
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -279,7 +279,7 @@ def test_lifecycle_refuses_archive_change_after_audit_recheck(tmp_path: Path, mo
 
 
 def test_lifecycle_receipt_is_closed_and_projects_payload_hash(tmp_path: Path) -> None:
-    from exomem import mutation_terminal, record_governance
+    from evermatter import mutation_terminal, record_governance
 
     fixture = copy_x3_fixture(tmp_path)
     _activity_log(tmp_path)
@@ -641,7 +641,7 @@ def test_abrupt_publication_replacement_cut_never_fabricates_a_lifecycle_commit(
 @pytest.mark.parametrize("field", ("receipt_version", "minimum_reader_version"))
 @pytest.mark.parametrize("invalid", (2.0, True))
 def test_lifecycle_receipt_rejects_non_integer_version_fields(field: str, invalid: object) -> None:
-    from exomem import mutation_terminal
+    from evermatter import mutation_terminal
 
     receipt = {
         "_record_receipt": "exomem.records-mutation", "receipt_version": 2,

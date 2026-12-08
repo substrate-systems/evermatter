@@ -20,10 +20,10 @@ from test_collection_store_writer import manifest_path
 from test_curation_execution import _create_step, _seed_note
 from test_writer_lease import StoreClient
 
-from exomem import curation, writer_lease
-from exomem.cli_ops import OpError
-from exomem.collection_store import capability, runtime
-from exomem.lease_coordinator import SQLiteLeaseStore
+from evermatter import curation, writer_lease
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import capability, runtime
+from evermatter.lease_coordinator import SQLiteLeaseStore
 
 
 def test_file_writer_close_and_idle_release_preserve_another_managers_command(tmp_path: Path) -> None:
@@ -56,8 +56,8 @@ def test_a_preview_borrower_can_finish_its_command_while_close_drains(
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import connection
-    from exomem.collection_store.preview import preview_store
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.preview import preview_store
 
     root = tmp_path / "vault"
     (root / "Knowledge Base").mkdir(parents=True)
@@ -101,7 +101,7 @@ def test_repeated_file_writer_close_needs_no_retired_runtime_state(tmp_path: Pat
 
 def _prepare_in_another_process(channel, database: Path, plan: dict) -> None:
     """Run the real CLI, parking its read-only preparation before its seal."""
-    from exomem import __main__ as cli
+    from evermatter import __main__ as cli
 
     original = curation._prepare_step
     manager = writer_lease.get_manager()
@@ -138,12 +138,12 @@ def test_service_release_cannot_revoke_a_cli_curation_grant(
     """Idle/shutdown release must spare a peer; a real takeover must still fence its seal."""
     note_path = _seed_note(vault, "independent-edit", "Keep the original observation.")
     for name, value in {
-        "EXOMEM_WRITER_LEASE_URL": "http://localhost",
-        "EXOMEM_WRITER_LEASE_VAULT_ID": "shared-vault",
-        "EXOMEM_WRITER_LEASE_REPLICA_ID": "shared-replica",
-        "EXOMEM_WRITER_LEASE_TOKEN": "lease",
-        "EXOMEM_WRITER_LEASE_PREFERRED": "0",
-        "EXOMEM_WRITER_LEASE_IDLE_SECONDS": "0",
+        "EVERMATTER_WRITER_LEASE_URL": "http://localhost",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "shared-vault",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "shared-replica",
+        "EVERMATTER_WRITER_LEASE_TOKEN": "lease",
+        "EVERMATTER_WRITER_LEASE_PREFERRED": "0",
+        "EVERMATTER_WRITER_LEASE_IDLE_SECONDS": "0",
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(capability, "RELEASED", ON)

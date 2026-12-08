@@ -16,10 +16,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import epistemic_graph
-from exomem import find as find_module
-from exomem.cli_ops import OpError
-from exomem.find import RetrievalIndexWarming
+from evermatter import epistemic_graph
+from evermatter import find as find_module
+from evermatter.cli_ops import OpError
+from evermatter.find import RetrievalIndexWarming
 
 A = "Knowledge Base/Notes/Insights/a.md"
 B = "Knowledge Base/Notes/Insights/b.md"
@@ -158,7 +158,7 @@ def test_invalid_direction_is_rejected(tmp_path: Path) -> None:
 
 def test_disabled_index_raises_temporarily_unavailable(tmp_path: Path, monkeypatch) -> None:
     vault = _vault(tmp_path)
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_INDEX", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_INDEX", "1")
     with pytest.raises(RetrievalIndexWarming) as excinfo:
         find_module.find(vault, query="", relations=["supports"], limit=15)
     assert excinfo.value.status == "temporarily_unavailable"
@@ -174,11 +174,11 @@ def test_missing_sidecar_raises_warming(tmp_path: Path) -> None:
 def test_custom_manager_read_binds_relation_warming_to_its_runtime_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.writer_lease import LeaseConfig, LeaseManager
+    from evermatter.writer_lease import LeaseConfig, LeaseManager
 
     ambient_state = tmp_path / "ambient-state"
     custom_state = tmp_path / "custom-state"
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(ambient_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(ambient_state))
     vault = _vault(tmp_path, build=False)
     manager = LeaseManager(LeaseConfig(state_dir=custom_state))
     observed: list[Path] = []
@@ -221,7 +221,7 @@ def test_no_relation_filter_is_unaffected(tmp_path: Path) -> None:
 
 
 def test_op_ask_memory_passes_relation_filter(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     vault = _vault(tmp_path)
     hits = commands.op_ask_memory(vault, query="", relations=["supports"], limit=15)["hits"]
@@ -231,7 +231,7 @@ def test_op_ask_memory_passes_relation_filter(tmp_path: Path) -> None:
 
 
 def test_op_find_rejects_unknown_relation(tmp_path: Path) -> None:
-    from exomem import commands
+    from evermatter import commands
 
     vault = _vault(tmp_path)
     with pytest.raises(OpError) as excinfo:
@@ -302,11 +302,11 @@ def test_a_hidden_page_never_changes_a_restricted_callers_relation_filter(
 
 @pytest.fixture
 def governed_anchors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from exomem.governance import policy
+    from evermatter.governance import policy
     from test_governance_egress import write_scope
 
     # Keep cold/warm boundaries deterministic; this test explicitly rebuilds as the owner.
-    monkeypatch.setenv("EXOMEM_DISABLE_GRAPH_SCHEDULING", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
     vault = _vault(tmp_path, build=False)
     _write(vault, "Knowledge Base/Private/anchor.md",
            "---\ntype: insight\n---\n## Relations\n\n"
@@ -328,7 +328,7 @@ def test_a_withheld_relation_anchor_matches_an_absent_anchor_before_and_after_gr
     governed_anchors: Path, full_path: bool,
 ) -> None:
     """A policy-hidden anchor must not disclose itself through graph readiness or registry selection."""
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance.principal import library_scope, request_scope
     from test_governance_egress import _external
 
     vault = governed_anchors
@@ -348,7 +348,7 @@ def test_a_visible_relation_anchor_keeps_warming_and_recall_for_owner_and_non_ow
     governed_anchors: Path, audience: str, full_path: bool,
 ) -> None:
     """Page release must preserve visible anchored recall, including shorthand paths and cold indexes."""
-    from exomem.governance.principal import library_scope, request_scope
+    from evermatter.governance.principal import library_scope, request_scope
     from test_governance_egress import _external
 
     vault = governed_anchors
@@ -391,7 +391,7 @@ def _release_twin(tmp_path: Path, *, withheld: bool, rule_extra: str = "") -> Pa
     from conftest import initialize_vault_state_offline
     from test_governance_egress import _reset_caches, write_rule, write_scope
 
-    from exomem.governance import egress
+    from evermatter.governance import egress
 
     vault = tmp_path / ("with-page" if withheld else "without-page")
     vault.mkdir()
@@ -452,8 +452,8 @@ _SHARE_AN_EDGE_WITH_THE_WITHHELD_PAGE = {ROADMAP, REVIEW, OLD_ROADMAP}
 def _search_as(audience: str, vault: Path, search: dict, *, ask: bool = False) -> dict | list:
     from test_governance_egress import _external
 
-    from exomem import commands
-    from exomem.governance import principal
+    from evermatter import commands
+    from evermatter.governance import principal
 
     caller = _external() if audience == "external" else principal.owner_principal(surface="library")
     operation = commands.op_ask_memory if ask else commands.op_find
@@ -491,7 +491,7 @@ def test_a_restricted_caller_gets_the_reply_of_a_vault_that_never_had_the_withhe
 
 def _write_as_the_service_does(vault: Path, rel: str, body: str) -> None:
     """A write and its freshness signal, without the graph drain that folds it in."""
-    from exomem import freshness
+    from evermatter import freshness
 
     path = vault / rel
     path.write_text(body, encoding="utf-8")
@@ -560,7 +560,7 @@ def test_a_watcher_batch_repairing_a_withheld_edit_leaves_the_relation_reply_unc
     still must not demote while it does — the batch names only a page the caller may not see."""
     from test_activate_context_request_path import _seed_live_recall
 
-    from exomem import freshness
+    from evermatter import freshness
 
     vault = _release_twin(tmp_path, withheld=True)
     _seed_live_recall(vault)
@@ -626,7 +626,7 @@ def test_a_declared_purpose_withholds_a_page_from_the_relation_filter_as_it_does
 
 def _answer_or_refusal(run) -> object:
     """A reply, or the refusal a caller receives instead, with the candidates it names."""
-    from exomem import page_names
+    from evermatter import page_names
 
     try:
         return run()
@@ -646,7 +646,7 @@ def test_a_declared_purpose_resolves_a_relation_of_title_without_the_withheld_na
     ambiguous: that shows the namesake decides the declared answer."""
     from test_governance_egress import _reset_caches
 
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     namesake = f"{NOTES}/Old roadmap.md"
     search = {"relation_of": "Old roadmap"}
@@ -676,8 +676,8 @@ def test_a_declared_purpose_seeds_the_graph_context_as_a_vault_without_the_withh
     neighbourhood, where a vault that never had the page refuses the ref as unknown."""
     from test_governance_egress import _external, _reset_caches
 
-    from exomem import commands, epistemic_graph
-    from exomem.governance import principal
+    from evermatter import commands, epistemic_graph
+    from evermatter.governance import principal
 
     identity = "0f5d6a1e-6c2b-4b8e-9d51-2f3c4a5b6c7d"
     seed = f"exomem://memory/{identity}" if spelling == "memory-ref" else OLD_ROADMAP
@@ -706,7 +706,7 @@ def test_a_restricted_callers_relation_hits_never_name_the_withheld_page(
     where a vault that never had the page returns nothing."""
     from test_governance_egress import _external
 
-    from exomem.governance import principal
+    from evermatter.governance import principal
 
     hits = []
     for withheld in (True, False):

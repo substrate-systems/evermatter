@@ -37,7 +37,7 @@ print(json.dumps({"pid": os.getpid(), "peak_kib": int(peak.split()[1])}), flush=
 sys.stdin.readline()
 """
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("EXOMEM_", "KB_MCP_", "PYTHONPATH"))}
+           if not key.startswith(("EVERMATTER_", "KB_MCP_", "PYTHONPATH"))}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     process = subprocess.Popen(
         [sys.executable, "-B", "-c", child, str(SCRIPT), str(observation), launch],

@@ -1,4 +1,4 @@
-"""TDD-red tests for the `EXOMEM_LOG_DIR` override contract (OpenSpec change
+"""TDD-red tests for the `EVERMATTER_LOG_DIR` override contract (OpenSpec change
 `add-docker-distribution`; see design.md D8 and specs/distribution-surfaces/spec.md's
 "Configurable Log Directory" requirement).
 
@@ -6,10 +6,10 @@ The implementation lands in a parallel task
 (`logging_config.resolve_log_dir()`, `server.run()`, `query_log.py`). Until
 `resolve_log_dir` exists, several of these fail on a clean `AttributeError`
 rather than a silent wrong-path assertion; the rest fail on an assertion
-mismatch because today's code never consults `EXOMEM_LOG_DIR` at all.
+mismatch because today's code never consults `EVERMATTER_LOG_DIR` at all.
 
 Contract:
-- `logging_config.resolve_log_dir()` returns `Path($EXOMEM_LOG_DIR)` when the
+- `logging_config.resolve_log_dir()` returns `Path($EVERMATTER_LOG_DIR)` when the
   env var is set, else today's `parents[2] / "logs"` default WHEN this
   process is genuinely running against a source checkout (which is what
   pytest does here — see `test_this_repo_is_detected_as_a_source_checkout`
@@ -19,11 +19,11 @@ Contract:
   `tests/test_resolve_log_dir_wheel_fallback.py` for that non-checkout case
   (issue #552).
 - `server.run()`'s `log_dir` resolution: a passed `log_dir=` argument
-  (unchanged, still wins) -> `EXOMEM_LOG_DIR` env -> the same default.
+  (unchanged, still wins) -> `EVERMATTER_LOG_DIR` env -> the same default.
 - `query_log`'s JSONL paths (`QUERIES_PATH`/`WRITES_PATH`/`READS_PATH`) resolve
   through the same helper at each write, not a value frozen at import time.
 - `query_log.current_log_dir()` and `audit._RELEVANCE_LOGS_DIR` must agree
-  with `logging_config.resolve_log_dir()` with `EXOMEM_LOG_DIR` unset — all
+  with `logging_config.resolve_log_dir()` with `EVERMATTER_LOG_DIR` unset — all
   eight log files (three `exomem*.log`, `mutations.jsonl`, `ledger.jsonl`, and
   `queries.jsonl`/`writes.jsonl`/`reads.jsonl`) stay co-located rather than
   three of them being computed independently and drifting.
@@ -37,7 +37,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, logging_config, query_log, server
+from evermatter import audit, logging_config, query_log, server
 
 
 class _StopRun(Exception):
@@ -78,12 +78,12 @@ def test_resolve_log_dir_honors_env_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     override = tmp_path / "custom-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(override))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(override))
     assert logging_config.resolve_log_dir() == override
 
 
 def test_resolve_log_dir_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     assert logging_config.resolve_log_dir() == _default_log_dir()
 
 
@@ -106,7 +106,7 @@ def test_server_run_uses_env_log_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     override = tmp_path / "env-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(override))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(override))
 
     captured: list[Path] = []
     monkeypatch.setattr(
@@ -121,7 +121,7 @@ def test_server_run_uses_env_log_dir(
 def test_server_run_default_log_dir_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
 
     captured: list[Path] = []
     monkeypatch.setattr(
@@ -137,10 +137,10 @@ def test_server_run_explicit_log_dir_wins_over_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The existing explicit-override precedent is preserved: a caller-passed
-    `log_dir=` still wins over `EXOMEM_LOG_DIR`."""
+    `log_dir=` still wins over `EVERMATTER_LOG_DIR`."""
     env_dir = tmp_path / "env-logs"
     explicit_dir = tmp_path / "explicit-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(env_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(env_dir))
 
     captured: list[Path] = []
     monkeypatch.setattr(
@@ -158,17 +158,17 @@ def test_server_run_explicit_log_dir_wins_over_env(
 def test_query_log_writes_under_env_override_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
     override = tmp_path / "override-logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(override))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(override))
 
     query_log.log_write_call(tool="note", written_path="x", cited_sources=[])
 
     written = override / "writes.jsonl"
     assert written.exists(), (
         "log_write_call should resolve its path through the same "
-        "EXOMEM_LOG_DIR-aware accessor as logging_config.resolve_log_dir(), "
+        "EVERMATTER_LOG_DIR-aware accessor as logging_config.resolve_log_dir(), "
         "not a path frozen at import time"
     )
     rec = json.loads(written.read_text(encoding="utf-8").splitlines()[0])
@@ -179,13 +179,13 @@ def test_query_log_writes_under_env_override_dir(
 def test_query_log_uses_module_default_when_env_unset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With EXOMEM_LOG_DIR unset, writes land at the module-level default
+    """With EVERMATTER_LOG_DIR unset, writes land at the module-level default
     path — the seam the existing query-log tests monkeypatch. The env var is
     consulted PER CALL (previous test); the unset case must keep the
     patchable-constant contract the rest of the suite depends on."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    monkeypatch.delenv("EXOMEM_DISABLE_QUERY_LOG", raising=False)
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     default_path = tmp_path / "patched-writes.jsonl"
     monkeypatch.setattr(query_log, "WRITES_PATH", default_path)
 
@@ -211,7 +211,7 @@ def test_query_log_uses_module_default_when_env_unset(
 
 # `query_log._LOG_DIR` and `audit._RELEVANCE_LOGS_DIR` freeze
 # `resolve_log_dir()`'s ENTIRE answer at import — env branch included — so on a
-# box where EXOMEM_LOG_DIR is exported before pytest starts (this project's own
+# box where EVERMATTER_LOG_DIR is exported before pytest starts (this project's own
 # Docker images set it, and the `resolve_log_dir()` docstring tells operators to
 # export it) those constants already hold the env value and `delenv` alone
 # cannot restore the unset precondition these two assert. Reload each module
@@ -225,7 +225,7 @@ def test_query_log_uses_module_default_when_env_unset(
 def test_query_log_current_dir_agrees_with_resolve_log_dir_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     try:
         reloaded = importlib.reload(query_log)
         assert reloaded.current_log_dir() == logging_config.resolve_log_dir()
@@ -237,7 +237,7 @@ def test_query_log_current_dir_agrees_with_resolve_log_dir_when_unset(
 def test_audit_relevance_logs_dir_agrees_with_resolve_log_dir_when_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
     try:
         reloaded = importlib.reload(audit)
         assert reloaded._RELEVANCE_LOGS_DIR == logging_config.resolve_log_dir()
@@ -256,10 +256,10 @@ def test_call_ledger_dir_agrees_with_resolve_log_dir_when_unset(
     drifted somewhere else would be invisible to `exomem trace` and to doctor
     exactly like `queries.jsonl` was.
     """
-    from exomem import call_ledger
+    from evermatter import call_ledger
 
-    monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
-    monkeypatch.delenv("EXOMEM_CALL_LEDGER_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOG_DIR", raising=False)
+    monkeypatch.delenv("EVERMATTER_CALL_LEDGER_DIR", raising=False)
     assert call_ledger.ledger_dir() == logging_config.resolve_log_dir()
     assert call_ledger.archive_dir().parent == logging_config.resolve_log_dir()
 
@@ -267,11 +267,11 @@ def test_call_ledger_dir_agrees_with_resolve_log_dir_when_unset(
 def test_call_ledger_follows_the_env_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import call_ledger
+    from evermatter import call_ledger
 
     override = tmp_path / "override"
-    monkeypatch.delenv("EXOMEM_CALL_LEDGER_DIR", raising=False)
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(override))
+    monkeypatch.delenv("EVERMATTER_CALL_LEDGER_DIR", raising=False)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(override))
     assert call_ledger.ledger_path() == override / "ledger.jsonl"
 
 

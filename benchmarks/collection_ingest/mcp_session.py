@@ -24,27 +24,27 @@ ARG_LIST_CAP = 12
 def isolated_env(
     *, state: Path, vault: Path, server_root: Path, extra: dict[str, str] | None = None
 ) -> dict[str, str]:
-    """Environment for a hermetic server: no EXOMEM_* inherited, every path in scratch."""
+    """Environment for a hermetic server: no EVERMATTER_* inherited, every path in scratch."""
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("EXOMEM_") and key not in {"PYTHONPATH", "XDG_STATE_HOME"}
+        if not key.startswith("EVERMATTER_") and key not in {"PYTHONPATH", "XDG_STATE_HOME"}
     }
     env.update(
         {
-            "EXOMEM_VAULT_PATH": str(vault),
-            "EXOMEM_STATE_ROOT": str(state / "state"),
-            "EXOMEM_CONFIG_PATH": str(state / "config.json"),
-            "EXOMEM_WRITER_LEASE_STATE_DIR": str(state / "leases"),
-            "EXOMEM_CALL_LEDGER_DIR": str(state / "ledger"),
-            "EXOMEM_LOG_DIR": str(state / "logs"),
+            "EVERMATTER_VAULT_PATH": str(vault),
+            "EVERMATTER_STATE_ROOT": str(state / "state"),
+            "EVERMATTER_CONFIG_PATH": str(state / "config.json"),
+            "EVERMATTER_WRITER_LEASE_STATE_DIR": str(state / "leases"),
+            "EVERMATTER_CALL_LEDGER_DIR": str(state / "ledger"),
+            "EVERMATTER_LOG_DIR": str(state / "logs"),
             # No model weights or network in this instrument: lexical retrieval only.
-            "EXOMEM_DISABLE_EMBEDDINGS": "1",
-            "EXOMEM_DISABLE_CLIP": "1",
-            "EXOMEM_DISABLE_RELEVANCE_CHECK": "1",
-            "EXOMEM_DISABLE_QUERY_LOG": "1",
-            "EXOMEM_DISABLE_RANKING_CONFIG": "1",
-            "EXOMEM_EAGER_BOOT": "1",
+            "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+            "EVERMATTER_DISABLE_CLIP": "1",
+            "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
+            "EVERMATTER_DISABLE_QUERY_LOG": "1",
+            "EVERMATTER_DISABLE_RANKING_CONFIG": "1",
+            "EVERMATTER_EAGER_BOOT": "1",
             "HF_HUB_OFFLINE": "1",
             "XDG_STATE_HOME": str(state / "xdg"),
             "PYTHONPATH": str(server_root / "src"),
@@ -210,7 +210,7 @@ class McpSession(LedgerSession):
         self.state.mkdir(parents=True, exist_ok=True)
         transport = StdioTransport(
             command=str(self.python),
-            args=["-m", "exomem", "--transport", "stdio"],
+            args=["-m", "evermatter", "--transport", "stdio"],
             env=self.env,
             cwd=str(self.state),
             keep_alive=False,

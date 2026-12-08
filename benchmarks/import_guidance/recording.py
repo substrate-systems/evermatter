@@ -33,7 +33,7 @@ ACTIVATION_PACKETS = ("maps", "anchors")
 class Arm:
     label: str
     root: Path
-    #: A method-fit placement file for the arm's server (`EXOMEM_METHOD_FIT_CONFIG`); session-close only.
+    #: A method-fit placement file for the arm's server (`EVERMATTER_METHOD_FIT_CONFIG`); session-close only.
     placement: Path | None = None
 
 
@@ -81,8 +81,8 @@ def checkout_sha(root: Path) -> str:
 
 def worker_env(arm: Arm, scratch: Path, activation_packet: str | None = None) -> dict[str, str]:
     """The worker imports the arm's `exomem` first, and reaches no real state: every state, home and temp folder
-    is under `scratch`. Outside `EXOMEM_*` variables never pass through; an explicit packet pin applies after the scrub."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("EXOMEM_", "PYTHON"))}
+    is under `scratch`. Outside `EXOMEM_*` and `EVERMATTER_*` variables never pass through; an explicit packet pin applies after the scrub."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("EVERMATTER_", "EXOMEM_", "PYTHON"))}
     home = scratch / "home"
     home.mkdir(parents=True, exist_ok=True)
     return env | {

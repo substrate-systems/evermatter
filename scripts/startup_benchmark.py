@@ -67,7 +67,7 @@ def aggregate_by_top_level(timings: list[ImportTiming]) -> list[dict[str, float 
 def measure_import_time() -> tuple[float, list[dict[str, float | str]]]:
     """Return total module import time and cumulative package totals."""
     completed = subprocess.run(
-        [sys.executable, "-X", "importtime", "-c", "import exomem.__main__"],
+        [sys.executable, "-X", "importtime", "-c", "import evermatter.__main__"],
         check=True,
         capture_output=True,
         text=True,
@@ -81,8 +81,8 @@ def measure_import_time() -> tuple[float, list[dict[str, float | str]]]:
 def command_environment() -> dict[str, str]:
     """Build the deterministic environment for model-free product probes."""
     environment = os.environ.copy()
-    environment["EXOMEM_DISABLE_EMBEDDINGS"] = "1"
-    environment["EXOMEM_VAULT_PATH"] = str(FIXTURES_DIR)
+    environment["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
+    environment["EVERMATTER_VAULT_PATH"] = str(FIXTURES_DIR)
     return environment
 
 
@@ -107,11 +107,11 @@ def benchmark(top: int) -> dict[str, object]:
     total_import_ms, package_totals = measure_import_time()
     environment = command_environment()
     commands = {
-        "exomem --help": [sys.executable, "-m", "exomem", "--help"],
+        "exomem --help": [sys.executable, "-m", "evermatter", "--help"],
         "exomem browse_memory --samples 1": [
             sys.executable,
             "-m",
-            "exomem",
+            "evermatter",
             "browse_memory",
             "--samples",
             "1",

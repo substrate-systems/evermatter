@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import capture_sweep
+from evermatter import capture_sweep
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -21,8 +21,8 @@ pytestmark = pytest.mark.reads_repository_docs
 @pytest.fixture(autouse=True)
 def _clean_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """A cold ledger, a machine config nobody wrote, and a prominent level."""
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "no-such-exomem-config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-such-exomem-config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     capture_sweep.reset_state()
     yield
     capture_sweep.reset_state()
@@ -55,7 +55,7 @@ def _caller(
     transport: str | None,
     client_name: str | None = None,
 ) -> None:
-    from exomem import command_surface
+    from evermatter import command_surface
 
     monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: scope)
     monkeypatch.setattr(
@@ -129,9 +129,9 @@ def test_the_quiet_interval_is_a_constant_with_no_environment_override(
 ) -> None:
     _caller(monkeypatch, **HTTP_PRINCIPAL)
     for name in (
-        "EXOMEM_CAPTURE_SWEEP_QUIET_SECONDS",
-        "EXOMEM_CAPTURE_SWEEP_DISABLE",
-        "EXOMEM_CAPTURE_SWEEP",
+        "EVERMATTER_CAPTURE_SWEEP_QUIET_SECONDS",
+        "EVERMATTER_CAPTURE_SWEEP_DISABLE",
+        "EVERMATTER_CAPTURE_SWEEP",
     ):
         monkeypatch.setenv(name, "1")
 
@@ -194,7 +194,7 @@ def test_a_quiet_prominence_level_never_emits(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path, level: str
 ) -> None:
     _caller(monkeypatch, **HTTP_PRINCIPAL)
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
 
     assert capture_sweep.block(tmp_path) is None
 
@@ -204,7 +204,7 @@ def test_a_prominent_level_emits(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path, level: str
 ) -> None:
     _caller(monkeypatch, **HTTP_PRINCIPAL)
-    monkeypatch.setenv("EXOMEM_PROMINENCE", level)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
 
     assert capture_sweep.block(tmp_path) is not None
 
@@ -214,10 +214,10 @@ def test_a_quiet_level_still_records_the_write(
 ) -> None:
     """The ledger is a fact about the caller, not about what reached them."""
     _caller(monkeypatch, **HTTP_PRINCIPAL)
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "off")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "off")
     assert capture_sweep.block(tmp_path) is None
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     clock.advance(10)
 
     assert capture_sweep.block(tmp_path) is None
@@ -267,7 +267,7 @@ def _page(path: str, wikilinks: tuple[tuple[str, int], ...]) -> SimpleNamespace:
 def _corpus(
     tmp_path: Path, *, entries: tuple[tuple[str, str | None], ...] = ()
 ) -> SimpleNamespace:
-    from exomem.vault import WikilinkResolver
+    from evermatter.vault import WikilinkResolver
 
     resolver = WikilinkResolver.from_entries(tmp_path, entries)
     return SimpleNamespace(
@@ -331,8 +331,8 @@ def test_a_hidden_single_extension_page_cannot_hide_a_visible_double_extension_t
     tmp_path: Path,
 ) -> None:
     """Visibility must belong to the indexed page, not another spelling of its key."""
-    from exomem import vault
-    from exomem.governance import egress
+    from evermatter import vault
+    from evermatter.governance import egress
 
     visible_path = "Knowledge Base/Notes/plan.md.md"
     hidden_path = "Knowledge Base/Notes/plan.md"
@@ -410,7 +410,7 @@ def test_the_consider_list_is_presented_as_examples_not_an_enumeration(
 def test_a_broken_identity_costs_an_advisory_and_nothing_else(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path
 ) -> None:
-    from exomem import command_surface
+    from evermatter import command_surface
 
     def explode() -> None:
         raise RuntimeError("no transport here")
@@ -424,7 +424,7 @@ def test_a_broken_identity_costs_an_advisory_and_nothing_else(
 def test_a_broken_gate_costs_an_advisory_and_nothing_else(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path
 ) -> None:
-    from exomem import envelope
+    from evermatter import envelope
 
     def explode(*args: object, **kwargs: object) -> None:
         raise RuntimeError("no envelope here")
@@ -471,7 +471,7 @@ def test_a_batch_scope_produces_nothing_and_records_nothing(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path
 ) -> None:
     """Inside a batch the seam is silent; the command's own carrier decides once."""
-    from exomem import due_state
+    from evermatter import due_state
 
     _caller(monkeypatch, **HTTP_PRINCIPAL)
 
@@ -486,7 +486,7 @@ def test_a_batch_command_composes_exactly_one_sweep_block(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path
 ) -> None:
     """Twelve governed writes are one episode boundary, not twelve."""
-    from exomem import commands, due_state, writer_lease
+    from evermatter import commands, due_state, writer_lease
 
     _caller(monkeypatch, **HTTP_PRINCIPAL)
     monkeypatch.setattr(writer_lease, "active_mutation_committed", lambda: True)
@@ -505,7 +505,7 @@ def test_a_batch_command_composes_exactly_one_sweep_block(
 def test_a_batch_that_committed_nothing_carries_no_block(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, tmp_path: Path
 ) -> None:
-    from exomem import commands, writer_lease
+    from evermatter import commands, writer_lease
 
     _caller(monkeypatch, **HTTP_PRINCIPAL)
     monkeypatch.setattr(writer_lease, "active_mutation_committed", lambda: False)
@@ -525,7 +525,7 @@ CLAUSE_MARKERS = ("episode", "e.g.", "written recently", "silent")
 
 @pytest.mark.parametrize("level", ("balanced", "maximal"))
 def test_the_prominent_capture_contracts_name_the_bounded_pass(level: str) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     capture = prominence.CONTRACTS[level].capture.lower()
 
@@ -536,7 +536,7 @@ def test_the_prominent_capture_contracts_name_the_bounded_pass(level: str) -> No
 
 @pytest.mark.parametrize("level", ("light", "off"))
 def test_the_quiet_capture_contracts_are_untouched(level: str) -> None:
-    from exomem import prominence
+    from evermatter import prominence
 
     capture = prominence.CONTRACTS[level].capture.lower()
 
@@ -547,9 +547,9 @@ def test_the_quiet_capture_contracts_are_untouched(level: str) -> None:
 def test_bootstrap_teaches_how_to_read_the_block(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     (tmp_path / "Knowledge Base").mkdir()
 
     payload = commands.op_bootstrap(tmp_path, profile="compact", section="all")
@@ -562,12 +562,12 @@ def test_bootstrap_teaches_how_to_read_the_block(
 def test_the_session_projection_carries_the_handling_entry(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from exomem import commands
+    from evermatter import commands
 
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     (tmp_path / "Knowledge Base").mkdir()
 
-    from exomem import workflow_skills
+    from evermatter import workflow_skills
 
     session = commands.op_bootstrap(
         tmp_path, profile="session", skill_contract=workflow_skills.skill_contract()
@@ -583,7 +583,7 @@ def test_the_shipped_scaffold_carries_the_same_pass() -> None:
     reference = (
         REPO_ROOT
         / "src"
-        / "exomem"
+        / "evermatter"
         / "_scaffold"
         / "_Schema"
         / "references"
@@ -777,7 +777,7 @@ def test_every_batch_scope_is_paired_with_the_shared_batch_carrier() -> None:
     import ast
     import inspect
 
-    from exomem import commands
+    from evermatter import commands
 
     tree = ast.parse(inspect.getsource(commands))
 

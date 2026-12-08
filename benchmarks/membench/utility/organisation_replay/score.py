@@ -177,8 +177,8 @@ class EndState:
 
     @classmethod
     def read(cls, end_state: Mapping) -> EndState:
-        from exomem import kbdir
-        from exomem.note_types import NOTES_FOLDER
+        from evermatter import kbdir
+        from evermatter.note_types import NOTES_FOLDER
 
         relations = end_state.get("relations") or {}
         aliases = {
