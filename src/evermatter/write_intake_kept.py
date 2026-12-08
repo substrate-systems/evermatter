@@ -1263,7 +1263,9 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], scope: st
                     registration: tuple[str, str] | None) -> list[tuple[str, str]]:
     """The queued failures of the registration whose own call is `leaf`, as (id, scope of the login that sent it).
 
-    The digest index holds only failures that recorded one, so a store with none has no such index, which is no fault.
+    The digest index holds only failures that recorded one, so a store with none has no such index, which is no
+    fault. The registration's scope range filters inside the read's own limit, so a run of matching failures of
+    other registrations cannot crowd the caller's own out of it.
     """
     from . import write_intake, write_intake_access
 
@@ -1271,21 +1273,18 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], scope: st
                     (_FAILED_CALL_INDEX,)).fetchone() is None:
         return []
     low, high = registration if registration is not None else (scope, scope + "\0")
-    found = []
-    for row in conn.execute(
-        f"SELECT id, principal FROM intake INDEXED BY {_FAILED_CALL_INDEX} WHERE resend_digest = ? "
-        # A literal state, not a parameter: SQLite uses a partial index only for its own predicate.
-        f"AND state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
-        f"AND NOT {write_intake_access.unresolved_effect_sql()} LIMIT ?",
-        (digest(leaf), _SUPERSEDE_LIMIT),
-    ).fetchall():
-        try:
-            owner = write_intake_access.recorded_scope(json.loads(row["principal"]))
-        except (TypeError, ValueError):
-            continue
-        if low <= owner < high:
-            found.append((row["id"], owner))
-    return found
+    scope_sql = write_intake_access.receipt_scope_sql("intake")
+    return [
+        (row["id"], row["scope"]) for row in conn.execute(
+            f"SELECT id, scope FROM (SELECT id, {scope_sql} AS scope FROM intake "
+            f"INDEXED BY {_FAILED_CALL_INDEX} WHERE resend_digest = ? "
+            # A literal state, not a parameter: SQLite uses a partial index only for its own predicate.
+            f"AND state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
+            f"AND NOT {write_intake_access.unresolved_effect_sql()}) "
+            "WHERE scope >= ? AND scope < ? LIMIT ?",
+            (digest(leaf), low, high, _SUPERSEDE_LIMIT),
+        )
+    ]
 
 
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],

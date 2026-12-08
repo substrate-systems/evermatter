@@ -518,6 +518,24 @@ def test_a_failure_is_cleared_by_the_same_call_from_a_later_sign_in_of_the_same_
     assert _is_cleared(vault, failed)
 
 
+def test_a_run_of_matching_failures_of_other_registrations_cannot_hide_the_callers_own(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the own-call lookup limited its digest seek before it read scopes, so enough matching
+    failures of another client filled it and the caller's own failure stayed open, named on every reply."""
+    call = {"title": "Field notes", "content": "# Field notes"}
+    foreign = [_failed_in_the_replay(vault, _login(f"sign-in-{n}", client="client-two"), call)
+               for n in range(70)]
+    own = _failed_in_the_replay(vault, _login("login-a"), call)
+    remember = test_write_intake._command("remember")
+
+    with request_scope(_login("login-b")):
+        kept._settle_resend(vault, remember, call, None)  # noqa: SLF001
+
+    assert _is_cleared(vault, own)
+    assert not any(_is_cleared(vault, intake_id) for intake_id in foreign)
+
+
 def _wait_for_recorded_call(vault: Path) -> None:
     """The drainer records a failed save's call just after it publishes the failure; a resend that beats it would
     queue behind the drainer's own count, not apply."""
