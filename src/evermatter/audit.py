@@ -29,6 +29,8 @@ Checks (all read-only; no writes ever):
   `tenant:` set on a page of a project the registry does not declare
   `tenant_scoped`, patterns using `project:` (singular)
   instead of `projects:` (plural list)
+- `project_binding`: a repository remote or working-folder key that two projects of the project registry list. It
+  matches neither project, so neither is served goals for it; one finding for the registry names both projects
 - `owner_identity`: two or more live pages that carry the owner's self mark, and any page that carries it on an
   entity type that cannot. Each is one finding for the vault at `warn`, naming every page; the check reads the
   stored context catalogue and reports coverage `unknown` when it cannot say yet
@@ -210,6 +212,8 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "tag_inconsistency",
     "frontmatter_compliance",
     "unregistered_project_key",
+    # A remote or folder listed on two projects binds neither, so a session there is served no project's goals.
+    "project_binding",
     "embedding_drift",
     "graph_drift",
     "reference_identity",
@@ -639,7 +643,7 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings", "project_binding",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -785,6 +789,9 @@ def audit(
     with stage('unregistered_project_key') as run:
         if run:
             findings.extend(_check_unregistered_project_keys(vault_root, pages))
+    with stage('project_binding') as run:
+        if run:
+            findings.extend(_check_project_bindings(vault_root))
     with stage('embedding_drift') as run:
         if run:
             findings.extend(_check_embedding_drift(vault_root))
@@ -1914,7 +1921,7 @@ def _sidecar_rows(
 ) -> tuple[list[tuple[object, ...]], int, str | None, str | None]:
     """Read at most one bounded census page without creating a sidecar.
 
-    A query that reads a graph table of the store names it `{source}` and passes it as `trusted_table`: the census
+    A query that reads a protected table of the store names it `{source}` and passes it as `trusted_table`: the census
     inventories suppressed rows that no request's visibility may cut, so it reads the table's trusted source.
     """
     import sqlite3
@@ -2057,14 +2064,14 @@ def semantic_recall_isolation_census(
         (
             "lexical",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT path FROM pages WHERE path > ? ORDER BY path",
-            None,
+            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
+            "pages",
         ),
         (
             "lexical_units",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT parent_path FROM semantic_units WHERE parent_path > ? ORDER BY parent_path",
-            None,
+            "SELECT DISTINCT parent_path FROM {source} WHERE parent_path > ? ORDER BY parent_path",
+            "semantic_units",
         ),
         (
             "vector",
@@ -4262,6 +4269,37 @@ def _check_unregistered_project_keys(
                 )
             )
     return findings
+
+
+# ---------------- check: project_binding ----------------
+
+
+@call_spans.timed("audit.project_binding")
+def _check_project_bindings(vault_root: Path) -> list[AuditFinding]:
+    """Flag a remote or working-folder key that two projects list: it binds neither, so no goals are served for it.
+
+    The registry still loads and every other binding works; the loader only logs this. The finding is the owner's
+    copy of that log line, with the fix.
+    """
+    from . import project_keys as project_keys_module
+
+    registry = project_keys_module.load_project_registry(vault_root)
+    return [
+        AuditFinding(
+            category="project_binding",
+            severity="warn",
+            path=project_keys_module.registry_relpath(vault_root),
+            detail=finding,
+            proposed_fix=(
+                "Keep it on one project. Remove it from every project with "
+                f"{capabilities.active_call_text('schema_memory', {'operation': 'unbind-project', 'target': '<remote URL or folder path>'})}"
+                ", then list it on the one that should serve it with "
+                f"{capabilities.active_call_text('schema_memory', {'operation': 'bind-project', 'project': '<project key>', 'target': '<remote URL or folder path>'})}"
+                "; or edit the registry by hand."
+            ),
+        )
+        for finding in registry.binding_findings()
+    ]
 
 
 # ---------------- check: graph_drift ----------------

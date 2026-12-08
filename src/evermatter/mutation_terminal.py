@@ -2683,6 +2683,11 @@ def _is_adoption_leaf(leaf: Any) -> bool:
     return isinstance(leaf, Mapping) and isinstance(leaf.get("run_id"), str) and leaf["run_id"].startswith("adr-")
 
 
+#: Leaf operations whose reply is one sentence for the owner. `project_binding` lists or removes a repository
+#: or a working folder on a project, which names no page for the generic "Saved" lead to cite.
+_STATED_OUTCOME_OPERATIONS = frozenset({"approve_procedure", "project_binding"})  # nosemgrep: ep-word-set -- leaf operation names that this module and commands define.
+
+
 def _stated_outcome(leaf: Any) -> str | None:
     """The sentence a leaf states itself in place of the generic "Saved" lead.
 
@@ -2691,7 +2696,9 @@ def _stated_outcome(leaf: Any) -> str | None:
     An import step that stopped before its end (`plan` or `finish` with a continuation) says so, because a
     reader who stops at "Saved" never calls the step again.
     """
-    if not isinstance(leaf, Mapping) or not (leaf.get("operation") == "approve_procedure" or _is_adoption_leaf(leaf)):
+    if not isinstance(leaf, Mapping) or not (
+        leaf.get("operation") in _STATED_OUTCOME_OPERATIONS or _is_adoption_leaf(leaf)
+    ):
         return None
     sentence = leaf.get("outcome")
     return sentence if isinstance(sentence, str) and sentence else None

@@ -1261,7 +1261,7 @@ def test_reconcile_refreshes_source_indexes_and_total_rows(vault: Path) -> None:
     assert "- Notes:" in top_text
     assert "- Entities:" in top_text
     source_index = (kb / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Articles]]" in source_index and "(3)" in source_index
+    assert "\n- Articles — captured web/PDF content (3)" in source_index
     assert "Knowledge Base/Sources/index.md" in rep.indexes_updated
 
 
