@@ -36,7 +36,6 @@ AGE_RECIPIENT = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\Z")
 STEPS = [
     "06-pre-snapshot",
     "07-escrow-server-token",
-    "08-escrow-agent-token",
     "09-wait-upload",
     "10-plan-upload-key",
     "11-apply-upload-key",
@@ -54,7 +53,6 @@ STEPS = [
 ]
 NODE_OR_FLEET_STEPS = {
     "06-pre-snapshot",
-    "08-escrow-agent-token",
     "09-wait-upload",
     "14-rotate-server-token",
     "15-converge",
@@ -110,7 +108,6 @@ class State:
     previous_version: str
     server: str
     since: str
-    agent_token: bool = False
     completed: dict[str, str] | None = None
     options_sha256: str = ""
 
@@ -125,7 +122,6 @@ class State:
             "previous_version": self.previous_version,
             "server": self.server,
             "since": self.since,
-            "agent_token": self.agent_token,
             "completed": self.completed,
             "options_sha256": self.options_sha256,
         }
@@ -206,8 +202,7 @@ def _load_state(work_dir: Path) -> State | None:
         previous_version=str(raw.get("previous_version", "")),
         server=str(raw.get("server", "")),
         since=str(raw.get("since", "")),
-        agent_token=raw.get("agent_token") is True,
-        completed={str(key): str(value) for key, value in completed.items()},
+                completed={str(key): str(value) for key, value in completed.items()},
         options_sha256=str(raw.get("options_sha256", "")),
     )
 
@@ -578,27 +573,6 @@ def _step07(options: Options, state: State) -> str:
     return "2 destinations"
 
 
-def _step08(options: Options, state: State) -> str:
-    result = _node(options, "test -s /etc/rancher/k3s/agent-token", timeout=30)
-    state.agent_token = result.returncode == 0
-    if not state.agent_token:
-        return "no agent token"
-    paths = _target_paths("k3s-agent-token", options.version, escrow=True)
-    _require_new_targets(options.repo_root, paths)
-    token = secrets.token_urlsafe(48)
-    _handoff(
-        options,
-        secret="k3s_agent_token",
-        version=options.version,
-        destinations=[
-            "ansible.hosted-node.k3s-agent-token.active",
-            "escrow.k3s-agent-token.active",
-        ],
-        source="stdin",
-        input_text=token,
-    )
-    return "2 destinations"
-
 
 def _step09(options: Options, state: State) -> str:
     return _wait_snapshot_upload(options)
@@ -693,8 +667,6 @@ def _step13(options: Options, state: State) -> str:
         "ansible.hosted-node.etcd-s3-access-key.active": options.version,
         "ansible.hosted-node.etcd-s3-secret-key.active": options.version,
     }
-    if state.agent_token:
-        selected["ansible.hosted-node.k3s-agent-token.active"] = options.version
     ordered: dict[str, Any] = {}
     for key, value in destinations.items():
         ordered[key] = selected.get(key, value)
@@ -718,14 +690,10 @@ def _step13(options: Options, state: State) -> str:
         f"infra/secrets/ansible/etcd-s3-access-key.{options.version}.sops.json",
         f"infra/secrets/ansible/etcd-s3-secret-key.{options.version}.sops.json",
     ]
-    if state.agent_token:
-        expected.append(f"infra/secrets/ansible/k3s-agent-token.{options.version}.sops.json")
     if any(str(options.repo_root / relative) not in active.stdout for relative in expected):
         raise RotationError("failed", "exit 1", 1)
 
     escrowed = [f"infra/secrets/escrow/k3s-server-token.{options.version}.sops.json"]
-    if state.agent_token:
-        escrowed.append(f"infra/secrets/escrow/k3s-agent-token.{options.version}.sops.json")
     staged = [str(SELECTION), *expected, *escrowed]
     for command in (
         ["git", "-C", str(options.repo_root), "add", "--", *staged],
@@ -735,7 +703,7 @@ def _step13(options: Options, state: State) -> str:
             str(options.repo_root),
             "commit",
             "-m",
-            f"chore(infra): select {options.version} of the k3s tokens and etcd snapshot upload key",
+            f"chore(infra): select {options.version} of the k3s server token and etcd snapshot upload key",
         ],
     ):
         result = _run_quiet(command, cwd=options.repo_root)
@@ -842,13 +810,6 @@ def _step17(options: Options, state: State) -> str:
     new_code = _probe_token(options, new, "server")
     if (old_code, new_code) != (401, 200):
         raise RotationError("failed", f"old {old_code}, new {new_code}", 1)
-    if state.agent_token:
-        old_agent = _escrow_secret(options, "k3s-agent-token", options.previous_version, "token")
-        new_agent = _escrow_secret(options, "k3s-agent-token", options.version, "token")
-        old_agent_code = _probe_token(options, old_agent, "node")
-        new_agent_code = _probe_token(options, new_agent, "node")
-        if (old_agent_code, new_agent_code) != (401, 200):
-            raise RotationError("failed", f"agent old {old_agent_code}, new {new_agent_code}", 1)
     return "old 401, new 200"
 
 
@@ -1004,7 +965,6 @@ def _step21(options: Options, state: State) -> str:
 STEP_FUNCTIONS = {
     "06-pre-snapshot": _step06,
     "07-escrow-server-token": _step07,
-    "08-escrow-agent-token": _step08,
     "09-wait-upload": _step09,
     "10-plan-upload-key": _step10,
     "11-apply-upload-key": _step11,
@@ -1097,10 +1057,7 @@ def _run_steps(options: Options, requested: str | None) -> int:
                 _print_step(step_id, error.kind, error.detail)
                 break
             else:
-                if step_id == "08-escrow-agent-token" and facts == "no agent token":
-                    _print_step(step_id, "skipped", facts)
-                else:
-                    _print_step(step_id, "done", facts)
+                _print_step(step_id, "done", facts)
                 prior_state = state
         else:
             if requested == "13-select-version":

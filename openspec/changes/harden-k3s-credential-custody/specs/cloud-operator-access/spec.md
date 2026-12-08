@@ -25,8 +25,9 @@ An agent session cannot read these credentials only once root SSH leaves agent e
 
 #### Scenario: K3s credentials need rotation
 
-- **WHEN** the K3s server token, agent token or etcd snapshot upload key is rotated
-- **THEN** the operator runs the documented rotation procedure and no agent session performs it
+- **WHEN** the K3s server token or etcd snapshot upload key is rotated
+- **THEN** the operator runs the documented server-token and upload-key rotation procedure and no agent session performs it
+- **AND** an agent-token rotation follows the separate documented agent-token procedure
 
 ### Requirement: The access runbook names operator-only access
 

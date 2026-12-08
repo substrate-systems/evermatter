@@ -479,16 +479,12 @@ def test_step13_pauses_and_commits_only_the_selection_ciphertexts(
     first = _invoke(["step", "06-pre-snapshot", *args], _tool_stubs(tmp_path))
     assert first.returncode == 0, first.stdout + first.stderr
     state_path = shm_workdir / "rotate-k3s-credentials.state.json"
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    state["agent_token"] = True
-    state_path.write_text(json.dumps(state), encoding="utf-8")
-
-    names = ["k3s-server-token", "k3s-agent-token", "etcd-s3-access-key", "etcd-s3-secret-key"]
+    names = ["k3s-server-token", "etcd-s3-access-key", "etcd-s3-secret-key"]
     for name in names:
         (repo / "infra/secrets/ansible" / f"{name}.v2.sops.json").write_text(
             '{"ciphertext":"ENC[test]"}\n'
         )
-    for name in ("k3s-server-token", "k3s-agent-token"):
+    for name in ("k3s-server-token",):
         (repo / "infra/secrets/escrow" / f"{name}.v2.sops.json").write_text(
             '{"ciphertext":"ENC[test]"}\n'
         )
@@ -508,9 +504,7 @@ def test_step13_pauses_and_commits_only_the_selection_ciphertexts(
         "infra/contracts/active-ansible-selection-v1.json",
         "infra/secrets/ansible/etcd-s3-access-key.v2.sops.json",
         "infra/secrets/ansible/etcd-s3-secret-key.v2.sops.json",
-        "infra/secrets/ansible/k3s-agent-token.v2.sops.json",
         "infra/secrets/ansible/k3s-server-token.v2.sops.json",
-        "infra/secrets/escrow/k3s-agent-token.v2.sops.json",
         "infra/secrets/escrow/k3s-server-token.v2.sops.json",
     ]
     clean = subprocess.run(
