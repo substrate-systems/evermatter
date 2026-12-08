@@ -4018,6 +4018,17 @@ def _listed_tool(command: str) -> str:
     return tools[0] if tools else capabilities.NO_LISTED_TOOL
 
 
+def _later_save_next_step(count: int) -> str:
+    """The one next step a failure that a later save of its target answered gives; the save notice's
+    named line for the failure carries the same step."""
+    from . import capabilities
+
+    route = capabilities.active_call_text("review_memory", {"mode": MODE})
+    return (f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref, check that the "
+            f"target holds it before you tell the user {_plural(count, 'it is', 'they are')} saved, and send "
+            "only what is missing again.")
+
+
 def _unsettled_sentence(names: list[str], own: int, own_failed: int,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
                         later_names: Sequence[str] = (), later: int = 0) -> str:
@@ -4040,17 +4051,12 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int,
                 f"{_plural(own, 'it is', 'they are')} saved."
             )
     if later:
-        from . import capabilities
-
         listed = f": {', '.join(later_names)}" if later_names else ""
         if later_names and later > len(later_names):
             listed += f" and {later - len(later_names)} more"
-        route = capabilities.active_call_text("review_memory", {"mode": MODE})
         sentences.append(
-            f"{later} earlier {_plural(later, 'save', 'saves')} failed, and a later save wrote the same target{listed}. "
-            f"Read what {_plural(later, 'it', 'each one')} carried with {route} and its ref, check that the target "
-            f"holds it before you tell the user {_plural(later, 'it is', 'they are')} saved, and send only what is "
-            "missing again."
+            f"{later} earlier {_plural(later, 'save', 'saves')} failed, and a later save wrote the same target"
+            f"{listed}. {_later_save_next_step(later)}"
         )
     if kept:
         listed = ", ".join(kept_names)

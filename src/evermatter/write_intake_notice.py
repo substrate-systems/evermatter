@@ -98,6 +98,8 @@ class Named:
     told_at: float | None
     #: True for a queued save, which holds no input: the review dismisses it but cannot settle or redeem it.
     queued: bool = False
+    #: A later save of its target answered this failure: the resend step no longer applies to it.
+    later: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +131,13 @@ def _named_line(save: Named) -> str:
     # A refusal's own message names its tool and fields, so it goes to the diagnostics line. The remediation is
     # written to be read as it stands; a refusal that has none is told as refused, with its words in the diagnostics.
     reason = _clip(save.remediation) or "Evermatter refused it; the diagnostics line below has its words."
+    if save.later:
+        # A later save of the same target already answered this failure, so correcting and sending it
+        # again writes twice: the line carries the unsettled block's own next step instead.
+        from . import write_intake
+
+        return (f"Not saved: {what}. {reason} A later save wrote the same target. "
+                f"{write_intake._later_save_next_step(1)} {DISMISSAL_OFFER}")  # noqa: SLF001
     if save.held:
         # Sending the same value again is refused again: the held candidate is the way to correct and keep it.
         fix = _HELD.format(held=_clip(save.held))
@@ -547,9 +556,13 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
     reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END "
                      f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
                                                         ("remediation", "remediation"), ("held", "held.held_id")))
+    # A store that no target-keyed failure has touched yet has no `later_save_at` column.
+    marked = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+                          (write_intake_kept.LATER_COUNTS,)).fetchone() is not None
     columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
                "intake.kept_custody AS holds_input, "
-               f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
+               + ("intake.later_save_at IS NOT NULL AS later, " if marked else "0 AS later, ")
+               + f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
     rows = []
     if failed:
@@ -572,7 +585,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
-        queued=not row["holds_input"],
+        queued=not row["holds_input"], later=bool(row["later"]),
     ) for row in rows]
 
 

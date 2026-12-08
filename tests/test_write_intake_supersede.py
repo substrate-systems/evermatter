@@ -37,6 +37,7 @@ from evermatter import (
     commands,
     write_intake,
     write_intake_access,
+    write_intake_notice,
     write_intake_settle,
     writer_lease,
 )
@@ -529,3 +530,30 @@ def test_the_same_call_landed_closes_its_failure_while_a_different_save_only_mar
     assert reviewed["queued_write"]["state"] == "failed"
     assert reviewed["queued_write"]["later_save"] is True
     assert reviewed["user_summary"].startswith("The queued save failed, and a later save wrote the same target.")
+
+
+def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: the save notice told the agent to correct a failure and send it again, but a later save of its
+    target had already answered it, so following the notice wrote a duplicate page or met
+    DRAFT_DESTINATION_OCCUPIED; the notice now gives the unsettled block's own next step."""
+    _writer, holder = managers
+    sender = local_owner_principal(surface="mcp")
+    sent, _ref = _queued_remember_that_failed(vault, holder, monkeypatch, _refused_at_replay)
+
+    _send(_command("remember"), vault, _corrected(vault, sent, content=sent["content"].replace(
+        "must not lose", "must never lose")))
+
+    # The resend's own reply, then a later read reply, carry the same notice.
+    reply_notice = write_intake_notice.save_notice(vault, sender)
+    write_intake.read(vault)
+    read_notice = write_intake_notice.save_notice(vault, sender)
+
+    for notice in (reply_notice, read_notice):
+        (named,) = [line for line in notice.splitlines() if line.startswith("Not saved")]
+        assert named.startswith('Not saved: "Queued save 91".')
+        assert "later save wrote the same target" in named
+        assert "send only what is missing" in named
+        assert "send it again" not in named
+        assert write_intake_settle.DISMISSAL_OFFER in named
