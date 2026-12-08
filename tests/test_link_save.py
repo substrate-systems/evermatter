@@ -27,7 +27,10 @@ from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_en
 av = pytest.importorskip("av")
 pytest.importorskip("yt_dlp")
 
-from evermatter import (
+from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
+from yt_dlp.globals import extractors  # noqa: E402
+
+from evermatter import (  # noqa: E402
     held_uploads,
     link_providers,
     link_save,
@@ -35,12 +38,9 @@ from evermatter import (
     upload_handoff,
     upload_sessions,
 )
-from evermatter.__main__ import _save_main
-from evermatter.governance import raw_protection
-from evermatter.vault import parse_frontmatter
-
-from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
-from yt_dlp.globals import extractors  # noqa: E402
+from evermatter.__main__ import _save_main  # noqa: E402
+from evermatter.governance import raw_protection  # noqa: E402
+from evermatter.vault import parse_frontmatter  # noqa: E402
 
 SIGNATURE = "SIGNED-MEDIA-SECRET"
 COOKIE = "LOGIN-COOKIE-SECRET"

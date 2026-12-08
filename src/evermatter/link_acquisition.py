@@ -375,7 +375,7 @@ def acquire(
     sensitivity: list[str] | None = None, document_form: str | None = None,
 ) -> dict[str, Any]:
     """The reply of one fetch call: an outcome, or `still_working` with the ref that `read_page` reads."""
-    from . import sources_by_url, write_intake
+    from . import write_intake
     from .governance.principal import effective_principal
 
     address = validate_address(url)

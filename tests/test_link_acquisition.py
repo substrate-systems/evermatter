@@ -936,7 +936,8 @@ def test_a_link_only_source_that_moved_before_filing_is_not_returned(
 def test_read_page_follows_a_queued_write_to_its_final_state(
         upload_env, origin, monkeypatch, tmp_path):
     """A job closed behind a queued write answers the write's settled outcome, not `still_working` forever."""
-    from evermatter import link_acquisition as module, write_intake
+    from evermatter import link_acquisition as module
+    from evermatter import write_intake
 
     vault = upload_env[0]
     monkeypatch.setattr(module, "WAIT_SECONDS", 0.5)
