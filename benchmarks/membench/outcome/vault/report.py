@@ -23,7 +23,7 @@ from pathlib import Path
 
 from recall_parity.scoring import percentile_bootstrap_ci
 
-from .. import billing, gate
+from .. import billing, gate, workspace
 from ..epistemic.report import AGREEMENT_FLOOR
 from ..judging import JUDGE_FAMILY
 from ..stats import MIN_UNITS, paired_interval
@@ -202,22 +202,27 @@ def servings(run_dir: Path) -> dict[str, list[dict]]:
     return out
 
 
+def pages_build_record(outcome: dict, arm: dict) -> dict | None:
+    """The checked pages build an arm prepared from, when its outcome record carries the digest."""
+    digest = arm.get("pages_digest")
+    if not digest:
+        return None
+    record_file = workspace.RUN_ROOT / "pages" / digest / "build.json"
+    if not record_file.is_file():
+        return None
+    return json.loads(record_file.read_text())
+
+
 def build_rows(run_dir: Path, outcome: dict) -> list[dict]:
-    """The subject-page build evidence of each built arm, from the build's own record."""
+    """The one-off subject-page build evidence of each built arm, from the frozen input it used."""
     rows = []
     for arm in outcome["arms"]:
         name = arm.get("build")
         if not name:
             continue
-        directory = run_dir / "builds" / name
-        record_file = directory / "build.json"
-        refused = False
-        if not record_file.exists():
-            record_file = directory / "build-refused.json"
-            refused = True
-        if not record_file.exists():
+        record = pages_build_record(outcome, arm)
+        if record is None:
             continue
-        record = json.loads(record_file.read_text())
         sessions = record.get("sessions") or []
         cost = sum(
             session.get("cost_usd")
@@ -229,11 +234,11 @@ def build_rows(run_dir: Path, outcome: dict) -> list[dict]:
             {
                 "arm": arm["code"],
                 "build": name,
-                "status": "refused" if refused else "finished",
+                "digest": arm.get("pages_digest"),
+                "status": "finished",
                 "subjects": len(record.get("subjects") or []),
                 "pages": len(record.get("pages") or []),
-                "trimmed": len(record.get("trimmed") or []),
-                "refused": len(record.get("refusals") or []),
+                "removals": len(record.get("removals") or []),
                 "existing_changed": len(record.get("existing_changed") or []),
                 "page_type": record.get("page_type"),
                 "sessions": len(sessions),
@@ -354,8 +359,9 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
             # Earlier attempts of replayed cases: paid for, so they count in the run's total.
             "replaced_attempts": replaced,
             "build_sessions": sum(row["sessions"] for row in builds),
-            "build_cost_usd": build_cost,
-            "total_cost_usd": round(current["cost_usd"] + replaced["cost_usd"] + build_cost, 4),
+            # A pages build is a reusable input: its one-off cost is evidence beside the run, never part of the run total.
+            "one_off_build_cost_usd": build_cost,
+            "total_cost_usd": round(current["cost_usd"] + replaced["cost_usd"], 4),
             "total_partial": current["partial"] or replaced["partial"],
             "wall_seconds_per_case": round(statistics.mean(walls), 1) if walls else None,
         },
@@ -456,9 +462,9 @@ def markdown(report: dict) -> str:
         lines.append(
             f"Build for arm {row['arm']} ({row['build']}, {row['status']}): "
             f"{row['subjects']} subjects chosen, {row['pages']} pages written, "
-            f"{row['trimmed']} trimmed, {row['refused']} refused, "
+            f"{row['removals']} removed over cap, "
             f"{row['existing_changed']} existing notes changed, page type {row['page_type']!r}; "
-            f"{row['sessions']} build sessions cost ${row['cost_usd']} as the CLI reported."
+            f"{row['sessions']} build sessions cost ${row['cost_usd']} once, outside this run's total."
         )
     lines += [
         "",
@@ -524,12 +530,15 @@ def markdown(report: dict) -> str:
         f"Replaced attempts: {replaced['sessions']} sessions, ${replaced['cost_usd']}"
         + _partial_note(replaced, cap)
         + f". Run total ${cost['total_cost_usd']}"
-        + (
-            f" (including ${cost['build_cost_usd']} from {cost['build_sessions']} build sessions)"
-            if cost.get("build_sessions")
-            else ""
-        )
         + (", partial." if cost["total_partial"] else "."),
+        *(
+            [
+                f"One-off pages build cost beside this run: ${cost['one_off_build_cost_usd']} "
+                f"from {cost['build_sessions']} build sessions; not added to the run total."
+            ]
+            if cost.get("build_sessions")
+            else []
+        ),
         f"Wall time per case on a settled server: {cost['wall_seconds_per_case']} s on average.",
     ]
     for arm, calls in report["servings"].items():

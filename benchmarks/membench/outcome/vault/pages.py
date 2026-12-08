@@ -1,24 +1,35 @@
-"""Build arm W's subject pages on a served copy of the frozen vault, blind to the cases."""
+"""Build arm W's subject pages once, as a frozen input every later run reuses.
+
+The builder writes on a served copy of the frozen vault, blind to the cases. A finished build lives under
+``RUN_ROOT/pages/<digest>``, where the digest is of the built golden copy; a suite configuration names that
+digest in its top-level ``builds`` object, and preparing arm W checks it before copying the pages.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import math
+import os
 import re
 import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .. import record as outcome_record
+from .. import workspace
 from ..clbench.run import QuestionLog
 from . import run, state, trace
 
 BUILD_SUBJECT_PAGES = "subject-pages"
 SERVER = run.SERVER
+OUTCOME_ENV_PREFIXES = ("EVERMATTER_OUTCOME_", "EXOMEM_OUTCOME_")
 
 
 class BuildError(RuntimeError):
-    """The subject-page build cannot become the arm's baseline."""
+    """The subject-page build cannot become a frozen input."""
 
 
 @dataclass(frozen=True)
@@ -37,8 +48,28 @@ def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def pages_root() -> Path:
+    return workspace.RUN_ROOT / "pages"
+
+
+def build_record_path(digest: str) -> Path:
+    return pages_root() / digest / "build.json"
+
+
+def golden_digest(golden: Path) -> str:
+    """The frozen input's digest: the exact prepared vault and state signatures, in a stable JSON shape."""
+    text = json.dumps(state.snapshot(golden), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def builder_session_env() -> dict[str, str]:
+    """The builder's actor environment with every outcome-suite variable removed."""
+    env = run.claude_env()[0]
+    return {key: value for key, value in env.items() if not key.startswith(OUTCOME_ENV_PREFIXES)}
+
+
 async def builder_tools(config: dict) -> dict[str, list[str]]:
-    """The server's tools for the builder: read-only tools, explicitly additive writes, and the rest refused."""
+    """The server's tools for the builder: read-only tools plus ``create_note``; every other tool is refused."""
     from fastmcp import Client
 
     async with Client({"mcpServers": {SERVER: config}}) as client:
@@ -54,21 +85,31 @@ async def builder_tools(config: dict) -> dict[str, list[str]]:
                 else getattr(annotations, "readOnlyHint", False)
             )
         )
-        destructive = None
-        if annotations:
-            destructive = getattr(annotations, "destructive_hint", None)
-            if destructive is None:
-                destructive = getattr(annotations, "destructiveHint", None)
         if read_only:
             out["read"].append(tool.name)
-        elif destructive is False:
+        elif tool.name == "create_note":
             out["additive"].append(tool.name)
         else:
             out["disallowed"].append(tool.name)
     return {kind: sorted(names) for kind, names in out.items()}
 
 
+def create_note_rewrites(vault: Path) -> bool:
+    """Whether this checkout's public ``create_note`` can replace one existing page at its path.
+
+    The public schema is the contract the builder can call. The current schema names a title and content only:
+    the server chooses a fresh destination, so it cannot write a new version over an existing page.
+    """
+    try:
+        from evermatter.public_tools import CreateNote
+    except ImportError:
+        return False
+    fields = set(getattr(CreateNote, "model_fields", {}) or {})
+    return bool({"path", "overwrite", "replace"} & fields)
+
+
 _LINK = re.compile(r"\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]")
+TRASH_DIR = "_trash"
 
 
 def wikilinks(text: str) -> list[str]:
@@ -76,52 +117,55 @@ def wikilinks(text: str) -> list[str]:
     return [match.group(1).split("#", 1)[0].strip() for match in _LINK.finditer(text)]
 
 
-def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
-    """Measure every page the build added against the bytes of the frozen notes it links.
+def _markdown_files(vault: Path, *, active_only: bool = True) -> dict[str, Path]:
+    files = {}
+    for path in vault.rglob("*.md"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(vault).as_posix()
+        if active_only and TRASH_DIR in Path(relative).parts:
+            continue
+        files[relative] = path
+    return files
 
-    Link resolution is the product's ``WikilinkResolver`` over the built vault, so paths, file stems
-    and frontmatter titles mean what a writer's links mean there. A target that resolves to a frozen
-    note counts toward the cap; one that resolves to another page the build added is not broken and
-    adds nothing. A page that resolves no frozen note has cap zero and is over its cap, whatever its
-    own size.
+
+def check_pages(existing_vault: Path, built_vault: Path) -> dict:
+    """Measure every active page the build added against the bytes of the existing notes it links.
+
+    ``existing_vault`` is the prepared copy as it was before the builder started, never the frozen input:
+    files the preparation itself added are existing notes. Link resolution is the product's resolver over the
+    built vault. A target that resolves to an existing note counts toward the cap; one that resolves to another
+    added page is not broken and adds nothing. Cap zero is over cap.
     """
     from evermatter.vault import WikilinkResolver, normalize_wikilink
 
-    frozen_files = {
-        path.relative_to(frozen_vault).as_posix(): path
-        for path in frozen_vault.rglob("*.md")
-        if path.is_file()
-    }
-    built_files = {
-        path.relative_to(built_vault).as_posix(): path
-        for path in built_vault.rglob("*.md")
-        if path.is_file()
-    }
+    existing_files = _markdown_files(existing_vault)
+    built_files = _markdown_files(built_vault)
 
     def keys(files: dict[str, Path]) -> dict[str, str]:
         return {relative[:-3]: relative for relative in files}
 
-    frozen_keys, built_keys = keys(frozen_files), keys(built_files)
-    frozen_fold = {key.casefold(): relative for key, relative in frozen_keys.items()}
+    existing_keys, built_keys = keys(existing_files), keys(built_files)
+    existing_fold = {key.casefold(): relative for key, relative in existing_keys.items()}
     built_fold = {key.casefold(): relative for key, relative in built_keys.items()}
     resolver = WikilinkResolver(built_vault)
     pages = []
     for relative, page in sorted(built_files.items()):
-        if relative in frozen_files:
+        if relative in existing_files:
             continue
         text = page.read_text(encoding="utf-8")
         linked, broken = [], []
         for target in wikilinks(text):
             canonical, warning = normalize_wikilink(target, built_vault, resolver=resolver)
             key = canonical.split("#", 1)[0].removesuffix(".md")
-            found = frozen_keys.get(key) or frozen_fold.get(key.casefold())
-            exists_beyond_frozen = key in built_keys or key.casefold() in built_fold
-            if warning is not None or (found is None and not exists_beyond_frozen):
+            found = existing_keys.get(key) or existing_fold.get(key.casefold())
+            exists_beyond_existing = key in built_keys or key.casefold() in built_fold
+            if warning is not None or (found is None and not exists_beyond_existing):
                 broken.append(target)
             elif found is not None:
                 linked.append(found)
         linked = sorted(set(linked))
-        cap = sum(frozen_files[name].stat().st_size for name in linked)
+        cap = sum(existing_files[name].stat().st_size for name in linked)
         size = page.stat().st_size
         over_cap = cap == 0 or size > cap
         pages.append(
@@ -136,8 +180,9 @@ def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
         )
     existing_changed = sorted(
         relative
-        for relative, frozen in frozen_files.items()
-        if relative in built_files and frozen.read_bytes() != built_files[relative].read_bytes()
+        for relative, existing in existing_files.items()
+        if relative not in built_files
+        or existing.read_bytes() != built_files[relative].read_bytes()
     )
     return {
         "pages": pages,
@@ -210,22 +255,32 @@ def build_prompt(page_type: str, subjects: list[dict]) -> str:
     )
 
 
-def final_prompt(check: dict) -> str:
-    over_cap = [
-        {"path": page["path"], "bytes": page["bytes"], "cap": page["cap"]}
-        for page in check["over_cap"]
-    ]
+def final_prompt(check: dict, *, can_rewrite: bool) -> str:
     broken = [
         {"path": page["path"], "broken_links": page["broken_links"]}
         for page in check["broken_links"]
     ]
+    over_cap = [
+        {"path": page["path"], "bytes": page["bytes"], "cap": page["cap"]}
+        for page in check["over_cap"]
+    ]
+    if can_rewrite:
+        repair = "fix every broken wikilink and trim every over-cap page by writing a new version of that page"
+    else:
+        repair = (
+            "fix broken wikilinks only, by writing any missing target as a new page; create_note cannot "
+            "write a new version of an existing page, so do not try to trim a page. The harness enforces size"
+        )
     return (
         "The subject pages failed the build check. Through the server's governed write tools, "
-        "trim or delete every over-cap page so each page is at most the total size of the notes "
-        "its wikilinks resolve to, and fix every broken wikilink. Never edit or delete an existing note.\n\n"
+        f"{repair}. Never edit or delete an existing note.\n\n"
         f"Over-cap pages:\n{json.dumps(over_cap, indent=2, ensure_ascii=False)}\n\n"
         f"Broken links:\n{json.dumps(broken, indent=2, ensure_ascii=False)}"
     )
+
+
+def needs_final_pass(check: dict, *, can_rewrite: bool) -> bool:
+    return bool(check["broken_links"] or (can_rewrite and check["over_cap"]))
 
 
 def _pass_record(
@@ -245,7 +300,7 @@ def _pass_record(
 ) -> dict:
     """One builder session through the same CLI construction as a measured case session."""
     if not budget.admits(settings.budget_usd_per_pass):
-        raise BuildError(f"the run's total budget refuses subject pages pass {number}")
+        raise BuildError(f"the build's total budget refuses subject pages pass {number}")
     session_dir = build_dir / "sessions" / f"pass-{number}"
     if session_dir.exists():
         earlier = sum(1 for _ in session_dir.parent.glob(f"pass-{number}-attempt-*")) + 1
@@ -285,7 +340,7 @@ def _pass_record(
     log = QuestionLog(question_id=f"subject-pages-pass-{number}", index=0)
     session = run.ClaudeSession(
         argv,
-        run.claude_env()[0],
+        builder_session_env(),
         cwd,
         transcript,
         model=model,
@@ -344,170 +399,173 @@ def _copy_golden(build_dir: Path) -> None:
     )
 
 
-def _settings_mismatch(stored: dict, settings: BuildSettings, snapshot_sha256: str) -> list[str]:
-    mismatched = []
-    if stored.get("settings") != asdict(settings):
-        mismatched.append("settings")
-    if stored.get("snapshot_sha256") != snapshot_sha256:
-        mismatched.append("snapshot_sha256")
-    return mismatched
+def _total_budget(settings: BuildSettings) -> float:
+    passes = math.ceil(settings.subjects / settings.subjects_per_pass) + 2
+    return settings.budget_usd_per_pass * passes
 
 
-def ensure(
-    run_dir: Path,
+def _remove_over_cap(work: Path, check: dict, arm_env: dict) -> list[dict]:
+    removals = []
+    for page in check["over_cap"]:
+        removed = state.side(
+            work,
+            "remove-page",
+            str(work / "vault"),
+            page["path"],
+            arm_env=arm_env,
+        )
+        removals.append(
+            {
+                "path": page["path"],
+                "bytes": page["bytes"],
+                "cap": page["cap"],
+                "linked_notes": page["linked_notes"],
+                "method": removed.get("method", "delete_file"),
+                "trash_path": removed.get("trash_path"),
+            }
+        )
+    return removals
+
+
+def build_pages(
     inputs: dict[str, str],
     arm_env: dict[str, str],
     settings: BuildSettings,
-    budget: run.Budget,
     *,
     model: str,
     effort: str,
 ) -> Path:
-    """Reuse or make the subject-pages build under ``run_dir/builds/subject-pages``.
+    """Build subject pages once and publish them as ``pages/<digest>``; refuses by leaving the staging directory."""
+    if not run.subscription_declared():
+        from .. import billing
 
-    The builder receives only the frozen inputs, the arm environment and these build settings; it never
-    receives the suite, its cases or the suite configuration path.
-    """
-    build_dir = run_dir / "builds" / BUILD_SUBJECT_PAGES
-    record_path = build_dir / "build.json"
-    refusal_path = build_dir / "build-refused.json"
-    if record_path.exists():
-        stored = _read(record_path)
-        if mismatched := _settings_mismatch(stored, settings, inputs["snapshot_sha256"]):
-            raise SystemExit(
-                f"the subject-pages build at {build_dir} differs in {', '.join(mismatched)}"
-            )
-        return build_dir
-    if refusal_path.exists():
-        raise BuildError(
-            f"the subject-pages build at {build_dir} was refused; see build-refused.json"
-        )
-    if build_dir.exists():
-        for name in ("work", "golden"):
-            shutil.rmtree(build_dir / name, ignore_errors=True)
-    build_dir.mkdir(parents=True, exist_ok=True)
-
-    def settle(vault: Path, unit, env):
-        return run.converge_served_copy(vault, unit, env)
-
-    prepare_record = state.prepare(build_dir, inputs, arm_env, settle=settle)
-    work = build_dir / "work"
-    vault = work / "vault"
+        billing.declare_credit_launcher()
+    root = pages_root()
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    build_dir = root / f".building-{stamp}-{os.getpid()}"
+    suffix = 1
+    while build_dir.exists():
+        suffix += 1
+        build_dir = root / f".building-{stamp}-{os.getpid()}-{suffix}"
+    build_dir.mkdir(parents=True)
+    budget = run.Budget(total_usd=_total_budget(settings), spent_usd=0)
     sessions: list[dict] = []
-    with state.store_unit(work, run.REPO_ROOT, arm_env) as unit:
-        measured = run.measurement_env(unit, arm_env)
-        with run.loopback_mcp(
-            work,
-            run.REPO_ROOT,
-            run._mint(work, measured),
-            remote_owner=True,
-            arm_env=measured,
-        ) as config:
-            tools = asyncio.run(builder_tools(config))
-            signals = state.side(work, "subject-signals", str(vault), arm_env=measured)
-            number = 1
-            choose = _pass_record(
-                build_dir,
+    record: dict = {"settings": asdict(settings), "snapshot_sha256": inputs["snapshot_sha256"]}
+    try:
+        prepare_record = state.prepare(build_dir, inputs, arm_env, settle=run.converge_served_copy)
+        work = build_dir / "work"
+        vault = work / "vault"
+        # The existing-notes baseline is the prepared copy, after preparation's own files and store-mode views.
+        shutil.copytree(vault, build_dir / "prepared-vault", copy_function=shutil.copy2)
+        with state.store_unit(work, run.REPO_ROOT, arm_env) as unit:
+            measured = run.measurement_env(unit, arm_env)
+            with run.loopback_mcp(
                 work,
-                config,
-                tools,
-                number=number,
-                kind="choose",
-                subjects=[],
-                prompt=choose_prompt(signals, settings.subjects),
-                settings=settings,
-                budget=budget,
-                model=model,
-                effort=effort,
-            )
-            sessions.append(choose)
-            choice = parse_choice(choose["reply"])
-            if len(choice["subjects"]) > settings.subjects:
-                raise BuildError(
-                    f"the choose pass named {len(choice['subjects'])} subjects, over the cap {settings.subjects}"
-                )
-            type_row = state.side(
-                work, "page-type", str(vault), choice["page_type"], arm_env=measured
-            )
-            if not type_row.get("registered") or type_row.get("role") != "compiled":
-                raise BuildError(
-                    f"page type {choice['page_type']!r} is not a registered note type whose role is compiled"
-                )
-            chunks = [
-                choice["subjects"][at : at + settings.subjects_per_pass]
-                for at in range(0, len(choice["subjects"]), settings.subjects_per_pass)
-            ]
-            for chunk in chunks:
-                number += 1
-                sessions.append(
-                    _pass_record(
-                        build_dir,
-                        work,
-                        config,
-                        tools,
-                        number=number,
-                        kind="write",
-                        subjects=chunk,
-                        prompt=build_prompt(choice["page_type"], chunk),
-                        settings=settings,
-                        budget=budget,
-                        model=model,
-                        effort=effort,
+                run.REPO_ROOT,
+                run._mint(work, measured),
+                remote_owner=True,
+                arm_env=measured,
+            ) as config:
+                tools = asyncio.run(builder_tools(config))
+                if "create_note" not in tools["additive"]:
+                    raise BuildError(
+                        "the server offers no create_note tool; the build cannot write pages"
                     )
-                )
-            before = state.side(
-                work, "check-pages", str(Path(inputs["vault"])), str(vault), arm_env=measured
-            )
-            number += 1
-            sessions.append(
-                _pass_record(
+                can_rewrite = create_note_rewrites(vault)
+                signals = state.side(work, "subject-signals", str(vault), arm_env=measured)
+                number = 1
+                choose = _pass_record(
                     build_dir,
                     work,
                     config,
                     tools,
                     number=number,
-                    kind="repair",
+                    kind="choose",
                     subjects=[],
-                    prompt=final_prompt(before),
+                    prompt=choose_prompt(signals, settings.subjects),
                     settings=settings,
                     budget=budget,
                     model=model,
                     effort=effort,
                 )
-            )
-        after = state.side(
-            work, "check-pages", str(Path(inputs["vault"])), str(vault), arm_env=measured
-        )
-        trimmed = []
-        before_over = {page["path"]: page for page in before["over_cap"]}
-        after_pages = {page["path"]: page for page in after["pages"]}
-        for path, page in before_over.items():
-            later = after_pages.get(path)
-            if later is None or not later["over_cap"]:
-                trimmed.append(
-                    {
-                        "path": path,
-                        "before_bytes": page["bytes"],
-                        "cap": page["cap"],
-                        "after_bytes": later["bytes"] if later else 0,
-                        "deleted": later is None,
-                    }
+                sessions.append(choose)
+                choice = parse_choice(choose["reply"])
+                if len(choice["subjects"]) > settings.subjects:
+                    raise BuildError(
+                        f"the choose pass named {len(choice['subjects'])} subjects, over the cap {settings.subjects}"
+                    )
+                type_row = state.side(
+                    work, "page-type", str(vault), choice["page_type"], arm_env=measured
                 )
-        refusals = [
+                if not type_row.get("registered") or type_row.get("role") != "compiled":
+                    raise BuildError(
+                        f"page type {choice['page_type']!r} is not a registered note type whose role is compiled"
+                    )
+                chunks = [
+                    choice["subjects"][at : at + settings.subjects_per_pass]
+                    for at in range(0, len(choice["subjects"]), settings.subjects_per_pass)
+                ]
+                for chunk in chunks:
+                    number += 1
+                    sessions.append(
+                        _pass_record(
+                            build_dir,
+                            work,
+                            config,
+                            tools,
+                            number=number,
+                            kind="write",
+                            subjects=chunk,
+                            prompt=build_prompt(choice["page_type"], chunk),
+                            settings=settings,
+                            budget=budget,
+                            model=model,
+                            effort=effort,
+                        )
+                    )
+                before = check_pages(build_dir / "prepared-vault", vault)
+                if needs_final_pass(before, can_rewrite=can_rewrite):
+                    number += 1
+                    sessions.append(
+                        _pass_record(
+                            build_dir,
+                            work,
+                            config,
+                            tools,
+                            number=number,
+                            kind="repair",
+                            subjects=[],
+                            prompt=final_prompt(before, can_rewrite=can_rewrite),
+                            settings=settings,
+                            budget=budget,
+                            model=model,
+                            effort=effort,
+                        )
+                    )
+                    final_status = "ran"
+                else:
+                    final_status = "skipped"
+        final_converge = run.converge_served_copy(vault, unit, arm_env)
+        after = check_pages(build_dir / "prepared-vault", vault)
+        removals = _remove_over_cap(work, after, measured)
+        if removals:
+            removal_converge = run.converge_served_copy(vault, unit, arm_env)
+            after = check_pages(build_dir / "prepared-vault", vault)
+        else:
+            removal_converge = None
+        removed_share = (
+            len(removals) / len(after["pages"] + removals) if after["pages"] or removals else 0
+        )
+        refusal_reasons = []
+        if after["existing_changed"]:
+            refusal_reasons.append("existing notes changed")
+        if removed_share > 0.25:
+            refusal_reasons.append("more than a quarter of the pages were over cap")
+        record.update(
             {
-                "path": page["path"],
-                "bytes": page["bytes"],
-                "cap": page["cap"],
-                "broken_links": page["broken_links"],
-                "reasons": ["over_cap"],
-            }
-            for page in after["pages"]
-            if page["over_cap"]
-        ]
-        if refusals:
-            refusal = {
-                "settings": asdict(settings),
-                "snapshot_sha256": inputs["snapshot_sha256"],
+                "model": model,
+                "effort": effort,
                 "page_type": choice["page_type"],
                 "subjects": choice["subjects"],
                 "sessions": sessions,
@@ -515,35 +573,74 @@ def ensure(
                 "over_cap_before_final": before["over_cap"],
                 "broken_links_before_final": before["broken_links"],
                 "broken_links": after["broken_links"],
-                "trimmed": trimmed,
-                "refusals": refusals,
+                "final_pass": final_status,
+                "create_note_rewrites": can_rewrite,
+                "removals": removals,
                 "existing_changed": after["existing_changed"],
+                "total_cost_usd": round(sum(run.committed_usd(session) for session in sessions), 4),
+                "prepare": prepare_record,
+                "converges": {
+                    "prepare": prepare_record.get("served_settle"),
+                    "final": final_converge,
+                    "removal": removal_converge,
+                },
+                "product_revision": outcome_record.checkout_state()["product_revision"],
             }
-            _write(refusal_path, refusal)
-            raise BuildError(
-                f"the subject-pages build is refused: {len(refusals)} pages remain over cap"
-            )
-        final_converge = run.converge_served_copy(vault, unit, arm_env)
-    _copy_golden(build_dir)
-    record = {
-        "settings": asdict(settings),
-        "snapshot_sha256": inputs["snapshot_sha256"],
-        "model": model,
-        "effort": effort,
-        "page_type": choice["page_type"],
-        "subjects": choice["subjects"],
-        "sessions": sessions,
-        "pages": after["pages"],
-        "over_cap_before_final": before["over_cap"],
-        "broken_links_before_final": before["broken_links"],
-        "broken_links": after["broken_links"],
-        "trimmed": trimmed,
-        "refusals": [],
-        "existing_changed": after["existing_changed"],
-        "total_cost_usd": round(sum(run.committed_usd(session) for session in sessions), 4),
-        "prepare": prepare_record,
-        "converges": {"prepare": prepare_record.get("served_settle"), "final": final_converge},
-        "baseline": state.snapshot(build_dir / "golden"),
-    }
-    _write(record_path, record)
-    return build_dir
+        )
+        if refusal_reasons:
+            record["refusal"] = "; ".join(refusal_reasons)
+            _write(build_dir / "build-refused.json", record)
+            raise BuildError(f"the subject-pages build is refused: {record['refusal']}")
+        _copy_golden(build_dir)
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(build_dir / "prepared-vault", ignore_errors=True)
+        digest = golden_digest(build_dir / "golden")
+        record["digest"] = digest
+        record["golden_sha256"] = digest
+        _write(build_dir / "build.json", record)
+        target = root / digest
+        if target.exists():
+            raise BuildError(f"the build's digest directory already exists at {target}")
+        build_dir.rename(target)
+        return target
+    except Exception as error:
+        if isinstance(error, BuildError):
+            reason = str(error)
+        else:
+            reason = f"{type(error).__name__}: {error}"
+        refused = build_dir / "build-refused.json"
+        if build_dir.exists() and not refused.exists():
+            record["sessions"] = sessions
+            record["refusal"] = reason
+            _write(refused, record)
+        if isinstance(error, BuildError):
+            raise
+        raise BuildError(reason) from error
+
+
+def checked_build(name: str, digest: str | None) -> tuple[Path, dict]:
+    """The finished build ``digest`` names, proven byte for byte; preparing a built arm refuses otherwise."""
+    if not digest:
+        raise SystemExit(
+            f"arm build {name!r} has no digest in the configuration; run `membench outcome vault build-pages`, "
+            f'then set "builds": {{"{name}": "<digest>"}} in the configuration'
+        )
+    directory = pages_root() / digest
+    record_file = directory / "build.json"
+    if not record_file.is_file():
+        raise SystemExit(
+            f"no subject-pages build record at {record_file}; run `membench outcome vault build-pages` "
+            "and set the digest it prints in the configuration"
+        )
+    record = _read(record_file)
+    if record.get("digest") != digest:
+        raise SystemExit(
+            f"the build record at {record_file} carries digest {record.get('digest')}, not the configured {digest}"
+        )
+    golden = directory / "golden"
+    recomputed = golden_digest(golden)
+    if recomputed != digest:
+        raise SystemExit(
+            f"the golden copy under {directory} recomputes to {recomputed}, not the configured digest {digest}"
+        )
+    return directory, record

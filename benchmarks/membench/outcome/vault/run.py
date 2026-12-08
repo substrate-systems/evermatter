@@ -78,7 +78,7 @@ RUN_KEYS = (
     "decision_run",
     # A resumed call in a shell that lost the declaration would bill the other source: one run never mixes them.
     "billing",
-    "build_settings",
+    "worthwhile_effect",
 )
 #: A full vault's server finishes its warm-up and then loads the corpus matrix on CPU after recall answers,
 #: so search waits on its own, longer budget; a copy whose search never settles leaves the arm's call unplayed.
@@ -622,25 +622,10 @@ def committed_usd(session: dict) -> float:
     return session["cost_usd"] if session["log"]["results"] else session["budget_usd"]
 
 
-def committed_total(
-    found: session_files.Found,
-    cap_usd: float,
-    *,
-    run_dir: Path | None = None,
-    build_cap_usd: float | None = None,
-) -> float:
+def committed_total(found: session_files.Found, cap_usd: float) -> float:
     """What the run's sessions on disk count against its total: a session that left no record counts as its cap."""
     cut_short = found.interrupted + found.interrupted_earlier
-    total = sum(committed_usd(s) for s in found.current + found.earlier) + cap_usd * cut_short
-    if run_dir is not None:
-        build_cap = build_cap_usd if build_cap_usd is not None else cap_usd
-        for folder in sorted(run_dir.glob("builds/*/sessions/pass-*")):
-            record_file = folder / "session.json"
-            if record_file.exists():
-                total += committed_usd(json.loads(record_file.read_text()))
-            elif (folder / session_files.TRANSCRIPT).exists():
-                total += build_cap
-    return total
+    return sum(committed_usd(s) for s in found.current + found.earlier) + cap_usd * cut_short
 
 
 @dataclass
@@ -662,22 +647,25 @@ def _copy_prepared_tree(source: Path, target: Path) -> None:
         shutil.copytree(source / side, target / side, copy_function=shutil.copy2)
 
 
-def prepare_from_build(arm_dir: Path, build_dir: Path) -> dict:
-    """Lay an arm's working and golden copies from a finished subject-pages build."""
+def prepare_from_build(arm_dir: Path, build_dir: Path, digest: str) -> dict:
+    """Lay an arm's working copy once from a checked subject-pages build.
+
+    The build's golden copy stays the restore source; arm W keeps no second golden copy of its own.
+    """
     for name in ("work", "golden"):
         shutil.rmtree(arm_dir / name, ignore_errors=True)
-        (arm_dir / name).mkdir(parents=True, exist_ok=True)
-    for target in (arm_dir / "work", arm_dir / "golden"):
-        _copy_prepared_tree(build_dir / "golden", target)
+    (arm_dir / "work").mkdir(parents=True, exist_ok=True)
+    _copy_prepared_tree(build_dir / "golden", arm_dir / "work")
     record_file = build_dir / "build.json"
     record = json.loads(record_file.read_text())
     return {
         "build": str(build_dir),
+        "pages_digest": digest,
         "build_record": hashlib.sha256(record_file.read_bytes()).hexdigest(),
         "snapshot_sha256": record["snapshot_sha256"],
-        "baseline": state.snapshot(arm_dir / "golden"),
+        "baseline": state.snapshot(build_dir / "golden"),
         "work_bytes": state.disk_bytes(arm_dir / "work"),
-        "golden_bytes": state.disk_bytes(arm_dir / "golden"),
+        "golden_bytes": state.disk_bytes(build_dir / "golden"),
     }
 
 
@@ -687,7 +675,6 @@ def run_arm(
     cases: list[dict],
     the_suite: suite.Suite,
     budget: Budget,
-    build_settings=None,
     **play_args,
 ) -> list[dict]:
     arm_dir = run_dir / "arms" / arm["code"]
@@ -708,32 +695,13 @@ def run_arm(
             flush=True,
         )
         return records
-    if arm.get("build") and (arm_dir / "build-refused.json").exists():
-        return records
     build_dir = None
     if arm.get("build"):
         from . import pages
 
-        try:
-            build_dir = pages.ensure(
-                run_dir,
-                inputs,
-                arm["env"],
-                build_settings or pages.BuildSettings(),
-                budget,
-                model=play_args["model"],
-                effort=play_args["effort"],
-            )
-        except pages.BuildError as error:
-            build_refusal = run_dir / "builds" / arm["build"] / "build-refused.json"
-            if build_refusal.exists():
-                refusal = {
-                    "fault": f"{type(error).__name__}: {error}",
-                    "build_refusal": json.loads(build_refusal.read_text()),
-                }
-                _write(arm_dir / "build-refused.json", refusal)
-            print(f"arm {arm['code']}: no cases play, the build did not finish", flush=True)
-            return records
+        build_dir, _build_record = pages.checked_build(
+            arm["build"], the_suite.builds.get(arm["build"])
+        )
     if not prepared.exists():
         # ``prepare.json`` is written only once preparation finished, so a copy without it is what a killed
         # preparation left: no case ran on it, and preparing again replaces it.
@@ -741,7 +709,7 @@ def run_arm(
             shutil.rmtree(arm_dir / name, ignore_errors=True)
         print(f"arm {arm['code']}: preparing the working copy", flush=True)
         if build_dir is not None:
-            made = prepare_from_build(arm_dir, build_dir)
+            made = prepare_from_build(arm_dir, build_dir, the_suite.builds[arm["build"]])
         else:
             made = state.prepare(arm_dir, inputs, arm["env"], settle=converge_served_copy)
             made["work_bytes"] = state.disk_bytes(arm_dir / "work")
@@ -749,8 +717,9 @@ def run_arm(
         _write(prepared, made)
     baseline = state.as_snapshot(json.loads(prepared.read_text())["baseline"])
     work = arm_dir / "work"
+    golden = build_dir / "golden" if build_dir is not None else arm_dir / "golden"
     started = time.monotonic()
-    call = {"restore": state.restore(work, arm_dir / "golden", baseline)}
+    call = {"restore": state.restore(work, golden, baseline)}
     call["restore"]["seconds"] = round(time.monotonic() - started, 1)
     calls = arm_dir / "serving.jsonl"
     try:
@@ -835,33 +804,23 @@ def run(
     timeout: float = SESSION_TIMEOUT_SECONDS,
     keep_work: bool = False,
     decision_run: bool = False,
-    subjects: int | None = None,
-    subjects_per_pass: int | None = None,
-    build_budget_usd: float | None = None,
+    worthwhile_effect: float = 0.10,
 ) -> Path:
-    from . import pages
-
-    defaults = pages.BuildSettings()
-    subjects = defaults.subjects if subjects is None else subjects
-    subjects_per_pass = (
-        defaults.subjects_per_pass if subjects_per_pass is None else subjects_per_pass
-    )
-    build_budget_usd = (
-        defaults.budget_usd_per_pass if build_budget_usd is None else build_budget_usd
-    )
     check_run_id(run_id)
     check_usd("--budget-usd", budget_usd)
     check_usd("--total-budget-usd", total_budget_usd)
-    check_usd("--build-budget-usd", build_budget_usd)
-    if subjects < 1 or subjects_per_pass < 1:
-        raise SystemExit("--subjects and --subjects-per-pass must be positive numbers")
-    build_settings = pages.BuildSettings(subjects, subjects_per_pass, build_budget_usd)
+    if not math.isfinite(worthwhile_effect) or worthwhile_effect <= 0:
+        raise SystemExit(f"--worthwhile-effect must be a positive share, not {worthwhile_effect!r}")
     if limit is not None and limit < 1:
         raise SystemExit(f"--limit must be a positive number of cases, not {limit}")
     if not subscription_declared():
         billing.declare_credit_launcher()
     the_suite = suite.load(decision_run=decision_run)
     arms = suite.arms(codes, the_suite)
+    arms = [
+        {**arm, "pages_digest": the_suite.builds.get(arm["build"])} if arm.get("build") else arm
+        for arm in arms
+    ]
     require_comparative(arms)
     chosen, selected, served, excluded = playable(the_suite, len(arms) > 1)
     if case_ids:
@@ -884,7 +843,7 @@ def run(
         "model": model,
         "effort": effort,
         "budget_usd": budget_usd,
-        "build_settings": asdict(build_settings),
+        "worthwhile_effect": worthwhile_effect,
         "prompt": PROMPT,
         "digests": the_suite.digests,
         "input_digests": suite.input_digests(the_suite, {arm["inputs"] for arm in arms}),
@@ -910,12 +869,7 @@ def run(
         _write(path, now)
     budget = Budget(
         total_budget_usd,
-        committed_total(
-            session_files.read(run_dir),
-            budget_usd,
-            run_dir=run_dir,
-            build_cap_usd=build_settings.budget_usd_per_pass,
-        ),
+        committed_total(session_files.read(run_dir), budget_usd),
     )
     started = time.monotonic()
     sessions = 0
@@ -926,7 +880,6 @@ def run(
             chosen,
             the_suite,
             budget,
-            build_settings=build_settings,
             model=model,
             effort=effort,
             budget_usd=budget_usd,

@@ -48,11 +48,34 @@ def cmd_run(args: argparse.Namespace) -> int:
         timeout=args.timeout,
         keep_work=args.keep_work,
         decision_run=args.decision_run,
-        subjects=args.subjects,
-        subjects_per_pass=args.subjects_per_pass,
-        build_budget_usd=args.build_budget_usd,
+        worthwhile_effect=args.worthwhile_effect,
     )
     print(f"next: membench outcome vault report --run-id {args.run_id}  ({run_dir})")
+    return 0
+
+
+def cmd_build_pages(args: argparse.Namespace) -> int:
+    _config, inputs = suite.load_inputs()
+    if args.inputs not in inputs:
+        raise SystemExit(f"the configuration has no inputs {args.inputs!r}")
+    settings = pages.BuildSettings(
+        subjects=args.subjects,
+        subjects_per_pass=args.subjects_per_pass,
+        budget_usd_per_pass=args.budget_usd_per_pass,
+    )
+    try:
+        built = pages.build_pages(
+            inputs[args.inputs],
+            {"EXOMEM_DISABLE_EMBEDDINGS": ""},
+            settings,
+            model=args.model,
+            effort=args.effort,
+        )
+    except pages.BuildError as error:
+        raise SystemExit(str(error)) from error
+    digest = json.loads((built / "build.json").read_text())["digest"]
+    print(f"built subject pages: {built}")
+    print(f'next: set "builds": {{"subject-pages": "{digest}"}} in the configuration')
     return 0
 
 
@@ -183,17 +206,29 @@ def add(top: argparse.ArgumentParser) -> None:
         help="the cap for the whole run id; no session starts that could pass it",
     )
     p_run.add_argument("--timeout", type=float, default=run.SESSION_TIMEOUT_SECONDS)
-    p_run.add_argument("--subjects", type=_positive, default=pages.BuildSettings().subjects)
     p_run.add_argument(
-        "--subjects-per-pass", type=_positive, default=pages.BuildSettings().subjects_per_pass
-    )
-    p_run.add_argument(
-        "--build-budget-usd", type=float, default=pages.BuildSettings().budget_usd_per_pass
+        "--worthwhile-effect",
+        type=float,
+        default=0.10,
+        help="the smallest per-case score difference the comparison is meant to detect",
     )
     p_run.add_argument(
         "--keep-work", action="store_true", help="keep each arm's working copy after its cases"
     )
     held_out(p_run)
+    p_build = sub.add_parser(
+        "build-pages", help="build arm W's subject pages once as a reusable frozen input"
+    )
+    p_build.add_argument("--inputs", default="snapshot", help="the configuration's inputs entry")
+    p_build.add_argument("--subjects", type=_positive, default=pages.BuildSettings().subjects)
+    p_build.add_argument(
+        "--subjects-per-pass", type=_positive, default=pages.BuildSettings().subjects_per_pass
+    )
+    p_build.add_argument(
+        "--budget-usd-per-pass", type=float, default=pages.BuildSettings().budget_usd_per_pass
+    )
+    p_build.add_argument("--model", default=ACTOR_MODEL)
+    p_build.add_argument("--effort", default=ACTOR_EFFORT)
     p_report = sub.add_parser("report", help="judge the answers and write the report")
     p_report.add_argument("--run-id", required=True)
     p_report.add_argument("--judge", choices=sorted(DEFAULT_MODELS), default="claude")
@@ -229,6 +264,7 @@ def add(top: argparse.ArgumentParser) -> None:
 COMMANDS = {
     "select": cmd_select,
     "run": cmd_run,
+    "build-pages": cmd_build_pages,
     "report": cmd_report,
     "trace": cmd_trace,
     "seed": cmd_seed,

@@ -9,8 +9,12 @@ root)::
                               "records": "<sqlite>", "embedding_seed": "<dir>"}},
       "case_files": ["<cases.json>", ...],
       "heldout": ["<sealed case file>", ...],
-      "impact": [{"file": "<capture file of per-reference rows>", "arm": "<key in that file>"}, ...]
+      "impact": [{"file": "<capture file of per-reference rows>", "arm": "<key in that file>"}, ...],
+      "builds": {"subject-pages": "<digest of a finished pages build>"}
     }
+
+``builds`` is optional. It names frozen inputs built once beside the suite's runs; an arm whose row in the
+arms table carries ``build`` refuses to prepare until the matching digest is set here.
 
 ``heldout`` lists sealed case files by path. Loading refuses a case file on that list unless the call is a
 decision run, and never reads a listed file otherwise.
@@ -57,6 +61,8 @@ class Suite:
     #: The SHA-256 of the configuration and of every file it names, other than the frozen inputs.
     digests: dict[str, str] = field(default_factory=dict)
     impact: list[dict] = field(default_factory=list)
+    #: Frozen inputs built once outside any run, by build name: currently only ``subject-pages``.
+    builds: dict[str, str] = field(default_factory=dict)
 
 
 def _case_problem(case: object) -> str | None:
@@ -77,19 +83,34 @@ def _case_problem(case: object) -> str | None:
     return None
 
 
-def load(path: Path | None = None, *, decision_run: bool = False) -> Suite:
-    """Read and check the configuration and every case it names; refuse a held-out case file outside a decision run."""
+def _config(path: Path | None = None) -> tuple[Path, dict]:
     path = path or config_path()
     if not path.is_file():
         raise SuiteError(
             f"no vault-suite configuration at {path}; set {CONFIG_ENV} to the private file"
         )
-    config = json.loads(path.read_text(encoding="utf-8"))
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _checked_inputs(config: dict) -> dict[str, dict[str, str]]:
     inputs = config.get("inputs") or {}
     for name, entry in inputs.items():
         missing = [key for key in INPUT_KEYS if not entry.get(key)]
         if missing:
             raise SuiteError(f"inputs {name!r} lacks {', '.join(missing)}")
+    return inputs
+
+
+def load_inputs(path: Path | None = None) -> tuple[Path, dict[str, dict[str, str]]]:
+    """Read only the configuration's input entries: never open, digest or even name a case file."""
+    _path, config = _config(path)
+    return _path, _checked_inputs(config)
+
+
+def load(path: Path | None = None, *, decision_run: bool = False) -> Suite:
+    """Read and check the configuration and every case it names; refuse a held-out case file outside a decision run."""
+    path, config = _config(path)
+    inputs = _checked_inputs(config)
     digests = {"config": _digest(path)}
     # Compared by resolved path alone, so a sealed file is never opened to be recognised.
     heldout = {Path(name).resolve() for name in config.get("heldout") or []}
@@ -114,7 +135,12 @@ def load(path: Path | None = None, *, decision_run: bool = False) -> Suite:
     impact = config.get("impact") or []
     for entry in impact:
         digests[f"impact:{Path(entry['file']).name}:{entry['arm']}"] = _digest(Path(entry["file"]))
-    return Suite(path, inputs, cases, digests, impact)
+    builds = config.get("builds") or {}
+    if not isinstance(builds, dict) or not all(
+        isinstance(name, str) and isinstance(digest, str) for name, digest in builds.items()
+    ):
+        raise SuiteError("the configuration's builds object must map build names to digest strings")
+    return Suite(path, inputs, cases, digests, impact, builds)
 
 
 def input_digests(suite: Suite, names: set[str]) -> dict[str, dict[str, str]]:
@@ -131,7 +157,11 @@ def input_digests(suite: Suite, names: set[str]) -> dict[str, dict[str, str]]:
             with file.open("rb") as handle:
                 for block in iter(lambda: handle.read(1 << 20), b""):
                     seed.update(block)
-        out[name] = {"records": _digest(Path(entry["records"])), "embedding_seed": seed.hexdigest()}
+        out[name] = {
+            "records": _digest(Path(entry["records"])),
+            "embedding_seed": seed.hexdigest(),
+            "snapshot_sha256": entry["snapshot_sha256"],
+        }
     return out
 
 

@@ -308,6 +308,40 @@ def check_pages(frozen_vault: Path, built_vault: Path) -> dict:
     return measure_pages(frozen_vault, built_vault)
 
 
+def remove_page(vault: Path, path: str) -> dict:
+    """Trash one page through the product's governed owner-side delete, in this copy's store mode.
+
+    The harness uses the delete operation itself rather than unlinking the file: in store mode the same
+    transaction retires the store's page and projects the Trash entry, so no row is left for the path.
+    """
+    from evermatter.delete_file import DeleteFileError, delete_file
+
+    try:
+        result = delete_file(
+            vault,
+            path=path,
+            confirm=True,
+            force_orphan=True,
+            force_superseded=True,
+            allow_curated=True,
+        )
+    except DeleteFileError as error:
+        raise SystemExit(f"delete_file refused {path}: {error.code}: {error.reason}") from error
+    return {
+        "method": "delete_file",
+        "path": result.path,
+        "trash_path": result.trash_path,
+        "warnings": result.warnings,
+    }
+
+
+def create_note_rewrite_capability(vault: Path) -> dict:
+    """Whether this copy's public create_note schema can replace an existing page path."""
+    from membench.outcome.vault.pages import create_note_rewrites
+
+    return {"rewrites": create_note_rewrites(vault)}
+
+
 def main(argv: list[str]) -> dict:
     command, vault, *rest = argv
     vault_path = Path(vault)
@@ -326,6 +360,10 @@ def main(argv: list[str]) -> dict:
         return page_type(vault_path, rest[0])
     if command == "check-pages":
         return check_pages(vault_path, Path(rest[0]))
+    if command == "remove-page":
+        return remove_page(vault_path, rest[0])
+    if command == "create-note-rewrite-capability":
+        return create_note_rewrite_capability(vault_path)
     raise SystemExit(f"unknown command {command!r}")
 
 
