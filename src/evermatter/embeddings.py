@@ -49,8 +49,8 @@ from . import (
 )
 from .clip_index import CLIP_DIM as CLIP_DIM
 from .clip_index import ClipIndex
-from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-exported
 from .embedding_index import EMPTY_STORED_STATE, EmbeddingIndex, PageScorer, expected_parent_state
+from .embedding_index import VECTOR_DIM as VECTOR_DIM  # the legacy width, re-exported
 from .perceptual_hash import average_hash as _avg_hash
 from .perceptual_hash import hamming as _hamming
 from .perceptual_hash import hash_bits as _hash_bits

@@ -2131,7 +2131,7 @@ class EmbeddingIndex:
         finally:
             conn.close()
         if removed:
-            cache_paths = set(paths) if not conditional else set(purged_paths)
+            cache_paths = set(paths) if not conditional else set(selected)
             self._purge_cache_paths(cache_paths, own_epoch, own_gen, own_instance)
         return removed
 

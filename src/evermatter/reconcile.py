@@ -359,7 +359,7 @@ def _phase_holds(
     maintenance_jobs.apply_in_holds(vault_root, operation, items, apply, phase=phase)
 
 
-def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool | None]) -> None:
+def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool]) -> None:
     """Run one item per step with no vault boundary held, publishing progress between them."""
     from . import foreground_priority
 
