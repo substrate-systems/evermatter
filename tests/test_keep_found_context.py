@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -467,7 +468,7 @@ def test_the_light_guard_recheck_does_not_resolve_methods_for_candidate_only_lea
 
 
 def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, activation_log: Path
 ) -> None:
     """The cheap recheck keeps the admission decision of the full one: a page no longer visible is absent."""
     from evermatter.governance import egress
@@ -497,7 +498,99 @@ def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
         task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
 
     assert task["candidates"] == [] and task["methods"]["reset"] is True
-    assert "withheld at the final guard" in caplog.text and "absent" in caplog.text
+    assert "withheld at the final guard" in caplog.text and "absent:visible" in caplog.text
+    assert _rows(activation_log)[-1]["task_context_guard"]["stop"] == "absent:visible"
+
+
+def test_a_caller_invisible_page_withholds_as_absent_caller(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, activation_log: Path
+) -> None:
+    """The absent diagnostic names the caller filter when that is the leg that refuses the recheck."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault, count=1)
+    guard = context_task.guarded
+
+    def guard_with_the_caller_closed(root, caller, block, **kwargs):
+        return guard(root, replace(caller, visible=lambda _path: False), block, **kwargs)
+
+    monkeypatch.setattr(context_task, "guarded", guard_with_the_caller_closed)
+    with caplog.at_level("WARNING", logger="evermatter.context_task"):
+        task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+
+    assert task["candidates"] == []
+    assert "absent:caller" in caplog.text
+    assert _rows(activation_log)[-1]["task_context_guard"]["stop"] == "absent:caller"
+
+
+def test_a_missing_corpus_page_withholds_as_absent_corpus(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, activation_log: Path
+) -> None:
+    """The absent diagnostic names the frontmatter corpus when admission passes but the page cannot be restored."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault, count=1)
+    cache_get = context_task.find_corpus.CACHE.get
+    guard = context_task.guarded
+    armed = [False]
+
+    def missing_while_guarded(*args, **kwargs):
+        if armed[0]:
+            return None
+        return cache_get(*args, **kwargs)
+
+    def guard_with_the_corpus_empty(*args, **kwargs):
+        armed[0] = True
+        try:
+            return guard(*args, **kwargs)
+        finally:
+            armed[0] = False
+
+    monkeypatch.setattr(context_task.find_corpus.CACHE, "get", missing_while_guarded)
+    monkeypatch.setattr(context_task, "guarded", guard_with_the_corpus_empty)
+    with caplog.at_level("WARNING", logger="evermatter.context_task"):
+        task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+
+    assert task["candidates"] == []
+    assert "absent:corpus" in caplog.text
+    assert _rows(activation_log)[-1]["task_context_guard"]["stop"] == "absent:corpus"
+
+
+def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, activation_log: Path
+) -> None:
+    """A one-call admission flap is named rather than misattributed to a leg that passes when diagnosed."""
+    from evermatter.governance import egress
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault, count=1)
+    quick_page_visible = egress.quick_page_visible
+    guard = context_task.guarded
+    armed = [False]
+    spent = [False]
+
+    def hidden_once_while_guarded(*args, **kwargs):
+        if armed[0] and not spent[0]:
+            spent[0] = True
+            return False
+        return quick_page_visible(*args, **kwargs)
+
+    def guard_with_one_hidden_answer(*args, **kwargs):
+        armed[0] = True
+        try:
+            return guard(*args, **kwargs)
+        finally:
+            armed[0] = False
+
+    monkeypatch.setattr(egress, "quick_page_visible", hidden_once_while_guarded)
+    monkeypatch.setattr(context_task, "guarded", guard_with_one_hidden_answer)
+    with caplog.at_level("WARNING", logger="evermatter.context_task"):
+        task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+
+    assert task["candidates"] == []
+    assert "absent:flapped" in caplog.text
+    assert _rows(activation_log)[-1]["task_context_guard"]["stop"] == "absent:flapped"
 
 
 def test_a_method_item_still_goes_through_the_full_guard_recheck(

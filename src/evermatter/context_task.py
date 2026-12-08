@@ -496,6 +496,25 @@ def _recheck_source(
     )
 
 
+def _absent_leg(root: Path, source_ref: str, caller: Any) -> str:
+    """The first cheap recheck leg that still fails, for diagnostics only."""
+    try:
+        path = (root / source_ref).resolve()
+        if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
+            return "confinement"
+        if not caller.sees(source_ref):
+            return "caller"
+        if not egress.quick_page_visible(root, source_ref, purpose=caller.purpose):
+            return "visible"
+        if not full_source_access(root, caller):
+            return "release"
+        if find_corpus.CACHE.get(path, root) is None:
+            return "corpus"
+        return "flapped"
+    except Exception as error:  # noqa: BLE001 - diagnostics never change the withhold
+        return f"error:{type(error).__name__}"
+
+
 def skill_ref(source: SourceProjection) -> str:
     """The identity of a page served as one method as a whole: its own ref, as the catalogue serves it."""
     return source.ref or source.public["path"]
@@ -1296,7 +1315,9 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
                 sources[path] = _recheck_source(root, path, caller, expected, needs_methods=path in method_paths)
             source = sources[path]
             if source is None:
-                return _withheld(len(items), section, place, "absent", started=started)
+                return _withheld(
+                    len(items), section, place, f"absent:{_absent_leg(root, path, caller)}", started=started,
+                )
             if source.version != item["source_version"] or (section == "methods" and not _holds_method(source, item["ref"])):
                 return _withheld(len(items), section, place, "changed", started=started)
         except TaskDeadline:
