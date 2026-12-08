@@ -209,12 +209,12 @@ def ticket_request_max_bytes() -> int:
     return min(single_request_max_bytes(), _positive_setting(EDGE_REQUEST_ENV, DEFAULT_EDGE_REQUEST_BYTES))
 
 
-def too_large(size: int) -> str:
+def too_large(size: int, name: str = "this file") -> str:
     """The refusal for a file above the per-file cap: the cap, and the setting that raises it."""
     from .env_compat import emitted_name
 
     cap = max_bytes_from_env()
-    return (f"TOO_LARGE: this file is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
+    return (f"TOO_LARGE: {name} is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
             f"The server's {emitted_name(MAX_BYTES_ENV)} setting raises that limit")
 
 
