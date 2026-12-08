@@ -17,6 +17,10 @@
 - **WHEN** the browser's cookie store is locked or encrypted
 - **THEN** the command stops with the closed code `COOKIES_UNREADABLE` and downloads nothing
 
+#### Scenario: A link-only Source does not stop the download
+- **WHEN** a Source at the link's canonical address keeps only the link, and a person runs `evermatter save <link>` for it
+- **THEN** the command skips its duplicate stop, downloads the media and files the original
+
 #### Scenario: An agent's link reaches the service
 - **WHEN** an agent calls `save_source(title, url)` with no content, no files and no options
 - **THEN** the service fetches the link through a `link-acquisition` route, without any login
@@ -35,7 +39,7 @@ The shipped pack `link-providers` SHALL hold one row for each provider, with the
 
 ### Requirement: A link that keeps only the link saves a note
 
-A row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve. The Source SHALL carry the `document_form` `citation-record`.
+A row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve. The Source SHALL carry the `document_form` `citation-record`. Such a Source SHALL NOT stop a later `evermatter save` for the same address: the command's duplicate stop applies only to a Source that `holds_content`.
 
 #### Scenario: A link with no row uses the fallback
 - **WHEN** the resolver's URL match names an extractor with no row

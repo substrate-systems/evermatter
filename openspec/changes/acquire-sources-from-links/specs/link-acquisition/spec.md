@@ -23,7 +23,7 @@
 
 ### Requirement: The service refuses an address it cannot fetch
 
-The service SHALL refuse an `http://` URL with "use the https address". It SHALL refuse a value that is not a URL and tell the caller to find the item's web address with its own search.
+The service SHALL refuse an `http://` URL with "use the https address". It SHALL refuse a value that is not a URL and tell the caller to find the item's web address with its own search. It SHALL refuse a URL that carries a login with "remove the login from the address; Evermatter fetches public pages only".
 
 #### Scenario: The value is not a web address
 - **WHEN** an agent calls `save_source(title, url)` with a title in place of the address
@@ -32,6 +32,10 @@ The service SHALL refuse an `http://` URL with "use the https address". It SHALL
 #### Scenario: The address uses http
 - **WHEN** an agent calls `save_source(title, url)` with an `http://` URL
 - **THEN** the service refuses with "use the https address" and fetches nothing
+
+#### Scenario: The address carries a login
+- **WHEN** an agent calls `save_source(title, url)` with `https://user:pass@site.example/a`
+- **THEN** the service refuses with "remove the login from the address; Evermatter fetches public pages only" and fetches nothing
 
 ### Requirement: The file handle path stays outside this policy
 
@@ -80,11 +84,15 @@ A page SHALL be filed as `saved_link_only` with the reason "behind a paywall" wh
 
 ### Requirement: An acquisition ref belongs to its caller
 
-An acquisition ref SHALL be readable only by the principal that made the call, the same rule as a queued-write ref. The service SHALL keep each ref for 30 days. Filing SHALL go through the normal write path. When the write store is busy, the acquisition ref SHALL report the queued-write ref that the write path returns.
+An acquisition ref SHALL be readable only by the principal that made the call, the same rule as a queued-write ref. A call whose sign-in cannot carry such a job SHALL be refused with "this sign-in cannot start a fetch that runs after the call ends". The service SHALL keep each ref for 30 days. Filing SHALL go through the normal write path. When the write store is busy, the acquisition ref SHALL report the queued-write ref that the write path returns.
 
 #### Scenario: Another principal reads the ref
 - **WHEN** a principal other than the caller calls `read_page` on an acquisition ref
 - **THEN** the service answers as for a ref that does not exist
+
+#### Scenario: A caller whose job cannot be replayed
+- **WHEN** a caller whose sign-in has no replayable scope calls `save_source(title, url)`
+- **THEN** the service refuses with "this sign-in cannot start a fetch that runs after the call ends"
 
 #### Scenario: The write store is busy at filing
 - **WHEN** the job's write is queued because the write store is busy
@@ -156,7 +164,7 @@ A deployment setting SHALL select the column. It MAY override the state of a rou
 
 ### Requirement: The service fetches honestly
 
-Each fetch SHALL send a `User-Agent` that names Evermatter and states that it fetches for one person. Each request SHALL fetch one item and, besides it, only its origin's `robots.txt` and `/.well-known/tdmrep.json`. The service SHALL NOT crawl. It SHALL honour a `robots.txt` `Disallow` for its agent token. It SHALL NOT use a person's login or cookies, solve a bot check or bypass a paywall.
+Each fetch SHALL send a `User-Agent` that names Evermatter and states that it fetches for one person. Each request SHALL fetch one item and, besides it, only the `robots.txt` and `/.well-known/tdmrep.json` of the URL's origin and, after a redirect to another origin, of the final origin, read before the response body. The service SHALL NOT crawl. It SHALL honour a `robots.txt` `Disallow` for its agent token. It SHALL NOT use a person's login or cookies, solve a bot check or bypass a paywall.
 
 #### Scenario: robots.txt disallows the agent
 - **WHEN** a site's `robots.txt` disallows the Evermatter agent token for the path
@@ -196,7 +204,7 @@ The service SHALL map a failed fetch to an outcome from the HTTP status and the 
 
 ### Requirement: The fetcher's errors map to outcomes
 
-The service SHALL map the fetcher's errors as follows. Over the size cap SHALL be `refused`, naming the cap. A DNS failure SHALL be `failed` "address not found". An address that is not public SHALL be `refused`. Too many redirects SHALL be `failed`. A timeout SHALL be `failed` "try again later". A TLS error SHALL be `failed`.
+The service SHALL map the fetcher's errors as follows. Over the size cap SHALL be `refused`, naming the cap. A DNS failure SHALL be `failed` "address not found". An address that is not public SHALL be `refused`. Too many redirects SHALL be `failed`. A timeout SHALL be `failed` "try again later". A TLS error SHALL be `failed`. A connection reset still failing after the retries SHALL be `failed` "the site closed the connection".
 
 #### Scenario: A file over the cap
 - **WHEN** a document's `Content-Length` exceeds its row's `max_bytes`
@@ -205,6 +213,10 @@ The service SHALL map the fetcher's errors as follows. Over the size cap SHALL b
 #### Scenario: An unknown host
 - **WHEN** the URL's host does not resolve
 - **THEN** the service reports `failed` with "address not found"
+
+#### Scenario: The site's fetch rules cannot be read
+- **WHEN** an origin's `robots.txt` answers 5xx or does not answer
+- **THEN** the service reports `failed` with "the site's fetch rules could not be read; try again later"
 
 ### Requirement: Retries are narrow
 
@@ -216,11 +228,15 @@ The service SHALL retry a fetch only after a connection reset, or after a 429 or
 
 ### Requirement: Each route keeps a defined original
 
-A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
+A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. An install without the page-text extractor SHALL still file the HTML original, with `text: none` where no stage can extract it — never `unclassified`. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
 
 #### Scenario: A PDF address that serves HTML
 - **WHEN** a document link answers 200 with an HTML page
 - **THEN** the service reports `failed` because the content is not the expected document
+
+#### Scenario: A page on an install without the page-text extractor
+- **WHEN** a personal server without trafilatura fetches a page
+- **THEN** the service files the HTML original and reports `saved` with `text: none`
 
 #### Scenario: Existing HTML Sources keep their text
 - **WHEN** this change is installed on a vault that holds HTML Sources
@@ -330,15 +346,15 @@ A Cloud cell that receives a fetch call without an `acquire` grant SHALL answer 
 
 ### Requirement: The broker fetches the site policy itself
 
-The broker SHALL derive and fetch `robots.txt` and `/.well-known/tdmrep.json` for the URL's origin and for the final origin after redirects. An `acquire` grant SHALL carry no other URL.
+The broker SHALL derive and fetch `robots.txt` and `/.well-known/tdmrep.json` for the URL's origin and for the final origin after redirects, before it reads the body. An `acquire` grant SHALL carry no other URL.
 
 #### Scenario: A redirect to another origin
 - **WHEN** a granted URL redirects to another origin
-- **THEN** the broker fetches that origin's `robots.txt` and `tdmrep.json` before it fetches the item
+- **THEN** the broker fetches that origin's `robots.txt` and `tdmrep.json` before it reads the response's body
 
 ### Requirement: The broker accepts the acquire operation and its size cap
 
-The broker SHALL accept `acquire` in `GRANT_OPERATIONS`. Only an `acquire` grant SHALL carry `max_bytes` of 200 MiB; other operations SHALL keep their cap. The cell SHALL send its row's `max_bytes` with the request. The broker SHALL enforce the smaller of that value and the grant's `max_bytes` while it streams, and SHALL abort the fetch over it.
+The broker SHALL accept `acquire` as its own operation, apart from `GRANT_OPERATIONS`, so a file grant is never valid for a link fetch. Only an `acquire` grant SHALL carry `max_bytes` of 200 MiB; other operations SHALL keep their cap. The cell SHALL send the matched row's `max_bytes`, and the broker SHALL enforce the smaller of it and the grant's `max_bytes` while it streams, narrowed to the row the response picks, and SHALL abort the fetch over it.
 
 #### Scenario: A stream exceeds the row's cap
 - **WHEN** an origin streams more bytes than the row's `max_bytes` and fewer than 200 MiB

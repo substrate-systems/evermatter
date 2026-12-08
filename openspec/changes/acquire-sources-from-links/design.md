@@ -84,7 +84,7 @@ A Source holds the content when one of these is true:
 
 A Source with no form does not hold the content.
 
-The `document-forms` pack gains the closed boolean attribute `holds_work_text`. It is true for `full-text` and false for every other shipped form; the pack has no `rendered-extract` form. The attribute is pack-only, as `reserved_path` is in `source-kinds`. A form that a vault adds therefore holds no work text, and auto-registration of new forms still needs no review. `src/exomem/document_forms.py` declares the registry's fields and its entry check, so it gains the attribute and its type check. An abstract saved with a URL therefore does not stop a fetch of the PDF at that URL.
+The `document-forms` pack gains the closed boolean attribute `holds_work_text`. It is true for `full-text` and false for every other shipped form; the pack has no `rendered-extract` form. The attribute is pack-only, as `reserved_path` is in `source-kinds`. A form that a vault adds therefore holds no work text, and auto-registration of new forms still needs no review. `src/evermatter/document_forms.py` declares the registry's fields and its entry check, so it gains the attribute and its type check. An abstract saved with a URL therefore does not stop a fetch of the PDF at that URL.
 
 Every link-only save files with the `document_form` `citation-record`, from this change and from the link-only path of `evermatter save`. The link-only rule of `evermatter save` lives in `link-capture`. A page with no main text files a link-only Source and keeps no HTML.
 
@@ -117,10 +117,13 @@ An undo sets an override and needs no release. On Cloud it has a cost: a change 
 | Row | `personal` | `hosted` | `business` |
 |---|---|---|---|
 | Web page | on | on | link-only |
-| Document | on | on | link-only |
+| PDF document | on | on | link-only |
+| Office or e-book document | on | on | link-only |
 | Audio | on | on | link-only |
 | RSS or Atom feed | on | on | link-only |
 | Hosts whose terms forbid storing their content (first row: `substack.com`) | on | link-only | link-only |
+| Video platforms (`youtube.com`, `youtu.be`, `instagram.com`, `facebook.com`, `fb.watch`, `x.com`, `twitter.com`, `tiktok.com`) | link-only | link-only | link-only |
+| Unlicensed copy sites (`libgen.is`, `libgen.rs`, `libgen.li`, `libgen.st`, `library.lol`, `sci-hub.se`, `sci-hub.st`, `sci-hub.ru`, `z-lib.org`, `z-library.sk`, `annas-archive.org`, `annas-archive.li`, `annas-archive.se`) | link-only | link-only | link-only |
 
 Residual risk: a platform such as Substack also serves custom domains. A host row matches the platform's own domain only, so a custom domain falls to the content-type rows.
 
@@ -139,7 +142,7 @@ TDMRep applies to every route: pages, documents and audio. The service applies e
 
 ### D7. What each route keeps
 
-- **`page-capture`.** The raw HTML is the original. trafilatura extracts the main text at capture, and the text is filed as the supplied text through the existing `transcriptions` path. Main text over 100,000 characters is not supplied, and the original is filed alone. Where the `documents` engine runs, the text state is `pending`, and the stored text is MarkItDown's conversion of the whole body, navigation included. Where the engine does not run, the text state is `none`. MarkItDown converts the whole body, navigation included. Changing it for every HTML file would rewrite the derived text of existing Sources, so the general extractor stays unchanged. The default kind is `webpage-snapshot`. The agent may pass `article`.
+- **`page-capture`.** The raw HTML is the original. trafilatura extracts the main text at capture, and the text is filed as the supplied text through the existing `transcriptions` path. trafilatura ships in the `media-cpu` extra, so an install without it keeps the HTML original alone: `text` is `pending` where the `documents` stage can extract it and `none` where it cannot, and the fetch is never `unclassified`. Main text over 100,000 characters is not supplied, and the original is filed alone. Where the `documents` engine runs, the text state is `pending`, and the stored text is MarkItDown's conversion of the whole body, navigation included. Where the engine does not run, the text state is `none`. MarkItDown converts the whole body, navigation included. Changing it for every HTML file would rewrite the derived text of existing Sources, so the general extractor stays unchanged. The default kind is `webpage-snapshot`. The agent may pass `article`.
 - **`direct-http`.** The file is kept. The MIME type and the magic bytes must agree with the row. A document's default kind is `article`. An audio response takes the `audio` kind, and the `speech` engine transcribes it after filing.
 - **`feed-list`.** A response whose content type is an RSS or Atom feed is parsed with `defusedxml` and never filed. The call answers `refused` with up to five episodes, each with its title and enclosure URL. The agent then calls `save_source(title, enclosure_url)`, which takes the `direct-http` route through the audio row.
 - **`link-only`.** The link and the note are filed as a `citation-record`, and nothing is fetched.
@@ -165,6 +168,10 @@ The audio row allows up to 6 redirects, because podcast enclosures often pass th
 | Timeout | `failed`: "try again later" |
 | TLS error | `failed` |
 | `robots.txt` `Disallow` | `refused`: "the site asks not to be fetched" |
+| `robots.txt` unreadable (5xx or no answer) | `failed`: "the site's fetch rules could not be read; try again later" |
+| Reset still failing after the retries | `failed`: "the site closed the connection" |
+| A URL that carries a login | refused as `INVALID_URL`: "remove the login from the address; Evermatter fetches public pages only" |
+| A caller whose job cannot be replayed | `refused`: "this sign-in cannot start a fetch that runs after the call ends" |
 | anything else | `unclassified`, with diagnostics |
 
 `SafeFetchError` gains the status and the documented headers. Today `stage_direct_artifact` turns every non-2xx status into one error.
@@ -203,7 +210,7 @@ The `acquire` grant has these claims:
 
 The cell sends the URL in the request body. The broker hashes it, refuses a mismatch, and drops any fragment after the match and before the fetch, because the hardened fetcher refuses fragments. The personal server's acquisition thread drops the fragment the same way. Used `acquire` grants live in their own table until `exp`, apart from file grants. Its size starts at 16,384 records: 12 slots × 900 s at about one start per slot per second, rounded up, at about 100 bytes a record. A full table ends the fetch `failed` as busy with a retry hint and fires the saturation alert. Each grant is single-use, keyed on `jti`, as today. The broker runs the narrow retries of D8 inside that one use, so the cell never presents a grant twice. The broker keeps its check that refuses a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart ends `failed` "the service restarted; call again", with a retry hint.
 
-The broker checks `exp` only when it starts the fetch, so a job may wait in the cell's lane inside that window. The grant carries no other URL. The broker derives and fetches `robots.txt` and `/.well-known/tdmrep.json` itself, for the URL's origin and for the final origin after redirects. The cell sends its row's `max_bytes`, which is smaller. The broker enforces the smaller of the two values while it streams and aborts the fetch over it.
+The broker checks `exp` only when it starts the fetch, so a job may wait in the cell's lane inside that window. The grant carries no other URL. The broker derives and fetches `robots.txt` and `/.well-known/tdmrep.json` itself, for the URL's origin and for the final origin after redirects, before it reads the body. The cell sends the matched row's `max_bytes`: the row a host suffix names, or where no host row matches, the largest cap an `on` row allows. The broker narrows it to the row the response picks, enforces the smaller of that value and the grant's `max_bytes` while it streams, and aborts the fetch over it.
 
 A cell that receives a fetch call without a grant answers `refused`: "this service cannot fetch links yet; save the text with content and keep url". This covers a cell that is newer than its gateway.
 
@@ -215,7 +222,7 @@ Rollout order:
 
 Broker changes:
 
-- `acquire` joins `GRANT_OPERATIONS`. Only an `acquire` grant may carry `max_bytes` of 200 MiB, the adoption ceiling. Other operations keep their cap and their 60-second expiry.
+- `acquire` is an operation of its own, apart from `GRANT_OPERATIONS`, so a file grant is never valid for a link fetch. Only an `acquire` grant may carry `max_bytes` of 200 MiB, the adoption ceiling. Other operations keep their cap and their 60-second expiry.
 - Small and large acquisition pools, apart from attachment fetches. Their sizes are configured. The starting sizes are 8 small slots and 4 large slots, fleet-wide. The broker stages each fetch on disk, so the scratch disk starts at 4 × 200 MiB + 8 × 25 MiB, which is 1 GiB. These are starting values for the 10,000-cell target, where acquisitions are interactive and occasional. The saturation metric and its alert drive any resizing.
 - A saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job ends `failed` "the service is busy; call again", with a retry hint.
 - The origin status and allow-listed headers return to the cell on success and on failure: `Retry-After`, `cf-mitigated`, `WWW-Authenticate`, `tdm-reservation`, `tdm-policy`, `Content-Type` and `Content-Length`.
