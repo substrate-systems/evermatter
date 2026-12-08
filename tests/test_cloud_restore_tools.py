@@ -1339,6 +1339,37 @@ def test_the_restore_finds_the_cell_namespace_under_either_name(monkeypatch, pre
         manifests._check_cell_namespace("fixture", CELL_ID)
 
 
+@pytest.mark.parametrize("twin_label", [None, "aaaaaaaaaaaaaaaa"])
+def test_a_twin_cell_namespace_stops_the_restore_whatever_it_is_labelled(monkeypatch, twin_label: str | None) -> None:
+    manifests = _manifests()
+    def document(label: str | None) -> str:
+        labels = {} if label is None else {"exomem.io/cloud-cell": label}
+        return json.dumps({"metadata": {"labels": labels}})
+
+    answers = {
+        f"exo-cell-{CELL_ID}": (0, document(CELL_ID), ""),
+        f"evm-cell-{CELL_ID}": (0, document(twin_label), ""),
+    }
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl(answers))
+
+    with pytest.raises(ValueError, match="exactly one of"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+@pytest.mark.parametrize("label", [None, "aaaaaaaaaaaaaaaa"])
+def test_the_one_cell_namespace_must_carry_the_cell_label(monkeypatch, label: str | None) -> None:
+    manifests = _manifests()
+    labels = {} if label is None else {"exomem.io/cloud-cell": label}
+    answers = {
+        f"exo-cell-{CELL_ID}": (0, json.dumps({"metadata": {"labels": labels}}), ""),
+        f"evm-cell-{CELL_ID}": (0, "", ""),
+    }
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl(answers))
+
+    with pytest.raises(ValueError, match="does not carry exomem.io/cloud-cell"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
 def test_a_failed_namespace_lookup_stops_the_restore_instead_of_reading_as_absent(monkeypatch) -> None:
     manifests = _manifests()
     found = json.dumps({"metadata": {"labels": {"exomem.io/cloud-cell": CELL_ID}}})

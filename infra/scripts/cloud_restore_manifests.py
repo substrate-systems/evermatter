@@ -349,19 +349,17 @@ def platform_settings(deployment: dict) -> PlatformSettings:
 
 
 def _read_cell_namespace(kubeconfig: str, cell_id: str) -> tuple[str, dict]:
-    found: list[tuple[str, dict]] = []
+    existing: list[tuple[str, dict]] = []
     for source in namespace_names(cell_id):
-        if (namespace := _find(kubeconfig, "namespace", source)) is None:
-            continue
-        metadata = namespace["metadata"]
-        if metadata.get("labels", {}).get("exomem.io/cloud-cell") == cell_id:
-            found.append((source, metadata))
-    if len(found) != 1:
+        if (namespace := _find(kubeconfig, "namespace", source)) is not None:
+            existing.append((source, namespace["metadata"]))
+    if len(existing) != 1:
         names = " or ".join(namespace_names(cell_id))
-        raise ValueError(
-            f"exactly one of {names} must exist and carry exomem.io/cloud-cell={cell_id}; check both namespaces"
-        )
-    return found[0]
+        raise ValueError(f"exactly one of {names} must exist; check both namespaces")
+    source, metadata = existing[0]
+    if metadata.get("labels", {}).get("exomem.io/cloud-cell") != cell_id:
+        raise ValueError(f"the cell namespace {source} does not carry exomem.io/cloud-cell={cell_id}")
+    return source, metadata
 
 
 def _check_cell_namespace(kubeconfig: str, cell_id: str) -> str:
