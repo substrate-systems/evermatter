@@ -599,7 +599,7 @@ CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
 #
 # It is built from the same source and the same release attestation as the cloud
 # image and holds none of the cell runtime: the base dependencies and the
-# `cloud-executor` extra (asyncpg, prometheus-client) only, so no torch, ONNX
+# `cloud-executor` extra (asyncpg, botocore, prometheus-client) only, so no torch, ONNX
 # runtime, model weights or media engines. It reads storage evidence from the
 # Kubernetes API, so it carries no node tooling. The user is fixed at 10001.
 ########################################################################

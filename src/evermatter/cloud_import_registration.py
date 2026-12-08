@@ -16,10 +16,8 @@ import hashlib
 import ipaddress
 import json
 import logging
-import re
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -35,6 +33,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import cloud_cell
+from .cloud_executor_capacity import reserve_capacity, reserve_for_key
 from .cloud_restore_evidence import PodExpectation, PodRefused, read_live_pod, read_mounted_pod
 from .cloud_restore_executor import PermissionRefused, PermissionUnavailable
 from .cloud_storage_binding import StoredBinding, volume_of
@@ -43,6 +42,7 @@ from .cloud_worker_identity import (
     ReviewedPod,
     WorkerNotAuthenticated,
     WorkerReviewUnavailable,
+    cell_of_namespace,
     review_token,
 )
 
@@ -59,8 +59,6 @@ _REGISTRATION_TIMEOUT = 3
 _REGISTRATION_REQUEST_BYTES = 2048
 # The protected registration protocol fixes the JWT fields.
 _PROOF_FIELDS = frozenset({"aud", "iat", "exp", "pod_uid", "token_sha256"})
-# A cell's namespace ends in its cell ID, which `cloud_cell` defines by shape.
-_NAMESPACE_CELL = re.compile(rf"({cloud_cell.CELL_ID_PATTERN})\Z")
 
 logger = logging.getLogger(__name__)
 
@@ -135,30 +133,6 @@ class RegistrationUnavailable(Exception):
     """A trusted registration dependency is temporarily unavailable."""
 
 
-@contextmanager
-def _reserve_for_key(in_flight: dict[str, int], key: str, limit: int) -> Iterator[None]:
-    held = in_flight.get(key, 0)
-    if held >= limit:
-        raise anyio.WouldBlock
-    in_flight[key] = held + 1
-    try:
-        yield
-    finally:
-        if in_flight[key] == 1:
-            del in_flight[key]
-        else:
-            in_flight[key] -= 1
-
-
-@contextmanager
-def _reserve_capacity(capacity: anyio.CapacityLimiter) -> Iterator[None]:
-    capacity.acquire_nowait()
-    try:
-        yield
-    finally:
-        capacity.release()
-
-
 def registration_request(key: Ed25519PrivateKey, *, pod_uid: str, token: bytes) -> dict[str, str]:
     public = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     now = int(time.time())
@@ -228,12 +202,11 @@ async def _registration_body(request: Request) -> object:
 
 def _serving_cell(pod: ReviewedPod, cell_namespace: Callable[[str], str]) -> tuple[str, UUID]:
     """The cell and Pod UID of the serving Pod that Kubernetes authenticated, or a refusal."""
-    found = _NAMESPACE_CELL.search(pod.namespace)
+    cell_id = cell_of_namespace(pod.namespace, cell_namespace)
     pod_uid = cloud_cell.canonical_app_id(pod.pod_uid)
-    if (found is None or pod_uid is None or cell_namespace(found[1]) != pod.namespace
-            or pod.service_account != SERVING_SERVICE_ACCOUNT or pod.pod_name != SERVING_POD_NAME):
+    if pod_uid is None or pod.service_account != SERVING_SERVICE_ACCOUNT or pod.pod_name != SERVING_POD_NAME:
         raise WorkerNotAuthenticated
-    return found[1], UUID(pod_uid)
+    return cell_id, UUID(pod_uid)
 
 
 def protected_import_registration_route(
@@ -308,7 +281,7 @@ def protected_import_registration_route(
             return RegistrationOutcome.UNAVAILABLE, None
         # Run this route on a direct private listener with forwarded headers disabled.
         try:
-            with _reserve_for_key(in_flight_by_peer, request.client.host, per_peer_limit), _reserve_capacity(capacity):
+            with reserve_for_key(in_flight_by_peer, request.client.host, per_peer_limit), reserve_capacity(capacity):
                 deadline = asyncio.get_running_loop().time() + _REGISTRATION_TIMEOUT
                 async with asyncio.timeout_at(deadline):
                     return await verify_and_register(request, values[0][7:], deadline)

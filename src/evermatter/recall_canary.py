@@ -325,23 +325,24 @@ def _canary_warning(report: dict[str, Any]) -> dict[str, Any]:
         if report["check"] == "availability"
         else report["verdict"]
     )
-    if report["check_verdict"] != "passed":
-        from evermatter.log_events import log_event
+    from evermatter.log_events import log_event
 
-        log_event(
-            logging.getLogger("exomem.recall_canary"),
-            logging.WARNING,
-            "recall_canary_failed",
-            fields={
-                "verdict": report["verdict"],
-                "check": report["check"],
-                "check_verdict": report["check_verdict"],
-                "failure": report.get("failure"),
-                "availability": report.get("availability"),
-                "coverage": report.get("coverage"),
-                "cases_sha256": report.get("cases_sha256"),
-            },
-        )
+    # A passed run logs too, so counting the canary's events gives its pass rate, not only its failures.
+    passed = report["check_verdict"] == "passed"
+    log_event(
+        logging.getLogger("exomem.recall_canary"),
+        logging.INFO if passed else logging.WARNING,
+        "recall_canary_passed" if passed else "recall_canary_failed",
+        fields={
+            "verdict": report["verdict"],
+            "check": report["check"],
+            "check_verdict": report["check_verdict"],
+            "failure": report.get("failure"),
+            "availability": report.get("availability"),
+            "coverage": report.get("coverage"),
+            "cases_sha256": report.get("cases_sha256"),
+        },
+    )
     return report
 
 
@@ -658,6 +659,8 @@ def run_cli(args) -> int:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonLinesFormatter())
     logger.addHandler(handler)
+    # The timer's journal keeps the INFO pass event; the root default of WARNING would drop it.
+    logger.setLevel(logging.INFO)
     started = time.time()
     # The legacy script's boolean --check keeps its acceptance meaning.
     check = args.check if isinstance(args.check, str) else "acceptance"

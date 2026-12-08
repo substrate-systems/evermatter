@@ -196,7 +196,7 @@ A cell SHALL encrypt an owner export, before upload, to the recipient that the s
 
 After enrolment, the platform SHALL refuse new plaintext export captures and uploads for that cell, including attempts with legacy grants. Substrate SHALL withhold encrypted links from requests that omit support for the protected response format.
 
-The platform SHALL bind a verified export to its authenticated owner request, actual source volume, protected staging and exact stored ciphertext version. Substrate SHALL accept the digest and version only from the platform's independent verifier through the gateway. The verifier SHALL validate the canonical archive and match the stored ciphertext's full digest and length before publication. The tenant's client SHALL accept a download only when decryption completes and its ciphertext matches the verified digest.
+The platform SHALL bind a verified export to its authenticated owner request, actual source volume, protected staging and exact stored ciphertext version. Substrate SHALL accept the digest and version only from the platform executor, which writes them through its own database role under a guard that requires a sealed, completed version and an open authority window, after the pack worker's full-length readback of that exact version matched its sealed digest and length and its canonical archive check passed. The readback SHALL never be sampled or shortened. The tenant's client SHALL accept a download only when decryption completes and its ciphertext matches the verified digest.
 
 The provider SHALL enforce separate staging mutation scopes for imports and protected exports. The platform SHALL revoke the controller's overlapping mutation rights before enrolling a cell for protected exports.
 
@@ -212,7 +212,7 @@ A cell SHALL decrypt a protected import only when the signed import grant names 
 #### Scenario: The controller forges an export
 
 - **WHEN** the controller replaces a completed export with an archive that it encrypted to the tenant's recipient
-- **THEN** the tenant's client refuses the download, because its digest differs from the verified digest
+- **THEN** the owner's link still names the verified version, and the tenant's client refuses any download whose digest differs from the verified digest
 
 #### Scenario: An export from a stopped cell loses its storage binding
 
@@ -251,12 +251,22 @@ A cell SHALL decrypt a protected import only when the signed import grant names 
 
 ### Requirement: The owner can replace an export after key loss
 
-The authenticated owner SHALL be able to replace a packing or ready export with a new recipient. Substrate SHALL apply the existing limit and atomically supersede the confirmed predecessor. Replacement SHALL wait for its workers and local staging to clear. Remote cleanup SHALL retry independently. Home SHALL explain replacement and capture time. The platform SHALL hold no recovery key.
+The authenticated owner SHALL be able to replace a packing or ready export with a new recipient. Substrate SHALL apply the existing limit and atomically supersede the confirmed predecessor. Replacement SHALL wait for its workers and local staging to clear. Remote cleanup SHALL retry independently. Home and the CLI SHALL explain replacement and capture time. The platform SHALL hold no recovery key.
 
 #### Scenario: The owner loses the export key
 
 - **WHEN** the owner confirms a new export with a new recipient and Substrate accepts it
 - **THEN** the old request becomes superseded, any prior archive is scheduled for deletion, and the new request remains bound to its own recipient
+
+#### Scenario: The CLI replaces an export after key loss
+
+- **WHEN** the newest export is protected, the CLI holds no key for it, and the owner confirms the exact export id to replace
+- **THEN** the CLI requests a new protected export naming that id as the predecessor, and on acceptance it verifies the new archive's ciphertext digest and decrypts the download
+
+#### Scenario: The CLI supersedes an expired export without confirmation
+
+- **WHEN** the newest export is a protected export whose display state is expired and the owner requests a new protected export
+- **THEN** the CLI names it as the new request's predecessor without asking, and verifies the new export it downloads; a failed export asks like a live one, because it can still become ready
 
 ### Requirement: The controller cannot decrypt a cell's backups
 
