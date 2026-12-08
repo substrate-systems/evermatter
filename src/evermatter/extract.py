@@ -721,6 +721,7 @@ class _WindowDetections:
                 threshold,
                 before_probability=before_probability,
                 hold_min=float(self.policy.get("hold_min_probability") or 0.0),
+                hold_top=float(self.policy.get("hold_min_top_probability") or 0.0),
                 last_probability=self.policy.get("last_window_probability"),
             )
             self.items.append(

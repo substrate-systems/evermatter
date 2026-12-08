@@ -2049,6 +2049,7 @@ class MediaWorker:
             preserve.asr_language(claimed_content),
             float(report["detection"].get("switch_probability") or 0.0),
             hold_min=float(report["detection"].get("hold_min_probability") or 0.0),
+            hold_top=float(report["detection"].get("hold_min_top_probability") or 0.0),
             last_probability=report["detection"].get("last_window_probability"),
         )
         if any(total >= minimum for total in heard.values()):

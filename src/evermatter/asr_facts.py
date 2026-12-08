@@ -182,6 +182,7 @@ def switch_choice(
     *,
     before_probability: float | None = None,
     hold_min: float = 0.0,
+    hold_top: float = 0.0,
     last_probability: float | None = None,
 ) -> str:
     """The language a window decodes in under the switch rule.
@@ -190,11 +191,13 @@ def switch_choice(
     (below `threshold`) and `following`, the next window's top-1, returns to `before`:
     an isolated flip. `following` is None in the recording's last window, where no next
     window can confirm the change, so only a change at `last_probability` is taken.
+    A `before` that the window scores under `hold_min` is not held, but only when the top-1
+    reaches `hold_top`: when neither language is confident the window keeps `before`.
     A threshold of 0 disables the rule.
     """
     if before is None or top == before or threshold <= 0.0 or probability >= threshold:
         return top
-    if before_probability is not None and before_probability < hold_min:
+    if before_probability is not None and before_probability < hold_min and probability >= hold_top:
         return top
     if following is None:
         return before if last_probability is not None and probability < last_probability else top
@@ -207,6 +210,7 @@ def choose_window_languages(
     before: str | None,
     *,
     hold_min: float = 0.0,
+    hold_top: float = 0.0,
     last_probability: float | None = None,
 ) -> list[str | None]:
     """The language the switch rule picks for each of a recording's windows, in order.
@@ -227,6 +231,7 @@ def choose_window_languages(
             threshold,
             before_probability=before_probability,
             hold_min=hold_min,
+            hold_top=hold_top,
             last_probability=last_probability,
         )
         chosen.append(language)
@@ -240,6 +245,7 @@ def other_languages_heard(
     threshold: float,
     *,
     hold_min: float = 0.0,
+    hold_top: float = 0.0,
     last_probability: float | None = None,
 ) -> dict[str, float]:
     """The speech seconds of each language other than the transcript's own, as a language check counts them.
@@ -266,6 +272,7 @@ def other_languages_heard(
             threshold,
             own,
             hold_min=hold_min,
+            hold_top=hold_top,
             last_probability=last_probability,
         )
         for window, language in zip(track_windows, chosen, strict=True):
@@ -276,7 +283,13 @@ def other_languages_heard(
 
 #: The detection values that a language check reads. A recorded check holds while these stay as they were,
 #: so an edit to another detection value (span or flag limits, tail settings) reopens no recorded check.
-CHECK_SETTING_KEYS = ("check_min_seconds", "switch_probability", "hold_min_probability", "last_window_probability")
+CHECK_SETTING_KEYS = (
+    "check_min_seconds",
+    "switch_probability",
+    "hold_min_probability",
+    "hold_min_top_probability",
+    "last_window_probability",
+)
 
 
 def check_settings(detection: Mapping, **cuts: object) -> dict:

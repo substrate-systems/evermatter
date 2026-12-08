@@ -329,6 +329,7 @@ def test_the_language_check_basis_carries_the_hold_and_last_window_settings() ->
             "check_min_seconds": 5.0,
             "switch_probability": 0.9,
             "hold_min_probability": 0.05,
+            "hold_min_top_probability": 0.5,
             "last_window_probability": 0.75,
             "tail_switch_probability": 0.5,
         }
@@ -338,8 +339,22 @@ def test_the_language_check_basis_carries_the_hold_and_last_window_settings() ->
         "check_min_seconds": 5.0,
         "switch_probability": 0.9,
         "hold_min_probability": 0.05,
+        "hold_min_top_probability": 0.5,
         "last_window_probability": 0.75,
     }
+
+
+def test_the_hold_floor_does_not_let_a_weak_top_language_take_a_window() -> None:
+    # A language the model reads badly scores under the floor, and so does every other
+    # language: switching to the weak top-1 would decode the window as a translation.
+    windows = [
+        {"language": "de", "probability": 0.95, "probabilities": {"de": 0.95}, "speech_seconds": 30.0},
+        {"language": "en", "probability": 0.3, "probabilities": {"en": 0.3, "de": 0.02}, "speech_seconds": 30.0},
+        {"language": "de", "probability": 0.95, "probabilities": {"de": 0.95}, "speech_seconds": 30.0},
+    ]
+
+    assert other_languages_heard(windows, "de", 0.9, hold_min=0.05, hold_top=0.5) == {}
+    assert other_languages_heard(windows, "de", 0.9, hold_min=0.05) == {"en": 30.0}
 
 def test_from_payload_round_trips_the_derived_fields() -> None:
     report = _report()
