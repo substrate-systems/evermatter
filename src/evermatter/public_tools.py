@@ -873,6 +873,8 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         "sensitivity": wire.get("sensitivity"), "fetch_link": True if _asks_for_fetch(wire) else None,
     }
     if leaf["fetch_link"]:
+        if wire.get("detail") is not None:
+            raise Refusal("INVALID_ARGUMENT", "a link fetch takes no detail; drop detail and call again.")
         leaf["content"] = leaf["files"] = None  # blank content and an empty list are not part of a fetch call
     return "capture_source", _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
 

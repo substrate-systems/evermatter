@@ -10166,6 +10166,10 @@ def op_capture_source(
     if fetch_link:
         from . import link_acquisition
 
+        if (content or "").strip() or files:
+            raise ValueError(
+                "INVALID_FETCH_LINK: a link fetch takes url only; remove content and files and send them in a "
+                "separate save_source call")
         return link_acquisition.acquire(
             vault_root, title=title, url=url, source_kind=source_kind or source_type, domain=domain,
             projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form)

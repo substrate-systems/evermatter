@@ -401,26 +401,18 @@ def acquire(
             "outcome": REFUSED, "reason": "this sign-in cannot start a fetch that runs after the call ends",
             "fix": f"sign in as the owner, or {_SAVE_TEXT}"}, title=title)
     _check_kind(vault_root, source_kind)
+    _check_fields(vault_root, source_kind=source_kind, document_form=document_form,
+                  sensitivity=sensitivity, domain=domain)
     try:
         grant = cloud_grant(address.raw)
     except _Stop as stop:
         return _reply_for(None, {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}, title=title)
     deadline = time.monotonic() + WAIT_SECONDS
-    found = sources_by_url.lookup(vault_root, address.canonical)
-    # The index is often unready only in the first seconds after a start: the check waits inside the
-    # call's window rather than failing, and defers to the job when the window runs out.
-    while found["state"] == "unknown" and time.monotonic() < deadline:
-        time.sleep(_EARLIER_SAVE_POLL_SECONDS)
-        found = sources_by_url.lookup(vault_root, address.canonical)
-    check_pending = found["state"] == "unknown"
-    link_only = None
-    if not check_pending:
-        holding = next((s for s in found["sources"] if s["holds_content"]), None)
-        if holding is not None:
-            return _reply_for(
-                None, {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}},
-                title=title)
-        link_only = next((s for s in found["sources"] if not s["holds_content"]), None)
+    holding, link_only, check_pending = _earlier_save_check(vault_root, address.canonical, deadline=deadline)
+    if holding is not None:
+        return _reply_for(
+            None, {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}},
+            title=title)
     job_id = uuid.uuid4().hex
     record: dict[str, Any] = {
         "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
@@ -482,6 +474,63 @@ def _check_kind(vault_root: Path, supplied: str | None) -> None:
         add.refuse_reserved_kind(key)
     except add.AddError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
+
+
+def _check_fields(
+    vault_root: Path, *, source_kind: str | None, document_form: object,
+    sensitivity: object, domain: object,
+) -> None:
+    """The capture arguments a fetch call carries, checked before the job starts, with a `content` save's errors.
+
+    `document_form` is not part of a url-only fetch — the row that keeps the link picks the
+    record's form — so it is refused, not dropped. `sensitivity` and `domain` take the same
+    checks a `content` save gives; `tags` and `projects` cannot refuse a value. `domain` is
+    resolved under the caller's kind when one was supplied, as a `content` save does.
+    """
+    if document_form is not None:
+        raise ValueError(
+            "INVALID_DOCUMENT_FORM: drop document_form for a link fetch; the row that keeps the link picks the "
+            "record's form")
+    if sensitivity is not None:
+        from . import sensitivity_classes
+
+        sensitivity_classes.validated(vault_root, sensitivity)
+    if domain is not None:
+        from . import source_taxonomy, vocabulary_resolution
+
+        try:
+            if source_kind and source_kind.strip():
+                vocabulary_resolution.resolve_source_domain(vault_root, kind=source_kind, domain=domain)
+            else:
+                source_taxonomy.load_taxonomy(vault_root).resolve_domain_for_write(domain)
+        except source_taxonomy.TaxonomyError as error:
+            raise ValueError(f"INVALID_SOURCE: {error}") from error
+        except vocabulary_resolution.VocabularyResolutionError as error:
+            raise ValueError(f"{error.code}: {vocabulary_resolution.capture_refusal_reason(vault_root, error)}") from error
+
+
+def _earlier_save_check(
+    vault_root: Path, canonical: str, *, deadline: float, principal: Any | None = None,
+) -> tuple[dict[str, str] | None, dict[str, str] | None, bool]:
+    """The earlier-save check, re-asked until the index answers or `deadline` ends.
+
+    Returns (holding, link_only, still_unready). The index is often unready only in the
+    first seconds after a start, so the check re-asks inside the caller's window rather
+    than failing. `principal` scopes the lookup when a job thread asks on the caller's behalf.
+    """
+    from . import sources_by_url
+    from .governance import principal as principal_module
+
+    scope = principal_module.request_scope(principal) if principal is not None else contextlib.nullcontext()
+    with scope:
+        found = sources_by_url.lookup(vault_root, canonical)
+        while found["state"] == "unknown" and time.monotonic() < deadline:
+            time.sleep(_EARLIER_SAVE_POLL_SECONDS)
+            found = sources_by_url.lookup(vault_root, canonical)
+    if found["state"] == "unknown":
+        return None, None, True
+    return (next((s for s in found["sources"] if s["holds_content"]), None),
+            next((s for s in found["sources"] if not s["holds_content"]), None), False)
 
 
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
