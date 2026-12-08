@@ -529,7 +529,14 @@ class LocalRuntimeActivation:
 
     def _stop_background_workers(self) -> bool:
         """Stop owned workers and report whether timed joins left a repair producer alive."""
-        from . import import_filing, lexstore, link_acquisition, maintenance_jobs, working_set_runtime, write_intake
+        from . import (
+            import_filing,
+            lexstore,
+            link_acquisition,
+            maintenance_jobs,
+            working_set_runtime,
+            write_intake,
+        )
 
         # First, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.

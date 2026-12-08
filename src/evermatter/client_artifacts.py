@@ -2387,7 +2387,14 @@ def capture_source_correction(
     applies: the historical page hash, one successor per predecessor, canonical identity, authority and egress.
     """
     from . import add as add_module
-    from . import media_engines, media_store, media_types, reserved_paths, source_capture, source_corrections
+    from . import (
+        media_engines,
+        media_store,
+        media_types,
+        reserved_paths,
+        source_capture,
+        source_corrections,
+    )
     from .governance import raw_protection as raw_guard
 
     plan = source_corrections.prepare_correction(vault_root, correction)
