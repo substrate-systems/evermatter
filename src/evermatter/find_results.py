@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from collections import deque
@@ -59,6 +60,12 @@ def _window_terms(query_norm: str) -> list[tuple[str, str, tuple[str, ...]]]:
     return terms
 
 
+@functools.lru_cache(maxsize=1024)
+def _word_start_pattern(form: str) -> re.Pattern[str]:
+    """Where `form` starts a word: no ASCII letter or digit right before it."""
+    return re.compile(r"(?<![0-9a-z])" + re.escape(form))
+
+
 def _places(
     lowered: str, form: str, found: dict[int, int], *, surface: str, stem: str
 ) -> None:
@@ -80,9 +87,8 @@ def _places(
             start = index + 1
         return
 
-    pattern = re.compile(r"(?<![0-9a-z])" + re.escape(form))
     rejections = 0
-    for match in pattern.finditer(lowered):
+    for match in _word_start_pattern(form).finditer(lowered):
         if len(found) >= WINDOW_MAX_PLACES or rejections >= 4 * WINDOW_MAX_PLACES:
             return
         index = match.start()
