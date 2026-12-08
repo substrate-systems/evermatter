@@ -679,6 +679,29 @@ def test_requested_operator_abort_cannot_be_silently_skipped() -> None:
     assert ctx.report.stages["operator_restore_abort"]["failure"]["message"].endswith("provisioning at step 2")
 
 
+@pytest.mark.parametrize(
+    ("present", "expected"),
+    [((), None), (("exomem",), "exomem"), (("evermatter",), "evermatter"), (("evermatter", "exomem"), "evermatter")],
+)
+def test_the_custody_probe_accepts_either_state_home_spelling_and_prefers_the_new_one(tmp_path, present, expected) -> None:
+    """A pre-rename cell keeps the same custody root under `exomem`; a moved cell's `evermatter` root wins."""
+    import os
+
+    from cloud_rehearsal import operator_restore_abort
+    from cloud_rehearsal.custody import probe_source
+
+    state_home = tmp_path / "state"
+    for name in present:
+        (state_home / name / "standalone-host-control-v1").mkdir(parents=True)
+    namespace = {"os": os}
+    exec(probe_source(str(state_home)), namespace)
+
+    expected_root = state_home / (expected or "evermatter") / "standalone-host-control-v1"
+    assert namespace["custody_root"] == str(expected_root)
+    assert os.path.exists(namespace["custody_root"]) is bool(expected)
+    assert probe_source() in operator_restore_abort.ROOT_FACTS
+
+
 def test_operator_observer_mounts_only_the_selected_pvc(monkeypatch) -> None:
     """Observing a PVC must not expose the entire K3s volume in the operator container."""
     from types import SimpleNamespace
