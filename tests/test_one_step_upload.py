@@ -375,7 +375,7 @@ def test_a_claims_status_name_reports_the_sends_outcome_after_the_exchange(
 def test_a_claims_status_name_reports_a_refused_send_after_the_exchange(
         upload_env, tmp_path, source_schema, monkeypatch):  # noqa: F811
     # MAX_SENDS=1: the first refusal restores the ticket, the second settles refused.
-    monkeypatch.setattr(upload_handoff, "MAX_SENDS", 1)
+    monkeypatch.setattr(upload_handoff, "MAX_SENDS", 2)
     reply = _save_source(upload_env, source_schema, upload={"filename": "x.bin"})
     name = reply["diagnostics"]["status"]
     issued = upload_handoff.exchange_claim(upload_env[0], reply["diagnostics"]["claim"], size_bytes=4)
@@ -479,7 +479,7 @@ def test_the_served_line_takes_a_path_needing_shell_quotes(
 @needs_shell
 def test_the_served_line_sends_a_large_file_in_parts(upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
     payload = b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(2500))
     file = tmp_path / "large.bin"
@@ -534,7 +534,7 @@ def test_the_served_line_sends_under_a_shell_that_does_not_split_fields(
 def test_the_parts_send_runs_under_a_shell_that_does_not_split_fields(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
     payload = b"x" * (80 * 1024)
     file = tmp_path / "large.bin"
@@ -592,7 +592,7 @@ def test_a_file_of_the_wrong_size_is_refused_before_any_byte_moves(
 def test_a_parts_send_without_a_digest_tool_says_so(upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
     """No sha256sum or shasum: the parts send names the gap instead of 'could not be opened'."""
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -924,7 +924,7 @@ def test_a_cut_parts_send_resumes_at_the_recorded_offset(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
     """A cut that drops one PATCH's answer: the same line run again resumes at the server's offset."""
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(48 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(48 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 16 * 1024)
     payload = b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(2200))
     file = tmp_path / "large.bin"
@@ -1316,7 +1316,7 @@ def _dropping_listener():
 def test_a_refused_part_prints_its_plain_sentence_first(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(8 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(8 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 16 * 1024)
     file = tmp_path / "large.bin"
     file.write_bytes(b"x" * (40 * 1024))  # three parts, so the first part's refusal keeps nothing
@@ -1335,7 +1335,7 @@ def test_a_refused_part_prints_its_plain_sentence_first(
 def test_a_refused_last_part_says_the_outcome_is_not_known(
         upload_env, tmp_path, monkeypatch, source_schema):  # noqa: F811
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
-    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(8 * 1024))
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(8 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 16 * 1024)
     file = tmp_path / "large.bin"
     file.write_bytes(b"x" * (20 * 1024))  # two parts; the last may have committed before the refusal
