@@ -821,7 +821,7 @@ def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_
     it, and the fallback would queue behind that same unit: the reply still opens beside it."""
     from test_collection_store_s1_gate import _until
 
-    from evermatter import call_spans, semantic_contract
+    from evermatter import call_spans, request_budget, semantic_contract
     from evermatter.governance import egress
 
     worker_writes(monkeypatch)
@@ -830,8 +830,15 @@ def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_
     entered, release = threading.Event(), threading.Event()
     worker = threading.current_thread()
     filtered, spans = [], []
+    coordinator_reads = []
     postfilter = egress.postfilter
+    real_read_json = writer_lease.LeaseCoordinatorClient._read_json
     slug = "busy-store-reply"
+
+    def status_read(client, request):
+        if isinstance(request_budget.store_read_checkpoint(), runtime._TerminalSnapshotOpen):
+            coordinator_reads.append(request)
+        return real_read_json(client, request)
 
     def busy_unit():
         # Pure Python work, as a long derivation slice is: it gives up the interpreter lock only
@@ -849,6 +856,7 @@ def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_
         return postfilter(name, result, root, **kwargs)
 
     monkeypatch.setattr(egress, "postfilter", filter_reply)
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "_read_json", status_read)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         server = runtime._SERVERS[stored.resolve()]
@@ -880,6 +888,7 @@ def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_
     # The filter ran beside the busy unit, on the caller's thread, over a snapshot holding the save.
     assert filtered == [(worker, reply["path"], True)]
     assert [span for span in spans if span["name"] == "store.terminal_fallback"] == []
+    assert coordinator_reads == []
     rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
     assert rows == [(reply["path"],)]
 
@@ -928,7 +937,7 @@ def test_a_committed_save_queues_its_reply_when_the_coordinator_status_read_outl
     stored, monkeypatch
 ):
     """A coordinator status read that outlasts the open's allowance answers WRITER_COORDINATOR_UNAVAILABLE;
-    before the snapshot opens, the reply queues for the store thread like any busy open."""
+    the grant is not fresh, and before the snapshot opens, the reply queues for the store thread like any busy open."""
     from test_collection_store_s1_gate import _until
 
     from evermatter import call_spans, request_budget, semantic_contract
@@ -962,13 +971,16 @@ def test_a_committed_save_queues_its_reply_when_the_coordinator_status_read_outl
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
         server = runtime._SERVERS[stored.resolve()]
+        assert server.runtime.manager is server.manager
         terminal = server.read_write_terminal
 
         def after_leaf(work):
             try:
                 trace = call_spans.MCP_CALL_TOKEN.set(slug)
                 try:
-                    return terminal(work)
+                    with monkeypatch.context() as stale:
+                        stale.setattr(server.manager, "_grant_fresh", lambda: False)
+                        return terminal(work)
                 finally:
                     spans.extend(call_spans.pop_call_spans(slug))
                     call_spans.MCP_CALL_TOKEN.reset(trace)

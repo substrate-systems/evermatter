@@ -2148,7 +2148,7 @@ class StoreServer:
 
         try:
             with request_budget.checking(allowance):
-                return self.read_beside(release, initial=None, progress=False, queue=False)
+                return self.read_beside(release, initial=None, progress=False, queue=False, trust_fresh_grant=True)
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
                 raise
@@ -2418,7 +2418,7 @@ class StoreServer:
         return request.result
 
     def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False,
-                    row_list=False, borrow=True, title_preflight=None, slot=True):
+                    row_list=False, borrow=True, title_preflight=None, slot=True, trust_fresh_grant=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -2448,6 +2448,7 @@ class StoreServer:
         An ambiguity names its candidates in the reply and checks their release before emitting a receipt.
         A write's title preflight passes ``slot`` False: it is one bounded catalogue read for a
         write, so it takes no store-read slot and never waits behind its client's reads (design D6).
+        ``trust_fresh_grant`` lets a write's reply admit beside the writer on a fresh local grant.
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
@@ -2520,7 +2521,7 @@ class StoreServer:
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                            queue=queue, records_query=records_query, records_read=records_query,
-                                           exits=exits, borrow=borrow,
+                                           exits=exits, borrow=borrow, trust_fresh_grant=trust_fresh_grant,
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance, lock_waits=lock_waits)
                 attempt = sent = 0
@@ -2596,7 +2597,7 @@ class StoreServer:
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, records_read=records_query,
                             exits=exits,
-                            borrow=borrowed,
+                            borrow=borrowed, trust_fresh_grant=trust_fresh_grant,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
                             reached=reached)
@@ -2740,8 +2741,8 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
-                     accept_until, lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
-                     unit_ran=False, reached=None):
+                     accept_until, lock_waits, borrow=True, trust_fresh_grant=False, refreshing=False, refreshed,
+                     title_preflight=None, unit_ran=False, reached=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
@@ -2902,7 +2903,9 @@ class StoreServer:
                     return None
                 try:
                     if borrow:
-                        runtime._admit(token, reads=True)
+                        # A write's reply trusts a fresh grant: its leaf just committed under this token after a check that asked the coordinator.
+                        with progress_check() if trust_fresh_grant else nullcontext():
+                            runtime._admit(token, reads=True)
                     else:
                         # A snapshot read bounds its waits for the lease's lock. Its admission
                         # trusts a fresh local grant: its release asks the coordinator before the
