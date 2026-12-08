@@ -2703,6 +2703,8 @@ def _map_item_parts(item: dict) -> tuple[str, str]:
         details = [f"{key}: {state[key]}" for key in ("as_of", "source", "path") if state.get(key)]
         if details:
             text += " (" + "; ".join(details) + ")"
+    elif isinstance(state, dict) and state.get("state") == "unavailable" and state.get("reason"):
+        text += f"; state unavailable ({state['reason']})"
     item_ref = item.get("profile") if item.get("kind") == "anchor" and not item.get("path") else item.get("ref")
     return text, str(item_ref or item.get("ref") or "")
 
