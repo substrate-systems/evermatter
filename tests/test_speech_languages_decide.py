@@ -6,6 +6,7 @@ per-case and interval check verdicts, chain differences and the simplest-passing
 The end-to-end proof is `decide` on the development runs (see the packet's proof plan).
 """
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -277,6 +278,106 @@ def test_protocol2_noise_between_scores_noise_and_gap_chars_not_insertions():
     x = {"nb-1": _noise_between_record(ins=3, noise_chars=2, gap_chars=5)}
     out = run._noise_gap_over(x, base, ids, 0.01)
     assert out["verdict"] == "fail" and out["failed"] == ["nb-1"]
+
+
+def _decide_fixture(tmp_path, *, pcpu_batch=4, pcpu_standin=False):
+    """A one-case build and passing run files; only the named P-cpu properties vary."""
+    case_dir = tmp_path / "cases"
+    case_dir.mkdir()
+    case_id = "ml-en"
+    wav = case_dir / f"{case_id}.wav"
+    wav.write_bytes(b"")
+    truth = {
+        "case_id": case_id, "category": "monolingual_long", "duration_seconds": 10.0,
+        "regions": [{"kind": "speech", "language": "en", "config": "en_us", "start": 0.0,
+                     "end": 10.0, "reference_text": "hello", "scored_wer": True}],
+    }
+    truth_path = case_dir / f"{case_id}.truth.json"
+    truth_path.write_text(json.dumps(truth), encoding="utf-8")
+    manifest = {"cases": {case_id: {"category": "monolingual_long", "duration_seconds": 10.0,
+                                    "wav_sha256": run.sha256_file(wav),
+                                    "truth_sha256": run.sha256_file(truth_path)}}}
+    (case_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_sha = run.sha256_file(case_dir / "manifest.json")
+
+    def write_run(arm, device, decoding, *, batch_size=4, standin=True):
+        path = tmp_path / f"{arm}.jsonl"
+        header = {
+            "record": "run", "arm": arm, "cases_dir": str(case_dir), "manifest_sha256": manifest_sha,
+            "model": "large-v3", "device": device, "compute_type": "test", "batch_size": batch_size,
+            "chunk_seconds": 30, "threads": 4 if device == "cpu" else None,
+            "policy": {"revision": "test", "batched": {"cpu_batch_size": 4}, "detection": {}},
+            "code": {"harness": "0" * 40, "product": "1" * 40, "standin_copy": standin,
+                     "src_dirty": False},
+        }
+        record = {
+            "record": "case", "case_id": case_id, "category": "monolingual_long", "arm": arm,
+            "model": "large-v3", "compute_type": "test", "batch_size": batch_size, "chunk_seconds": 30,
+            "device": device, "forced_sequential": decoding == "sequential", "threads": 4,
+            "audio_seconds": 10.0, "status": "ok", "error": None, "wall_seconds": 1.0,
+            "cpu_seconds": 1.0, "peak_rss_mib": 10.0, "gpu_memory": None, "decoding": decoding,
+            "file_language": {"language": "en", "probability": 0.99, "top3": [["en", 0.99]],
+                              "forced": False},
+            "speech_seconds": 10.0, "capture_check": {"ok": True},
+            "segments": [{"start": 0.0, "end": 10.0, "text": "hello", "language": "en",
+                          "language_probability": 0.99, "top3": [["en", 0.99]],
+                          "language_source": "test", "capture": None}],
+            "captures": [], "chunks": [], "windows": [],
+        }
+        path.write_text(json.dumps(header) + "\n" + json.dumps(record) + "\n", encoding="utf-8")
+        return path
+
+    runs = [
+        write_run("A0", "cuda", "batched"),
+        write_run("A1RHS", "cuda", "batched"),
+        write_run("P", "cuda", "batched", standin=False),
+        write_run("S0-cpu", "cpu", "sequential"),
+        write_run("P-cpu", "cpu", "batched", batch_size=pcpu_batch, standin=pcpu_standin),
+    ]
+    return runs
+
+
+def _decide_output(tmp_path, monkeypatch, protocol, runs):
+    monkeypatch.setattr(run, "_spec_limit_check", lambda: {"verdict": "pass", "files": ["spec"]})
+    out = tmp_path / f"decision-{protocol}.json"
+    args = types.SimpleNamespace(protocol=protocol, runs=[str(p) for p in runs], summary=None,
+                                 role=None, expect_base=None, expect_product=None, out=str(out))
+    try:
+        run.cmd_decide(args)
+    except SystemExit as error:
+        assert error.code == 1  # a negative or partial verdict still writes its decision JSON first
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def _verdict_step(decision, arm):
+    return next(step for step in decision["verdict"]["order"] if step["arm"] == arm)
+
+
+def test_protocol2_p_cpu_check_failure_fails_p(tmp_path, monkeypatch):
+    """Protocol 2 section 2 item 8: a P-cpu gate row is a row of P's gate G verdict."""
+    runs = _decide_fixture(tmp_path, pcpu_batch=2)  # the frozen cpu_batch_size is 4
+    decision = _decide_output(tmp_path, monkeypatch, 2, runs)
+    step = _verdict_step(decision, "P")
+    assert step["result"] == "fail"
+    assert any("P-cpu ran at the frozen cpu_batch_size" in failure for failure in step["failed"])
+
+
+def test_protocol1_p_cpu_check_failure_stays_outside_p(tmp_path, monkeypatch):
+    """Protocol 1 keeps P-cpu as a separate CPU check: it does not change P's verdict."""
+    runs = _decide_fixture(tmp_path, pcpu_batch=2)
+    decision = _decide_output(tmp_path, monkeypatch, 1, runs)
+    step = _verdict_step(decision, "P")
+    assert step["result"] == "pass"
+    assert not any("P-cpu" in failure for failure in step["failed"] or [])
+
+
+def test_protocol2_p_cpu_partial_makes_p_partial(tmp_path, monkeypatch):
+    """A partial P-cpu run decides nothing, so protocol 2 marks P partial rather than failed."""
+    runs = _decide_fixture(tmp_path, pcpu_standin=True)
+    decision = _decide_output(tmp_path, monkeypatch, 2, runs)
+    step = _verdict_step(decision, "P")
+    assert step["result"] == "partial"
+    assert any("P-cpu partial" in failure and "stand-in copy" in failure for failure in step["failed"])
 
 
 def test_protocol2_wall_time_uses_the_mean_over_two_draws():

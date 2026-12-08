@@ -2432,29 +2432,33 @@ def cmd_decide(args: argparse.Namespace) -> None:
                 for metric in ("cer", "wrong_language_share"):
                     state["checks"].append(
                         {"check": f"P-cpu monolingual_long: per case {metric} ≤ S0-cpu + {L_MONOLONG_CASE}",
-                         **(_per_case_verdict(x, s0, ids, metric, L_MONOLONG_CASE,
-                                             exclude=lambda b: _metric_of(b, "wrong_language_share") > WLS_EXCLUSION)
-                            if s0 else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+                         **({"verdict": "n/a", "why": "the build has no such cases"} if not ids else
+                            (_per_case_verdict(x, s0, ids, metric, L_MONOLONG_CASE,
+                                               exclude=lambda b: _metric_of(b, "wrong_language_share") > WLS_EXCLUSION)
+                             if s0 else {"verdict": "unavailable", "why": "no S0-cpu run"}))})
                 p_gpu = pool("P")
                 ids = [c.case_id for c in group["cases"]
                        if c.category == "switch_lowconf" or group["lowconf_dir"]]
                 for metric in ("cer", "wrong_language_share"):
                     state["checks"].append(
                         {"check": f"P-cpu switch_lowconf: per case {metric} ≤ P + {L_CPU_LOWCONF} (amendment 15)",
-                         **(_per_case_verdict(x, p_gpu, ids, metric, L_CPU_LOWCONF) if p_gpu
-                            else {"verdict": "unavailable", "why": "no P run"})})
+                         **({"verdict": "n/a", "why": "the build has no such cases"} if not ids else
+                            (_per_case_verdict(x, p_gpu, ids, metric, L_CPU_LOWCONF) if p_gpu
+                             else {"verdict": "unavailable", "why": "no P run"}))})
                 noise_between = [c.case_id for c in group["cases"] if c.category == "noise"
                                  and any(r["kind"] == "speech" for r in c.truth["regions"])]
                 if args.protocol == 2:
                     state["checks"].append(
                         {"check": f"P-cpu noise-between: noise + gap chars ≤ S0-cpu + {L_NOISE_BETWEEN:.0%} of reference chars",
-                         **(_noise_gap_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
-                            else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+                         **({"verdict": "n/a", "why": "the build has no such cases"} if not noise_between else
+                            (_noise_gap_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
+                             else {"verdict": "unavailable", "why": "no S0-cpu run"}))})
                 else:
                     state["checks"].append(
                         {"check": f"P-cpu noise-between: insertions ≤ S0-cpu + {L_NOISE_BETWEEN:.0%} of reference chars",
-                         **(_ins_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
-                            else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+                         **({"verdict": "n/a", "why": "the build has no such cases"} if not noise_between else
+                            (_ins_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
+                             else {"verdict": "unavailable", "why": "no S0-cpu run"}))})
             # gate O for O1 vs O0 — protocol 2 does not run it (section 2 item 7)
             if role == "O1" and args.protocol == 1:
                 d0 = draws[0]
@@ -2474,10 +2478,23 @@ def cmd_decide(args: argparse.Namespace) -> None:
             verdict["order"].append({"arm": arm, "result": "no run"})
             continue
         failed = []
+        hard_failed = []
+        partial_failed = []
         for _key, state in states.items():
-            failed += state["partial"]
+            hard = [c["check"] for c in state["checks"] if c.get("verdict") in ("fail", "unavailable")]
             # a check that could not run is not a passed check; n/a marks a category the build lacks
-            failed += [c["check"] for c in state["checks"] if c.get("verdict") in ("fail", "unavailable")]
+            failed += state["partial"] + hard
+            hard_failed += hard
+            partial_failed += state["partial"]
+        if args.protocol == 2 and arm == "P":
+            # Protocol 2 section 2 item 8 makes every P-cpu gate row a row of P's verdict.
+            cpu_states = out["arms"].get("P-cpu", {})
+            if not cpu_states:
+                partial_failed.append("P-cpu partial: no run")
+            for state in cpu_states.values():
+                hard_failed += [c["check"] for c in state["checks"] if c.get("verdict") in ("fail", "unavailable")]
+                partial_failed += [f"P-cpu partial: {reason}" for reason in state["partial"]]
+            failed = hard_failed + partial_failed
         product_form, _ = ship_chain[arm]
         chain_ok = True
         if product_form is not None:
@@ -2489,7 +2506,11 @@ def cmd_decide(args: argparse.Namespace) -> None:
             if args.protocol == 1:
                 chain_ok = bool(chain_checks) and chain_ok
             chain_ok = chain_ok and all(not s["partial"] for s in out["arms"].get(product_form, {}).values())
-        result = "pass" if not failed and chain_ok else "fail" if failed else "blocked"
+        if args.protocol == 2 and arm == "P":
+            result = ("fail" if hard_failed else "partial" if partial_failed
+                      else "pass" if chain_ok else "blocked")
+        else:
+            result = "pass" if not failed and chain_ok else "fail" if failed else "blocked"
         verdict["order"].append({"arm": arm, "result": result,
                                  "product_form": product_form,
                                  "failed": failed or None,
