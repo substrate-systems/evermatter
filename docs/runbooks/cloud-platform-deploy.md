@@ -516,7 +516,11 @@ Pod, claim, volume and LogicalVolume from the Kubernetes API with get-only acces
 4. Create the Secret `protectedExecutor.restoreSecretName` in the executor namespace with that secret, and give Substrate the same value.
 5. Set `protectedExecutor.substrateOrigin` to Substrate's https origin. If Substrate answers on a private address, set `protectedExecutor.substrateEgressCidrs` to it.
 6. Set `protectedExecutor.metricsScrapeNamespace` to the namespace of your metrics scraper, or leave it empty to admit none.
-7. Render and apply the release. The executor becomes Ready.
+7. When `cellOperations.allowProtectedExports` is `true`, also create the Secret `protectedExecutor.stagingSecretName`
+   in the executor namespace, with the `executor_staging` key's fields `keyId` and `applicationKey`. The Pod mounts it
+   only with the switch on; a missing Secret then keeps the whole Pod from starting — the export, restore and
+   registration routes all stay down, and `kubectl describe pod` names the Secret in a `CreateContainerConfigError`.
+8. Render and apply the release. The executor becomes Ready.
 
 A faulty kubelet or storage driver that mounts another volume than the Pod's claim names is outside this design.
 

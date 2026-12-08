@@ -180,6 +180,31 @@ def test_second_service_updates_a_manifest_that_already_names_it(tmp_path: Path)
     assert json.loads(manifest.read_text(encoding="utf-8"))["service_version"] == "1.2.3"
 
 
+def test_second_service_leaves_an_absent_manifest_to_the_installed_default(tmp_path: Path) -> None:
+    # A fresh host's first upgrade of the second unit must not name it as the service the CLI routes to.
+    env = _home(tmp_path)
+    _unit(tmp_path, "exomem", env_file=None)
+    second = _unit(tmp_path, "exomem-second", env_file=None)
+
+    result = _write_owned(env, second, "http://127.0.0.1:8766")
+
+    assert result.returncode == 0, result.stderr
+    assert "left absent" in result.stdout
+    assert not _manifest(env).exists()
+
+
+def test_a_lone_second_service_writes_the_absent_manifest(tmp_path: Path) -> None:
+    env = _home(tmp_path)
+    second = _unit(tmp_path, "exomem-second", env_file=None)
+
+    result = _write_owned(env, second, "http://127.0.0.1:8766")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(_manifest(env).read_text(encoding="utf-8"))["service_target"] == (
+        "http://127.0.0.1:8766"
+    )
+
+
 def test_default_unit_always_owns_the_manifest(tmp_path: Path) -> None:
     env = _home(tmp_path)
     default = _unit(tmp_path, "exomem", env_file=None)

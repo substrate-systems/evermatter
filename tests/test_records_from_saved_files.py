@@ -15,12 +15,13 @@ from test_collection_store_derived import DERIVED
 from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 
-from evermatter import commands, envelope, prominence, table_calls
+from evermatter import commands, envelope, kbdir, prominence, table_calls
 from evermatter.collection_store import importer, tokens, typed_storage
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.operation_entries import unspell_call
 from evermatter.writer_lease import invoke_command
+from tests.conftest import bind_root_vault
 
 OWNER = owner_principal(surface="mcp")
 
@@ -55,7 +56,7 @@ def preview(store, source_ref, **request):
 
 def save(store, name, content):
     """A saved export: its bytes under Evidence, where the importer reads a preserved file."""
-    path = f"Knowledge Base/Evidence/club/{name}"
+    path = kbdir.managed_join(f"Evidence/club/{name}")
     target = Path(store.root) / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
@@ -152,6 +153,34 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
     assert rows[101]["fee"] == 15 and rows[101]["note"] == "brings the whistle"
     assert (rows[101]["kind"], rows[101]["hours"]) == ("gym", 1)
     assert rows[102]["name"] == "Member 1"  # the plan's own `name` never overwrote the members' one
+
+
+@pytest.fixture(params=["nested", "root"])
+def any_layout(request, tmp_path, monkeypatch):
+    """A collection store on a vault of each layout; `root` is the one a new vault gets."""
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
+
+    root = tmp_path / "vault"
+    if request.param == "root":
+        root.mkdir()
+        bind_root_vault(root, monkeypatch)
+    else:
+        (root / "Knowledge Base").mkdir(parents=True)
+    with connection.open_writer(tmp_path / "collections.sqlite", lease_check=lambda: True) as handle, library_scope():
+        yield CollectionWriter(root, handle)
+
+
+def test_a_saved_table_becomes_records_through_the_drafted_calls_in_either_vault_layout(any_layout):
+    """Defect: on a root vault the drafted manifest's `source: Items` read as the vault's top folder, so the preview
+    drafted no create: "the drafted manifest is not valid: storage.source must stay under Records"."""
+    draft = preview(any_layout, save(any_layout, "loans.csv", "loan_id,title\nL1,Atlas\nL2,Herbal\nL3,Rain\n"))["draft"]
+
+    created = send(any_layout, draft["create"])
+    assert run_import(any_layout, draft["start"])["state"] == "complete"
+    rows = dict(typed_storage.collection_values(any_layout.connection, created["collection_id"])).values()
+    assert sorted(values["loan_id"] for values in rows) == ["L1", "L2", "L3"]
 
 
 # --- task 2.1: the preview without a collection ---------------------------------------------------------------------
