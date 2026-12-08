@@ -170,6 +170,7 @@ NO_PUBLIC_EGRESS_JOB_KINDS = (JOB_KIND_EXPORT_PACK, JOB_KIND_EXPORT_PAUSE, JOB_K
 JOB_EGRESS_POLICY = "job-egress"
 EXPORT_STAGING_DIR = "/staging"
 INIT_CONTAINER_NAME = "cell-init"
+CELL_CONTAINER_NAME = "exomem"
 POD_SECURITY_VERSION = "v1.35"
 
 # D5: the Secret key that tells cell-init the cell has a recorded backup.
@@ -1284,7 +1285,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                     ],
                     "containers": [
                         {
-                            "name": "exomem",
+                            "name": CELL_CONTAINER_NAME,
                             "image": spec.image,
                             "imagePullPolicy": "IfNotPresent",
                             "command": _cell_command([

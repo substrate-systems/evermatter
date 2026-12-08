@@ -610,7 +610,8 @@ def test_equal_ranking_metadata_decodes_once_without_sharing_mutable_frontmatter
             stored, view.connection, set(bodies), include_units=False, include_ranking=True,
         )
         serialized = json.loads(view.connection.execute(
-            "SELECT ranking_json FROM pages WHERE path = ?", (next(iter(bodies)),),
+            f"SELECT ranking_json FROM {lexstore.lexical_source(view.connection, 'pages')} WHERE path = ?",
+            (next(iter(bodies)),),
         ).fetchone()[0])
     assert {path: row.ranking for path, row in repeated.items()} == expected
     assert len(decoded) == 4
