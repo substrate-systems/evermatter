@@ -393,11 +393,14 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
 
 
 def main_text(html: bytes) -> str | None:
-    """The page's main text by trafilatura, or None when it finds none."""
+    """The page's main text by trafilatura, or None when it finds none.
+
+    The raw bytes go to trafilatura, which detects the page's encoding itself: decoding to
+    UTF-8 first would garble a Shift_JIS or cp1252 page before the extractor sees it.
+    """
     import trafilatura
 
-    text = trafilatura.extract(
-        html.decode("utf-8", errors="replace"), include_comments=False, include_tables=True, output_format="txt")
+    text = trafilatura.extract(html, include_comments=False, include_tables=True, output_format="txt")
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 
