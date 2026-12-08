@@ -10381,9 +10381,12 @@ def release_allows_download(
     original would let any ceiling be escaped by asking for the artifact
     instead of the text.
     """
-    who = principal if principal is not None else effective_principal()
-    if not content_permits(vault_root, rel_path, who, snapshot=snapshot, artifact_copy=artifact_copy):
-        return False
+    if snapshot is not None:
+        # `release_level_for` runs `content_permits` itself; a snapshot is the one argument that call cannot see,
+        # so only it earns a second check.
+        who = principal if principal is not None else effective_principal()
+        if not content_permits(vault_root, rel_path, who, snapshot=snapshot, artifact_copy=artifact_copy):
+            return False
     return _binary_boundary(
         vault_root,
         rel_path,
@@ -10423,10 +10426,9 @@ def original_download_filter(
             return False
         verdict = decided.get(original)
         if verdict is None:
-            level = (
-                release_level_for(vault_root, original, principal=who, purpose=purpose, record=False)
-                if content_permits(vault_root, original, who)
-                else None
+            # `release_level_for` runs the same `content_permits` itself, so no second check is run here.
+            level = release_level_for(
+                vault_root, original, principal=who, purpose=purpose, record=False,
             )
             verdict = decided[original] = level is not None and level >= LEVEL_FULL
         return verdict
@@ -10469,7 +10471,8 @@ def release_download_filter(
                     vault_root, path, principal=who, purpose=purpose, record=False,
                     policy=policy, tombstones=tombstones,
                 )
-                if content_permits(vault_root, path, who, snapshot=snapshot)
+                # `release_level_for` runs `content_permits` itself; a snapshot is the one argument it cannot see.
+                if snapshot is None or content_permits(vault_root, path, who, snapshot=snapshot)
                 else None
             )
             verdict = decided[key] = level is not None and level >= LEVEL_FULL
