@@ -1287,3 +1287,42 @@ def test_an_owner_rename_of_a_withheld_page_writes_its_new_name_into_no_page_a_r
     ) == [(DELTA,), (hidden_linker,)]
     # A linking page that only readers of the renamed page read still gets the new name.
     assert b"[[Harbour Plan]]" in read.owned_bytes(served, hidden_linker)
+
+
+def test_a_move_that_makes_a_visible_page_withheld_writes_its_new_name_into_no_page_a_restricted_reader_reads(served):
+    """A rename whose fields withhold the moved page: the repair judges the frontmatter the move writes,
+    so a page the external audience reads keeps the old link rather than learning the new name."""
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    restrict_external(served, 'types: ["entity"]')
+    visible = GAMMA
+    renamed = "Knowledge Base/Entities/People/Harbour Plan.md"
+    secret_linker = "Knowledge Base/Entities/People/Ledger.md"
+    vault_module.batch_atomic_write([
+        planned(served, visible, GAMMA_TEXT, create_only=True),
+        planned(served, DELTA, DELTA_TEXT, create_only=True),
+        planned(
+            served,
+            secret_linker,
+            "---\ntitle: Ledger\ntype: entity\nentity_type: person\n---\n# Ledger\n\nSee [[Gamma]].\n",
+            create_only=True,
+        ),
+    ], vault_root=served, post_commit_fanout=False)
+
+    with library_scope():
+        move_file.move_file(served, old_path=visible, new_path=renamed, fields={"type": "entity", "entity_type": "person"})
+
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    shown = [path for (path,) in store_rows(served, "SELECT path FROM store_pages ORDER BY path")
+             if path.endswith(".md") and path != secret_linker and path != renamed]
+    assert DELTA in shown
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, served, path=path, include_raw=True) for path in shown}
+    assert external[DELTA]["content"] == DELTA_TEXT
+    assert not [path for path, answer in external.items() if "Harbour Plan" in json.dumps(answer)]
+    # Delta kept the old link, which still resolves to the moved page through its lineage.
+    assert store_rows(
+        served, "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key = ? ORDER BY 1", f"file:{renamed}",
+    ) == [(secret_linker,), (DELTA,)]
+    # A linking page withheld from the same readers still gets the new name.
+    assert b"[[Harbour Plan]]" in read.owned_bytes(served, secret_linker)

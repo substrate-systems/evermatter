@@ -26,13 +26,14 @@ from .decisions import decide
 
 
 def withholder(
-    vault_root: Path, target_rel: str, target_frontmatter: Mapping[str, Any],
+    vault_root: Path, target_rel: str, target_frontmatter: Mapping[str, Any] | None,
 ) -> Callable[[str, str], bool] | None:
     """`withholds(rel, text)`: whether the name of `target_rel` written into page `rel`, whose bytes are
     `text`, would reach a reader of `rel` that may not read `target_rel`. None when the policy restricts no
     reader, so every page may take the name.
 
-    A policy that cannot be read, or a membership that it cannot decide, withholds: the page keeps a link
+    `target_frontmatter` is None when the target's final frontmatter is unknown. A policy that cannot be
+    read, a membership that it cannot decide, or that unknown frontmatter withholds: the page keeps a link
     that still resolves, and no name leaves.
     """
     from .. import indexes
@@ -43,6 +44,8 @@ def withholder(
     compiled = policy_module.load(root)
     if compiled.empty:
         return None
+    if target_frontmatter is None:
+        return lambda _rel, _text: True
     if compiled.blocked:
         return lambda _rel, _text: True
     try:
