@@ -914,12 +914,15 @@ def _augment_deletion_observation(
         # the PVs claimed from the namespace, the cell's logical volume, its
         # snapshots and their clones must all be gone, unless they sit on a
         # node confirmed destroyed. The Hetzner check below still applies.
-        local_state = _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
-                                            memory or LoopMemory())
-        no_pv_claims_namespace = namespace_absent_confirmed and all(
-            cell_data_absent(local_state, namespace=name, volume_id=row.volume_id)
-            for name in namespace_names(row.cell_id)
-        )
+        # Read local storage only once both namespaces are gone: deletion order, as before D7.
+        no_pv_claims_namespace = False
+        if namespace_absent_confirmed:
+            local_state = _with_recent_absences(cluster.local_volume_state(storage.local), now or datetime.now(UTC),
+                                                memory or LoopMemory())
+            no_pv_claims_namespace = all(
+                cell_data_absent(local_state, namespace=name, volume_id=row.volume_id)
+                for name in namespace_names(row.cell_id)
+            )
     else:
         no_pv_claims_namespace = namespace_absent_confirmed and cluster.cell_volumes_absent(row.cell_id)
     # Hetzner is asked only once the namespace and every PV claim are gone,
