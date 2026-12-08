@@ -2340,6 +2340,40 @@ def test_four_files_get_four_tickets_and_one_send_line_in_one_call(upload_env, m
     assert send["cli"].startswith("evermatter attach <file 1> <file 2> <file 3> <file 4> --handoff-file")
 
 
+def test_a_terminal_status_write_waits_for_a_busy_lock(upload_env, monkeypatch):
+    # Catches a committed upload whose terminal status is skipped because the status lock is busy.
+    import threading
+
+    from evermatter import private_state, upload_handoff
+
+    vault = upload_env[0]
+    monkeypatch.setattr(upload_handoff, "_STATUS_LOCK_SECONDS", 0.1)
+    key = "ab" * 32
+    name = upload_handoff.status_name(key)
+    upload_handoff._write_status(vault, name, {"state": "arriving", "expires": time.time() + 60})
+    store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+    lock = upload_handoff.FileLock(store / ".lock")
+    lock.acquire()
+    finished = []
+
+    def write_terminal():
+        upload_handoff.update_status(vault, key, state="saved", receipt={"hash": "0" * 64})
+        finished.append(True)
+
+    writer = threading.Thread(target=write_terminal)
+    try:
+        writer.start()
+        time.sleep(0.25)
+        assert not finished
+    finally:
+        lock.release()
+    writer.join(5)
+
+    assert finished
+    record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    assert record["state"] == "saved"
+
+
 def test_a_batch_sends_an_item_above_one_request_in_parts(upload_env, monkeypatch, tmp_path):
     # Catches the batch pre-check refusing a large file against the one-request routing limit.
     from evermatter import upload_sessions

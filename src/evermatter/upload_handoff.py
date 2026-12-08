@@ -177,16 +177,16 @@ def _write_status(vault_root: Path, name: str, record: dict) -> None:
         pass
 
 
-def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None]) -> None:
+def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None], *, terminal: bool = False) -> None:
     """Rewrite one status record with `change(record)` under the status store's lock; `None` keeps it.
 
     The lock keeps a part's expiry extension from writing back a record that a commit has since
-    settled. A missing record, a busy lock or a store failure skips the write: it never stops an upload.
+    settled. A missing record or a store failure skips the write: it never stops an upload.
     """
     try:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        # filelock's Timeout is an OSError, so a busy lock takes the same skip as a failed read.
-        with FileLock(store / ".lock", timeout=_STATUS_LOCK_SECONDS):
+        # A terminal write waits for the lock until it lands; a non-terminal write may skip after the short wait.
+        with FileLock(store / ".lock", timeout=-1 if terminal else _STATUS_LOCK_SECONDS):
             record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
             if isinstance(record, dict) and (changed := change(record)) is not None:
                 private_state.write_record(store, name, changed, temp_suffix=".part")
@@ -213,7 +213,8 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
             record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         return {**record, **fields}
 
-    _change_status(vault_root, status_name(ticket_key), merged)
+    _change_status(vault_root, status_name(ticket_key), merged,
+                   terminal=fields.get("state") in {"saved", "held", "failed", "refused", "unknown"})
 
 
 def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
@@ -233,7 +234,7 @@ def end_arrival(vault_root: Path, ticket_key: str, *, state: str, code: str, rea
         kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         return {**kept, "state": state, "code": code, "reason": reason}
 
-    _change_status(vault_root, status_name(ticket_key), settled)
+    _change_status(vault_root, status_name(ticket_key), settled, terminal=True)
 
 
 def wait_for_save(vault_root: Path, ticket_key: str, *, code: str, reason: str) -> None:
