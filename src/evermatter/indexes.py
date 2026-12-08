@@ -1311,18 +1311,15 @@ def _refresh_entities_subindex_text(
             # The legacy branch above reads a type row anywhere on the page, so a plain row is refreshed and
             # filtered anywhere too, which keeps a row converted outside `By type` from holding the owner's count.
             # Only a row inside the section counts as present, so a row elsewhere never stops the section's
-            # missing rows.
-            definition = registry.by_folder.get(plain.group("name").casefold())
-            if definition is None:
-                # No link decides a plain row of a name that no active type answers (a type the registry has since
-                # dropped or renamed), so a restricted view drops it wherever it sits.
-                return None if shown_types is not None else line
-            if in_section:
-                present.add(definition.folder.casefold())
-            if shown_types is not None and definition.id not in shown_types:
-                return None
-            actual = counts_by_type.get(definition.id, 0)
-            return _plain_row(definition.folder, actual, plain.group("rest") or "")
+            # missing rows. The name is stripped because a hand edit can leave spaces before the count.
+            definition = registry.by_folder.get(plain.group("name").strip().casefold())
+            if definition is not None:
+                if in_section:
+                    present.add(definition.folder.casefold())
+                if shown_types is not None and definition.id not in shown_types:
+                    return None
+                actual = counts_by_type.get(definition.id, 0)
+                return _plain_row(definition.folder, actual, plain.group("rest") or "")
 
         handwritten = handwritten_row.match(line)
         if handwritten is not None:
@@ -1336,6 +1333,10 @@ def _refresh_entities_subindex_text(
                     return None
                 actual = counts_by_type.get(definition.id, 0)
                 return _plain_row(definition.folder, actual, f"— {description}" if description else "")
+        if plain is not None and shown_types is not None:
+            # No link decides a plain row of a name that no active type answers (a type the registry has since
+            # dropped or renamed), so a restricted view drops it wherever it sits.
+            return None
         return line
 
     # A left-out row stays as None until the end, so that section_end still indexes the lines.

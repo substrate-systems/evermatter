@@ -533,6 +533,22 @@ def test_an_entities_type_row_outside_by_type_is_refreshed_and_filtered_like_one
     assert "People" not in restricted and "- Organizations (1)" in restricted
 
 
+def test_a_hand_written_entities_row_is_decided_like_a_plain_row_in_a_restricted_view() -> None:
+    """A hand-edited row (`- People — met at a fair`, `- Organizations (3) — partners`) names a type without the
+    generated shape, so the owner's refresh rewrites it with the current count and a restricted view drops the row
+    of a type with no released entity, instead of showing its name, description or stale count."""
+    text = "# Entities\n\n## By type\n\n- People — met at a fair\n- Organizations (3) — partners\n"
+
+    owner = indexes._refresh_entities_subindex_text(text, counts_by_type={"person": 2, "organization": 1})
+    restricted = indexes._refresh_entities_subindex_text(
+        text, counts_by_type={"person": 0, "organization": 1}, shown_types=frozenset({"organization"}),
+    )
+
+    assert "- People (2) — met at a fair" in owner and "- Organizations (1) — partners" in owner
+    assert "People" not in restricted and "met at a fair" not in restricted
+    assert "- Organizations (1) — partners" in restricted
+
+
 def test_a_converted_row_has_one_space_before_its_description() -> None:
     """The old linked-row patterns accept any whitespace before the dash, and the row it becomes must stay a row
     that `_PLAIN_FOLDER_BULLET` reads, or a restricted reader's filter cannot decide it and a later refresh skips it."""
