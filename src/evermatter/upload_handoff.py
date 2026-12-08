@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -12,7 +13,7 @@ import os
 import secrets
 import shlex
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -45,8 +46,12 @@ _SOURCE_TICKET_STORE = "source-upload-handoffs"
 UNAVAILABLE_REASON = "no usable upload handoff"
 #: The upload route's content-free refusal for a ticket it cannot use: a new upload is always a valid way on.
 TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
-#: A claimed ticket is spent whatever the send's outcome, so every refusal after the claim says so.
+#: A one-shot ticket's sends: a send that keeps nothing leaves the ticket usable, up to this many sends in all.
+MAX_SENDS = 5
+#: A claimed ticket is spent when its send may have kept bytes, so such a refusal says so.
 SPENT_REMEDY = "This upload is used now; a retry needs a new one from upload_files."
+#: What a refusal says when its send kept nothing and the ticket was put back.
+RETRY_REMEDY = "Nothing was kept and this upload still works: fix the cause and send the file again."
 #: The private store of per-ticket status records. It is never the ticket store: `claim_upload`
 #: deletes a ticket record to spend it, while its status lives on to the record's `expires`.
 STATUS_STORE_DIRNAME = "upload-status"
@@ -252,7 +257,8 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
     return {
         "step": "send",
         "text": (f"Send {what} once, as multipart form fields. Replace <token> with this reply's `token` "
-                 f"and {placeholder} with its path. A refused send also uses up this upload."),
+                 f"and {placeholder} with its path. A send that keeps nothing leaves this upload usable for up to "
+                 f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."),
         "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
                   f"-F 'file=@{placeholder}'{literal} {shlex.quote(endpoint)}"),
     }
@@ -312,7 +318,8 @@ def _destination_steps(endpoint: str, page_url: str | None, *, filename: str | N
     steps = [{**_send_step(endpoint, "evidence", "the file", "<file>", filename=filename),
               "text": "From a shell, send the file once; the server saves it as Evidence on arrival and returns "
                       "its stored_path, hash and `cite` wikilink. Replace <token> with this reply's `token` and <file> with "
-                      "its path. A refused send also uses up this upload."}]
+                      "its path. A send that keeps nothing leaves this upload usable for up to "
+                      f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."}]
     if page_url is not None:
         steps.append({"step": "page", "url": page_url,
                       "text": "With no shell or no network, give the person this link. They open it on the device that holds the "
@@ -370,9 +377,14 @@ def prepare_upload(
     vault_root: Path, *, lane: str, expected_sha256: str | None,
     base_url: str | None = None, max_bytes: int | None = None, import_identity: str | None = None,
     size_bytes: int | None = None, filename: str | None = None, held_only: bool = False,
-    destination: Mapping[str, str | None] | None = None,
+    destination: Mapping[str, str | None] | None = None, description: str | None = None,
+    others: tuple[int, ...] = (), others_charged: int = 0,
 ) -> dict:
     """Issue one upload handoff; the caller's current session owns its result.
+
+    A ticket without a `destination` stores no `description`; the reply says where it goes. ``others`` holds the
+    sizes of the other files of one batch, so that the disk floor and the hold quota admit the batch whole;
+    ``others_charged`` is the part of them that the media allowance charges.
 
     A `destination` (`scope`, `category` and an optional `description`) makes an evidence ticket save on
     arrival: the send stores the file there and returns its receipt, so no second call redeems a hold. Such
@@ -380,10 +392,11 @@ def prepare_upload(
     """
     async def prepare():
         from . import source_imports
-        from .client_artifacts import fetch_budget
         from .source_capture import validate_sha256
 
         saved_to, destination_warnings = _destination(lane, destination)
+        if description is not None and saved_to is None:
+            destination_warnings = [*destination_warnings, description_note(lane)]
         expected = None if expected_sha256 is None and saved_to is not None else validate_sha256(expected_sha256)
         import_key = None
         if import_identity is not None:
@@ -403,12 +416,7 @@ def prepare_upload(
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
             raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this transport has no verified HTTP session; use a personal HTTP MCP connection")
-        configured = int(os.environ.get("EVERMATTER_UPLOAD_MAX_BYTES", str(MAX_BYTES)))
-        limit = min(configured, MAX_BYTES, fetch_budget().max_file_bytes)
-        if max_bytes is not None:
-            if type(max_bytes) is not int or max_bytes <= 0:
-                raise ValueError("INVALID_UPLOAD_HANDOFF: max_bytes must be positive")
-            limit = min(limit, max_bytes)
+        limit = ticket_limit(max_bytes)
         if limit <= 0:
             raise _unavailable()
         if size_bytes is not None and (lane == held_uploads.IMPORT_LANE or type(size_bytes) is not int or size_bytes < 0):
@@ -458,7 +466,8 @@ def prepare_upload(
             from . import media_allowance, media_store
 
             refusal = await asyncio.to_thread(
-                media_store.upload_refusal, vault_root, size_bytes, filename, lane, before_body=True)
+                media_store.upload_refusal, vault_root, size_bytes, filename, lane, before_body=True,
+                together=others_charged)
             if isinstance(refusal, media_store.UploadBusy):
                 from .cli_ops import OpError
 
@@ -467,6 +476,10 @@ def prepare_upload(
                               details={"retry_after_ms": refusal.retry_after * 1000})
             if refusal is not None:
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
+        # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
+        await asyncio.to_thread(
+            _admit_issue, vault_root, binding, size_bytes, limit, others,
+            held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
@@ -556,6 +569,180 @@ def prepare_upload(
         return pool.submit(context.run, lambda: asyncio.run(prepare())).result()
 
 
+#: What a batch item may name; the same fields as one ticket call, without the lane, hold, scope and category it shares.
+_BATCH_ITEM_FIELDS = ("filename", "size_bytes", "expected_sha256", "description")
+#: The parts of a ticket reply that a batch says once for all its files.
+_SHARED_REPLY_PARTS = ("next", "outcome", "if_transfer_fails")
+
+
+def prepare_batch(
+    vault_root: Path, items: Sequence[Mapping[str, object]], *, lane: str, scope: str | None = None,
+    category: str | None = None, held_only: bool = False, base_url: str | None = None, max_bytes: int | None = None,
+) -> dict:
+    """Issue one ticket per file of a batch, or none: the floor and the quota admit the files together.
+
+    Each item names its file (`filename` and `size_bytes`, which every ticket of a batch declares) and may
+    give `expected_sha256` and `description`. The lane, hold, scope and category are shared. A ticket that fails
+    after earlier ones were issued takes them back, so the reply either lists every ticket or says why none exists.
+    """
+    from .cli_ops import OpError
+
+    if lane not in HANDOFF_LANES or lane == held_uploads.IMPORT_LANE:
+        raise ValueError("INVALID_MODE: `uploads` takes lane source or evidence")
+    if not isinstance(items, (list, tuple)) or not 1 <= len(items) <= held_uploads.UPLOAD_BATCH_MAX:
+        raise ValueError(f"INVALID_MODE: `uploads` takes 1 to {held_uploads.UPLOAD_BATCH_MAX} files")
+    destination = {"scope": scope, "category": category} if scope is not None and category is not None else None
+    limit = ticket_limit(max_bytes)
+    for index, item in enumerate(items):
+        name = f"uploads[{index}]"
+        if not isinstance(item, Mapping) or set(item) - set(_BATCH_ITEM_FIELDS):
+            raise ValueError(f"INVALID_MODE: {name} takes only {', '.join(_BATCH_ITEM_FIELDS)}")
+        if not isinstance(item.get("filename"), str) or type(item.get("size_bytes")) is not int:
+            raise ValueError(f"INVALID_MODE: {name} needs `filename` and `size_bytes`; give both for every file")
+        if item["size_bytes"] > limit:
+            raise ValueError(
+                f"TOO_LARGE: {name} is {item['size_bytes']:,} bytes and a ticket holds at most {limit:,}. "
+                "Ask for a larger Source with its own upload_files call; no ticket was issued")
+    sizes = [item["size_bytes"] for item in items]
+    from . import media_store
+
+    charged = media_store.allowance_charges(vault_root, lane, [(item["filename"], item["size_bytes"]) for item in items])
+    issued: list[dict] = []
+    try:
+        for index, item in enumerate(items):
+            issued.append(prepare_upload(
+                vault_root, lane=lane, expected_sha256=item.get("expected_sha256"), base_url=base_url,
+                max_bytes=max_bytes, size_bytes=item["size_bytes"], filename=item["filename"], held_only=held_only,
+                destination=None if destination is None else {**destination, "description": item.get("description")},
+                description=None if destination is not None else item.get("description"),
+                others=tuple(sizes[:index] + sizes[index + 1:]),
+                others_charged=sum(charged) - charged[index]))
+    except BaseException as error:
+        for reply in issued:
+            revoke_ticket(vault_root, reply["token"])
+        if isinstance(error, ValueError):
+            code, _, reason = str(error).partition(": ")
+            raise ValueError(f"{code}: no ticket was issued for these {len(items)} files; uploads[{len(issued)}] "
+                             f"({items[len(issued)]['filename']}) was refused: {reason}") from error
+        if isinstance(error, OpError):
+            error.remediation = f"No ticket was issued for these {len(items)} files. {error.remediation or ''}".strip()
+        raise
+    return _batch_reply(issued, lane)
+
+
+def _batch_reply(issued: list[dict], lane: str) -> dict:
+    """One reply for a batch: each ticket as its own handoff descriptor, then the steps that send them all."""
+    first = issued[0]
+    # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
+    # so they are indexed by their own step token.
+    by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
+    tickets = []
+    for reply, steps_of in zip(issued, by_step, strict=True):
+        ticket = {key: value for key, value in reply.items() if key not in _SHARED_REPLY_PARTS}
+        page = steps_of.get("page")
+        tickets.append({**ticket, **({"page": page["url"]} if page is not None else {})})
+    sends = [steps_of["send"] for steps_of in by_step]
+    count = len(issued)
+    shell = " ; ".join(
+        send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
+        for number, send in enumerate(sends, start=1))
+    cli = "evermatter attach " + " ".join(f"<file {number}>" for number in range(1, count + 1)) \
+        + " --handoff-file handoff.json --root <dir>"
+    steps = [
+        first["next"][0],
+        {"step": "send",
+         "text": (f"Send the {count} files once each, in the order of `uploads`. In `shell`, replace <token N> with "
+                  f"the `token` of uploads[N-1] and <file N> with that file's path. With the CLI, save this reply as "
+                  f"handoff.json and run `cli` with the files in the same order. Each upload works on its own: "
+                  f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
+                  "fails after its file arrives uses up only that upload."),
+         "shell": shell, "cli": cli},
+        *([by_step[0]["save"]] if "save" in by_step[0] else []),
+    ]
+    saved = "saves_to" in first
+    return {
+        "outcome": (f"These {count} files are not kept yet; "
+                    + ("each is saved as proof as soon as it arrives." if saved
+                       else "each is kept once it is sent and saved.")),
+        "handoff_status": "handoff_prepared", "committed": False, "lane": lane, "hold": first["hold"],
+        "upload_url": first["upload_url"], "tickets": tickets, "next": steps,
+        "if_transfer_fails": TRANSFER_FAILURE,
+    }
+
+
+def revoke_ticket(vault_root: Path, token: str) -> None:
+    """Delete an unsent ticket and its status record; a failed batch takes back the tickets it issued."""
+    nonce = ticket_nonce(token)
+    if nonce is None:
+        return
+    key = hashlib.sha256(nonce.encode("ascii")).hexdigest()
+    # An unrevoked ticket was never shown to the caller and expires on its own, so a failed removal is not an error.
+    with contextlib.suppress(OSError):
+        store = private_state.store(vault_root, STORE_DIRNAME)
+        with FileLock(store / ".lock"):
+            private_state.remove(store / f"{key}.json")
+        private_state.remove(private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{status_name(key)}.json")
+
+
+def ticket_limit(max_bytes: int | None = None) -> int:
+    """The most bytes one ticket's file may hold: the configured cap, the client budget, and the caller's own cap."""
+    from .client_artifacts import fetch_budget
+
+    configured = int(os.environ.get("EVERMATTER_UPLOAD_MAX_BYTES", str(MAX_BYTES)))
+    limit = min(configured, MAX_BYTES, fetch_budget().max_file_bytes)
+    if max_bytes is not None:
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise ValueError("INVALID_UPLOAD_HANDOFF: max_bytes must be positive")
+        limit = min(limit, max_bytes)
+    return limit
+
+
+def _admit_issue(
+    vault_root: Path, binding: str, size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
+    held: bool, session: bool = False, saves_on_arrival: bool = False,
+) -> None:
+    """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
+
+    The floor applies with or without a declared size; the quota needs the size and only a send that ends as a
+    held file meets it. The refusals are the ones the send would meet, so the agent hears them before any byte moves.
+    ``limit`` is the ticket's own limit; a held resumable ``session`` holds under the session limit instead, as its
+    commit does. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
+    original stays on the volume. The quota does so only for files that stay held together: a ticket that saves on
+    arrival releases its hold with a save that succeeds, so its send meets the quota alone.
+    """
+    from . import media_capacity
+
+    media_capacity.require_room(vault_root, size_bytes, more=others if size_bytes is not None else ())
+    if held and size_bytes is not None:
+        held_together = () if saves_on_arrival else others
+        refusal = held_uploads.quota_refusal(
+            vault_root, binding, size_bytes + sum(held_together),
+            held_uploads.hold_limit(session=session, ticket_max_bytes=limit), count=1 + len(held_together))
+        if refusal is not None:
+            raise ValueError(f"{refusal.code}: {refusal.reason}")
+
+
+def description_note(lane: str) -> str:
+    """The reply line for a `description` that a ticket does not store: the save and the field that take it.
+
+    A save with a `description` field takes it there. Otherwise the line says so and names the field that keeps free
+    text about why the file is kept, spelled the way the caller's tool spells it.
+    """
+    from . import operation_entries
+
+    if lane not in held_uploads.LANE_COMMANDS or lane == held_uploads.IMPORT_LANE:
+        return "`description` is not stored: an import upload takes none."
+    command = held_uploads.LANE_COMMANDS[lane]
+    tool, arguments = operation_entries.spell_call(command, {"description": "x"}, "public")
+    if "description" in arguments:
+        return f"`description` is not stored with this upload: give it to {tool} as `description` when you save the file."
+    _, spelled = operation_entries.spell_call(command, {"why_captured": "x"}, "public")
+    free_text = next((name for name in spelled if name != "options"), None)
+    return (f"`description` is not stored with this upload, and {tool} has no `description` field."
+            + (f" Put what you would say about the file in its `{free_text}`, which keeps why the file is worth keeping."
+               if free_text else ""))
+
+
 def _destination(
     lane: str, destination: Mapping[str, str | None] | None,
 ) -> tuple[dict[str, str | None] | None, list[str]]:
@@ -582,13 +769,14 @@ def page_endpoint(upload_url: str) -> str:
 async def claim_upload(
     vault_root: Path, token: str, *, resumable: bool = False, size_bytes: int | None = None, sha256: str | None = None,
     admit: Callable[[principal.RequestPrincipal, dict], Awaitable[None]] | None = None,
-    admit_ticket: Callable[[str, dict | None], Awaitable[None]] | None = None,
+    admit_ticket: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Consume the ticket before byte receipt, after delegated admission if supplied.
 
-    `admit_ticket` is a plain ticket's admission, called with the ticket's lane and its declared file (or None)
-    after its checks and before the ticket is spent, so that what it raises leaves the ticket usable. It raises
-    no `ValueError`, which the routes answer as an unusable ticket.
+    `admit_ticket` is a plain ticket's admission, called with the ticket's issued record after its checks and
+    before the ticket is spent, so that what it raises leaves the ticket usable. It raises no `ValueError`,
+    which the routes answer as an unusable ticket. The claimed ticket carries that record as `issued`, which
+    `restore_ticket` puts back when the send keeps nothing.
     """
     secret = parse_ticket(token, resumable=resumable)
     if secret is None:
@@ -631,7 +819,9 @@ async def claim_upload(
     elif not await _active(vault_root, who):
         raise _unavailable()
     elif admit_ticket is not None:
-        await admit_ticket(record["lane"], record.get("declared_file"))
+        # The ticket's refusals are the ticket holder's own: a refusal for room says no more than that holder may hear.
+        with principal.request_scope(who):
+            await admit_ticket(record)
     with FileLock(store / ".lock"):
         try:
             if json.loads(path.read_text(encoding="utf-8")) != record or float(record["expires"]) <= _now():
@@ -649,9 +839,37 @@ async def claim_upload(
             raise _unavailable() from None
     # The ticket is spent; its destination status record, when one exists, moves to arriving.
     update_status(vault_root, key, state="arriving")
-    return {**record, "principal": who, "nonce": secret,
+    return {**record, "principal": who, "nonce": secret, "issued": record,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key}} if resumable else {})}
+
+
+def say_ticket(reason: str, *, usable: bool) -> str:
+    """A refusal's reason followed by what happened to the ticket: still usable, or used up."""
+    return f"{reason.rstrip('.')}. {RETRY_REMEDY if usable else SPENT_REMEDY}"
+
+
+def restore_ticket(vault_root: Path, ticket: dict, *, resumable: bool = False) -> bool:
+    """Put a claimed ticket back after a send that kept nothing; False when it stays spent.
+
+    The caller has seen a refusal that kept no byte and, for a resumable ticket, created no session record. A
+    ticket whose life ended or whose sends reached `MAX_SENDS` stays spent, and so does one whose record cannot
+    be written: the claim spent it already, so failing to restore it only costs a new upload.
+    """
+    issued = ticket.get("issued")
+    if not isinstance(issued, dict):
+        return False
+    try:
+        sends = int(issued.get("sends", 0)) + 1
+        if sends >= MAX_SENDS or float(issued["expires"]) <= _now():
+            return False
+        key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+        store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
+        with FileLock(store / ".lock"):
+            private_state.write_record(store, key, {**issued, "sends": sends}, temp_suffix=".part")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
 
 
 def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincipal:

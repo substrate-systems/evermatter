@@ -313,10 +313,13 @@ class PreparedOriginal:
 def prepare(vault: Path, digest: str, size: int, data: held_fs.Chunks, *,
             temporary_name: str | None = None,
             on_created: Callable[[held_fs.StableIdentity], None] | None = None,
-            replacing: bool = False, meter_allocation: bool = False) -> Iterator[PreparedOriginal]:
+            replacing: bool = False, meter_allocation: bool = False,
+            hydration: bool = False) -> Iterator[PreparedOriginal]:
     """Stage every supplied byte before examining physical reuse; retain custody through commit.
 
-    `replacing` stages a repair of a damaged object, which `PreparedOriginal.replace` swaps out.
+    `replacing` stages a repair of a damaged object, which `PreparedOriginal.replace` swaps out. `hydration`
+    marks the bytes of an evicted original coming back: they meet the upload floor, where a new original
+    meets only the hard floor.
     """
     if not enabled(vault):
         raise ValueError("shared originals require explicit format activation")
@@ -327,7 +330,7 @@ def prepare(vault: Path, digest: str, size: int, data: held_fs.Chunks, *,
         with reserved_paths._stage_owner_chunks(vault, target, DESCRIPTOR_ID,
                 data, expected_sha256=digest, expected_size=size,
                 temporary_name=temporary_name, on_created=on_created,
-                meter_allocation=meter_allocation) as staged:
+                meter_allocation=meter_allocation, hydration=hydration) as staged:
             # An OS handle alone does not exclude eviction. Keep the ledger pin
             # outside winner handles so confirmation retries cannot release it.
             with _pin(vault, target, object_key=target.relative_to(vault).as_posix()), ExitStack() as handles:
