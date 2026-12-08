@@ -7,7 +7,7 @@ from typing import Any
 import httpx2 as httpx
 import pytest
 
-from exomem.server_auth import SingleUserGitHubVerifier
+from evermatter.server_auth import SingleUserGitHubVerifier
 
 ALLOWED_LOGIN = "person"
 ALLOWED_ID = 123456

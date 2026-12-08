@@ -1062,6 +1062,8 @@ def test_the_cloud_route_objects_render_in_the_edge_namespace() -> None:
     # credential holder can verify its cell.
     assert any(rule["match"] == "Host(`mcp.example.test`) && Path(`/.well-known/exomem-cell`) && Method(`GET`)"
                for rule in route["spec"]["routes"])
+    assert any(rule["match"] == "Host(`mcp.example.test`) && Path(`/.well-known/evermatter-cell`) && Method(`GET`)"
+               for rule in route["spec"]["routes"])
 
     # The edge namespace holds no Secret but the certificate cert-manager
     # writes there at runtime: the chart itself renders none, and no issuer.
@@ -1763,6 +1765,57 @@ def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_envi
         assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
 
 
+def _cel_vectors(expression: str) -> list[list[str]]:
+    """The JSON list literals of a CEL expression, as data. The chart writes `&` as `\\u0026`; decoding removes the difference."""
+    decoder, vectors, index = json.JSONDecoder(), [], 0
+    while (index := expression.find('["', index)) != -1:
+        vector, index = decoder.raw_decode(expression, index)
+        vectors.append(vector)
+    return vectors
+
+
+def _cel_patterns(expression: str) -> set[str]:
+    # No CEL parser is installed here, and `.matches('<pattern>')` is the one call whose literal both copies share.
+    return set(re.findall(r"\.matches\('((?:[^'\\]|\\.)*)'\)", expression))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_admission_floor_vectors_equal_the_chart_literals() -> None:
+    """The failure: the chart's backup, restore or verification command, or cellctl's original-offer command, changes
+    and the copy in infra/image-admission keeps the old one. Under the floor, admission then refuses every legitimate Job."""
+    from cellctl.manifests import CellManifestSpec, render_original_offer_job
+
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    chart_rules = [_admission_expression(documents, message)
+                   for message in ("A backup Job must", "A restore Job must", "A backup verification Job must")]
+    workload = next(doc for doc in yaml.safe_load_all((REPO_ROOT / "infra/image-admission/workload-qualification.yaml")
+                                                       .read_text(encoding="utf-8")))
+    (floor_rule,) = [rule["expression"] for rule in workload["spec"]["validations"]
+                     if rule["message"].startswith("Under the backup retention floor, a container")]
+    offer = render_original_offer_job(
+        CellManifestSpec(cell_id="aaaaaaaaaaaaaaaa", image="registry.example/cell@sha256:" + "a" * 64,
+                         replicas=1, read_only=False, enforce_pod_templates=True),
+        bucket_name="bucket", endpoint="https://object-storage.example")
+    (offer_command,) = [container["command"] for container in offer["spec"]["template"]["spec"]["containers"]]
+
+    floor_vectors = _cel_vectors(floor_rule)
+    chart_vectors = [vector for rule in chart_rules for vector in _cel_vectors(rule)]
+    assert chart_vectors and all(vector in floor_vectors for vector in chart_vectors)
+    assert [vector for vector in floor_vectors if vector not in chart_vectors] == [offer_command]
+    # The chart adds the slice and deadline checks, which the credential holder's vector does not need.
+    assert set().union(*(_cel_patterns(rule) for rule in chart_rules)) <= _cel_patterns(floor_rule)
+    assert "['hourly', 'none']" in floor_rule and "daily" not in floor_rule
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
@@ -1848,13 +1901,18 @@ def test_the_import_recipient_lookup_uses_the_trusted_gateway_without_upload_enr
 # --- Additional hostnames: the gateway serves and accepts a second host while the first keeps working ---
 
 OLD_HOST, NEW_HOST = "mcp.example.test", "mcp.new.example.test"
-# Uploads and the functional health route are optional routes; turn both on so every route renders.
-EVERY_ROUTE_ARGS = (*UPLOAD_ARGS, "--set", "cloudIngress.functionalHealthEnabled=true")
+# Uploads, the functional health route and the OpenAI domain challenge are optional routes;
+# turn all three on so every route renders.
+EVERY_ROUTE_ARGS = (
+    *UPLOAD_ARGS,
+    "--set", "cloudIngress.functionalHealthEnabled=true",
+    "--set-string", "cloudGateway.openaiAppsChallenge=domain-proof-test",
+)
 
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 7, "the test must cover every route the chart can render"
+    assert len(routes) == 9, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 
@@ -1893,6 +1951,27 @@ def test_the_site_origin_reaches_the_gateway_only_when_set_and_must_be_an_https_
     result = _helm_template_result("--set-string", "cloudGateway.siteOrigin=https://new.example.test/")
     assert result.returncode != 0
     assert "siteOrigin" in result.stderr, result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_openai_challenge_reaches_the_gateway_and_its_route_only_when_set() -> None:
+    # OpenAI fetches the token from the MCP host, so the gateway needs both the value and the route.
+    plain = _helm_template()
+    assert "OPENAI_APPS_CHALLENGE" not in _container_env(plain, "exomem-cloud-gateway")
+    routes = _find(plain, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert not any("openai-apps-challenge" in rule["match"] for rule in routes)
+    documents = _helm_template("--set-string", "cloudGateway.openaiAppsChallenge=domain-proof-test")
+    env = _container_env(documents, "exomem-cloud-gateway")
+    assert env["OPENAI_APPS_CHALLENGE"]["value"] == "domain-proof-test"
+    routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    assert any(
+        rule["match"]
+        == "Host(`mcp.example.test`) && Path(`/.well-known/openai-apps-challenge`) && (Method(`GET`) || Method(`HEAD`))"
+        for rule in routes
+    )
+    result = _helm_template_result("--set-string", "cloudGateway.openaiAppsChallenge=two words")
+    assert result.returncode != 0
+    assert "openaiAppsChallenge" in result.stderr, result.stderr
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")

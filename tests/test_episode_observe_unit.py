@@ -6,8 +6,8 @@ import pytest
 from test_episode_workflow import _candidate, _proposal, _record, _reviewed, _workflow
 from test_observe_memory import PAGE, _page_hash, _page_source, _write_page
 
-from exomem import commands, compiled_history, curation, episode_workflow, semantic_index
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import commands, compiled_history, curation, episode_workflow, semantic_index
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 def test_episode_corrects_one_claim_without_replacing_its_parent(vault: Path, monkeypatch) -> None:
@@ -119,7 +119,7 @@ def test_exact_correction_rejects_a_target_that_changed_after_the_agent_read_it(
 def test_cross_page_target_drift_aborts_the_correction_and_its_history(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from exomem import semantic_writes
+    from evermatter import semantic_writes
 
     target_path = "Knowledge Base/Notes/Insights/probe-source.md"
     target = _write_page(

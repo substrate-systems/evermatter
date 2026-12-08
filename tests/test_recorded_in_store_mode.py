@@ -16,11 +16,11 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL
 
-from exomem import relation_barrier, relation_registry
-from exomem import semantic_contract as sc
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
-from exomem.vault_store import write
+from evermatter import relation_barrier, relation_registry
+from evermatter import semantic_contract as sc
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import write
 
 NOTE = "Knowledge Base/Notes/Publishing log.md"
 MANIFESTS = (WORK, PLANNING)

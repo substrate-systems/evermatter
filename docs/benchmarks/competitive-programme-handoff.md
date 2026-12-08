@@ -113,7 +113,7 @@ providers strictly sequentially; benchmarks only on a quiesced machine;
 5. **Leakage fixtures need numeric and date-shaped golds** — word golds are
    blind to interpolation collisions.
 6. Privacy gate scans every tracked file: no absolute local paths, no
-   personal names/tokens. Competitor names never under `src/exomem/**`.
+   personal names/tokens. Competitor names never under `src/evermatter/**`.
    Guarded paths untouched: `tests/golden/`, `tests/test_latency_gate.py`,
    `tests/test_retrieval_golden.py`, `.github/` (except the planned
    additive `benchmark-protocol` CI job).

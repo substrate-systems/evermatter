@@ -7,16 +7,16 @@ from threading import Event, Thread
 
 import pytest
 
-from exomem import vocabulary_authority
-from exomem.governance import (
+from evermatter import vocabulary_authority
+from evermatter.governance import (
     authorization_custody,
     authorization_session_authority,
     authorization_session_lifecycle,
     store,
 )
-from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
-from exomem.governance.principal import RequestPrincipal, effective_principal
-from exomem.vocabulary_effects import Effect
+from evermatter.governance.authorization_session_lifecycle import AuthorizationSessionContext
+from evermatter.governance.principal import RequestPrincipal, effective_principal
+from evermatter.vocabulary_effects import Effect
 
 NOW = 1_700_000_000
 _TEST_VOCABULARY_FLOORS: dict[Path, int] = {}
@@ -285,7 +285,7 @@ def _store(root: Path) -> vocabulary_authority.VocabularyAuthority:
 
 
 def test_absent_authority_store_preserves_v1_without_creating_state(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
 
     status = _store(tmp_path / "vault").status(_principal())
 
@@ -294,7 +294,7 @@ def test_absent_authority_store_preserves_v1_without_creating_state(tmp_path: Pa
 
 
 def test_transition_helpers_derive_custody_artifacts_and_report_authenticated_state(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     control_path = root.parent / "custody" / "control.json"
@@ -307,15 +307,15 @@ def test_transition_helpers_derive_custody_artifacts_and_report_authenticated_st
     _activate(authority, _principal())
     assert authority.transition_status() == "v2"
 
-    monkeypatch.delenv("EXOMEM_AUTH_SESSION_KEYRING_FILE", raising=False)
-    monkeypatch.delenv("EXOMEM_AUTH_SESSION_CONTROL_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_AUTH_SESSION_KEYRING_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_AUTH_SESSION_CONTROL_FILE", raising=False)
     assert vocabulary_authority.transition_status(root, now=NOW) == "v1"
 
 
 def test_default_runtime_without_custody_configuration_preserves_local_v1(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.delenv("EXOMEM_AUTH_SESSION_KEYRING_FILE", raising=False)
-    monkeypatch.delenv("EXOMEM_AUTH_SESSION_CONTROL_FILE", raising=False)
-    monkeypatch.delenv("EXOMEM_AUTH_SESSION_MEMBERSHIP_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_AUTH_SESSION_KEYRING_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_AUTH_SESSION_CONTROL_FILE", raising=False)
+    monkeypatch.delenv("EVERMATTER_AUTH_SESSION_MEMBERSHIP_FILE", raising=False)
 
     status = vocabulary_authority.VocabularyAuthority(tmp_path / "vault").runtime_status()
 
@@ -324,8 +324,8 @@ def test_default_runtime_without_custody_configuration_preserves_local_v1(tmp_pa
 
 
 def test_configured_but_missing_custody_files_are_unavailable(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_AUTH_SESSION_KEYRING_FILE", str(tmp_path / "missing-keyring.json"))
-    monkeypatch.setenv("EXOMEM_AUTH_SESSION_CONTROL_FILE", str(tmp_path / "missing-control.json"))
+    monkeypatch.setenv("EVERMATTER_AUTH_SESSION_KEYRING_FILE", str(tmp_path / "missing-keyring.json"))
+    monkeypatch.setenv("EVERMATTER_AUTH_SESSION_CONTROL_FILE", str(tmp_path / "missing-control.json"))
 
     status = vocabulary_authority.VocabularyAuthority(tmp_path / "vault").runtime_status()
 
@@ -339,8 +339,8 @@ def test_configured_but_corrupt_custody_files_are_unavailable(tmp_path: Path, mo
     control.write_text("{}")
     keyring.chmod(0o600)
     control.chmod(0o600)
-    monkeypatch.setenv("EXOMEM_AUTH_SESSION_KEYRING_FILE", str(keyring))
-    monkeypatch.setenv("EXOMEM_AUTH_SESSION_CONTROL_FILE", str(control))
+    monkeypatch.setenv("EVERMATTER_AUTH_SESSION_KEYRING_FILE", str(keyring))
+    monkeypatch.setenv("EVERMATTER_AUTH_SESSION_CONTROL_FILE", str(control))
 
     status = vocabulary_authority.VocabularyAuthority(tmp_path / "vault").runtime_status()
 
@@ -367,7 +367,7 @@ def test_registry_only_operation_allows_an_empty_target_digest_set() -> None:
 
 
 def test_activation_has_no_default_grants_and_is_bound_to_current_custody(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     authority._test_vocabulary_floor["value"] = 2  # type: ignore[attr-defined]  # noqa: SLF001
     _TEST_VOCABULARY_FLOORS[authority._test_vocabulary_floor["path"]] = 2  # type: ignore[attr-defined]  # noqa: SLF001
@@ -397,7 +397,7 @@ def test_activation_has_no_default_grants_and_is_bound_to_current_custody(tmp_pa
 
 
 def test_vault_wide_entity_grant_cannot_authorize_edge_or_narrow_new_entity(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -429,7 +429,7 @@ def test_vault_wide_entity_grant_cannot_authorize_edge_or_narrow_new_entity(tmp_
 
 
 def test_mixed_effect_set_refuses_atomically_when_one_effect_lacks_authority(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -459,7 +459,7 @@ def test_mixed_effect_set_refuses_atomically_when_one_effect_lacks_authority(tmp
 
 
 def test_project_edge_grant_requires_current_endpoint_proof_but_not_its_old_digest(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -508,7 +508,7 @@ def test_project_edge_grant_requires_current_endpoint_proof_but_not_its_old_dige
 
 
 def test_exact_approval_is_reserved_to_one_identity_and_survives_restart(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     agent = _principal()
@@ -525,7 +525,7 @@ def test_exact_approval_is_reserved_to_one_identity_and_survives_restart(tmp_pat
 
 
 def test_exact_approval_spends_with_the_receipt_and_never_reexecutes(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     operation = _operation()
@@ -548,7 +548,7 @@ def test_exact_approval_spends_with_the_receipt_and_never_reexecutes(tmp_path: P
 
 
 def test_preparation_eligibility_does_not_reserve_request_or_change_custody(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority, agent, operation = _store(tmp_path / "vault"), _principal(), _operation()
     _activate(authority, agent)
     _approve_exact(authority, agent, operation, expires_at=NOW + 100)
@@ -562,7 +562,7 @@ def test_preparation_eligibility_does_not_reserve_request_or_change_custody(tmp_
 
 
 def test_preparation_distinguishes_current_reservation_conflict_commit_and_revocation(tmp_path, monkeypatch):
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority, agent, operation = _store(tmp_path / "vault"), _principal(), _operation()
     _activate(authority, agent)
     approved = _approve_exact(authority, agent, operation, expires_at=NOW + 100)
@@ -586,7 +586,7 @@ def test_preparation_distinguishes_current_reservation_conflict_commit_and_revoc
 
 
 def test_pending_request_binds_the_stored_full_operation_before_owner_approval(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     operation = _operation()
@@ -612,7 +612,7 @@ def test_pending_request_binds_the_stored_full_operation_before_owner_approval(t
 
 
 def test_owner_decision_cannot_approve_a_different_pending_operation(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -644,7 +644,7 @@ def test_owner_decision_cannot_approve_a_different_pending_operation(tmp_path: P
 
 
 def test_runtime_status_requires_the_current_supported_floor_without_a_session(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     assert authority.runtime_status().mode == "v1"
     _activate(authority, _principal())
@@ -653,7 +653,7 @@ def test_runtime_status_requires_the_current_supported_floor_without_a_session(t
 
 
 def test_reconcile_accepts_only_writer_sealed_evidence_after_an_uncertain_outcome(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     operation = _operation()
@@ -680,7 +680,7 @@ def test_reconcile_accepts_only_writer_sealed_evidence_after_an_uncertain_outcom
 
 
 def test_expired_authority_refuses_a_reserved_remaining_step(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -699,7 +699,7 @@ def test_expired_authority_refuses_a_reserved_remaining_step(tmp_path: Path, mon
 
 
 def test_grant_rechecks_owner_and_session_expiry_after_waiting_for_sqlite(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     control_path = root.parent / "custody" / "control.json"
     control_path.parent.mkdir(parents=True)
@@ -766,7 +766,7 @@ def test_grant_rechecks_owner_and_session_expiry_after_waiting_for_sqlite(tmp_pa
 
 
 def test_unsealed_caller_supplied_owner_shape_cannot_activate(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     forged = vocabulary_authority.TrustedOwnerDecision("owner-1", "ceremony-1", object())
 
@@ -784,7 +784,7 @@ def test_unsealed_caller_supplied_owner_shape_cannot_activate(tmp_path: Path, mo
 
 
 def test_revoke_before_guard_refuses_but_committed_receipt_is_retained(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -803,7 +803,7 @@ def test_revoke_before_guard_refuses_but_committed_receipt_is_retained(tmp_path:
 
 
 def test_authority_use_manifest_binds_each_effect_to_the_reserved_authority(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -827,7 +827,7 @@ def test_authority_use_manifest_binds_each_effect_to_the_reserved_authority(tmp_
 
 
 def test_commit_guard_serializes_a_concurrent_revoke_after_a_committed_receipt(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     authority = _store(tmp_path / "vault")
     agent = _principal()
     _activate(authority, agent)
@@ -869,7 +869,7 @@ def test_commit_guard_serializes_a_concurrent_revoke_after_a_committed_receipt(t
 
 
 def test_corrupt_existing_store_fails_closed(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())
@@ -881,7 +881,7 @@ def test_corrupt_existing_store_fails_closed(tmp_path: Path, monkeypatch) -> Non
 
 
 def test_marker_without_database_refuses_instead_of_downgrading_to_v1(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())
@@ -894,7 +894,7 @@ def test_marker_without_database_refuses_instead_of_downgrading_to_v1(tmp_path: 
 
 
 def test_published_v2_floor_refuses_erased_authority_artifacts(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())
@@ -916,7 +916,7 @@ def test_published_v2_floor_refuses_erased_authority_artifacts(tmp_path: Path, m
 
 
 def test_marker_and_initialized_database_without_activation_refuse_instead_of_v1(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     custody = _Custody(
@@ -934,7 +934,7 @@ def test_marker_and_initialized_database_without_activation_refuse_instead_of_v1
 
 
 def test_activation_retry_finishes_the_same_marker_after_a_pre_database_crash(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     custody = _Custody(control_path=root.parent / "custody" / "control.json")
@@ -949,7 +949,7 @@ def test_activation_retry_finishes_the_same_marker_after_a_pre_database_crash(tm
 
 
 def test_malformed_marker_refuses_without_falling_back_to_v1(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())
@@ -960,7 +960,7 @@ def test_malformed_marker_refuses_without_falling_back_to_v1(tmp_path: Path, mon
 
 
 def test_marker_binds_the_store_to_authenticated_custody_not_the_vault_path(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())
@@ -978,7 +978,7 @@ def test_marker_binds_the_store_to_authenticated_custody_not_the_vault_path(tmp_
 
 
 def test_changed_custody_keyring_refuses_the_marker_bound_store(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())
@@ -995,7 +995,7 @@ def test_changed_custody_keyring_refuses_the_marker_bound_store(tmp_path: Path, 
 
 
 def test_unsafe_custody_parent_refuses_authority_state_before_opening_sqlite(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     control_parent = root.parent / "custody"
@@ -1008,7 +1008,7 @@ def test_unsafe_custody_parent_refuses_authority_state_before_opening_sqlite(tmp
 def test_absent_authority_artifacts_preserve_v1_with_v4_custody_parent(
     tmp_path: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     control_path = root.parent / "custody" / "control.json"
     control_path.parent.mkdir(parents=True)
@@ -1031,7 +1031,7 @@ def test_absent_authority_artifacts_preserve_v1_with_v4_custody_parent(
 
 
 def test_untrusted_sqlite_sidecar_refuses_before_opening_authority_database(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     root = tmp_path / "vault"
     authority = _store(root)
     _activate(authority, _principal())

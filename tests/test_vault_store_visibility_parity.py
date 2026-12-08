@@ -35,17 +35,17 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
-from exomem import memory_refs, runtime_resources
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import (
+from evermatter import memory_refs, runtime_resources
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     egress,
     raw_protection,
 )
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, rederive, write
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, rederive, write
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -340,18 +340,4 @@ def test_each_registered_read_answers_as_if_the_withheld_pages_were_absent(vault
     fields = DIFFERENCES.get(sample, ((), ""))[0]
     before = without(full, fields)
     after = without(absent, fields)
-    if sample in {"find", "search", "ask_memory"} and layout == "most-withheld" and before != after:
-        # Task 5.1 owns the shared hybrid rank. Compare every hit field and the rest of the reply first.
-        if isinstance(before, list) and isinstance(after, list):
-            before_hits, after_hits = before, after
-        else:
-            hit_field = "results" if sample == "search" else "hits"
-            assert without(before, ((hit_field,),)) == without(after, ((hit_field,),))
-            before_hits, after_hits = before[hit_field], after[hit_field]
-
-        def hit_key(hit):
-            return json.dumps(hit, sort_keys=True)
-
-        assert sorted(before_hits, key=hit_key) == sorted(after_hits, key=hit_key)
-        pytest.xfail(f"Task 5.1: {sample} changes visible hit order when withheld matches are removed")
     assert after == before

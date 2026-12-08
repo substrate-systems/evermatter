@@ -1,3 +1,4 @@
+# Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Upgrade the installed exomem service to the current release, in one command.
 #
 # This exists because the service runs a PyPI-backed venv that is NOT the repo
@@ -117,8 +118,8 @@ $serviceAppDirectory = Get-ExomemServiceAppDirectory -ServiceName $ServiceName
 if (-not $serviceAppDirectory) {
     throw "Could not resolve the service AppDirectory; the shared dotenv state-root authority is unavailable."
 }
-$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EXOMEM_VAULT_PATH" }
-if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EXOMEM_VAULT_PATH" }
+$resolvedVault = if ($Vault) { $Vault } else { Get-ExomemDotenvValue -RepoRoot $serviceAppDirectory -Name "EVERMATTER_VAULT_PATH" }
+if (-not $resolvedVault) { $resolvedVault = Get-ExomemProcessSetting -Name "EVERMATTER_VAULT_PATH" }
 if (-not $resolvedVault) {
     throw "No vault resolved (-Vault, .env, or EVERMATTER_VAULT_PATH); offline state migration is required before upgrade."
 }
@@ -176,7 +177,7 @@ Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "stopped"
 $managedStateRoot = Ensure-ExomemDotenvStateRootBinding `
     -AppDirectory $serviceAppDirectory `
     -ExpectedStateRoot $transitionReceipt.state_root
-Set-ExomemProcessSetting -Name "EXOMEM_STATE_ROOT" -Value $managedStateRoot
+Set-ExomemProcessSetting -Name "EVERMATTER_STATE_ROOT" -Value $managedStateRoot
 Set-ExomemTransitionReceiptPhase @transitionIdentity -Phase "bound"
 
 # --- Upgrade --------------------------------------------------------------------

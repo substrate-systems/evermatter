@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     deferred_index,
     derived_drain,
     derived_receipts,
@@ -39,9 +39,9 @@ from exomem import (
     pending_recall,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import note as note_module
-from exomem.derived_receipts import DerivedComponent
+from evermatter import find as find_module
+from evermatter import note as note_module
+from evermatter.derived_receipts import DerivedComponent
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -53,8 +53,8 @@ _SETTLED_BATCH = {"completed", "superseded"}
 
 @pytest.fixture(autouse=True)
 def _fast_ack_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     pending_recall.reset()
     find_module.clear_cache()
 
@@ -475,7 +475,7 @@ def test_before_bytes_no_newer_batch_wrote_stay_owed(live_catalogue: Path) -> No
     assert derived_receipts.prove_committed(
         vault, older, current_generation=older.canonical_generation
     ).outcome == "reconcile_required"
-    from exomem import doctor
+    from evermatter import doctor
 
     assert doctor._check_fast_ack_custody(vault).status == "fail"
 
@@ -585,7 +585,7 @@ def test_a_new_page_deleted_by_hand_before_it_converges_heals_without_reconcile(
     fan-out makes them -- the path is handed on, the batch completes, and
     managed recall stays ready with no operator step.
     """
-    from exomem import doctor, memory_refs
+    from evermatter import doctor, memory_refs
 
     vault = live_catalogue
     # Both recall lanes built, as a running server has them.
@@ -800,7 +800,7 @@ def test_a_stranded_batch_is_counted_apart_from_crash_cut_recovery(
 def test_doctor_names_stranded_custody_in_one_content_free_line(
     live_catalogue: Path, tmp_path: Path
 ) -> None:
-    from exomem import doctor
+    from evermatter import doctor
 
     vault = live_catalogue
     page, _target = _strand_one(tmp_path, vault)
@@ -819,8 +819,8 @@ def test_reconcile_reconverges_a_stranded_batch_and_retires_it(
     live_catalogue: Path, tmp_path: Path
 ) -> None:
     """`maintain --reconcile` converges the batch's pages from current bytes."""
-    from exomem import doctor
-    from exomem import reconcile as reconcile_module
+    from evermatter import doctor
+    from evermatter import reconcile as reconcile_module
 
     vault = live_catalogue
     page, _target = _strand_one(tmp_path, vault)
@@ -912,8 +912,8 @@ def test_a_finished_advisory_survives_reconcile(
     The batch was stranded by a shared page while its own page stayed in its
     after-state, so the advisory result still describes the current page.
     """
-    from exomem import deferred_write_advisory
-    from exomem import reconcile as reconcile_module
+    from evermatter import deferred_write_advisory
+    from evermatter import reconcile as reconcile_module
 
     vault = live_catalogue
     _page, ref = _strand_by_shared_page(tmp_path, vault)
@@ -943,8 +943,8 @@ def test_a_pending_advisory_over_an_unchanged_page_fails_as_unavailable(
     live_catalogue: Path, tmp_path: Path
 ) -> None:
     """A sweep that never ran is owed an answer, not `superseded`."""
-    from exomem import deferred_write_advisory
-    from exomem import reconcile as reconcile_module
+    from evermatter import deferred_write_advisory
+    from evermatter import reconcile as reconcile_module
 
     vault = live_catalogue
     _page, ref = _strand_by_shared_page(tmp_path, vault)
@@ -961,7 +961,7 @@ def test_a_pending_advisory_over_a_moved_page_is_superseded_by_reconcile(
     live_catalogue: Path, tmp_path: Path
 ) -> None:
     """A pending advisory whose target moved describes nothing current."""
-    from exomem import reconcile as reconcile_module
+    from evermatter import reconcile as reconcile_module
 
     vault = live_catalogue
     terminal = _remember(tmp_path, vault, "Advisory moved probe")
@@ -1020,7 +1020,7 @@ def test_a_failed_acknowledgement_logs_a_content_free_cause(
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state")
     )
-    with caplog.at_level("WARNING", logger="exomem.writer_lease"):
+    with caplog.at_level("WARNING", logger="evermatter.writer_lease"):
         terminal = manager.invoke(
             SimpleNamespace(name="remember", leaf=leaf, read_only=False),
             (vault,),
@@ -1071,7 +1071,7 @@ def test_a_failed_route_advisory_sweep_logs_no_draft_content(
     names the exception class and stage only, with no message or traceback."""
     import logging
 
-    from exomem import corpus_aware, deferred_write_advisory
+    from evermatter import corpus_aware, deferred_write_advisory
 
     vault = live_catalogue
     title = "Route sweep secret draft title"
@@ -1118,9 +1118,9 @@ def test_an_edit_that_loses_its_guard_race_after_installing_the_manifest_is_retr
     3-writer burst (R4): the manifest batch had already marked the mutation
     committed, so the aborted edit came back committed-uncertain.
     """
-    from exomem import activation_manifest, semantic_writes
-    from exomem import edit as edit_module
-    from exomem import vault as vault_module
+    from evermatter import activation_manifest, semantic_writes
+    from evermatter import edit as edit_module
+    from evermatter import vault as vault_module
 
     vault = live_catalogue
     assert activation_manifest.load_manifest(vault) is None

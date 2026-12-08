@@ -18,15 +18,15 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import context_refs, memory_refs, record_governance, record_history
-from exomem import structured_collections as collections
-from exomem.collection_store import connection, reference_index, typed_storage
-from exomem.collection_store.preview import preview_store
-from exomem.collection_store.row_labels import RowLabels
-from exomem.governance import policy
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.query_engine import reference_resolution, route, runtime
-from exomem.record_governance import LinkResolution, _LinkProjector
+from evermatter import context_refs, memory_refs, record_governance, record_history
+from evermatter import structured_collections as collections
+from evermatter.collection_store import connection, reference_index, typed_storage
+from evermatter.collection_store.preview import preview_store
+from evermatter.collection_store.row_labels import RowLabels
+from evermatter.governance import policy
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import reference_resolution, route, runtime
+from evermatter.record_governance import LinkResolution, _LinkProjector
 
 LOG = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 ALPHA = "11111111-1111-4111-8111-111111111111"
@@ -509,7 +509,7 @@ def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hid
     config = tmp_path / "host-boundary.json"
     config.write_text(json.dumps({"version": 1, "clients": [],
                                   "default_denied_scope_ids": list(policy.load(world.root).scopes)}))
-    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     rows = _by_label(reply := _reply_as(world, owner_principal(surface="rest")))
     assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}"
     assert "page" not in rows["c1"] and rows["c1"].keys() == rows["c2"].keys()
@@ -560,7 +560,7 @@ def test_a_bare_value_with_an_alias_mark_is_not_read_as_a_wikilink(store):
 
 def test_a_read_of_many_bare_values_that_name_no_page_looks_up_no_retired_item(world, monkeypatch):
     """A retired item has a path, so a bare title cannot name one; looking each up cost one store read per value."""
-    from exomem.collection_store import aliases
+    from evermatter.collection_store import aliases
 
     lookups = []
     looked_up = aliases._link_target

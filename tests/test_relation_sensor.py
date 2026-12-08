@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from exomem import relation_sensor, sensing, sensing_llm, sensor_worker
+from evermatter import relation_sensor, sensing, sensing_llm, sensor_worker
 
 MENU = [
     {"key": "supports", "label": "supports", "definition": "A gives evidence for B"},
@@ -158,7 +158,7 @@ def test_larger_runtime_cannot_expand_the_question_context_limit() -> None:
 
 def test_env_named_model_is_ignored() -> None:
     with pytest.raises(sensing_llm.Refused) as err:
-        sensing_llm.admit(env={"EXOMEM_SENSOR_MODEL": "/tmp/evil.gguf"})
+        sensing_llm.admit(env={"EVERMATTER_SENSOR_MODEL": "/tmp/evil.gguf"})
     assert err.value.reason == "no-admitted-sensor-model"
     assert "ignored" in err.value.detail
 

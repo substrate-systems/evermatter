@@ -31,7 +31,7 @@ from granted_writer import grant_writer
 from test_governance_egress import SCOPE_ID, _external, _reset_caches, write_rule, write_scope
 from test_working_set_hot_projection import _edit, _live, _one_old_tick
 
-from exomem import (
+from evermatter import (
     activation_conventions,
     capture_sweep,
     collection_claims,
@@ -46,9 +46,9 @@ from exomem import (
     working_set_runtime,
     writer_lease,
 )
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault import content_hash
-from exomem.vocabulary_fold import fold_term
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault import content_hash
+from evermatter.vocabulary_fold import fold_term
 
 KB = "Knowledge Base"
 FALCON = f"{KB}/Products/ハヤブサ号.md"
@@ -157,7 +157,7 @@ def ja_vault(vault: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     due_state.reconcile(vault)
     working_set_runtime.reset_caches_for_tests()
     working_set_heat.reset_for_tests()
-    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
     return vault
 
 
@@ -625,7 +625,7 @@ def test_one_create_walks_the_entities_once_however_many_aliases(
 ) -> None:
     """Each walk of Entities/ parses 青木陽介's page once, so its count is the
     number of walks: the same for one alias as for eight."""
-    from exomem import entity_candidates
+    from evermatter import entity_candidates
 
     walks: list[int] = []
     original = entity_candidates.parse_frontmatter
@@ -1051,7 +1051,7 @@ def test_a_withheld_page_never_claims_an_alias_so_no_decision_is_needed(
 
 def _no_match_fingerprint(alias: str) -> str:
     """What a fingerprint over Entities/ alone gives when no entity holds it."""
-    from exomem import entity_candidates
+    from evermatter import entity_candidates
 
     return entity_candidates.candidate_fingerprint(
         name=alias,

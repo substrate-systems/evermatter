@@ -10,8 +10,8 @@ import datetime as dt
 
 import pytest
 
-from exomem import structured_collections as collections
-from exomem.collection_store import timeline
+from evermatter import structured_collections as collections
+from evermatter.collection_store import timeline
 
 MISSING = timeline.MISSING
 

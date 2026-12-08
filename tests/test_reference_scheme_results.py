@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import context_refs
-from exomem import server as server_module
-from exomem.governance.principal import local_owner_principal, request_scope
+from evermatter import context_refs
+from evermatter import server as server_module
+from evermatter.governance.principal import local_owner_principal, request_scope
 
 OLD, NEW = (f"{scheme}://" for scheme in context_refs.SCHEMES)
 OLDER_PAGE_ID = "0c6f3a2e-5b1d-4e7a-9c84-1d2e3f4a5b6c"
@@ -40,8 +40,8 @@ def _old_references_not_sent(text: str, arguments: dict) -> set[str]:
 @pytest.fixture
 def mcp(vault: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
-    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
     # A page that a release before the switch wrote: it holds the old identity key.
     older = vault / "Knowledge Base" / "Notes" / "Meadow flooding.md"
     older.parent.mkdir(parents=True, exist_ok=True)

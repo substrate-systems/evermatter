@@ -15,7 +15,7 @@ import pytest
 import yaml
 from test_vocabulary_registries import _served
 
-from exomem import context_roles, semantic_language_registry
+from evermatter import context_roles, semantic_language_registry
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -71,7 +71,7 @@ def test_shipped_registry_loads_with_the_declared_vocabulary() -> None:
 
 def test_scaffold_and_plugin_copies_are_byte_identical() -> None:
     repo = Path(__file__).resolve().parents[1]
-    scaffold = repo / "src" / "exomem" / "_scaffold" / "_Schema" / "context-roles.yaml"
+    scaffold = repo / "src" / "evermatter" / "_scaffold" / "_Schema" / "context-roles.yaml"
     plugin = repo / "plugins" / "claude-code" / "skills" / "evermatter" / "context-roles.yaml"
 
     assert scaffold.is_file()
@@ -154,7 +154,7 @@ def test_a_fresh_vault_packet_carries_no_roles_warnings(
     restates the shipped roles, so the packet must not report it as an invalid override."""
     _vault, call = _served(tmp_path, monkeypatch)
 
-    from exomem import recall_summary
+    from evermatter import recall_summary
 
     generation = recall_summary.expand(call(
         "activate_context",
@@ -246,7 +246,7 @@ def test_the_only_writer_is_the_governed_save(vault: Path) -> None:
 
 
 def test_selection_is_anchor_defaults_union_turn_cues_in_registry_order() -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     registry = context_roles.load_roles()
     analysis = working_set_resolve.analyze_turn("I'm planning to tow the cargo sled — how do I?")
@@ -265,7 +265,7 @@ def test_selection_is_anchor_defaults_union_turn_cues_in_registry_order() -> Non
 
 
 def test_selection_is_bounded_to_six_roles() -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     registry = context_roles.load_roles()
     analysis = working_set_resolve.analyze_turn(
@@ -283,7 +283,7 @@ def test_selection_is_bounded_to_six_roles() -> None:
 
 def test_only_one_graph_lane_runs_beside_the_six(vault: Path) -> None:
     """A second graph role an override adds is an ordinary lens, so a packet holds seven roles at most."""
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     _override(vault, {"schema_version": 1, "roles": {"neighbours": {
         "description": "More typed neighbours.", "lane": "graph",
@@ -300,7 +300,7 @@ def test_only_one_graph_lane_runs_beside_the_six(vault: Path) -> None:
 
 
 def test_same_turn_same_roles() -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     registry = context_roles.load_roles()
     analysis = working_set_resolve.analyze_turn("I'm burning through AI usage again")
@@ -311,7 +311,7 @@ def test_same_turn_same_roles() -> None:
 
 
 def test_selection_without_an_anchor_is_empty() -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     registry = context_roles.load_roles()
     analysis = working_set_resolve.analyze_turn("how do I do this")
@@ -583,7 +583,7 @@ def test_oversized_role_override_is_refused_before_parsing(vault: Path) -> None:
 
 
 def test_selection_matches_evidence_cues_too(vault: Path) -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     _override(
         vault,
@@ -602,7 +602,7 @@ def test_selection_matches_evidence_cues_too(vault: Path) -> None:
 def test_an_entity_reached_by_recency_alone_is_not_read_for_linked_conclusions() -> None:
     """Conclusions linked to an entity answer a turn that names it, not a
     referent that recency alone supplied ("where were we")."""
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     registry = context_roles.load_roles()
     analysis = working_set_resolve.analyze_turn("where were we")
@@ -621,7 +621,7 @@ def test_an_entity_reached_by_recency_alone_is_not_read_for_linked_conclusions()
 
 
 def test_a_project_reached_by_recency_alone_is_not_read_for_conclusions() -> None:
-    from exomem import working_set_resolve
+    from evermatter import working_set_resolve
 
     registry = context_roles.load_roles()
     analysis = working_set_resolve.analyze_turn("where were we")

@@ -16,9 +16,9 @@ from fastmcp import Client
 from test_adoption_collection import PHOTO, TODAY, _import, _vault
 from test_adoption_own_notes import JOURNAL_RULE, _notes
 
-from exomem import adoption_run, command_surface, indexes, server, writer_lease
-from exomem import vault as vault_module
-from exomem.cli_ops import OpError
+from evermatter import adoption_run, command_surface, indexes, server, writer_lease
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 
 
 def test_refused_reconciliation_retains_the_original_unknown_identity(tmp_path):
@@ -475,7 +475,7 @@ def test_same_identity_recovers_a_frozen_chunk_after_rename_before_source(tmp_pa
     import test_adoption_consume as consume
     import test_adoption_rename as rename
 
-    monkeypatch.setattr(consume.local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
     root = consume._vault(tmp_path)
     original = b"representative staged binary\x00\xff" * 128
     import_id = rename._job_stage(root, {"scan.bin": original})
@@ -700,7 +700,7 @@ def test_crashed_apply_resumes_same_mcp_identity_without_duplicate_sources(vault
 @pytest.mark.parametrize("cut", ["note", "final-run", "signed-receipt", "canonical-row"])
 def test_same_mcp_identity_recovers_note_and_terminal_crash_cuts(vault, monkeypatch, cut):
     """A note or leaf result that landed before acknowledgement must not run twice or lose its progress."""
-    from exomem import graph_sync
+    from evermatter import graph_sync
 
     initial_notes = set(_notes(vault))
     initial_sources = set((vault / "Knowledge Base/Sources").rglob("*.md"))

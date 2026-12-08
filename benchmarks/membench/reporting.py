@@ -679,7 +679,7 @@ def _environment_section(runs: Sequence[_RunView]) -> list[str]:
         "## Environment (comparability — blocking differences are NOT comparable)",
         "",
         "Blocking: interpreter, product identity (version, repo head, dirty tree),",
-        "captured `EXOMEM_*` knobs, and any distribution inside the product's",
+        "captured `EVERMATTER_*` knobs, and any distribution inside the product's",
         "runtime closure. Reported: everything else installed, the interpreter",
         "build string, platform/machine, generator version. A field one side did",
         "not record is `unverifiable` — recorded as such, never as agreement.",

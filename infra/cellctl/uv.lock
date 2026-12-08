@@ -803,7 +803,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.228.0" # x-release-please-version
+version = "0.230.0" # x-release-please-version
 source = { editable = "../../" }
 dependencies = [
     { name = "aiofile" },
@@ -842,6 +842,7 @@ dependencies = [
 [package.optional-dependencies]
 cloud-executor = [
     { name = "asyncpg" },
+    { name = "botocore" },
     { name = "prometheus-client" },
 ]
 
@@ -852,6 +853,7 @@ requires-dist = [
     { name = "asyncpg", marker = "extra == 'cloud-executor'", specifier = ">=0.30,<1" },
     { name = "av", marker = "extra == 'frame-codecs'", specifier = ">=11,<19" },
     { name = "av", marker = "extra == 'link'", specifier = ">=11,<19" },
+    { name = "botocore", marker = "extra == 'cloud-executor'", specifier = ">=1.43,<2" },
     { name = "charset-normalizer", specifier = ">=3.4,<4" },
     { name = "ctranslate2", marker = "extra == 'media'", specifier = ">=4.6.3,<5" },
     { name = "defusedxml", specifier = ">=0.7.1" },

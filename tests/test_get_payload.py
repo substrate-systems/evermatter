@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 from granted_writer import grant_writer
 
-from exomem import commands, mutation_lock, writer_lease
-from exomem.governance import authorization_custody, egress, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault import content_hash
+from evermatter import commands, mutation_lock, writer_lease
+from evermatter.governance import authorization_custody, egress, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.vault import content_hash
 
 
 def _page(vault: Path) -> str:
@@ -50,7 +50,7 @@ def _govern(vault: Path, *, ceiling: int, options: str = "") -> None:
         f"{options}",
         encoding="utf-8",
     )
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -93,7 +93,7 @@ def registry_proven_never_enrolled(
         "_standalone_host_control_root",
         lambda: tmp_path / "host-control",
     )
-    monkeypatch.setenv("EXOMEM_WRITER_LEASE_STATE_DIR", str(lease_state))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(lease_state))
     writer_lease.reset_managers_for_tests()
     authorization_custody.provision_standalone_custody(vault, now=int(time.time()))
     policy._CACHE.clear()

@@ -16,6 +16,7 @@ import re
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import get_args
 
 import httpx
 from keycustodian.cells import NAMESPACE_PREFIX, cell_id_from_namespace
@@ -55,6 +56,7 @@ from .manifests import (
     CATALOGUE_BUILD_CANCELLED_ANNOTATION,
     CATALOGUE_BUILD_JOB_ANNOTATION,
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
+    CELL_CONTAINER_NAME,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     GROW_STORAGE_ANNOTATION,
@@ -66,9 +68,11 @@ from .manifests import (
     JOB_KIND_LABEL,
     JOB_KIND_RESTIC_VERIFY,
     MEDIA_EDGE_ACCESS_LABEL,
+    MEDIA_ENGINES_ENV,
     PRE_UPGRADE_SNAPSHOT_ANNOTATION,
     PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
     PREVIOUS_IMAGE_ANNOTATION,
+    PROTECTED_EXPORTS_LABEL,
     RELOCATION_ANNOTATION,
     RENDER_DIGEST_ANNOTATION,
     RENDER_DIGEST_APPLIED_AT_ANNOTATION,
@@ -84,6 +88,7 @@ from .manifests import (
     UPGRADE_TARGET_ANNOTATION,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
+    BackupRetention,
     clone_claim_name,
     hold_job_name,
     is_restic_verification_pod_spec,
@@ -114,6 +119,7 @@ from .storage.topolvm import FamilyRequest, LocalVolumeState, LogicalVolume
 from .storage_config import DEFAULT_STORAGE, LocalStorage, StorageConfig
 
 FIELD_MANAGER = "cellctl"
+FIELD_MANAGER_ADMISSION_PROBE = "cellctl-admission-probe"
 SNAPSHOT_GROUP = "snapshot.storage.k8s.io"
 # The pinned snapshotter uses these fixed annotations before DeleteSnapshot.
 DELETION_SECRET_NAME_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-name"
@@ -129,6 +135,7 @@ logger = logging.getLogger(__name__)
 # liveness restarts cellctl and discards its in-memory refusal parks.
 API_REQUEST_TIMEOUT = (5, 30)
 VERIFICATION_REQUEST_SECONDS = 2
+NODE_MEMORY_REQUEST_SECONDS = 30
 VERIFICATION_CENSUS_SECONDS = 5
 VERIFICATION_SLOT_NAME = "exomem-restic-verification-slot"
 VERIFICATION_SLOT_KEY = "reservation.json"
@@ -268,12 +275,45 @@ class ClusterClient:
         for manifest in manifests:
             self.apply(manifest)
 
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        """Dry-run the StatefulSet image change, so admission verifies it without persisting it."""
+
+        resource = self._dynamic.resources.get(api_version="apps/v1", kind="StatefulSet")
+        probe = {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "metadata": {"name": "cell", "namespace": namespace},
+            "spec": {
+                "template": {
+                    "spec": {
+                        "initContainers": [{"name": INIT_CONTAINER_NAME, "image": image}],
+                        "containers": [{"name": CELL_CONTAINER_NAME, "image": image}],
+                    },
+                },
+            },
+        }
+        resource.server_side_apply(
+            body=probe,
+            name="cell",
+            namespace=namespace,
+            field_manager=FIELD_MANAGER_ADMISSION_PROBE,
+            content_type="application/apply-patch+yaml",
+            force_conflicts=True,
+            dry_run="All",
+        )
+
     def qualified_cell_images(self) -> frozenset[str]:
-        record = self._custom.get_namespaced_custom_object(
+        return frozenset(self._qualification_record()["spec"]["images"])
+
+    def backup_retention_floor(self) -> str | None:
+        """The record's backupRetentionFloor, or None while the operator has set none."""
+        return self._qualification_record()["spec"].get("backupRetentionFloor")
+
+    def _qualification_record(self) -> dict:
+        return self._custom.get_namespaced_custom_object(
             "release.exomem.io", "v1alpha1", "exomem-release-policy", "cellimagequalifications", "current",
             _request_timeout=(1, 2),
         )
-        return frozenset(record["spec"]["images"])
 
     def delete_namespace(self, name: str) -> None:
         try:
@@ -1002,6 +1042,7 @@ class ClusterClient:
         target_applied_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
+        media_engines_rendered = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
@@ -1009,6 +1050,10 @@ class ClusterClient:
             containers = statefulset.spec.template.spec.containers
             statefulset_image = containers[0].image if containers else None
             statefulset_replicas = statefulset.spec.replicas
+            env_entries = (getattr(containers[0], "env", None) or []) if containers else []
+            media_engines_rendered = next(
+                (entry.value for entry in env_entries if entry.name == MEDIA_ENGINES_ENV), None
+            )
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1121,6 +1166,7 @@ class ClusterClient:
             namespace_exists=True,
             namespace_cell_label=namespace_cell_label,
             namespace_import_registration=namespace_labels.get(IMPORT_REGISTRATION_LABEL) == "true",
+            namespace_protected_exports=namespace_labels.get(PROTECTED_EXPORTS_LABEL) == "true",
             namespace_media_edge_access=namespace_labels.get(MEDIA_EDGE_ACCESS_LABEL) == "true",
             pvc_bound=pvc_bound,
             pvc_volume_id=pvc_volume_id,
@@ -1163,6 +1209,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,
             statefulset_upgrade_target=upgrade_target,
@@ -1292,6 +1339,44 @@ class ClusterClient:
         )
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
+
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
+        """Fleet memory by node: (allocatable bytes, reserved bytes, {cell_id: serving request bytes}).
+
+        One node list and one paged fleet-wide pod list, grouped in memory — the module's
+        rule is one list per kind for the whole fleet, never a read per cell or per node.
+        Terminal phases are dropped server-side by the field selector. Every placed pod
+        counts as reserved whatever it runs; a cell's own request — the memory a re-render
+        frees — counts only its serving pods, never its Jobs: a backup or restore Job does
+        not stop when the cell's pod restarts, so it must not read as free headroom.
+        """
+        nodes: dict[str, list] = {}
+        for node in self._core.list_node(_request_timeout=NODE_MEMORY_REQUEST_SECONDS).items:
+            resources = (node.status.allocatable if node.status else {}) or {}
+            nodes[node.metadata.name] = [int(quantity(resources.get("memory", "0"))), 0, {}]
+        continuation = None
+        while True:
+            response = self._core.list_pod_for_all_namespaces(
+                field_selector="status.phase!=Succeeded,status.phase!=Failed",
+                limit=500, _continue=continuation,
+                _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
+            for pod in response.items:
+                if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
+                    continue
+                node = pod.spec.node_name
+                if not node or node not in nodes:
+                    continue
+                _cpu, memory = effective_pod_requests(pod)
+                memory = int(memory)
+                nodes[node][1] += memory
+                cell_id = cell_id_from_namespace(pod.metadata.namespace)
+                if cell_id and JOB_KIND_LABEL not in (pod.metadata.labels or {}):
+                    cells = nodes[node][2]
+                    cells[cell_id] = cells.get(cell_id, 0) + memory
+            continuation = response.metadata._continue if response.metadata else None
+            if not continuation:
+                break
+        return {name: (allocatable, reserved, cells) for name, (allocatable, reserved, cells) in nodes.items()}
 
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
@@ -1927,5 +2012,16 @@ def _job_observation(job, *, prefix: str, snapshot_id: str | None = None) -> dic
         # hardcoded placeholder.
         result["backup_job_snapshot_id"] = snapshot_id
         result["backup_job_started_at"] = job.status.start_time
+        result["backup_job_retention"] = _backup_job_retention(job)
     return result
+
+
+def _backup_job_retention(job) -> str | None:
+    """The token after `--retention` in the Job's command, when it is one of the backup retentions."""
+    container = job.spec.template.spec.containers[0]
+    command = [*(container.command or []), *(container.args or [])]
+    if "--retention" not in command[:-1]:
+        return None
+    token = command[command.index("--retention") + 1]
+    return token if token in get_args(BackupRetention) else None
 

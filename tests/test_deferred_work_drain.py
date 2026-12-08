@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import deferred_index, doctor, file_watcher, index_sync, mode, mutation_lock
-from exomem.__main__ import _index_main, _mode_main
+from evermatter import deferred_index, doctor, file_watcher, index_sync, mode, mutation_lock
+from evermatter.__main__ import _index_main, _mode_main
 
 
 def _completed_full_upsert_report(paths: list[Path]) -> index_sync.IndexSyncReport:
@@ -179,9 +179,9 @@ def test_semantic_retry_cas_does_not_delay_new_work_or_survive_changed_input(vau
 def test_index_command_clears_both_deferred_queues(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import accel, embeddings
+    from evermatter import accel, embeddings
 
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(accel, "bulk_device", lambda _device: "cpu")
     monkeypatch.setattr(accel, "select_device", lambda **_kwargs: "cpu")
     monkeypatch.setattr(embeddings, "get_model", lambda: object())
@@ -248,8 +248,8 @@ def test_drain_retires_current_entries_and_performs_stale_work_first(
 def test_freshness_requires_semantic_unit_parity_not_only_current_chunks(
     vault: Path,
 ) -> None:
-    from exomem import find as find_module
-    from exomem import index_paths
+    from evermatter import find as find_module
+    from evermatter import index_paths
 
     rel = "Knowledge Base/unit-parity.md"
     target = vault / rel
@@ -287,8 +287,8 @@ def test_freshness_requires_semantic_unit_parity_not_only_current_chunks(
 def test_freshness_requires_obsolete_chunk_rows_to_be_pruned(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import embeddings, index_paths
-    from exomem import find as find_module
+    from evermatter import embeddings, index_paths
+    from evermatter import find as find_module
 
     rel = "Knowledge Base/no-longer-chunked.md"
     target = vault / rel
@@ -434,14 +434,14 @@ def test_service_full_drain_retires_receipts_whose_embedding_is_published_or_que
     semantic receipt to cover it, so every pass kept the full receipt, and
     status kept naming `exomem index` as the next action.
     """
-    from exomem import semantic_drain
+    from evermatter import semantic_drain
 
     # Outside a Cloud cell: the two switches that select the service profile,
     # embeddings on, and the answer a running semantic owner gives about the
     # page's publication. The store, the drain and the fan-out are real.
-    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
-    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setattr(semantic_drain, "publication_ready", lambda *_args, **_kwargs: published)
     rels = ["Knowledge Base/pond-a.md", "Knowledge Base/pond-b.md"]
     for rel in rels:
@@ -464,11 +464,11 @@ def test_legacy_full_drain_retires_receipts_once_the_embedding_is_written(
     The real fan-out judges the report here, so a component that misreports a
     replay would keep the receipt on every pass, as the service profile did.
     """
-    from exomem import embeddings
+    from evermatter import embeddings
 
     # Embeddings on, with the inline embedder answering as it does for a current
     # page; the profile, store, drain and fan-out are real.
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     embedded: list[Path] = []
 
     def embed(_root: Path, paths: list[Path], **_kwargs):
@@ -624,7 +624,7 @@ def test_failed_semantic_prefix_rotates_so_later_work_is_not_starved(
 def test_quiet_policy_has_nonzero_bounded_deferred_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     policy = mode.watcher_policy()
     assert policy.max_embed_files_per_batch is not None
     assert 0 < policy.max_embed_files_per_batch <= 100
@@ -645,8 +645,8 @@ def test_zero_live_cap_periodic_drain_progresses_without_overspending_drift(
     target = vault / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# queued\n", encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_MODE", "normal")
-    monkeypatch.setenv("EXOMEM_WATCHER_MAX_EMBED_FILES", "0")
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
+    monkeypatch.setenv("EVERMATTER_WATCHER_MAX_EMBED_FILES", "0")
     assert mode.watcher_policy().max_embed_files_per_batch == 0
     monkeypatch.setattr(file_watcher.freshness, "SCOPES", ())
     monkeypatch.setattr(
@@ -691,7 +691,7 @@ def test_zero_live_cap_periodic_drain_progresses_without_overspending_drift(
         "_dispatch_reconcile_delta",
         lambda *_a: mode.watcher_policy().max_reconcile_embed_files,
     )
-    monkeypatch.setattr("exomem.bm25.warm", lambda *_a: None)
+    monkeypatch.setattr("evermatter.bm25.warm", lambda *_a: None)
 
     watcher._reconcile_once(seed=False)
 
@@ -701,8 +701,8 @@ def test_zero_live_cap_periodic_drain_progresses_without_overspending_drift(
 def test_quiet_watcher_sets_the_deferral_flag_it_logs(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import epistemic_graph, find, semantic_writes
-    from exomem import vault as vault_module
+    from evermatter import epistemic_graph, find, semantic_writes
+    from evermatter import vault as vault_module
 
     target = vault / "Knowledge Base" / "quiet.md"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -750,7 +750,7 @@ def test_quiet_watcher_sets_the_deferral_flag_it_logs(
 def test_quiet_reconcile_passes_converge_a_corpus_scale_backlog(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_MODE", "quiet")
+    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     cap = mode.watcher_policy().max_reconcile_embed_files
     assert cap is not None and cap > 0
     rels = [f"Knowledge Base/backlog/{index:04d}.md" for index in range(2800)]
@@ -820,7 +820,7 @@ def test_reconcile_drift_spends_budget_before_deferred_drain(
     monkeypatch.setattr(file_watcher.freshness, "external_pending", lambda _root: False)
     monkeypatch.setattr(watcher, "_recover_suspended_graph", lambda: None)
     monkeypatch.setattr(watcher, "_dispatch_reconcile_delta", lambda *_a: 7)
-    monkeypatch.setattr("exomem.bm25.warm", lambda *_a: None)
+    monkeypatch.setattr("evermatter.bm25.warm", lambda *_a: None)
     limits: list[int | None] = []
     monkeypatch.setattr(
         index_sync,
@@ -1142,7 +1142,7 @@ def test_unbounded_semantic_drain_isolates_every_incomplete_receipt(
 def test_doctor_warns_on_deferred_queue_fraction(
     vault: Path,
 ) -> None:
-    from exomem import lexstore
+    from evermatter import lexstore
 
     sidecar = lexstore.lexical_path(vault)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
@@ -1178,7 +1178,7 @@ def test_mode_permission_failure_is_one_actionable_line_and_cleans_tmp(
 ) -> None:
     config = tmp_path / "config.json"
     config.write_text('{"schema": 1, "mode": "quiet"}', encoding="utf-8")
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(config))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
 
     def deny(_source: Path, _target: Path) -> None:
         raise error_type("access denied")
@@ -1199,7 +1199,7 @@ def test_mode_readback_mismatch_fails_with_the_persisted_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     config = tmp_path / "config.json"
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(config))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
 
     def persist_different_value(_requested: str) -> Path:
         config.write_text('{"schema": 1, "mode": "normal"}', encoding="utf-8")
@@ -1269,7 +1269,7 @@ def test_windows_runtime_file_remedy_uses_noninheriting_full_control(
 def test_preexisting_unsafe_runtime_fails_before_idempotency_sqlite_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     state_dir = tmp_path / "pre-existing-state"
     state_dir.mkdir()
@@ -1321,7 +1321,7 @@ def test_doctor_fails_with_the_actionable_runtime_dacl_error(
             pytest.fail("doctor summarized an unsafe runtime")
 
     monkeypatch.setattr(
-        "exomem.writer_lease.get_manager",
+        "evermatter.writer_lease.get_manager",
         lambda: SimpleNamespace(idempotency=BrokenStore()),
     )
 

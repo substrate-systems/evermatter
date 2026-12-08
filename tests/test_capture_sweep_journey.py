@@ -19,8 +19,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import capture_sweep, commands, writer_lease
-from exomem.mutation_terminal import CAPTURE_SWEEP_NEXT
+from evermatter import capture_sweep, commands, writer_lease
+from evermatter.mutation_terminal import CAPTURE_SWEEP_NEXT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,9 +68,9 @@ def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The sample vault, plus one client entity page and one prior dated note."""
     from epistemic.journeys import f26_carrier
 
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "journey-state"))
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "no-such-exomem-config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "journey-state"))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-such-exomem-config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     vault = f26_carrier.seed_journey_vault(tmp_path / "vault", repo_root=ROOT)
 
     entity = vault / "Knowledge Base" / "Entities" / "Organizations" / f"{CLIENT_ENTITY}.md"
@@ -220,7 +220,7 @@ def test_a_quiet_prominence_level_writes_the_same_pages_and_says_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = _seed(tmp_path, monkeypatch)
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "light")
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "light")
     monkeypatch.setattr(capture_sweep, "_clock", _Clock())
     capture_sweep.reset_state()
 
@@ -272,8 +272,8 @@ def test_a_broken_advisory_never_breaks_a_structured_write(
     # `seed_vault` uses tmp_path ITSELF as the vault, and the state root must sit
     # outside it. conftest's autouse `_isolate_state_root` already injects a
     # sibling, so this test deliberately does not set one.
-    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "no-such-exomem-config.json"))
-    monkeypatch.setenv("EXOMEM_PROMINENCE", "maximal")
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "no-such-exomem-config.json"))
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
     lifecycle_fixtures.seed_vault(tmp_path)
     capture_sweep.reset_state()
 

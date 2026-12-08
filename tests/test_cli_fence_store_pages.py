@@ -30,13 +30,13 @@ from test_vault_store_marker import as_root, refused, service_migrated_and_other
 from test_vault_store_migration import OPERATOR, OPERATOR_SECRET, migrate_apply, vault  # noqa: F401
 from test_vault_store_write_path import store_rows, tree
 
-from exomem import __main__ as cli
-from exomem import init as init_module
-from exomem import record_formats
-from exomem import structured_collections as collections
-from exomem.collection_store import capability, connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import cli_fence, ownership, write
+from evermatter import __main__ as cli
+from evermatter import init as init_module
+from evermatter import record_formats
+from evermatter import structured_collections as collections
+from evermatter.collection_store import capability, connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.vault_store import cli_fence, ownership, write
 
 # The migration suite's store-mode vault, re-exported by assignment: a test that takes it is then no redefinition.
 stored = read_write.stored
@@ -221,7 +221,7 @@ def test_a_command_that_reads_collection_ownership_names_the_lease_environment_t
 ):
     """Defect: personalize, relations or a cutover on a store-mode vault, run from a shell without the service's
     lease environment, crash with an unavailable error that tells the owner to retry, while import still runs."""
-    for name in ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY"):
+    for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         monkeypatch.delenv(name, raising=False)
 
     for argv in (
@@ -232,7 +232,7 @@ def test_a_command_that_reads_collection_ownership_names_the_lease_environment_t
         status, out, err = run(capsys, *argv)
 
         assert status == 1, argv
-        assert "EXOMEM_WRITER_LEASE_URL" in err, (argv, err)
+        assert "EVERMATTER_WRITER_LEASE_URL" in err, (argv, err)
         assert len(err.strip().splitlines()) == 1, (argv, err)
     (tmp_path / "folder").mkdir()
     (tmp_path / "folder" / "a.txt").write_text("hello\n")
@@ -348,7 +348,7 @@ def test_a_cutover_plan_that_needs_the_migration_step_refuses_a_store_mode_vault
     assert status == 1
     assert len(err.strip().splitlines()) == 1
     assert kept_path in err
-    assert "`evermatter store-mode rollback`, then `evermatter collections migrate`" in err
+    assert "`inspect_memory` operation `maintenance.collections`" in err
     assert not backup.exists()
     assert tree(root) == before
 

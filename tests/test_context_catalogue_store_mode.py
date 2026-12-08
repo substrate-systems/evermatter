@@ -10,11 +10,11 @@ import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 
-from exomem import context_catalogue as cc
-from exomem import freshness
-from exomem.collection_store import connection
-from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import read, write
+from evermatter import context_catalogue as cc
+from evermatter import freshness
+from evermatter.collection_store import connection
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.vault_store import read, write
 
 stored = read_write.stored
 

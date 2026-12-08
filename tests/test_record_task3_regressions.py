@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture, copy_x3_fixture
 
-from exomem import mutation_terminal, record_formats
-from exomem import structured_collections as collections
+from evermatter import mutation_terminal, record_formats
+from evermatter import structured_collections as collections
 
 
 def test_markdown_items_refuse_a_symlinked_source_directory(tmp_path: Path) -> None:
@@ -169,7 +169,7 @@ def test_log_create_receipt_with_item_hash_is_projected_but_malformed_create_is_
 
 
 def test_audit_detects_a_descendant_left_after_manifest_and_source_rollback(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     (tmp_path / "Knowledge Base/log.md").parent.mkdir(parents=True, exist_ok=True)
@@ -206,7 +206,7 @@ def test_audit_detects_a_descendant_left_after_manifest_and_source_rollback(tmp_
 
 
 def test_audit_rejects_operation_relabel_and_global_transition_conflict(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     log = tmp_path / "Knowledge Base/log.md"
@@ -235,7 +235,7 @@ def test_audit_rejects_operation_relabel_and_global_transition_conflict(tmp_path
 
 
 def test_audit_refuses_foreign_event_with_an_invalid_operation_matrix(tmp_path: Path) -> None:
-    from exomem import records
+    from evermatter import records
 
     fixture = copy_x3_fixture(tmp_path)
     log = tmp_path / "Knowledge Base/log.md"

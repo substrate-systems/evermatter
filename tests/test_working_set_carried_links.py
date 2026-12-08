@@ -29,7 +29,7 @@ from test_working_set_carry import (
 )
 from test_working_set_named_domains import BOTH_TURN
 
-from exomem import (
+from evermatter import (
     commands,
     lexstore,
     memory_refs,
@@ -37,8 +37,8 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from evermatter.governance import egress
+from evermatter.governance.principal import request_scope
 
 # This module tests the `anchors` packet, the rollback mode; `maps` is the shipped default.
 pytestmark = pytest.mark.usefixtures("anchors_packet")
