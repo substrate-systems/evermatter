@@ -48,6 +48,28 @@ def optimize_offline(graph: Path) -> None:
     staging.rmdir()
 
 
+def quantize_weights(graph: Path, recipe: dict) -> None:
+    """Quantise the graph's constant MatMul weights in blocks, weight-only, as MatMulNBits nodes.
+
+    The activations stay float, so a one-token step with the KV cache computes as the full
+    sequence does and gives the logits a full recompute gives. Dynamic activation quantisation
+    scales each call's activations on their own, so a cached step rounds differently from the
+    recompute of the same tokens.
+    """
+    import onnx
+    from onnxruntime.quantization.matmul_nbits_quantizer import MatMulNBitsQuantizer
+
+    data = graph.with_suffix(".data")
+    quantizer = MatMulNBitsQuantizer(
+        onnx.load(graph), bits=recipe["bits"], block_size=recipe["block_size"], is_symmetric=True,
+        accuracy_level=recipe["accuracy_level"],
+    )
+    quantizer.process()
+    data.unlink()
+    onnx.save_model(quantizer.model.model, graph, save_as_external_data=True, all_tensors_to_one_file=True,
+                    location=data.name, size_threshold=1024)
+
+
 FACE_KINDS = ("face-detect", "face-embed")
 OCR_SECOND_READER = "ocr-second-reader"
 
@@ -301,17 +323,22 @@ def main() -> None:
         if args.compare is not None:
             comparison = compare_faces(args.kind, spec, root, args.source, args.compare, args.detector_source)
     else:
+        sources = spec["recipe"].get("graph_sources", {})
         for name in spec["graphs"]:
+            source = args.source / sources.get(name, name)
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if args.externalized:
-                shutil.copyfile(args.source / name, target)
-                shutil.copyfile((args.source / name).with_suffix(".data"), target.with_suffix(".data"))
+            if args.externalized and source.with_suffix(".data").exists():
+                shutil.copyfile(source, target)
+                shutil.copyfile(source.with_suffix(".data"), target.with_suffix(".data"))
             else:
-                model = onnx.load(args.source / name, load_external_data=False)
+                model = onnx.load(source, load_external_data=False)
                 onnx.save_model(model, target, save_as_external_data=True, all_tensors_to_one_file=True, location=target.with_suffix(".data").name, size_threshold=1024)
         for name in spec["recipe"].get("offline_optimized", []):
             optimize_offline(root / name)
+        weight_only = spec["recipe"].get("weight_only", {})
+        for name in weight_only.get("graphs", []):
+            quantize_weights(root / name, weight_only)
         if args.vad_source is None:
             raise ValueError("speech requires its pinned VAD source")
         for name, expected in spec["source"]["vad"]["files"].items():

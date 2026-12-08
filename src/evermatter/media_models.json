@@ -206,18 +206,21 @@
       ]
     },
     "recipe": {
-      "version": 2,
+      "version": 4,
       "script": "scripts/build-media-artifacts.py",
-      "pipeline": "external data with 1024-byte threshold; upstream int8 weights unchanged; decoder constants folded at ONNX Runtime basic level into file-backed initializers; fp32 Silero VAD",
-      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"]
+      "pipeline": "external data with 1024-byte threshold; upstream int8 encoder weights unchanged; the decoder is built from the upstream fp32 graph: constants folded at ONNX Runtime basic level into file-backed initializers, then its MatMul weights quantised weight-only to 8 bits (MatMulNBits, symmetric, block 32, fp32 compute), so a KV-cache step computes in float as a full recompute does; fp32 Silero VAD",
+      "graph_sources": {"onnx/decoder_model_merged_int8.onnx": "onnx/decoder_model_merged.onnx"},
+      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"],
+      "weight_only": {"graphs": ["onnx/decoder_model_merged_int8.onnx"], "bits": 8, "block_size": 32, "accuracy_level": 1}
     },
+    "asset_upload_pending": "whisper-large-v3-turbo-int8-f8c524e1.onnx.tar is not uploaded to the served-models release yet; upload it, then delete this key",
     "artifact": {
       "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
       "source": [],
       "quantization": "int8",
       "file_format": "onnx-external-data",
-      "digest": "34b91be0730d62f43110f993586d0171fa4a920a1063899f3799c55f76a4dfab",
-      "asset_digest": "36255d00220a6e22d5dee169e48f9e73d7bfd1163968238464bf89831023e94a",
+      "digest": "f8c524e1b29c4fefa3969b15d16c0c6f010ec15e7c2274b291e6076075d2c4ab",
+      "asset_digest": "5c9f5035d519b961b1b47e9b0d96069103bfd177a56eca7b06ae2de43aa11f20",
       "files": [
         "onnx/encoder_model_int8.onnx",
         "onnx/encoder_model_int8.data",
@@ -237,7 +240,7 @@
     },
     "source_files": {
       "onnx/encoder_model_int8.onnx": "e44c0d5cfcc6ad283011602a738fa28dfa1ad7f7540c9503205479072a9cc1ef",
-      "onnx/decoder_model_merged_int8.onnx": "61481bd3be3a445d5a4b9070e8f8b2c6cc4fbbbbdc9f0e7ed048a132b8b84e0d",
+      "onnx/decoder_model_merged.onnx": "7f4f078c567a125f91f1fa907a340c82acb74bbb870f6c69068902dbd0984060",
       "config.json": "35cd83669f75bc2867f3b3a4461850392d5e308cd6ea951c3700539883c28df1",
       "generation_config.json": "16f95291d2f47c944d3c2b19390bba7965666555c1ea2a0bdc850d1fab45612f",
       "vocab.json": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
@@ -246,8 +249,7 @@
       "LICENSES.txt": "2c8c9bc758a833b08655ca6521828a23c86d360a8ac36d14508141a0c9a21561"
     },
     "external_files": {
-      "onnx/decoder_model_merged_int8.data": "5a24aa0161cc7af3a10743d8904fc59a89e9efd70b3c8bf7a7609c16764377c3",
-      "onnx/decoder_model_merged_int8.onnx": "9f89ea00782fda903d7c1d7c9bb109f44e7275e077a399271caef40c2b21c37d",
+      "onnx/decoder_model_merged.onnx": "7f4f078c567a125f91f1fa907a340c82acb74bbb870f6c69068902dbd0984060",
       "onnx/encoder_model_int8.data": "27723bcf27c9c56197fde4e8495bd1ce09ed0ae95fb6c9a4695471a9101c2965",
       "onnx/encoder_model_int8.onnx": "d0878abfe4a5e338eb62f5bc79d306bdcb6dae2de9f404cc32a5bc913fb7ec39"
     }
