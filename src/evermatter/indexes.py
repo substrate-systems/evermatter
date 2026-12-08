@@ -1206,7 +1206,7 @@ def compute_subindex_writes(
     with call_spans.span("indexes.stored_folder_counts"):
         stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
-    with call_spans.span("indexes.source_census"):
+    with call_spans.span("indexes.listing_counts"):
         counts = _listing_counts(
             vault_root, areas, stored_folders, home_set=home_set, registry=entity_registry,
             sources_counts=sources_counts,
