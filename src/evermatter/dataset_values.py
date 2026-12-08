@@ -506,6 +506,9 @@ def _reconcile(
     }
     for original, (card_path, _card_hash) in stored.items():
         if original not in cards and card_path.startswith(prefix) and card_path not in projected:
+            # Housekeeping: a row left over stays out of `cards`, so the next search with time left removes it.
+            if request_budget.cut_at_deadline(LANE):
+                break
             conn.execute("BEGIN IMMEDIATE")
             _delete_dataset(conn, original)
             conn.execute("COMMIT")
@@ -606,7 +609,11 @@ def _match(
 
         # A word weighs more the fewer datasets hold it, so a name that is not on file
         # outweighs every word that is.
-        weight = {group: math.log(1 + n / (df(group) + 1)) for group in groups}
+        weight: dict[tuple[str, ...], float] = {}
+        for group in groups:
+            if request_budget.cut_at_deadline(LANE):
+                return matches
+            weight[group] = math.log(1 + n / (df(group) + 1))
         total = sum(weight.values())
         # A group holding a digit is required in the part: a number is exact, so an account
         # number that differs in one group never matches by its other groups.
@@ -650,6 +657,8 @@ def _match(
             picked_weight += weight[group]
             if picked_weight > total / 2:
                 break
+        if request_budget.cut_at_deadline(LANE):
+            return matches
         rows = conn.execute(
             "SELECT f.record_id, r.original_path, r.record_no FROM value_fields "
             "JOIN fields f ON f.id = value_fields.rowid "
@@ -678,6 +687,8 @@ def _match(
                 if len(group) > 1:
                     variants += ((True, held_value_any, True),)
                 for value_only, into, loose in variants:
+                    if request_budget.cut_at_deadline(LANE):
+                        return matches
                     if loose:
                         stems = " OR ".join(_phrase(stem) for stem in group)
                         expression = (
@@ -693,6 +704,8 @@ def _match(
                         (expression, ids_json),
                     ):
                         into.setdefault(record_id, {}).setdefault(group, set()).add(field_no)
+            if request_budget.cut_at_deadline(LANE):
+                return matches
             record_fields: dict[int, list[tuple[int, str]]] = {}
             for record_id, field_no, path in conn.execute(
                 "SELECT f.record_id, f.field_no, f.path FROM fields f "
@@ -702,6 +715,9 @@ def _match(
                 record_fields.setdefault(record_id, []).append((field_no, path))
 
             for record_id, (original, record_no) in candidates.items():
+                # A deadline here keeps the matches scored so far; the budget names the lane as truncated.
+                if request_budget.cut_at_deadline(LANE):
+                    return matches
                 fields = dict(record_fields.get(record_id, ()))
                 # A part is every field under one prefix; gather its members and size once.
                 members: dict[str, set[int]] = {}
@@ -759,6 +775,8 @@ def _match(
                 ):
                     matches[original] = match
     if needles.compact is not None:
+        if request_budget.cut_at_deadline(LANE):
+            return matches
         rows = conn.execute(
             "SELECT r.original_path, r.record_no FROM value_compact "
             "JOIN records r ON r.id = value_compact.rowid "
@@ -899,24 +917,40 @@ def search(
     groups = _content_groups(query)
     if not groups and needles.compact is None:
         return Lane()
-    from .lexstore import fts5_available
+    from . import lexstore
 
-    if not fts5_available():
+    if not lexstore.fts5_available():
         return Lane(failed=(LANE,))
+    from . import find as find_module
+
     try:
-        # Read once, before any read: an inventory that finishes during the reads explains them.
-        settled = reserved_paths.identity_catalogue_ready(vault_root)
-        cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
-        missed = False
-        if cards:
-            conn = _connect(vault_root)
-            try:
-                indexed, unindexed, missed = _reconcile(conn, vault_root, cards, projected, prefix)
-                matches = _match(conn, groups, needles, indexed)
-            finally:
-                conn.close()
-        if not cards:
-            return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
+        # This lane answers nothing the search needs, so its deadline stop names the lane and ends it
+        # alone (`_optional_lane`), exactly as `_widening_allowed_paths` declines its widening.
+        with find_module._optional_lane(LANE):
+            # Read once, before any read: an inventory that finishes during the reads explains them.
+            settled = reserved_paths.identity_catalogue_ready(vault_root)
+            cards, projected, prefix, unread = _cards_in_scope(vault_root, scope, admit_path, settled=settled)
+            missed = False
+            if cards:
+                conn = _connect(vault_root)
+                try:
+                    indexed, unindexed, missed = _reconcile(conn, vault_root, cards, projected, prefix)
+                    matches = _match(conn, groups, needles, indexed)
+                finally:
+                    conn.close()
+            if not cards:
+                return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
+    except find_module.SearchDeadlineReached:
+        # Inside the search's budget scope a stopped catalogue read arrives already converted, and the
+        # refusal named the lane on the budget (`_optional_lane`): the call keeps its page hits.
+        return Lane()
+    except lexstore.CatalogUnavailable as stopped:
+        # Outside a bound_waits scope the same stopped read arrives unconverted. The lane is cut, not
+        # failed: the call keeps its page hits and the budget names the lane.
+        if stopped.readiness.status != lexstore.DEADLINE_STATUS:
+            raise
+        request_budget.note_truncated(LANE)
+        return Lane()
     except (sqlite3.Error, OSError) as error:
         log.warning("dataset value search unavailable: %s", error)
         return Lane(failed=(LANE,))
