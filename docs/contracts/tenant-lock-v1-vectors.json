@@ -126,51 +126,70 @@
     "cell_bound_cases": [
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f777261702f707266006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/wrap/prf",
-        "output_hex": "1e4df222641d420953aabfc6d7ba9d8807c1722d36c1adfd44ad7aba1240bef1"
+        "output_hex": "1e4df222641d420953aabfc6d7ba9d8807c1722d36c1adfd44ad7aba1240bef1",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f777261702f70617373776f7264006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/wrap/password",
-        "output_hex": "148eb052a7489819b0d39a31b8fa8a087d06d7d10b0dfdff4caa23e6fcb9f4f9"
+        "output_hex": "148eb052a7489819b0d39a31b8fa8a087d06d7d10b0dfdff4caa23e6fcb9f4f9",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f636865636b2f70617373776f7264006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/check/password",
-        "output_hex": "4dcdf99e46d10f80cf86a446335bc5a66712faaa68d06237f50b46efa47e24c2"
+        "output_hex": "4dcdf99e46d10f80cf86a446335bc5a66712faaa68d06237f50b46efa47e24c2",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f777261702f636f6465006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/wrap/code",
-        "output_hex": "7a277e492fedeed38485264662b1933961d138d8c90e2e6d825b8d42fa00dbd3"
+        "output_hex": "7a277e492fedeed38485264662b1933961d138d8c90e2e6d825b8d42fa00dbd3",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f636572656d6f6e79006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/ceremony",
-        "output_hex": "2a0502eae390e0b3c208e6b4dc4563f65692d46ec70aaf2b36e1bcc233acd1a4"
+        "output_hex": "2a0502eae390e0b3c208e6b4dc4563f65692d46ec70aaf2b36e1bcc233acd1a4",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f657363726f77006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/escrow",
-        "output_hex": "c3ca44ac8b406f9953c9f54cd5dcb912daa90c41a52b2b7d8e448bb2c15d09f3"
+        "output_hex": "c3ca44ac8b406f9953c9f54cd5dcb912daa90c41a52b2b7d8e448bb2c15d09f3",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f6b6376006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/kcv",
-        "output_hex": "8db8e1dd96758b774c5c365042f31e01048251c5d7ae50298d4f6c8d3de9da1d"
+        "output_hex": "8db8e1dd96758b774c5c365042f31e01048251c5d7ae50298d4f6c8d3de9da1d",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f636f6e74656e742f696e6e65722d6c61796572006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/content/inner-layer",
-        "output_hex": "5c6e36a4c75ee8dd10d0b744e8f4a2b8be6bf30870837396bcc8258f93b5a776"
+        "output_hex": "5c6e36a4c75ee8dd10d0b744e8f4a2b8be6bf30870837396bcc8258f93b5a776",
+        "role": "generic_cell_bound_label"
       },
       {
         "info_hex": "657665726d61747465722f6c6f636b2f76312f636f6e74656e742f6d656469612d62756e646c65006162636465666768696a6b6c6d6e6f7000000001",
+        "input_role": "stand_in_key",
         "label": "evermatter/lock/v1/content/media-bundle",
-        "output_hex": "380c86976a42dd1a90d417585e8b44f2ede6d20b607c39223d44607e771de0eb"
+        "output_hex": "380c86976a42dd1a90d417585e8b44f2ede6d20b607c39223d44607e771de0eb",
+        "role": "generic_cell_bound_label"
       }
     ],
     "cell_bound_input_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "cell_bound_input_role": "stand_in_key",
     "output_length_bytes": 32,
     "salt_hex": "0000000000000000000000000000000000000000000000000000000000000000",
     "signin_code": {
@@ -182,7 +201,9 @@
       },
       "code": "AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4",
       "code_bytes_hex": "000102030405060708090a0b0c0d0e0f",
+      "input_role": "real_code_bytes",
       "label": "evermatter/lock/v1/signin/code",
+      "role": "purpose_specific_vector",
       "typed_form": " aaaq-eaye-auda-ocaj-bifq-ydio-b4 ",
       "vectors": [
         {
@@ -544,9 +565,11 @@
         "additional_data_hex": "657665726d61747465722f6c6f636b2f76312f777261702d6161640001636f6e746163745f636f6465006162636465666768696a6b6c6d6e6f7000000001",
         "ciphertext_hex": "1addfd185e834b747272b8c7de6465062173c5cf1329ffe45bbcba5d101a450b",
         "envelope_hex": "01d0d1d2d3d4d5d6d7d8d9dadb1addfd185e834b747272b8c7de6465062173c5cf1329ffe45bbcba5d101a450b1558c228638e4a6e0c8bd6485d7bbc0b",
+        "input_role": "real_code_bytes",
         "key_input_hex": "101112131415161718191a1b1c1d1e1f",
         "key_source": "decoded_contact_code",
         "nonce_hex": "d0d1d2d3d4d5d6d7d8d9dadb",
+        "role": "purpose_specific_vector",
         "tag_hex": "1558c228638e4a6e0c8bd6485d7bbc0b",
         "wrap_key_hex": "f8c2b0ca67e69f916825f5b5bd0a9c010ed237338d2e565778242ccf708cc435",
         "wrap_label": "evermatter/lock/v1/wrap/code"
@@ -555,9 +578,11 @@
         "additional_data_hex": "657665726d61747465722f6c6f636b2f76312f777261702d616164000170617373776f7264006162636465666768696a6b6c6d6e6f7000000001",
         "ciphertext_hex": "aec2fcbdb026ca7cebfa7232a79b5c95dfee2a9abb9867be9246bf396a2112b2",
         "envelope_hex": "01909192939495969798999a9baec2fcbdb026ca7cebfa7232a79b5c95dfee2a9abb9867be9246bf396a2112b274f9d4bc30a113e1cd7bb2a26bad35ef",
+        "input_role": "real_argon2id_output",
         "key_input_hex": "9222dde53d316c6332d1ac92a8156c037117480fba5b7fa19f2e173c1901f1fa",
         "key_source": "argon2id_output",
         "nonce_hex": "909192939495969798999a9b",
+        "role": "purpose_specific_vector",
         "tag_hex": "74f9d4bc30a113e1cd7bb2a26bad35ef",
         "wrap_key_hex": "b7f1a6f7ca734e8be7bc84fb81bc4aecbcfa8cb1201db5c4bf5c03076ca5b610",
         "wrap_label": "evermatter/lock/v1/wrap/password"
@@ -566,9 +591,11 @@
         "additional_data_hex": "657665726d61747465722f6c6f636b2f76312f777261702d61616400017072665f706173736b6579006162636465666768696a6b6c6d6e6f7000000001",
         "ciphertext_hex": "ed78f16218d45006708ee6cb1eea559b7d98f30886c44bc068e1c58b31ad11e9",
         "envelope_hex": "01808182838485868788898a8bed78f16218d45006708ee6cb1eea559b7d98f30886c44bc068e1c58b31ad11e93564e1cdcf92f9ad263ae84a7d482939",
+        "input_role": "real_prf_output",
         "key_input_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
-        "key_source": "fixed_prf_output",
+        "key_source": "prf_output",
         "nonce_hex": "808182838485868788898a8b",
+        "role": "purpose_specific_vector",
         "tag_hex": "3564e1cdcf92f9ad263ae84a7d482939",
         "wrap_key_hex": "8f01113cfa89b32acddf3f67207898a1596ecd809d9f39fc72b955f693b6c370",
         "wrap_label": "evermatter/lock/v1/wrap/prf"
@@ -577,9 +604,11 @@
         "additional_data_hex": "657665726d61747465722f6c6f636b2f76312f777261702d61616400017265636f766572795f636f6465006162636465666768696a6b6c6d6e6f7000000001",
         "ciphertext_hex": "9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda",
         "envelope_hex": "01707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a93",
+        "input_role": "real_code_bytes",
         "key_input_hex": "000102030405060708090a0b0c0d0e0f",
         "key_source": "decoded_recovery_code",
         "nonce_hex": "707172737475767778797a7b",
+        "role": "purpose_specific_vector",
         "tag_hex": "5281e2139281a7070c1856d1f4e64a93",
         "wrap_key_hex": "22c3254ec7793c35576d85c3c3e318dca80ea2bfa37ea54ec1864766ba74f7d9",
         "wrap_label": "evermatter/lock/v1/wrap/code"
@@ -593,7 +622,7 @@
         "base_purpose": "recovery_code",
         "cell_id": "bcdefghijklmnopq",
         "envelope_hex": "01707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a93",
-        "expected": "authentication_failure",
+        "expected_failure_stage": "authentication",
         "key_version": 1,
         "name": "wrong_cell_id",
         "purpose": "recovery_code",
@@ -604,7 +633,7 @@
         "base_purpose": "recovery_code",
         "cell_id": "abcdefghijklmnop",
         "envelope_hex": "01707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a93",
-        "expected": "authentication_failure",
+        "expected_failure_stage": "authentication",
         "key_version": 1,
         "name": "wrong_purpose",
         "purpose": "contact_code",
@@ -615,7 +644,7 @@
         "base_purpose": "recovery_code",
         "cell_id": "abcdefghijklmnop",
         "envelope_hex": "01707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a93",
-        "expected": "authentication_failure",
+        "expected_failure_stage": "authentication",
         "key_version": 2,
         "name": "wrong_version",
         "purpose": "recovery_code",
@@ -626,7 +655,7 @@
         "base_purpose": "recovery_code",
         "cell_id": "abcdefghijklmnop",
         "envelope_hex": "81707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a93",
-        "expected": "format_refusal",
+        "expected_failure_stage": "format_byte",
         "key_version": 1,
         "name": "flipped_format_byte",
         "purpose": "recovery_code",
@@ -637,13 +666,27 @@
         "base_purpose": "recovery_code",
         "cell_id": "abcdefghijklmnop",
         "envelope_hex": "01707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a",
-        "expected": "length_refusal",
+        "expected_failure_stage": "length",
         "key_version": 1,
         "name": "wrong_length",
         "purpose": "recovery_code",
         "wrap_key_hex": "22c3254ec7793c35576d85c3c3e318dca80ea2bfa37ea54ec1864766ba74f7d9"
       }
     ],
-    "plaintext_root_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+    "plaintext_root_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "transport": {
+      "encoding": "unpadded base64url of the 61 envelope bytes",
+      "envelope_hex": "01707172737475767778797a7b9b5fb2b9b063e37d6ab1de7a3e0b463bea0c90690cf2d9b9adb3b5a545263bda5281e2139281a7070c1856d1f4e64a93",
+      "purpose": "recovery_code",
+      "refused_cases": [
+        {
+          "name": "padded_base64url",
+          "reason": "wrap transport must be unpadded base64url",
+          "refuse_before_decoding": true,
+          "transport": "AXBxcnN0dXZ3eHl6e5tfsrmwY-N9arHeej4LRjvqDJBpDPLZua2ztaVFJjvaUoHiE5KBpwcMGFbR9OZKkw=="
+        }
+      ],
+      "unpadded_base64url": "AXBxcnN0dXZ3eHl6e5tfsrmwY-N9arHeej4LRjvqDJBpDPLZua2ztaVFJjvaUoHiE5KBpwcMGFbR9OZKkw"
+    }
   }
 }

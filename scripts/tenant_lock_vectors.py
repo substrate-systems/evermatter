@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import re
 import unicodedata
@@ -251,13 +253,38 @@ def seal_wrap(wrap_key: bytes, nonce: bytes, purpose: str) -> bytes:
     return bytes([FORMAT_BYTE]) + nonce + encrypted
 
 
+class WrapFailure(ValueError):
+    def __init__(self, stage: str, message: str):
+        super().__init__(message)
+        self.stage = stage
+
+
 def open_wrap(envelope: bytes, wrap_key: bytes, purpose: str, cell_id: str, version: int) -> bytes:
     if len(envelope) != 61:
-        raise ValueError("wrap envelope must be 61 bytes")
+        raise WrapFailure("length", "wrap envelope must be 61 bytes")
     if envelope[0] != FORMAT_BYTE:
-        raise ValueError("wrap envelope format byte must be 01")
+        raise WrapFailure("format_byte", "wrap envelope format byte must be 01")
     nonce = envelope[1:13]
-    return AESGCM(wrap_key).decrypt(nonce, envelope[13:], wrap_aad(purpose, cell_id, version))
+    try:
+        return AESGCM(wrap_key).decrypt(nonce, envelope[13:], wrap_aad(purpose, cell_id, version))
+    except InvalidTag as error:
+        raise WrapFailure("authentication", "wrap envelope authentication failed") from error
+
+
+def encode_wrap_transport(envelope: bytes) -> str:
+    return base64.urlsafe_b64encode(envelope).decode("ascii").rstrip("=")
+
+
+def decode_wrap_transport(transport: str) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9_-]*", transport):
+        raise ValueError("wrap transport must be unpadded base64url")
+    if len(transport) % 4 == 1:
+        raise ValueError("wrap transport has an invalid base64url length")
+    padding = "=" * (-len(transport) % 4)
+    try:
+        return base64.urlsafe_b64decode(transport + padding)
+    except (binascii.Error, ValueError) as error:
+        raise ValueError("wrap transport must be valid base64url") from error
 
 
 def validate_prf_output(output: bytes) -> None:
@@ -336,6 +363,8 @@ def render_vectors() -> dict[str, object]:
         hkdf_cases.append(
             {
                 "label": label,
+                "role": "generic_cell_bound_label",
+                "input_role": "stand_in_key",
                 "info_hex": info.hex(),
                 "output_hex": hkdf_sha256(ROOT_KEY, info).hex(),
             }
@@ -444,9 +473,7 @@ def render_vectors() -> dict[str, object]:
     password_whitespace_cases = []
     for name, typed_password in password_whitespace_specs:
         whitespace_output, whitespace_normalised = derive_password(typed_password)
-        whitespace_wrap_key = derive_cell_key(
-            whitespace_output, "evermatter/lock/v1/wrap/password"
-        )
+        whitespace_wrap_key = derive_cell_key(whitespace_output, "evermatter/lock/v1/wrap/password")
         whitespace_check_seed = derive_cell_key(
             whitespace_output, "evermatter/lock/v1/check/password"
         )
@@ -480,13 +507,17 @@ def render_vectors() -> dict[str, object]:
 
     wrap_inputs = {
         "prf_passkey": {
-            "key_source": "fixed_prf_output",
+            "role": "purpose_specific_vector",
+            "input_role": "real_prf_output",
+            "key_source": "prf_output",
             "key_input_hex": PRF_OUTPUT.hex(),
             "wrap_label": "evermatter/lock/v1/wrap/prf",
             "wrap_key_hex": prf_wrap_key.hex(),
             "nonce_hex": PRF_NONCE.hex(),
         },
         "password": {
+            "role": "purpose_specific_vector",
+            "input_role": "real_argon2id_output",
             "key_source": "argon2id_output",
             "key_input_hex": password_output.hex(),
             "wrap_label": "evermatter/lock/v1/wrap/password",
@@ -494,6 +525,8 @@ def render_vectors() -> dict[str, object]:
             "nonce_hex": PASSWORD_NONCE.hex(),
         },
         "recovery_code": {
+            "role": "purpose_specific_vector",
+            "input_role": "real_code_bytes",
             "key_source": "decoded_recovery_code",
             "key_input_hex": RECOVERY_CODE_BYTES.hex(),
             "wrap_label": "evermatter/lock/v1/wrap/code",
@@ -501,6 +534,8 @@ def render_vectors() -> dict[str, object]:
             "nonce_hex": RECOVERY_NONCE.hex(),
         },
         "contact_code": {
+            "role": "purpose_specific_vector",
+            "input_role": "real_code_bytes",
             "key_source": "decoded_contact_code",
             "key_input_hex": CONTACT_CODE_BYTES.hex(),
             "wrap_label": "evermatter/lock/v1/wrap/code",
@@ -531,6 +566,31 @@ def render_vectors() -> dict[str, object]:
         if open_wrap(envelope, keys[purpose], purpose, CELL_ID, ROOT_KEY_VERSION) != ROOT_KEY:
             raise ValueError(f"the {purpose} wrap did not round-trip")
 
+    recovery_transport = encode_wrap_transport(envelopes["recovery_code"])
+    padded_recovery_transport = base64.urlsafe_b64encode(envelopes["recovery_code"]).decode("ascii")
+    if decode_wrap_transport(recovery_transport) != envelopes["recovery_code"]:
+        raise ValueError("the unpadded wrap transport did not round-trip")
+    try:
+        decode_wrap_transport(padded_recovery_transport)
+    except ValueError as error:
+        padded_transport_reason = str(error)
+    else:
+        raise ValueError("the padded wrap transport was accepted")
+    wrap_transport = {
+        "purpose": "recovery_code",
+        "encoding": "unpadded base64url of the 61 envelope bytes",
+        "envelope_hex": envelopes["recovery_code"].hex(),
+        "unpadded_base64url": recovery_transport,
+        "refused_cases": [
+            {
+                "name": "padded_base64url",
+                "transport": padded_recovery_transport,
+                "refuse_before_decoding": True,
+                "reason": padded_transport_reason,
+            }
+        ],
+    }
+
     negative_cases = []
     negative_specs = [
         (
@@ -539,7 +599,7 @@ def render_vectors() -> dict[str, object]:
             "recovery_code",
             NEGATIVE_CELL_ID,
             ROOT_KEY_VERSION,
-            "authentication_failure",
+            "authentication",
         ),
         (
             "wrong_purpose",
@@ -547,7 +607,7 @@ def render_vectors() -> dict[str, object]:
             "contact_code",
             CELL_ID,
             ROOT_KEY_VERSION,
-            "authentication_failure",
+            "authentication",
         ),
         (
             "wrong_version",
@@ -555,7 +615,7 @@ def render_vectors() -> dict[str, object]:
             "recovery_code",
             CELL_ID,
             2,
-            "authentication_failure",
+            "authentication",
         ),
         (
             "flipped_format_byte",
@@ -563,7 +623,7 @@ def render_vectors() -> dict[str, object]:
             "recovery_code",
             CELL_ID,
             ROOT_KEY_VERSION,
-            "format_refusal",
+            "format_byte",
         ),
         (
             "wrong_length",
@@ -571,14 +631,15 @@ def render_vectors() -> dict[str, object]:
             "recovery_code",
             CELL_ID,
             ROOT_KEY_VERSION,
-            "length_refusal",
+            "length",
         ),
     ]
-    for name, envelope, purpose, cell_id, version, expected in negative_specs:
+    for name, envelope, purpose, cell_id, version, expected_stage in negative_specs:
         try:
             open_wrap(envelope, recovery_wrap_key, purpose, cell_id, version)
-        except (InvalidTag, ValueError):
-            pass
+        except WrapFailure as error:
+            if error.stage != expected_stage:
+                raise ValueError(f"negative case {name} failed at {error.stage}") from error
         else:
             raise ValueError(f"negative case {name} unexpectedly authenticated")
         negative_cases.append(
@@ -591,7 +652,7 @@ def render_vectors() -> dict[str, object]:
                 "cell_id": cell_id,
                 "key_version": version,
                 "additional_data_hex": wrap_aad(purpose, cell_id, version).hex(),
-                "expected": expected,
+                "expected_failure_stage": expected_stage,
             }
         )
 
@@ -689,8 +750,11 @@ def render_vectors() -> dict[str, object]:
             "salt_hex": bytes(32).hex(),
             "output_length_bytes": 32,
             "cell_bound_input_hex": ROOT_KEY.hex(),
+            "cell_bound_input_role": "stand_in_key",
             "cell_bound_cases": hkdf_cases,
             "signin_code": {
+                "role": "purpose_specific_vector",
+                "input_role": "real_code_bytes",
                 "label": SIGNIN_CODE_LABEL,
                 "code": recovery_code,
                 "code_bytes_hex": RECOVERY_CODE_BYTES.hex(),
@@ -718,6 +782,7 @@ def render_vectors() -> dict[str, object]:
             "format_byte_hex": f"{FORMAT_BYTE:02x}",
             "envelope_length_bytes": 61,
             "cases": wrap_inputs,
+            "transport": wrap_transport,
             "negative_cases": negative_cases,
         },
         "password": {
