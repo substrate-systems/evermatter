@@ -49,7 +49,7 @@ When the login or the store cannot be verified within one round, the service SHA
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first. Each named line SHALL open with the sentence the agent tells the person, naming the save plainly. The rest SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear in the line. It SHALL put each save's reference, code, tool and the refusal's own words in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
+After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
 
 #### Scenario: A failed save is named until it is cleared
 
@@ -137,7 +137,7 @@ A queued failure SHALL leave the notice when its own call runs again, applies, a
 
 ### Requirement: A named line says only what the agent can do with that save
 
-The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. No error code or raw refusal text SHALL appear. A failed save's line SHALL tell the agent to correct the cause and send the save again. It SHALL also say that the agent can prepare the failed one's dismissal after the corrected save lands. For a not-confirmed save, it SHALL tell the agent to read the target and check whether the save landed before resending. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again". The dismissal sentence SHALL appear in the notice and in the reply's `user_summary`.
+The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again".
 
 #### Scenario: A failed save says to correct it and how it is dismissed
 
@@ -206,12 +206,20 @@ A caller SHALL redeem a kept save of another sign-in of its client registration 
 
 ### Requirement: Naming failed saves reads a bounded number of rows
 
-The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes it holds. It SHALL consider the caller's own scopes and at most 64 further holding scopes in sort order. It SHALL rank each candidate scope with at most two indexed seeks. It SHALL then read each of the eight newest scopes with at most two indexed seeks. A failed seek reads at most five rows; a kept seek reads at most five rows plus the rows still in grace. The read SHALL NOT query once per save. A reply SHALL wait at most 50 ms for its refresh, which SHALL read the names inside a bound of its own; one whose names run past it SHALL keep its counts, go without names, warn and retry them after 5 s.
+The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes it holds. It SHALL consider the caller's own scopes and at most 64 further holding scopes in sort order. Ranking a scope SHALL take at most two indexed seeks. Reading one of the eight newest scopes SHALL take at most two indexed seeks. The read SHALL NOT query once per save. A reply SHALL wait at most 50 ms for a bounded refresh.
 
 #### Scenario: Names add no per-save query
 
 - **WHEN** the registration holds fifty failed saves instead of seven
 - **THEN** one notice read runs the same number of statements
+
+#### Scenario: Name reads stay within their seeks
+
+- **WHEN** scopes of the registration hold failed and kept saves
+- **THEN** ranking a scope takes at most two indexed seeks
+- **AND** reading one of the eight newest scopes takes at most two indexed seeks
+- **AND** a failed seek reads at most five rows
+- **AND** a kept seek reads at most five rows plus the rows in grace
 
 #### Scenario: Names that run past the bound are dropped, not the counts
 
