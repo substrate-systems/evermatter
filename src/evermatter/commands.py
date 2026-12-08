@@ -18431,19 +18431,13 @@ def _cloud_previews_selected() -> bool:
 #: One operation of a served command withheld from a Cloud cell, keyed (command, action), with why.
 #: Each entry lifts when the cell selects the engine that serves the action; until then the
 #: surface cannot even spell it, so a search's media_view move is never offered for it.
+#: One map from the withheld action to its reason and the engine selection that lifts it —
+#: two parallel maps with the same keys would drift on the next engine.
 CLOUD_WITHHELD_ACTIONS = MappingProxyType({
-    ("read_media", "image"): "the cell is not running the image-view engine",
-    ("read_media", "video"): "the cell is not running the video-frames engine",
-    ("read_media", "preview"): "the cell is not running the previews engine",
+    ("read_media", "image"): ("the cell is not running the image-view engine", _cloud_images_selected),
+    ("read_media", "video"): ("the cell is not running the video-frames engine", _cloud_frames_selected),
+    ("read_media", "preview"): ("the cell is not running the previews engine", _cloud_previews_selected),
 })
-
-
-def _withheld_action_lifted(key: tuple[str, str]) -> bool:
-    return {
-        ("read_media", "image"): _cloud_images_selected,
-        ("read_media", "video"): _cloud_frames_selected,
-        ("read_media", "preview"): _cloud_previews_selected,
-    }[key]()
 
 
 def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExclusion, ...]:
@@ -18496,8 +18490,8 @@ def product_commands_for(
 
 def _without_cloud_withheld_actions(command: Command) -> Command:
     withheld = {
-        key: reason for key, reason in CLOUD_WITHHELD_ACTIONS.items()
-        if not _withheld_action_lifted(key)
+        key: reason for key, (reason, lifted) in CLOUD_WITHHELD_ACTIONS.items()
+        if not lifted()
     }
     if not any(name == command.name for name, _action in withheld):
         return command
