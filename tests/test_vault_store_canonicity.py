@@ -305,6 +305,58 @@ def test_a_superseded_copy_resolves_to_the_recorded_path_not_a_hash_twin(stored,
     assert resolved["canonicity_resolution"]["original_path"] == true_page
 
 
+def rename_outside(committer, src, dst, raw):
+    """An outside rename as the importer records it: the new record and the old one's removal."""
+    write.commit(
+        committer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR,
+            "an outside rename",
+            puts=(write.PagePut(dst + ".md", companion(dst, raw)),),
+            deletes=(write.PageDelete(src + ".md"),),
+            binaries=(write.BinaryRecord(dst, sha(raw), len(raw)),),
+            binary_deletes=(write.BinaryDelete(src, on_disk=True),),
+        ),
+    )
+
+
+def test_a_superseded_copy_follows_an_outside_rename_of_its_original_by_hash(stored, writer):  # noqa: F811
+    """The recorded original moved outside Evermatter; its sole hash match is the original."""
+    from evermatter import commands
+
+    copy_page, _ = write_pair(writer)
+    moved = "Knowledge Base/Notes/renamed-true-image.png"
+    rename_outside(writer, TRUE_BIN, moved, TRUE_BYTES)
+
+    resolved = commands.op_get(stored, copy_page)
+
+    assert resolved["path"] == moved + ".md"
+    assert resolved["canonicity_resolution"]["original_path"] == moved + ".md"
+
+
+def test_a_moved_original_with_a_hash_twin_leaves_the_copy_unresolved(stored, writer):  # noqa: F811
+    """With the recorded path gone and two originals sharing the hash, no guess is made."""
+    from evermatter import commands
+
+    copy_page, _ = write_pair(writer)
+    twin = "Knowledge Base/Notes/aaa-twin.png"
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "a twin of the original's bytes",
+            puts=(write.PagePut(twin + ".md", companion(twin, TRUE_BYTES)),),
+            binaries=(write.BinaryRecord(twin, sha(TRUE_BYTES), len(TRUE_BYTES)),),
+        ),
+    )
+    rename_outside(writer, TRUE_BIN, "Knowledge Base/Notes/renamed-true-image.png", TRUE_BYTES)
+
+    exact = commands.op_get(stored, copy_page)
+
+    assert exact["path"] == copy_page
+    assert "canonicity_resolution" not in exact
+
+
 def test_store_open_repairs_rows_an_older_build_left_out_of_step(stored):  # noqa: F811
     from evermatter.collection_store.writer import CollectionWriter
 

@@ -360,8 +360,15 @@ def true_original(conn: Connection, rel: str) -> Resolution | None:
                 (parent_path,),
             ).fetchone()
             if target is None:
-                # The recorded original is gone: unknown stays visible rather than a hash guess.
-                return None
+                # The recorded original is gone: follow its hash only to a sole original, never a twin.
+                twins = conn.execute(
+                    f"SELECT path, derivation, derived_from_sha256, superseded_revision, derived_from_path "
+                    f"FROM {TABLE} WHERE sha256 = ? AND derivation = 'original' LIMIT 2",
+                    (parent_hash,),
+                ).fetchall()
+                if len(twins) != 1:
+                    return None
+                target = twins[0]
         else:
             if not isinstance(parent_hash, str) or not parent_hash:
                 return None
