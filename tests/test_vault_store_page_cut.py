@@ -9,16 +9,24 @@ same caller gets once the withheld pages are deleted.
 # ruff: noqa: F811
 from __future__ import annotations
 
+import os
+import sqlite3
+from pathlib import Path
+
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import write_pages
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_surface import READ_INVOCATIONS
 from test_vault_store_read_write import stored  # noqa: F401
-from test_vault_store_readers import restrict_external
+from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_visibility_parity import delete_pages, external_answer
+from test_vault_store_write_path import revision
 
 from evermatter.collection_store import connection
-from evermatter.vault_store import rederive
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import admitted_view
+from evermatter.governance.principal import request_scope
+from evermatter.vault_store import derivation, read, rederive, write
 
 FIND = READ_INVOCATIONS["find"]
 FIND_ARGUMENTS = {"query": "orchard pruning", "limit": 10, "rerank": False}
@@ -114,3 +122,69 @@ def test_a_restricted_find_keeps_its_answer_while_admission_rows_backfill(vault)
     assert {hit["path"] for hit in current} == released.keys()
     # The window's reply also says that a background pass is checking the stored rows.
     assert backfilling["hits"] == current
+
+
+def commit_page(root, path, text):
+    """Commit one page post-migration and derive its rows, as the store thread would."""
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        bound = CollectionWriter(root, handle)
+        write.commit(bound, write.StoreChange(
+            write.Origin.GOVERNED, "page-cut restore test",
+            puts=(write.PagePut(path, text.encode()),),
+        ))
+        derivation.drain(root, bound)
+
+
+def backup_store(root, backup):
+    """Copy the live store consistently, as an out-of-process backup would."""
+    source = sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)
+    try:
+        target = sqlite3.connect(backup)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+
+
+def restore_store(root, backup):
+    """Put the backup back as another file, with no WAL of the store it replaces."""
+    store = connection.store_path(root)
+    for suffix in ("-wal", "-shm"):
+        Path(str(store) + suffix).unlink(missing_ok=True)
+    os.replace(backup, store)
+
+
+def external_named_cut(root):
+    """The external caller's named-page cut in one request snapshot."""
+    with request_scope(EXTERNAL), read.request_snapshot(root):
+        cut = read.page_cut(root, "named_pages")
+        assert cut is not None
+        return cut
+
+
+def test_a_store_restored_out_of_process_reuses_no_kept_page_cut(vault, tmp_path):
+    """The live store adds a visible page at one revision and its cut is kept. Restoring the
+    backup and adding another visible page reaches the same revision, but the kept cut must not
+    decide the second store: it lacks the page that the restored store now holds."""
+    released = {"Knowledge Base/Notes/Grove/Orchard.md": note("Orchard", "Orchard notes.")}
+    withheld = {"Knowledge Base/Notes/Shed/Ledger.md": note("Ledger", "Ledger page.", SECRET_TAG)}
+    store_vault(vault, released, withheld)
+    backup = tmp_path / "store-backup.sqlite"
+    backup_store(vault, backup)
+    peach = "Knowledge Base/Notes/Grove/Cache Peach.md"
+    plum = "Knowledge Base/Notes/Grove/Cache Plum.md"
+
+    commit_page(vault, peach, note("Cache Peach", "cachefruit"))
+    diverged = revision(vault)
+    first = external_named_cut(vault)
+    assert peach in first.paths
+    assert admitted_view._KEPT_CUTS
+
+    restore_store(vault, backup)
+    commit_page(vault, plum, note("Cache Plum", "cachefruit"))
+    assert revision(vault) == diverged
+    restored = external_named_cut(vault)
+    assert restored is not first
+    assert plum in restored.paths

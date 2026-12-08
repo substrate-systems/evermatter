@@ -361,6 +361,7 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     does a view that `decides_by_page` refuses: while admission rows are behind, or when the view withholds every
     page at once, the reader filters as it did before the cut.
     """
+    from ..collection_store import schema
     from ..governance.egress import LEVEL_FULL
     from . import rederive
 
@@ -373,10 +374,11 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
         return None
     # What names the rows that the cut reads at this snapshot: a commit, a derivation or registry batch moves the
     # revision, and a scope-set pass batch its own count (`rederive.SCOPE_ROWS`). `changed_at` tells a store that
-    # was set up again from one whose revisions it repeats.
+    # was set up again from one whose revisions it repeats, and the instance a restore that continues the file.
     store = conn.execute(
-        "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
-        (rederive.SCOPE_ROWS,),
+        "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?), "
+        "(SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
+        (rederive.SCOPE_ROWS, schema.META_INSTANCE_ID),
     ).fetchone()
 
     def read() -> dict[str, frozenset[str]]:

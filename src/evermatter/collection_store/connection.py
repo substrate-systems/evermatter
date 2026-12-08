@@ -1244,6 +1244,11 @@ def _file_identity(path: Path) -> tuple[int, int]:
     return status.st_dev, status.st_ino
 
 
+def store_file_identity(path: Path) -> tuple[int, int]:
+    """The process-local device and inode of the store file, for caches that must not outlive its replacement."""
+    return _file_identity(path)
+
+
 def _recorded_version(conn: sqlite3.Connection) -> int:
     """The schema version a store records, read from ``store_meta`` alone so a head reader may ask.
 

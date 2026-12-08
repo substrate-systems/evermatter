@@ -20,8 +20,8 @@ subject, and `stale_level` decides the resulting scope set once for each distinc
 answering row and no named exception: it is absent, at level 0.
 
 A page cut (D9) outlives its request only in `_KEPT_CUTS`, whose key holds every input that the cut's statement
-reads: the store's rows at one stamp, the levels that the view decided from them, and what the stale route decides
-a stored subject from.
+reads: the store file and its rows at one stamp, the levels that the view decided from them, and what the stale
+route decides a stored subject from.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ class PageCut:
         return digest
 
 
-#: Page cuts kept across requests: (vault, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
+#: Page cuts kept across requests: (vault, store file, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
 #: the cut of each floor. The cuts' statement reads the store's rows, the view's four values and, on the stale route,
 #: the policy that the epoch digests and the caller's terms of `egress.scope_set_level`. So a caller whose levels
 #: change, a commit and a scope-set pass batch each read cuts of their own. Each entry holds path sets the size of the
@@ -291,8 +291,17 @@ class AdmittedView:
             route = None if basis is None else (
                 basis.who.audience_id, basis.purpose, tuple(sorted(basis.denied)), basis.grants_hash,
             )
-            key = None if store is None else (
-                str(self._root), store, self._epoch, self._fill, self._sets, self._over, route,
+            file_identity = None
+            if store is not None:
+                from ..collection_store.connection import store_file_identity, store_path
+
+                try:
+                    file_identity = store_file_identity(store_path(self._root))
+                except OSError:
+                    file_identity = None
+            # A raw restore replaces the file; when its identity cannot be read, no cut is safe to reuse.
+            key = None if store is None or file_identity is None else (
+                str(self._root), file_identity, store, self._epoch, self._fill, self._sets, self._over, route,
             )
             cuts = None
             if key is not None:
