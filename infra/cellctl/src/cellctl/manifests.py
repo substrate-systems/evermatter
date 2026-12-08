@@ -319,8 +319,9 @@ JOB_MEMORY_LIMIT_MIB = 1024
 # preserved-image-access, "Agents see stored images as image content": a Cloud
 # cell decodes each image in a bounded child): the child's
 # whole cap, measured against the image pixel ceiling with margin. It must
-# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB):
-# the scheduler sees the same number the child's VmData limit enforces.
+# equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB),
+# which the child's VmData limit enforces. The scheduler sees the raised
+# value below, not this number.
 IMAGE_VIEW_MEMORY_MIB = 1024
 # The fraction of the pod's cgroup limit the media brakes admit work under —
 # media_brakes' default admission fraction, tied to it by test.
