@@ -211,7 +211,9 @@ def _users_on_linux(roots: list[str]) -> list[str]:
             paths = [os.readlink(f"/proc/{entry.name}/cwd")]
             paths += [os.readlink(fd.path) for fd in os.scandir(f"/proc/{entry.name}/fd")]
             if _under_any(paths, roots):
-                found.append(f"pid {entry.name} ({Path(f'/proc/{entry.name}/comm').read_text().strip()})")
+                # A process name may not be UTF-8; `replace` keeps it printable instead of failing the scan.
+                comm = Path(f"/proc/{entry.name}/comm").read_text(encoding="utf-8", errors="replace").strip()
+                found.append(f"pid {entry.name} ({comm})")
         except OSError:  # the process ended, or is not readable: neither holds our data
             continue
     return found
