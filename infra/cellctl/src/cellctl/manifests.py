@@ -1420,8 +1420,13 @@ FACE_INDEX_BACKUP_EXCLUDES = tuple(
 # restore-original-from-operator-offer D8: a pending kept copy holds an original's full bytes, which the backup already
 # holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
 ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = ("/data/host/.local/state/exomem/state/*/original-fixity/*.kept",)
-STATE_BACKUP_EXCLUDES = (
-    *CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES,
+# A cell keeps its state under the old or the new name until its state moves, so every exclude covers both.
+# Mirrors `cell_backup`, which excludes under `machine_paths.NAME` and `LEGACY_NAME`; cellctl cannot import it.
+_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
+STATE_BACKUP_EXCLUDES = tuple(
+    pattern.replace(_OLD_STATE_HOME, home, 1)
+    for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
+    for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
 )
 
 

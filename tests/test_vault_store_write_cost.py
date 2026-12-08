@@ -12,6 +12,7 @@ that changes no registry input.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -775,11 +776,51 @@ def test_a_store_save_replaces_an_enrichment_memo_whose_context_is_no_longer_res
         # What a commit or a derivation batch leaves behind: the same census under a new context
         # object, which retires the context — and the census point — the memo stands at.
         semantic_contract._CORPUS_CONTEXT_CACHE[cache_key] = (census, replace(resident))
-    # The census point the gate compared before it ordered on residency: one a closed lineage
-    # recorded, so it outranks every point the store ahead of it can reach. The residency rule
-    # never reads it; the old gate kept the memo over every later build's.
-    superseded = (*stale[:4], 1 << 40)
-    semantic_contract._ENRICHED_CONTEXT_MEMO[memo_key] = superseded
+    # The memo the closed lineage left stays installed; the resident replacement just retired
+    # its context, which the old gate's census-point comparison could not see.
+    superseded = stale
     create(served, "Probe")
     kept = semantic_contract._ENRICHED_CONTEXT_MEMO[memo_key]
     assert kept is not superseded and kept[0] is not superseded[0], (kept, superseded)
+
+
+@pytest.mark.timeout(300)
+def test_a_store_save_leaves_a_memo_whose_context_is_resident_for_another_build(
+    served, writer, corpus_cache_on, monkeypatch, caplog  # noqa: F811
+):
+    """The write gate's supersede arm: a build that finished on a retired context does not
+    overwrite the memo of the context that is resident now — ``kept`` reports ``superseded``
+    and the resident memo stays installed."""
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    grow(writer, 1, 40, on_disk=served)
+    edit(served, create(served, "Warm-up"))
+    cache_key = semantic_contract._corpus_cache_key(served)
+    (memo_key,), = (
+        (key,) for key in semantic_contract._ENRICHED_CONTEXT_MEMO if key[0] == cache_key
+    )
+    enrich_page_state = semantic_contract.enrich_page_state
+    installed = {}
+
+    def install_resident_memo(root, state, *args, **kwargs):
+        # A rival build's commit lands under this build: a fresh resident context object and a
+        # memo already keyed to it — what a faster publisher leaves for the same memo key.
+        with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
+            if not installed:
+                census, resident = semantic_contract._CORPUS_CONTEXT_CACHE[cache_key]
+                moved = (census, replace(resident))
+                semantic_contract._CORPUS_CONTEXT_CACHE[cache_key] = moved
+                for key, memo in list(semantic_contract._ENRICHED_CONTEXT_MEMO.items()):
+                    if key[0] == cache_key:
+                        installed[key] = (moved[1], *memo[1:])
+                        semantic_contract._ENRICHED_CONTEXT_MEMO[key] = installed[key]
+        return enrich_page_state(root, state, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "enrich_page_state", install_resident_memo)
+    caplog.set_level(logging.INFO, logger="evermatter.semantic_contract")
+    create(served, "Probe")
+    assert installed, "the save enriched no page, so the mid-build commit never landed"
+    kept = semantic_contract._ENRICHED_CONTEXT_MEMO[memo_key]
+    assert kept is installed[memo_key], "the resident context's memo was overwritten by the retired build"
+    assert any(
+        "kept=superseded" in record.getMessage() for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]
