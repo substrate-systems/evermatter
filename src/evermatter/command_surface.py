@@ -1570,7 +1570,7 @@ def gateway_app_origin() -> str | None:
     if dependencies is None:
         return None
     try:
-        value = dependencies.get_http_headers().get(cloud_cell.GATEWAY_APP_ORIGIN_HEADER)
+        value = wire_headers.read(dependencies.get_http_headers().get, cloud_cell.GATEWAY_APP_ORIGIN_HEADER)
     except (LookupError, RuntimeError):
         return None
     if not isinstance(value, str) or not value.strip():

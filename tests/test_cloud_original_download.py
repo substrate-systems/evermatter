@@ -205,6 +205,18 @@ def test_the_cloud_tool_returns_a_signed_in_download_link_for_a_person(cell):
     assert parse_qs(urlsplit(link).query)["path"] == [path]
 
 
+def test_a_gateway_that_sends_the_renamed_app_origin_header_still_gets_a_link(cell):
+    # The gateway's header writers move to the x-evermatter- spelling; the link must not vanish then.
+    key, app, vault = cell
+    _, path = _preserved_original(vault)
+    headers = {**_mcp_origin(key, LOGIN_A), "x-evermatter-app-origin": "https://app.example.com"}
+
+    result = _cloud_tool_result(app, headers, path)
+
+    (handed,) = result["artifacts"]
+    assert handed["link"].startswith("https://app.example.com/api/evermatter/cloud/download?")
+
+
 def test_the_links_path_query_round_trips_url_active_characters(cell):
     key, app, vault = cell
     path = _preserved(vault, filename="a+b%&# c.txt").relative_to(vault).as_posix()
