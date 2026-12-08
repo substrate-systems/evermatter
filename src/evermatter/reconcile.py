@@ -432,7 +432,7 @@ def _encode_unheld(vault_root: Path, rel: str) -> _Encoded:
 
     read = _read_hashes(vault_root, [rel])
     receipts = deferred_index.snapshot(vault_root, paths={rel})
-    outcome = index_sync.refresh_embeddings(vault_root, [vault_root / rel])
+    outcome = index_sync.refresh_embeddings(vault_root, [vault_root / rel], semantic_edited=False)
     if outcome.outcome in ("completed", "accepted"):  # nosemgrep: ep-word-membership -- closed outcome set
         deferred_index.clear_receipts(vault_root, receipts)
         return _Encoded.PUBLISHED if outcome.outcome == "completed" else _Encoded.CURRENT

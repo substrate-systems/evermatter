@@ -1011,6 +1011,45 @@ def test_reconcile_reports_embeddings_disabled_in_test_env(vault: Path) -> None:
     assert rep.dry_run is False
 
 
+def test_encode_unheld_preserves_service_semantic_retry_state(vault: Path, monkeypatch) -> None:
+    """A reconcile re-embed is not a fresh edit: it must not reset bounded retry state."""
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    from evermatter import deferred_index
+
+    rel = "Knowledge Base/Notes/reconcile-retry-state.md"
+    path = vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# reconcile retry state\n", encoding="utf-8", newline="\n")
+    index_sync.clear_deferred_work(vault)
+    receipt = deferred_index.ensure_receipts(vault, [rel])[0]
+    for _ in range(4):
+        assert deferred_index.retry_semantic(
+            vault,
+            receipt,
+            failure_code="resource_budget_exceeded",
+            input_signature="prepared-input",
+            policy="prepared-policy",
+            now=1000.0,
+        )
+    before = deferred_index.snapshot(vault, paths={rel})[0]
+    assert (before.revision, before.attempt_count, before.failure_code) == (1, 4, "resource_budget_exceeded")
+    assert before.next_attempt_at > 1000.0
+    assert (before.refused_input, before.refused_policy) == ("prepared-input", "prepared-policy")
+
+    reconcile_module._encode_unheld(vault, rel)
+
+    after = deferred_index.snapshot(vault, paths={rel})[0]
+    assert (after.revision, after.attempt_count, after.failure_code) == (
+        before.revision,
+        before.attempt_count,
+        before.failure_code,
+    )
+    assert after.next_attempt_at == before.next_attempt_at
+    assert (after.refused_input, after.refused_policy) == (before.refused_input, before.refused_policy)
+
+
 def test_successful_write_reconcile_installs_exact_live_freshness_baselines(
     vault: Path,
 ) -> None:
