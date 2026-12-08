@@ -747,6 +747,29 @@ def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path
     return found
 
 
+def _env_file_binding(
+    entries: list[tuple[Path, bool]], platform: str, unit: Path
+) -> tuple[service_state_binding.Binding, list[tuple[Path, list[str]]]]:
+    """Every `EnvironmentFile=` entry merged into one binding, plus each file's lines for the
+    moving-path scan. systemd applies the files in order, so the last file to set a state root
+    setting decides the service's pin; the returned binding keeps that file's own lines so `write`
+    rewrites the file the pin came from. A `-` entry that cannot be read is skipped — that is what
+    the prefix means — and any other unreadable entry fails the whole read."""
+    binding = service_state_binding.Binding(platform, unit, "")
+    read: list[tuple[Path, list[str]]] = []
+    for env_path, ignore_errors in entries:
+        try:
+            entry = service_state_binding.read_env_file(env_path, platform)
+        except (service_state_binding.BindingError, OSError, UnicodeError):
+            if ignore_errors:
+                continue
+            raise
+        read.append((env_path, entry._lines))
+        if any(line.partition("=")[0].strip() in service_state_binding.NAMES for line in entry._lines):
+            binding = entry
+    return binding, read
+
+
 def _foreign_mentions(
     text: str,
     props: dict[str, list[str]] | None,
@@ -924,19 +947,22 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
         try:
             # A setting that cannot be read never counts as no setting: the service could start on an empty store.
             if platform == "Linux" and env_entries:
-                binding = service_state_binding.read_env_file(env_entries[-1][0], platform)
+                binding, env_reads = _env_file_binding(env_entries, platform, unit)
             elif platform == "Linux" and not has_env_file and (
                 env_pin or service_id not in MANAGED_SERVICE_NAMES
             ):
                 # No EnvironmentFile anywhere: a pin the environment carries is the whole pin, and a
                 # unit without one has no setting to read — not a second refusal for the first one's cause.
                 binding = service_state_binding.Binding(platform, unit, "")
+                env_reads = []
             else:
                 binding = service_state_binding.read(unit, platform)
+                env_reads = [(binding.path, binding._lines)]
         except (service_state_binding.BindingError, OSError, UnicodeError, ValueError, KeyError) as error:
             if platform == "Linux" and runs and not has_env_file and not env_pin:
                 # No pin anywhere means no setting: the unit follows the state home, and its state moves with it.
                 binding = service_state_binding.Binding(platform, unit, "")
+                env_reads = []
             else:
                 problems.append(
                     f"Could not read the service unit {unit} or its state root setting ({error}). "
@@ -953,8 +979,11 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
             for word in _plist_moving_args(binding._payload, pending):
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
         else:
-            for line in _env_moving_args(binding._lines, pending):
-                problems.append(f"{service_id}: {line} in {binding.path} names a path that moves; set it yourself")
+            for env_path, env_lines in env_reads:
+                for line in _env_moving_args(env_lines, pending):
+                    problems.append(
+                        f"{service_id}: {line} in {env_path} names a path that moves; set it yourself"
+                    )
         if len(problems):
             continue  # the run refuses on this unit; its state is not needed
         runtime = managed_runtime.runtime_dir(unit) if platform == "Linux" else None

@@ -1540,6 +1540,35 @@ def test_an_environment_file_path_expands_the_home_specifier(
     assert _readers() == machine.new()
 
 
+def test_an_earlier_environment_files_pin_is_rewritten_when_a_later_one_is_silent(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """systemd applies each EnvironmentFile in order, later values overriding: a pin in the first of
+    two files is the service's pin and is the one rewritten — reading only the last file misses it."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    first, second = tmp_path / "first.env", tmp_path / "second.env"
+    first.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    second.write_text("OTHER=yes\n", encoding="utf-8")
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={first}\nEnvironmentFile={second}\nExecStart=/bin/true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(state_move, "_unit_show", lambda service_id: {})  # the merged view adds nothing
+    shim = tmp_path / "systemctl"
+    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 0
+    out = capsys.readouterr().out
+    assert f"service: exomem state root setting now {machine.new()['state']}" in out
+    assert first.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert second.read_text(encoding="utf-8") == "OTHER=yes\n"
+    assert _readers() == machine.new()
+
+
 def test_the_product_names_come_from_the_installed_distribution(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
