@@ -98,5 +98,10 @@ class PagesWithPlanRows:
         return bool(self._pages(path))
 
     @property
+    def pages(self) -> Callable[[str], bool]:
+        """The page predicate this one wraps, which a page cut may stand in for (`egress.request_caller_cut`)."""
+        return self._pages
+
+    @property
     def admission(self) -> published_admission.Admission | None:
         return published_admission.admission_of(self._pages)

@@ -56,6 +56,7 @@ from .manifests import (
     CATALOGUE_BUILD_CANCELLED_ANNOTATION,
     CATALOGUE_BUILD_JOB_ANNOTATION,
     CATALOGUE_BUILD_OUTCOME_ANNOTATION,
+    CELL_CONTAINER_NAME,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     GROW_STORAGE_ANNOTATION,
@@ -116,6 +117,7 @@ from .storage.topolvm import FamilyRequest, LocalVolumeState, LogicalVolume
 from .storage_config import DEFAULT_STORAGE, LocalStorage, StorageConfig
 
 FIELD_MANAGER = "cellctl"
+FIELD_MANAGER_ADMISSION_PROBE = "cellctl-admission-probe"
 SNAPSHOT_GROUP = "snapshot.storage.k8s.io"
 # The pinned snapshotter uses these fixed annotations before DeleteSnapshot.
 DELETION_SECRET_NAME_ANNOTATION = "snapshot.storage.kubernetes.io/deletion-secret-name"
@@ -269,6 +271,33 @@ class ClusterClient:
     def apply_all(self, manifests: list[dict]) -> None:
         for manifest in manifests:
             self.apply(manifest)
+
+    def probe_image_admission(self, namespace: str, image: str) -> None:
+        """Dry-run the StatefulSet image change, so admission verifies it without persisting it."""
+
+        resource = self._dynamic.resources.get(api_version="apps/v1", kind="StatefulSet")
+        probe = {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "metadata": {"name": "cell", "namespace": namespace},
+            "spec": {
+                "template": {
+                    "spec": {
+                        "initContainers": [{"name": INIT_CONTAINER_NAME, "image": image}],
+                        "containers": [{"name": CELL_CONTAINER_NAME, "image": image}],
+                    },
+                },
+            },
+        }
+        resource.server_side_apply(
+            body=probe,
+            name="cell",
+            namespace=namespace,
+            field_manager=FIELD_MANAGER_ADMISSION_PROBE,
+            content_type="application/apply-patch+yaml",
+            force_conflicts=True,
+            dry_run="All",
+        )
 
     def qualified_cell_images(self) -> frozenset[str]:
         return frozenset(self._qualification_record()["spec"]["images"])
