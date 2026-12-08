@@ -132,7 +132,7 @@ entries:
       max_bytes: 26214400
       source_kind: webpage-snapshot
       deployments: {personal: "on", hosted: link-only, business: link-only}
-      reason: this site's terms do not allow a hosted service to store its pages
+      reason: the service does not fetch this site's pages itself
   video-platforms:
     label: Video platform
     description: Hosts whose video pages answer a fetch with a consent wall or a bot check rather than the video. Every deployment keeps only the link.

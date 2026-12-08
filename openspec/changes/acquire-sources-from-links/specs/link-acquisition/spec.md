@@ -336,7 +336,11 @@ A `page-capture` route SHALL keep the raw HTML as the original and file its main
 
 ### Requirement: Page-text extraction is bounded
 
-The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the extractor SHALL read the page's encoding from the raw response bytes. The meta and paywall markers SHALL be read only from a bounded head prefix. A page over the budget SHALL file its original with the text state its engines give, and the diagnostics SHALL name the reason.
+The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the extractor SHALL read the page's encoding from the raw response bytes. The meta and paywall markers SHALL be read by parsing the whole page in the job thread, bounded by the row's cap. A page over the budget SHALL file its original with the text state its engines give, and the diagnostics SHALL name the reason.
+
+#### Scenario: A marker deep in the page
+- **WHEN** a page's paywall or reservation marker appears only after hundreds of KiB of inline CSS or JS
+- **THEN** the service still answers `saved_link_only`: a paywalled or reserved page is never stored whole
 
 #### Scenario: A page over the extraction budget
 - **WHEN** a fetched page's HTML exceeds the extraction budget
