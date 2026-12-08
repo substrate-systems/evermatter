@@ -152,6 +152,13 @@ def arms(codes: list[str] | None, suite: Suite) -> list[dict]:
             raise SuiteError(
                 f"arm {row['code']} names surface {row.get('surface')!r}; the suite plays {' or '.join(SURFACES)}"
             )
+        if row.get("build"):
+            from .pages import BUILD_SUBJECT_PAGES
+
+            if row["build"] != BUILD_SUBJECT_PAGES:
+                raise SuiteError(
+                    f"arm {row['code']} names build {row['build']!r}; the suite builds {BUILD_SUBJECT_PAGES}"
+                )
     return chosen
 
 

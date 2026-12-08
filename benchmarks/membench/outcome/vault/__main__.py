@@ -48,6 +48,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         timeout=args.timeout,
         keep_work=args.keep_work,
         decision_run=args.decision_run,
+        subjects=args.subjects,
+        subjects_per_pass=args.subjects_per_pass,
+        build_budget_usd=args.build_budget_usd,
     )
     print(f"next: membench outcome vault report --run-id {args.run_id}  ({run_dir})")
     return 0
@@ -180,6 +183,9 @@ def add(top: argparse.ArgumentParser) -> None:
         help="the cap for the whole run id; no session starts that could pass it",
     )
     p_run.add_argument("--timeout", type=float, default=run.SESSION_TIMEOUT_SECONDS)
+    p_run.add_argument("--subjects", type=_positive, default=40)
+    p_run.add_argument("--subjects-per-pass", type=_positive, default=8)
+    p_run.add_argument("--build-budget-usd", type=float, default=3.0)
     p_run.add_argument(
         "--keep-work", action="store_true", help="keep each arm's working copy after its cases"
     )

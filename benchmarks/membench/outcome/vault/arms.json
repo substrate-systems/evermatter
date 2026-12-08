@@ -13,5 +13,13 @@
     "ablation": true,
     "env": {"EXOMEM_DISABLE_EMBEDDINGS": ""},
     "description": "Ablation: arm S's copy over bare MCP, with no plugin, hooks, instruction block or learning instruction."
+  },
+  {
+    "code": "W",
+    "inputs": "snapshot",
+    "surface": "shipped",
+    "env": {"EXOMEM_DISABLE_EMBEDDINGS": ""},
+    "build": "subject-pages",
+    "description": "Arm S plus subject pages that an agent wrote over the same frozen copy before any case ran, through the governed write tools."
   }
 ]

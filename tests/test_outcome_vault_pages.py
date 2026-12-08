@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from membench.outcome.vault import pages, run, state
+from membench.outcome.vault import suite as pages_suite
 
 
 def _write(path: Path, text: str) -> Path:
@@ -332,3 +333,122 @@ def test_building_arm_w_leaves_the_frozen_vault_byte_identical(tmp_path: Path, m
         p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
     }
     assert after == before
+
+
+def test_arm_w_prepares_its_copy_from_the_build_and_leaves_s_and_the_frozen_vault_identical(
+    tmp_path: Path, monkeypatch
+):
+    """Fails when arm W's pages leak into the frozen vault or arm S's copy, or arm W serves the frozen copy."""
+    vault = _vault(tmp_path)
+    s_copy = tmp_path / "s-copy"
+    shutil.copytree(vault, s_copy)
+    run_dir = tmp_path / "run"
+    build_dir = run_dir / "builds" / "subject-pages"
+    shutil.copytree(vault, build_dir / "golden" / "vault")
+    _write(build_dir / "golden" / "vault" / "Pages" / "blue-key.md", "[[Notes/alpha]]\n")
+    _write(build_dir / "golden" / "exomem-state" / "state" / "store.sqlite", "rows")
+    _write(
+        build_dir / "build.json",
+        json.dumps({"snapshot_sha256": "frosted-snapshot", "settings": {}, "sessions": []}),
+    )
+    calls = []
+
+    def fake_ensure(*args, **kwargs):
+        calls.append((args, kwargs))
+        return build_dir
+
+    @contextlib.contextmanager
+    def fail_after_prepare(*args, **kwargs):
+        raise run.ServeError("stop once preparation is visible")
+        yield
+
+    monkeypatch.setattr(pages, "ensure", fake_ensure)
+    monkeypatch.setattr(run, "serve", fail_after_prepare)
+    the_suite = type("FakeSuite", (), {"inputs": {"snapshot": _inputs(vault)}})()
+    settings = pages.BuildSettings(subjects=4, subjects_per_pass=2, budget_usd_per_pass=0.5)
+
+    records = run.run_arm(
+        run_dir,
+        {"code": "W", "inputs": "snapshot", "env": {}, "build": "subject-pages"},
+        [{"id": "case-CASETOKEN-41"}],
+        the_suite,
+        run.Budget(total_usd=5, spent_usd=0),
+        build_settings=settings,
+        model="builder-model",
+        effort="high",
+        budget_usd=1.0,
+        timeout=5,
+    )
+
+    arm_dir = run_dir / "arms" / "W"
+    assert records == []
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert len(args) == 5
+    assert set(kwargs) == {"model", "effort"}
+    assert (arm_dir / "work" / "vault" / "Pages" / "blue-key.md").exists()
+    assert (arm_dir / "golden" / "vault" / "Pages" / "blue-key.md").exists()
+    assert not (vault / "Pages").exists()
+    assert not (s_copy / "Pages").exists()
+    assert {
+        p.relative_to(vault).as_posix(): p.read_bytes() for p in vault.rglob("*") if p.is_file()
+    } == {
+        p.relative_to(s_copy).as_posix(): p.read_bytes() for p in s_copy.rglob("*") if p.is_file()
+    }
+    prepared = json.loads((arm_dir / "prepare.json").read_text())
+    assert prepared["build"] == str(build_dir)
+    assert len(prepared["build_record"]) == 64
+
+
+def test_a_resumed_run_counts_finished_and_interrupted_build_sessions_in_its_budget(tmp_path: Path):
+    """Fails when a resume treats paid builder sessions as free and starts work past the run's cap."""
+    run_dir = tmp_path / "run"
+    _write(
+        run_dir / "builds" / "subject-pages" / "sessions" / "pass-1" / "session.json",
+        json.dumps({"cost_usd": 0.2, "budget_usd": 0.5, "log": {"results": 1}}),
+    )
+    _write(
+        run_dir / "builds" / "subject-pages" / "sessions" / "pass-2" / "transcript.jsonl",
+        "{}\n",
+    )
+    found = run.session_files.read(run_dir)
+
+    assert run.committed_total(found, 1.0, run_dir=run_dir, build_cap_usd=0.5) == pytest.approx(0.7)
+
+
+def test_a_resumed_run_refuses_other_build_settings_and_an_unknown_build_name(
+    tmp_path: Path, monkeypatch
+):
+    """Fails when a run id silently mixes two subject-page builds, or an arm names a build the harness lacks."""
+    stored = {
+        "build_settings": {"subjects": 40, "subjects_per_pass": 8, "budget_usd_per_pass": 3.0}
+    }
+    now = {"build_settings": {"subjects": 39, "subjects_per_pass": 8, "budget_usd_per_pass": 3.0}}
+    from membench.outcome import record
+
+    with pytest.raises(SystemExit, match="build_settings"):
+        record.require_same_run(tmp_path / "outcome.json", stored, now, run.RUN_KEYS)
+
+    the_suite = type("FakeSuite", (), {"inputs": {"snapshot": {}}})()
+    assert suite_arm_codes(the_suite) == ["S", "B", "W"]
+    bad = _write(
+        tmp_path / "arms.json",
+        json.dumps(
+            [
+                {
+                    "code": "X",
+                    "inputs": "snapshot",
+                    "surface": "shipped",
+                    "env": {},
+                    "build": "invented-build",
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(pages_suite, "ARMS_FILE", bad)
+    with pytest.raises(pages_suite.SuiteError, match="invented-build"):
+        pages_suite.arms(["X"], the_suite)
+
+
+def suite_arm_codes(the_suite):
+    return [row["code"] for row in pages_suite.arms(None, the_suite)]

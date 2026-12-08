@@ -319,6 +319,7 @@ def _pass_record(
         "transcript": str(transcript),
         "log": asdict(log),
     }
+    _write(session_dir / "session.json", record)
     budget.add(record)
     return record
 
