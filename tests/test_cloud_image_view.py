@@ -8,6 +8,7 @@ credentials leaking into a codec process, and a surface offering an action it ca
 from __future__ import annotations
 
 import io
+import os
 import struct
 import subprocess
 
@@ -171,19 +172,51 @@ def test_a_decode_timeout_keeps_the_images_already_shown(vault, cloud_images, mo
 
 
 def test_a_real_child_killed_at_the_deadline_answers_image_timeout(vault, cloud_images, monkeypatch):
-    """Failure caught: a child the deadline kills — whatever its signal or exit — reading as
-    a decode failure rather than the timeout it is. No stub of the decode: a real child dies."""
+    """Failure caught: a child that finishes or dies as the deadline passes reading as a
+    decode failure — or even a success — rather than the timeout it is. No stub of the
+    decode: a real child decodes. The deadline cannot pass before it with a short fixed
+    budget (the old test's defect: the deadline was past before the child started), so the
+    parent's clock jumps past the deadline at the one moment that exercises the race the
+    parent owns: the child has just exited, before the parent's next deadline check. The
+    exit is observed on the real child handle, so no wall-clock guess decides anything.
+    """
+    import time as time_module
+    from types import SimpleNamespace
+
     from evermatter import request_budget
 
     path = _store_photo(vault)
-    # The deadline arrives before the child's interpreter can even load a codec.
-    budget = request_budget.RequestBudget(seconds=0.05)
+    real_monotonic = time_module.monotonic
+    real_popen = subprocess.Popen
+    children = []
+    fired = []
+
+    def capture_child(*args, **kwargs):
+        handle = real_popen(*args, **kwargs)
+        children.append(handle)
+        return handle
+
+    def compressed_monotonic():
+        # Once the child has exited, the deadline is past. Before that the clock is honest,
+        # so the parent's own deadline kill can never fire first: the answer comes only from
+        # the ownership the parent exercises over a child that ended at the deadline.
+        if not fired and children and children[0].poll() is not None:
+            fired.append(True)
+        return real_monotonic() + 3600 if fired else real_monotonic()
+
+    monkeypatch.setattr(
+        image_view, "subprocess",
+        SimpleNamespace(Popen=capture_child, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired),
+    )
+    monkeypatch.setattr(image_view, "time", SimpleNamespace(monotonic=compressed_monotonic))
+    budget = request_budget.RequestBudget(seconds=30)
     token = request_budget._BUDGET.set(budget)
     try:
         with pytest.raises(ValueError, match="IMAGE_TIMEOUT"):
             _read(vault, path=path, max_side=256)
     finally:
         request_budget._BUDGET.reset(token)
+    assert fired, "the child never exited inside the read: the test exercises nothing"
 
 
 def test_a_finished_or_killed_decode_leaves_no_spool_file(vault, cloud_images):
