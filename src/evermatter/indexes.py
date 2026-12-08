@@ -957,17 +957,6 @@ def _entities_plain_row_re(folders: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(rf"^- (?P<folder>{folder_pattern})(?P<tail>[^\n]*)$", re.IGNORECASE)
 
 
-def _drop_trailing_count(description: str) -> str:
-    if not description.endswith(")"):
-        return description
-    open_paren = description.rfind("(")
-    if open_paren <= 0 or description[open_paren - 1] not in " \t":
-        return description
-    if not description[open_paren + 1:-1].isdigit():
-        return description
-    return description[:open_paren].rstrip(" \t")
-
-
 def _handwritten_entity_description(tail: str) -> str | None:
     tail = tail.rstrip(" \t\r")
     if not tail:
@@ -976,12 +965,10 @@ def _handwritten_entity_description(tail: str) -> str | None:
         return None
     tail = tail.lstrip(" \t")
 
-    count_before = False
     if tail.startswith("("):
         close = tail.find(")")
         if close < 2 or not tail[1:close].isdigit():
             return None
-        count_before = True
         tail = tail[close + 1:]
         if tail and tail[0] not in " \t—":
             return None
@@ -991,10 +978,7 @@ def _handwritten_entity_description(tail: str) -> str | None:
         return ""
     if not tail.startswith("—"):
         return None
-    description = tail[1:].strip(" \t")
-    if not count_before:
-        description = _drop_trailing_count(description)
-    return description
+    return tail[1:].strip(" \t")
 
 
 def _is_by_type_title(title: str) -> bool:
