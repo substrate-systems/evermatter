@@ -1054,8 +1054,9 @@ The subcommands are `run` (every step not yet done), `step <id>` (one step) and
 
 - `--version`: the new version, for example `v3`. Every target ciphertext of
   this version must be new.
-- `--previous-version`: the version the server runs now. Step 17 expects 401
-  for it.
+- `--previous-version`: the version the server runs now. Step 17 probes the
+  read-only `/v1-k3s/encrypt/status` route, which needs the server role, and
+  expects 401 for it.
 - `--server`: the server's NetBird address.
 - `--since`: an RFC 3339 time from before the leak or the last trusted
   snapshot. Step 20 checks every snapshot object written since.
@@ -1120,8 +1121,9 @@ The subcommands are `run` (every step not yet done), `step <id>` (one step) and
    session runs `site.yml` or a gate. The freeze is text only.
 10. Run the same command as in step 5 again. Steps 14 to 17 rotate the running
     server token, converge the fleet, save the bootstrap data again, restart
-    the server and probe both tokens. Step 17 expects 401 for the previous
-    version and 200 for the new one.
+    the server and probe both tokens on `/v1-k3s/encrypt/status`, which needs
+    the server role. Step 17 expects 401 for the previous version and 200 for
+    the new one.
 11. As soon as `step 17-probe-tokens: done` prints, merge the selection pull
     request. Nothing after step 17 can undo the rotation.
 12. Let the run finish steps 18 to 21: a post-rotation snapshot, the bucket
@@ -1151,7 +1153,8 @@ plan lost with the tmpfs makes step 11 refuse once. The next run plans again.
 
 Expected result: the run ends with `step 21-scheduled-upload: done`, and the
 governed gate's second pass reports no change. The key watcher reports
-`0 active`. The old token gets 401 and the new one 200.
+`0 active`. On `/v1-k3s/encrypt/status`, which needs the server role, the old
+token gets 401 and the new one 200.
 
 ## Rotate the agent token
 

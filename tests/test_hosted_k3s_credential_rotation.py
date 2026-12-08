@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -153,6 +155,7 @@ def _make_node(
     total: int = 2,
     update_token: bool = True,
     probe_503: int = 0,
+    probe_500: int = 0,
     accept_old: bool = False,
 ) -> tuple[Path, Path]:
     fixture = root / "node-fixture"
@@ -162,6 +165,7 @@ def _make_node(
         "total": total,
         "update_token": update_token,
         "probe_503": probe_503,
+        "probe_500": probe_500,
         "probe_calls": 0,
         "accept_old": accept_old,
         "current_token": OLD_TOKEN,
@@ -218,11 +222,14 @@ elif "k3s token rotate" in script:
         save()
 elif "sha256sum" in script and "/var/lib/rancher/k3s/server/token" in script:
     print(hashlib.sha256(behavior["current_token"].encode()).hexdigest())
-elif "curl" in script and "/v1-k3s/readyz" in script:
+elif "curl" in script and "/v1-k3s/encrypt/status" in script:
     behavior["probe_calls"] += 1
     if behavior["probe_503"]:
         behavior["probe_503"] -= 1
         code = 503
+    elif behavior["probe_500"]:
+        behavior["probe_500"] -= 1
+        code = 500
     else:
         token = stdin.rstrip("\n")
         code = 200 if token == behavior["valid_token"] or behavior["accept_old"] else 401
@@ -748,9 +755,11 @@ def test_step14_rotates_the_server_token_and_refuses_a_digest_mismatch(
         assert sentinel not in _recorded_argv(fixture)
 
 
-def test_step17_requires_old_401_new_200_and_retries_503(tmp_path: Path, shm_workdir: Path) -> None:
+def test_step17_requires_old_401_new_200_and_retries_503_and_500(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
     repo = _make_repo(tmp_path)
-    node, fixture = _make_node(tmp_path, probe_503=1)
+    node, fixture = _make_node(tmp_path, probe_503=1, probe_500=1)
     escrow = _plain_escrow(tmp_path)
     result = _invoke(
         ["step", "17-probe-tokens", *_base_args(repo, shm_workdir, node, escrow)],
@@ -769,6 +778,50 @@ def test_step17_requires_old_401_new_200_and_retries_503(tmp_path: Path, shm_wor
         assert sentinel not in output
         assert sentinel not in state
         assert sentinel not in _recorded_argv(fixture)
+
+
+def _rotation_module():
+    spec = importlib.util.spec_from_file_location("rotate_k3s_credentials", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        (401, 403),
+        (401, 401),
+        (200, 200),
+        (403, 200),
+        (0, 200),
+    ],
+)
+def test_step17_refuses_every_code_pair_except_old_401_new_200(codes, monkeypatch) -> None:
+    module = _rotation_module()
+    answers = iter(codes)
+    monkeypatch.setattr(module, "_escrow_secret", lambda *_args: "server-token-sentinel")
+    monkeypatch.setattr(module, "_probe_token", lambda *_args: next(answers))
+
+    with pytest.raises(module.RotationError) as error:
+        module._step17(SimpleNamespace(previous_version="v1", version="v2"), None)
+
+    assert error.value.detail == f"old {codes[0]}, new {codes[1]}"
+    assert error.value.exit_code == 1
+
+
+def test_step17_accepts_old_401_new_200(monkeypatch) -> None:
+    module = _rotation_module()
+    answers = iter((401, 200))
+    monkeypatch.setattr(module, "_escrow_secret", lambda *_args: "server-token-sentinel")
+    monkeypatch.setattr(module, "_probe_token", lambda *_args: next(answers))
+
+    assert (
+        module._step17(SimpleNamespace(previous_version="v1", version="v2"), None)
+        == "old 401, new 200"
+    )
 
 
 def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
@@ -792,6 +845,11 @@ def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
 
     assert result.returncode == 0, result.stdout + result.stderr
     stdin_records = _recorded_stdin(fixture)
+    probe_scripts = [record["script"] for record in stdin_records if "curl" in record["script"]]
+    assert probe_scripts
+    assert all("/v1-k3s/encrypt/status" in script for script in probe_scripts)
+    assert all("server-bootstrap" not in script for script in probe_scripts)
+    assert all("-o /dev/null" in script for script in probe_scripts)
     probe_stdin = [record["stdin"] for record in stdin_records if "curl" in record["script"]]
     assert probe_stdin == [OLD_TOKEN + "\n", NEW_TOKEN + "\n"]
     transport_stdin = "".join(record["stdin"] for record in stdin_records)

@@ -829,8 +829,10 @@ def _probe_token(options: Options, token: str, user: str) -> int:
     script = (
         f'read -r t; printf \'user = "{user}:%s"\\n\' "$t" | '
         "curl -sS -o /dev/null -w '%{http_code}' -K - "
-        "--cacert /var/lib/rancher/k3s/server/tls/server-ca.crt https://127.0.0.1:6443/v1-k3s/readyz"
+        "--cacert /var/lib/rancher/k3s/server/tls/server-ca.crt "
+        "https://127.0.0.1:6443/v1-k3s/encrypt/status"
     )
+    # The server token holds only the k3s:server role, so agent routes such as /readyz answer it 403; this read-only server-role route answers 200 and its body carries no key material.
     # Basic auth takes the bare password; a full K10 token carries it after `::<user>:`.
     password = token.split(f"::{user}:")[-1]
     deadline = time.monotonic() + 3 * 60
@@ -841,7 +843,7 @@ def _probe_token(options: Options, token: str, user: str) -> int:
             code = int(result.stdout.strip()) if result.returncode == 0 else 0
         except ValueError:
             code = 0
-        if code != 503 or time.monotonic() >= deadline:
+        if code not in {500, 503} or time.monotonic() >= deadline:
             return code
         time.sleep(5)
 

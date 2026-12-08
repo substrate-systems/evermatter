@@ -1648,9 +1648,9 @@ async def check_resave_after_server_token_rotation(link: Link, record: StepRecor
 
 
 async def check_server_token_probe(link: Link, record: StepRecord) -> None:
-    """The rotation script and an independent probe both see the old server
-    token refused and the new one admitted. Catches a rotation that leaves the
-    old server token valid."""
+    """The rotation script and an independent server-role probe both see the
+    old server token refused and the new one admitted. Catches a rotation that
+    leaves the old server token valid."""
 
     stdout = require_rotation_step(link, "17-probe-tokens", record, "old 401, new 200")
     context = server_tls(link)
@@ -1658,15 +1658,15 @@ async def check_server_token_probe(link: Link, record: StepRecord) -> None:
     def probe() -> dict[str, int] | None:
         with httpx.Client(verify=context, trust_env=False, timeout=15) as client:
             codes = {
-                version: client.get(f"https://{SERVER_IP}:6443/v1-k3s/readyz", auth=("server", token)).status_code
+                version: client.get(f"https://{SERVER_IP}:6443/v1-k3s/encrypt/status", auth=("server", token)).status_code
                 for version, token in (("v1", rotation_escrow(link).joinpath("k3s-server-token.v1").read_text(encoding="utf-8").strip()),
                                        ("v2", link.rotated_server_token))
             }
-        return None if 503 in codes.values() else codes
+        return None if {500, 503}.intersection(codes.values()) else codes
 
-    codes = wait_for(probe, timeout=180, interval=3, description="the supervisor to answer past 503")
+    codes = wait_for(probe, timeout=180, interval=3, description="the supervisor to answer past 500 or 503")
     record.evidence["script_stdout"] = stdout.splitlines()
-    record.evidence["runner_readyz_status"] = codes
+    record.evidence["runner_encrypt_status"] = codes
     if codes != {"v1": 401, "v2": 200}:
         raise StepFailure(f"the runner probe did not prove old refusal and new admission: {codes}")
 

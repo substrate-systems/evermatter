@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -238,6 +239,57 @@ def test_rotation_transport_carries_the_host_style_k3s_shim(tmp_path: Path) -> N
     assert 'if [ "${1:-}" = kubectl ]; then shift; exec /opt/k3s/kubectl "$@"; fi' in content
     assert 'exec /opt/k3s/k3s "$@"' in content
     assert shim.stat().st_mode & 0o111
+
+
+def test_server_token_probe_uses_the_server_role_route(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    class Response:
+        def __init__(self, status_code: int) -> None:
+            self.status_code = status_code
+
+    class Client:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            pass
+
+        def get(self, url: str, auth: tuple[str, str]):
+            calls.append((url, auth))
+            status = {"old-token": 401, "new-token": Client.new_status}[auth[1]]
+            return Response(status)
+
+    Client.new_status = 200
+    monkeypatch.setattr(k3s_link.httpx, "Client", Client)
+    monkeypatch.setattr(k3s_link, "server_tls", lambda _link: object())
+    monkeypatch.setattr(k3s_link, "require_rotation_step", lambda *_args: "old 401, new 200")
+    monkeypatch.setattr(k3s_link, "wait_for", lambda probe, **_kwargs: probe())
+    escrow = tmp_path / "escrow"
+    escrow.mkdir()
+    (escrow / "k3s-server-token.v1").write_text("old-token\n", encoding="utf-8")
+    monkeypatch.setattr(k3s_link, "rotation_escrow", lambda _link: escrow)
+    link = object.__new__(k3s_link.Link)
+    link.rotated_server_token = "new-token"
+
+    record = k3s_link.StepRecord(number=21, name="4.1 probe")
+    asyncio.run(k3s_link.check_server_token_probe(link, record))
+
+    assert record.evidence["runner_encrypt_status"] == {"v1": 401, "v2": 200}
+    assert calls
+    assert all(url.endswith("/v1-k3s/encrypt/status") for url, _auth in calls)
+    assert all("/readyz" not in url and "server-bootstrap" not in url for url, _auth in calls)
+    assert all(auth[0] == "server" for _url, auth in calls)
+
+    calls.clear()
+    Client.new_status = 403
+    failed = k3s_link.StepRecord(number=21, name="4.1 probe")
+    with pytest.raises(k3s_link.StepFailure, match="old refusal and new admission"):
+        asyncio.run(k3s_link.check_server_token_probe(link, failed))
+    assert failed.evidence["runner_encrypt_status"] == {"v1": 401, "v2": 403}
 
 
 def test_rotation_step_passes_recipients_and_persistent_state_dir(tmp_path: Path, monkeypatch) -> None:
