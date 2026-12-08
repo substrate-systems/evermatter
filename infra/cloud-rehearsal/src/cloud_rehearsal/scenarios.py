@@ -226,22 +226,22 @@ class Context:
 
         async with self.resolver.async_client() as client:
             return await client.put(
-                f"{PUBLIC_BASE_URL}/api/exomem/admin/cloud-release",
+                f"{PUBLIC_BASE_URL}/api/evermatter/admin/cloud-release",
                 json=payload,
                 headers={"authorization": f"Bearer {token}"},
             )
 
     async def admin_capacity(self) -> dict[str, Any]:
-        """Substrate's admission count, as GET /api/exomem/admin/capacity serves it to the operator."""
+        """Substrate's admission count, as GET /api/evermatter/admin/capacity serves it to the operator."""
 
         async with self.resolver.async_client() as client:
             response = await client.get(
-                f"{PUBLIC_BASE_URL}/api/exomem/admin/capacity",
+                f"{PUBLIC_BASE_URL}/api/evermatter/admin/capacity",
                 headers={"authorization": f"Bearer {self.substrate.secrets.admin_token}"},
             )
         if response.status_code != 200:
             raise CrossLaneDefect(
-                f"GET /api/exomem/admin/capacity answered {response.status_code}",
+                f"GET /api/evermatter/admin/capacity answered {response.status_code}",
                 component="Substrate admin capacity route", owner=SUBSTRATE_REPO,
                 evidence={"status": response.status_code, "body": _safe_body(response)},
             )
@@ -251,7 +251,7 @@ class Context:
         response = await self.release_request(self.substrate.secrets.admin_token, payload)
         if response.status_code != 200:
             raise CrossLaneDefect(
-                f"PUT /api/exomem/admin/cloud-release answered {response.status_code}",
+                f"PUT /api/evermatter/admin/cloud-release answered {response.status_code}",
                 component="Substrate admin cloud-release route", owner=SUBSTRATE_REPO,
                 evidence={"status": response.status_code, "body": _safe_body(response)},
             )
@@ -556,7 +556,7 @@ async def step_1_invite(ctx: Context, record: StepRecord) -> None:
         {
             "invite": {"entitlement_source": invite["entitlement_source"], "unredeemed": True},
             "delivery": "injected: the invite secret is minted by the rehearsal and only its SHA-256 digest is stored, "
-            "as POST /api/exomem/admin/invites stores it before emailing (no mail service is reachable)",
+            "as POST /api/evermatter/admin/invites stores it before emailing (no mail service is reachable)",
             "substrate_egress_sealed": substrate_mod.sealed_egress_refused(ctx.substrate),
         }
     )
@@ -857,7 +857,7 @@ async def step_7_upgrade(ctx: Context, record: StepRecord) -> None:
     record.evidence.update(
         {
             "upgrade_seconds": round(upgrade, 2),
-            "measured_from": "PUT /api/exomem/admin/cloud-release {cellImage}",
+            "measured_from": "PUT /api/evermatter/admin/cloud-release {cellImage}",
             "measured_to": "observed_image is the target on a Ready pod of the update revision, hold removed",
             "includes": "the D6 pre-upgrade backup with the cell stopped",
             "upgrade_hold_observed": saw_hold,
@@ -1252,11 +1252,11 @@ async def step_12_deletion(ctx: Context, record: StepRecord) -> None:
         )
     )
     deletion_token = await substrate_mod.seed_deletion_token(ctx.substrate, user_id=ctx.a.user_id, tenant_id=ctx.a.tenant_id)
-    confirm = await ctx.browser.post_with_session(ctx.a.session, "/api/exomem/deletion/confirm", {"token": deletion_token})
+    confirm = await ctx.browser.post_with_session(ctx.a.session, "/api/evermatter/deletion/confirm", {"token": deletion_token})
     record.evidence["deletion_confirm_status"] = confirm.status_code
     if confirm.status_code >= 300:
         raise CrossLaneDefect(
-            f"POST /api/exomem/deletion/confirm answered {confirm.status_code}",
+            f"POST /api/evermatter/deletion/confirm answered {confirm.status_code}",
             component="Substrate account deletion", owner=SUBSTRATE_REPO,
             evidence={"status": confirm.status_code, "body": _safe_body(confirm)},
         )

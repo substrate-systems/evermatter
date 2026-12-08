@@ -119,7 +119,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
@@ -194,7 +194,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
@@ -256,7 +256,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
@@ -317,7 +317,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
-      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      # The fixture-backed disposable database builders resolve the pinned canonical SQL from this checkout.
       - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
