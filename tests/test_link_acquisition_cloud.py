@@ -27,7 +27,12 @@ from duplicate_fixtures import index
 from fastmcp.server import dependencies
 from test_link_acquisition import ARTICLE, Page, _pages, origin, upload_env  # noqa: F401 - fixtures
 
-from evermatter import acquisition_broker, acquisition_fetch, cloud_artifact_transport, link_acquisition
+from evermatter import (
+    acquisition_broker,
+    acquisition_fetch,
+    cloud_artifact_transport,
+    link_acquisition,
+)
 from evermatter import artifact_broker as broker_module
 from evermatter import client_artifacts as artifacts
 from evermatter.cloud_artifact_transport import (
