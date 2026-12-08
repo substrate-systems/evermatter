@@ -28,6 +28,14 @@ RECALL_READY = "ready"
 RECALL_LAGGING = "lagging"
 # `originals.state` value of that answer when a fixity pass has counted; any other value is unknown.
 ORIGINALS_MEASURED = "measured"
+# automate-cloud-releases D10: the `retrieval.repair.phase` values, a closed protocol set, that show a catalogue repair
+# under way, and the `last_result` values that end one without a catalogue and do not recover by retrying.
+# `transient_failure` is left out: the worker retries it, and the tolerance ends a wait that stays there.
+REPAIR_ACTIVE_PHASES = frozenset({"queued", "targeted", "building", "publishing", "promoting"})
+REPAIR_IDLE = "idle"
+REPAIR_FAILED_RESULTS = frozenset({"error", "fold_failed", "waiting_for_space"})
+REBUILD_PROGRESS = "progress"
+REBUILD_FAILED = "failed"
 
 
 def recall_lag_verdict(body: bytes, *, after: timedelta) -> bool | None:
@@ -85,6 +93,27 @@ def originals_verdict(body: bytes) -> bool | None:
     if isinstance(unresolved, bool) or not isinstance(unresolved, int) or unresolved < 0:
         return None
     return unresolved > 0
+
+
+def rebuild_evidence(body: bytes) -> str | None:
+    """What a waiting target's readiness answer shows of its catalogue rebuild: REBUILD_PROGRESS while a
+    repair is under way, REBUILD_FAILED when one ended with a result that retrying does not recover, and
+    None for any other or unreadable answer. A ready or published answer is None too: it neither keeps a
+    wait alive nor ends it, so a target that published but stays not ready for another reason misses its
+    deadline once the last progress read is older than the tolerance. Only `retrieval.repair.phase` and
+    `retrieval.repair.last_result` are read; the body is never logged."""
+
+    payload = _payload(body)
+    retrieval = payload.get("retrieval") if payload is not None else None
+    repair = retrieval.get("repair") if isinstance(retrieval, dict) else None
+    if not isinstance(repair, dict):
+        return None
+    phase, result = repair.get("phase"), repair.get("last_result")
+    if phase in REPAIR_ACTIVE_PHASES:
+        return REBUILD_PROGRESS
+    if phase == REPAIR_IDLE and result in REPAIR_FAILED_RESULTS:
+        return REBUILD_FAILED
+    return None
 
 
 def _payload(body: bytes) -> dict | None:

@@ -919,3 +919,33 @@ def test_journal_probe_refuses_an_unbounded_last_line_without_reading_it_all(tmp
     start = time.perf_counter()
     assert _journal_ok(tmp_path, monkeypatch, b"x" * (8 * 1024 * 1024)) is False
     assert time.perf_counter() - start < 1.0
+
+
+def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
+    """Defect: cellctl's rebuild reader drifts from the answer a rebuilding cell gives, so an upgrade that is
+    rebuilding its catalogue past the readiness deadline is restored, or a failed rebuild is waited on."""
+    from evermatter import runtime_readiness
+
+    # A phase the cell adds without cellctl reads as no progress, and a rebuild in it is restored after the
+    # tolerance: the incident again. The two sets must stay equal.
+    assert runtime_readiness._LEXICAL_REPAIR_PHASES == cell_readiness.REPAIR_ACTIVE_PHASES | {cell_readiness.REPAIR_IDLE}
+    assert cell_readiness.REPAIR_FAILED_RESULTS <= runtime_readiness._LEXICAL_REPAIR_RESULTS
+
+    def answer(phase: str, result: str | None = None, *, state: str = "unavailable") -> bytes:
+        return json.dumps(build_runtime_readiness(
+            coordination={"enabled": False, "role": "standalone", "replica_id": None, "coordinator_healthy": True},
+            release="1.2.3",
+            mcp_tool_surface_sha256="d" * 64,
+            retrieval={"state": state, "admitted": state == "ready",
+                       "repair": {"phase": phase, "age_seconds": 120.0, "last_result": result}},
+        )).encode()
+
+    for phase in sorted(cell_readiness.REPAIR_ACTIVE_PHASES):
+        assert cell_readiness.rebuild_evidence(answer(phase)) == cell_readiness.REBUILD_PROGRESS, phase
+    for result in sorted(cell_readiness.REPAIR_FAILED_RESULTS):
+        assert cell_readiness.rebuild_evidence(answer("idle", result)) == cell_readiness.REBUILD_FAILED, result
+    # A published or ready answer, a retried failure and warming before any repair show nothing either way.
+    assert cell_readiness.rebuild_evidence(answer("idle", "published")) is None
+    assert cell_readiness.rebuild_evidence(answer("idle", "published", state="ready")) is None
+    assert cell_readiness.rebuild_evidence(answer("idle", "transient_failure")) is None
+    assert cell_readiness.rebuild_evidence(answer("idle", state="warming")) is None

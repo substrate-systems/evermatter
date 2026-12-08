@@ -381,6 +381,9 @@ class LoopMemory:
     cleanup_seeded: bool = False
     # automate-cell-storage-deletion D1: what the grant relay learned from its listings.
     relay: RelayMemory = field(default_factory=RelayMemory)
+    # The upgrade or restore step last logged for each cell in such a hold (_log_upgrade_step). A
+    # restart forgets it, so each held cell's current step is logged once more.
+    upgrade_steps: dict[str, tuple[object, ...]] = field(default_factory=dict)
     # When the node-local datastore snapshots were last listed, whether or not the listing worked.
     node_snapshots_listed_at: datetime | None = None
     # Task 2.8 and D10: each platform alert's state last delivered (absent:
@@ -837,6 +840,7 @@ class ClusterGateway:
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
     def scrape_pod_metrics(self, namespace: str, selector: str, port: int) -> dict[str, str]: ...  # pragma: no cover
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
+    def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]: ...  # pragma: no cover
     def patch_statefulset_annotations(
         self, namespace: str, annotations: dict[str, str | None], *, uid: str | None = None
@@ -3337,6 +3341,59 @@ def _local_growth(
     return accepted
 
 
+# The holds whose steps _log_upgrade_step records: a release upgrade and the restore that a missed attempt starts.
+_UPGRADE_HOLDS = frozenset({"upgrade", "restore"})
+
+
+def _short_image(image: str | None) -> str | None:
+    """An image's digest prefix, or the reference itself when it carries no digest."""
+    if image is None or "@sha256:" not in image:
+        return image
+    return image.rsplit("@sha256:", 1)[1][:12]
+
+
+def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: Decision, now: datetime,
+                      memory: LoopMemory) -> None:
+    """Log each step of a cell's upgrade or restore hold once, when it changes.
+
+    decide() is pure and an attempt spans many passes, so without these lines a missed
+    readiness deadline leaves only the pause: when the target was applied, how long the pod
+    stayed not ready and when the restore started are otherwise lost. Only image digests,
+    phases, counts and error codes are logged, never cell content."""
+
+    if decision.hold_kind not in _UPGRADE_HOLDS and observation.statefulset_hold_kind not in _UPGRADE_HOLDS:
+        memory.upgrade_steps.pop(cell_id, None)
+        return
+    error = decision.rollout_updates.get("error_code") or decision.row_updates.get("last_error_code")
+    restore = ("restic" if decision.run_restore_job_snapshot is not None
+               else "clone" if decision.run_clone_restore_job else None)
+    step = (decision.hold_kind, decision.upgrade_phase, decision.replicas, decision.image,
+            decision.target_applied_at is not None, observation.pod_ready, decision.run_backup_job, restore,
+            decision.create_snapshot or decision.create_clone, error, observation.target_rebuild_evidence,
+            (observation.target_pod_restarts or 0) > 0)
+    if memory.upgrade_steps.get(cell_id) == step:
+        return
+    memory.upgrade_steps[cell_id] = step
+    # The pass that applies the target carries its time in the decision; later passes read it back from the cluster.
+    applied = decision.target_applied_at or observation.statefulset_target_applied_at
+    waited = None if applied is None else int((now - applied).total_seconds())
+    if decision.hold_kind is None:
+        logger.info("cellctl: cell %s upgrade step: hold ends, replicas=%d image=%s pod_ready=%s error=%s",
+                    cell_id, decision.replicas, _short_image(decision.image), observation.pod_ready, error)
+        memory.upgrade_steps.pop(cell_id, None)
+        return
+    logger.info(
+        "cellctl: cell %s upgrade step: hold=%s phase=%s replicas=%d image=%s target=%s previous=%s "
+        "pod_ready=%s target_applied_at=%s waited_seconds=%s rebuild=%s restarts=%s backup_job=%s restore=%s "
+        "restore_point=%s error=%s",
+        cell_id, decision.hold_kind, decision.upgrade_phase, decision.replicas, _short_image(decision.image),
+        _short_image(decision.upgrade_target), _short_image(decision.previous_image), observation.pod_ready,
+        applied.isoformat() if applied else None, waited, observation.target_rebuild_evidence,
+        observation.target_pod_restarts, decision.run_backup_job, restore,
+        decision.create_snapshot or decision.create_clone or decision.pre_upgrade_snapshot is not None
+        or decision.pre_upgrade_volume_snapshot is not None, error)
+
+
 async def _reconcile_row(
     connection: asyncpg.Connection,
     cluster: ClusterGateway,
@@ -3605,6 +3662,14 @@ async def _reconcile_row(
                 await db.write_observed(connection, row.cell_id, updates)
                 row = dataclass_replace(row, **updates)
 
+    if (observation.statefulset_hold_kind == "upgrade" and observation.statefulset_target_applied_at is not None
+            and not observation.pod_ready and observation.target_pod_ip):
+        # automate-cloud-releases D10: a waiting target's not-ready answer shows whether it is rebuilding its
+        # catalogue. A read that fails leaves the evidence unread, which never extends the deadline.
+        bodies = await asyncio.to_thread(cluster.read_target_readiness, {row.cell_id: observation.target_pod_ip})
+        body = bodies.get(row.cell_id)
+        observation = dataclass_replace(
+            observation, target_rebuild_evidence=None if body is None else cell_readiness.rebuild_evidence(body))
     decision = import_decision or export_decision or decide(
         row,
         rollout,
@@ -3622,6 +3687,7 @@ async def _reconcile_row(
         crossing=crossing,
         canary=canary,
     )
+    _log_upgrade_step(row.cell_id, observation, decision, now, memory)
     prune_snapshot = decision.row_updates.get("last_backup_snapshot")
     prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
                               and prune_snapshot != row.last_backup_snapshot)
@@ -3935,6 +4001,7 @@ async def _reconcile_row(
             pre_upgrade_snapshot=decision.pre_upgrade_snapshot,
             pre_upgrade_volume_snapshot=decision.pre_upgrade_volume_snapshot,
             target_applied_at=decision.target_applied_at.isoformat() if decision.target_applied_at else None,
+            rebuild_seen_at=decision.rebuild_seen_at.isoformat() if decision.rebuild_seen_at else None,
             restored_snapshot=decision.restored_snapshot,
             backup_outcome=decision.backup_outcome,
             relocation_volume=decision.relocation_volume,

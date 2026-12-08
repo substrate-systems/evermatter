@@ -8,6 +8,7 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
+import json
 import logging
 import time
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ import pytest
 import urllib3.exceptions
 
 from cellctl import alerts, db, reconcile
+from cellctl import decide as decide_module
 from cellctl.capacity import CapacityObservation, LocalCapacityObservation
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
@@ -77,6 +79,9 @@ class FakeClusterGateway:
         self.node_snapshot_listings = 0
         # automate-cloud-releases D4: each cell's readiness answer and traffic history.
         self.readiness: dict[str, bytes] = {}
+        # automate-cloud-releases D10: each waiting target's not-ready answer, and the cells whose answer was read.
+        self.target_readiness: dict[str, bytes] = {}
+        self.target_reads: list[str] = []
         self.histories: dict[str, bytes] = {}
         self.history_reads: list[str] = []
         # Server-side apply's field ownership of each StatefulSet's annotations, by namespace:
@@ -245,6 +250,10 @@ class FakeClusterGateway:
 
     def read_cell_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
         return {cell: body for cell, body in self.readiness.items() if cell in addresses}
+
+    def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
+        self.target_reads.extend(sorted(addresses))
+        return {cell: body for cell, body in self.target_readiness.items() if cell in addresses}
 
     def read_cell_traffic_history(self, addresses: dict[str, str]) -> dict[str, bytes]:
         self.history_reads.extend(sorted(addresses))
@@ -1244,6 +1253,7 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
         PRE_UPGRADE_SNAPSHOT_ANNOTATION,
         PRE_UPGRADE_VOLUME_SNAPSHOT_ANNOTATION,
         PREVIOUS_IMAGE_ANNOTATION,
+        REBUILD_SEEN_ANNOTATION,
         RENDER_DIGEST_ANNOTATION,
         RENDER_DIGEST_APPLIED_AT_ANNOTATION,
         RESTORED_SNAPSHOT_ANNOTATION,
@@ -1313,6 +1323,7 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
             is not None
         ),
         statefulset_target_applied_at=_parse_timestamp(annotations.get(TARGET_APPLIED_ANNOTATION)),
+        statefulset_rebuild_seen_at=_parse_timestamp(annotations.get(REBUILD_SEEN_ANNOTATION)),
         statefulset_restored_snapshot=annotations.get(RESTORED_SNAPSHOT_ANNOTATION),
         # As ClusterClient.observe() reads them: the D6/D8 backup backoff.
         statefulset_backup_retry_after=_parse_timestamp(annotations.get(BACKUP_RETRY_AFTER_ANNOTATION)),
@@ -1340,6 +1351,8 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
         pod_ready=running,
         pod_init_completed=running,
         ready_pod_image=image if running else None,
+        target_pod_ip="10.42.0.9" if running else None,
+        target_pod_restarts=0 if running else None,
     )
     fields.update(overrides)
     return ClusterObservation(**fields)
@@ -2466,6 +2479,155 @@ async def test_the_readiness_timeout_pause_is_written_before_the_restore_switch_
         await _pass(connection, cluster, now + reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline + timedelta(minutes=1))
         statefulset = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
         assert statefulset["metadata"]["annotations"]["exomem.io/hold"] == "restore"
+        rollout = await db.read_rollout(connection)
+        assert (rollout.paused, rollout.error_code) == (True, "UPGRADE_READINESS_TIMEOUT")
+    finally:
+        await connection.close()
+
+
+async def test_a_missed_readiness_deadline_leaves_each_upgrade_step_in_the_log(cell_db: CellDatabase, caplog) -> None:
+    # The pause alone cannot say when the target was applied, how long the pod stayed not ready, or when the
+    # restore started; these lines keep that evidence. An unchanged step is not logged again.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    memory = reconcile.LoopMemory()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        await _set_cell_image(cell_db, IMAGE_B)
+        with caplog.at_level(logging.INFO, logger="cellctl"):
+            await _pass(connection, cluster, now, memory=memory)  # hold starts, scaled to 0
+            cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+            await _pass(connection, cluster, now + timedelta(seconds=5), memory=memory)  # backup Job runs
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, backup_job_succeeded=True, backup_job_snapshot_id=_ATTEMPT_SNAPSHOT
+            )
+            await _pass(connection, cluster, now + timedelta(seconds=35), memory=memory)  # snapshot recorded
+            cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+            await _pass(connection, cluster, now + timedelta(seconds=40), memory=memory)  # target applied
+            cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False,
+                                                                   ready_pod_image=None)
+            await _pass(connection, cluster, now + timedelta(minutes=2), memory=memory)
+            waiting = [line for line in caplog.messages if f"cell {cell_id} upgrade step" in line]
+            await _pass(connection, cluster, now + timedelta(minutes=3), memory=memory)
+            unchanged = [line for line in caplog.messages if f"cell {cell_id} upgrade step" in line]
+            await _pass(connection, cluster, now + reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline
+                        + timedelta(minutes=2), memory=memory)
+        steps = [line for line in caplog.messages if f"cell {cell_id} upgrade step" in line]
+        assert unchanged == waiting
+        assert "hold=upgrade" in steps[0] and "replicas=0" in steps[0]
+        assert any("backup_job=True" in line for line in steps)
+        assert "pod_ready=False" in waiting[-1] and "target_applied_at=2026-01-01T12:" in waiting[-1]
+        assert "hold=restore" in steps[-1] and "error=UPGRADE_READINESS_TIMEOUT" in steps[-1]
+        waited = int(steps[-1].split("waited_seconds=")[1].split()[0])
+        assert waited > reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline.total_seconds()
+    finally:
+        await connection.close()
+
+
+def _rebuild_answer(phase: str, result: str | None = None) -> bytes:
+    # The not-ready answer of a cell rebuilding its catalogue, as the cell builds it (tests/test_runtime_readiness.py).
+    return json.dumps({"status": "not_ready", "reasons": ["retrieval_unavailable"],
+                       "retrieval": {"state": "unavailable", "admitted": False,
+                                     "repair": {"phase": phase, "age_seconds": 600.0, "last_result": result}}}).encode()
+
+
+async def _waiting_target(cell_db: CellDatabase, connection, cluster: FakeClusterGateway, cell_id: str,
+                          now: datetime) -> datetime:
+    """Converge a cell, start an attempt and apply its target; leave the target not ready. Returns its apply time."""
+    await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+    await _set_cell_image(cell_db, IMAGE_B)
+    applied = await _drive_to_first_target_apply(connection, cluster, cell_id, now)
+    await _pass(connection, cluster, applied)  # target applied
+    cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False, ready_pod_image=None)
+    return applied
+
+
+def _statefulset(cluster: FakeClusterGateway, cell_id: str) -> dict:
+    return cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]
+
+
+async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, start: datetime, end: datetime,
+                        step: timedelta = timedelta(minutes=1)) -> None:
+    """Passes from `start` to `end`, each reading back what the last applied, the target still not ready."""
+    at = start
+    while at <= end:
+        await _pass(connection, cluster, at)
+        if _statefulset(cluster, cell_id)["metadata"]["annotations"].get("exomem.io/hold") != "upgrade":
+            return
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False,
+                                                               ready_pod_image=None)
+        at += step
+
+
+async def test_a_target_rebuilding_its_catalogue_keeps_waiting_past_the_readiness_deadline(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: a large cell's first start rebuilds the whole catalogue and answers 503 meanwhile.
+    # Each pass runs with a fresh LoopMemory, as after a cellctl restart: the evidence lives on the StatefulSet.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    deadline = reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline
+    try:
+        applied = await _waiting_target(cell_db, connection, cluster, cell_id, now)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        await _keep_reading(connection, cluster, cell_id, applied + timedelta(minutes=1), applied + 2 * deadline)
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "upgrade"
+        assert cell_id in cluster.target_reads
+        rollout = await db.read_rollout(connection)
+        assert rollout.paused is False
+
+        # The rebuild publishes; the answer shows it before the kubelet marks the pod Ready.
+        cluster.target_readiness[cell_id] = _rebuild_answer("idle", "published")
+        await _pass(connection, cluster, applied + 2 * deadline + timedelta(seconds=30))
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "upgrade"
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _pass(connection, cluster, applied + 2 * deadline + timedelta(minutes=1))
+        assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
+        assert (await db.read_rollout(connection)).last_good_image == IMAGE_B
+    finally:
+        await connection.close()
+
+
+@pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "cap"])
+async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: CellDatabase, ending: str) -> None:
+    # automate-cloud-releases D10: only positive evidence ends the wait early; the cap bounds it whatever the answers.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    config = reconcile.DEFAULT_RECONCILE_CONFIG
+    try:
+        applied = await _waiting_target(cell_db, connection, cluster, cell_id, now)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        past_deadline = applied + config.upgrade_ready_deadline + timedelta(minutes=5)
+        await _keep_reading(connection, cluster, cell_id, applied + timedelta(minutes=1), past_deadline)
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "upgrade"
+
+        end = past_deadline + timedelta(minutes=1)
+        if ending == "failed-repair":
+            cluster.target_readiness[cell_id] = _rebuild_answer("idle", "error")
+        elif ending == "restart":
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, pod_ready=False, ready_pod_image=None, target_pod_restarts=1)
+        elif ending in ("quiet", "published-not-ready"):
+            # A target whose catalogue published but stays not ready for another reason is a failed release.
+            if ending == "quiet":
+                del cluster.target_readiness[cell_id]
+            else:
+                cluster.target_readiness[cell_id] = _rebuild_answer("idle", "published")
+            await _keep_reading(connection, cluster, cell_id, end, end + decide_module.REBUILD_PROGRESS_TOLERANCE)
+            end += decide_module.REBUILD_PROGRESS_TOLERANCE + timedelta(minutes=1)
+        else:
+            await _keep_reading(connection, cluster, cell_id, end, applied + config.upgrade_rebuild_deadline)
+            end = applied + config.upgrade_rebuild_deadline + timedelta(minutes=1)
+        await _pass(connection, cluster, end)
+
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "restore"
         rollout = await db.read_rollout(connection)
         assert (rollout.paused, rollout.error_code) == (True, "UPGRADE_READINESS_TIMEOUT")
     finally:
