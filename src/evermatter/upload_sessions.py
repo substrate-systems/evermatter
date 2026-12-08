@@ -994,21 +994,6 @@ def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -
     upload_handoff.end_arrival(vault_root, name, **outcome)
 
 
-def refresh_ticket_status(session: Session) -> None:
-    """Make a ticket's status current before a read reports its session's parked or failed state."""
-    record = session.record
-    name = _ticket_status_name(record)
-    if session.vault_root is None or name is None:
-        return
-    from . import upload_handoff
-
-    if record.get("state") == FAILED:
-        upload_handoff.end_arrival(
-            session.vault_root, name, state="refused", code=record["code"], reason=record["reason"])
-    elif record.get("state") == RETRYABLE:
-        upload_handoff.wait_for_save(session.vault_root, name, code=record["code"], reason=record["reason"])
-
-
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
     if vault_root is None:
         return
