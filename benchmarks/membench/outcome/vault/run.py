@@ -13,7 +13,7 @@ An arm's surface is the plugin with its hooks, the documented instruction block 
 (``shipped``), with the retrieve hook in MCP activation mode rather than the default install's mode, or bare MCP
 (``mcp``), which serves only as a labelled ablation. Every session runs through the credits launcher
 (``billing.credit_launcher_argv``), or on the subscription login when the run declares
-``EXOMEM_OUTCOME_BILLING=subscription`` (``subscription_declared``), with a cap per session, under a total cap
+``EVERMATTER_OUTCOME_BILLING=subscription`` (``subscription_declared``), with a cap per session, under a total cap
 per run. Every session keeps its
 full transcript, a compact trace (``trace.extract``) and its cost; a replayed case keeps its earlier attempts
 beside it.

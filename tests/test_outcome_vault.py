@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from membench.outcome import billing
 from membench.outcome.incidents.store import OPERATOR_ENV, store_unit
 from membench.outcome.vault import (
     judge,
@@ -439,9 +440,9 @@ def test_a_case_session_bills_the_source_the_run_declares(tmp_path, monkeypatch,
             super().__init__(argv, env, cwd, transcript, **kwargs)
 
     if declared:
-        monkeypatch.setenv("EXOMEM_OUTCOME_BILLING", declared)
+        monkeypatch.setenv(billing.ENV_VAR, declared)
     else:
-        monkeypatch.delenv("EXOMEM_OUTCOME_BILLING", raising=False)
+        monkeypatch.delenv(billing.ENV_VAR, raising=False)
     monkeypatch.setattr(run, "ClaudeSession", _Recording)
     arm_dir, serving = _shipped_server(tmp_path)
 
@@ -981,7 +982,7 @@ def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monke
     _write(arm_dir / "golden" / "vault" / "half-copied.md", "partial")
     seen = {}
 
-    def prepare(root: Path, inputs, arm_env):
+    def prepare(root: Path, inputs, arm_env, *, settle=None):
         seen["left over"] = (root / "work").exists() or (root / "golden").exists()
         raise state.RestoreError("stop after the check")
 
