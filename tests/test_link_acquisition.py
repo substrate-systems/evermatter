@@ -728,6 +728,24 @@ def test_resume_adopts_a_stale_lease_but_leaves_a_live_one(upload_env, origin, m
         acquirer.stop(timeout=1)
 
 
+def test_the_heartbeat_adopts_a_lease_that_goes_stale_after_start(upload_env, origin, monkeypatch, tmp_path):
+    """A restart inside the stale window does not strand the job until a caller reads it failed."""
+    monkeypatch.setattr(link_acquisition, "LEASE_HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(link_acquisition, "LEASE_STALE_SECONDS", 0.2)
+    ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0)
+    vault = upload_env[0]
+    job_id = ref.rsplit("/", 1)[-1]
+    acquirer = link_acquisition._acquirer(vault)[0]
+    assert job_id not in acquirer._open
+
+    deadline = time.monotonic() + 5
+    while job_id not in acquirer._open and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    assert job_id in acquirer._open
+    acquirer.stop(timeout=1)
+
+
 def test_only_the_caller_who_started_a_fetch_reads_its_ref(upload_env, origin, monkeypatch, tmp_path):
     from evermatter import auth_sessions
     from evermatter.governance import principal

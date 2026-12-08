@@ -282,12 +282,24 @@ class Acquirer:
         heartbeat.start()
 
     def _heartbeat(self) -> None:
-        """Rewrite the lease of each job this process owns, so a reader can tell a dead owner's record from a live one's."""
+        """Rewrite owned leases and adopt a record whose owner's lease has gone stale since the last beat."""
         while not self._stop.wait(LEASE_HEARTBEAT_SECONDS):
             with self._lock:
                 job_ids = list(self._open)
             for job_id in job_ids:
                 _touch_lease(self.vault_root, job_id)
+            self._adopt_stale_open()
+
+    def _adopt_stale_open(self) -> None:
+        """Adopt each open record whose lease is stale now, under the same rules `resume()` applies."""
+        for path in sorted(_store(self.vault_root).glob("*.json")):
+            job_id = path.stem
+            with _record_mutex(self.vault_root, job_id):
+                record = _read(self.vault_root, job_id)
+                adoptable = (
+                    record is not None and record["state"] == _OPEN and _lease_stale(self.vault_root, job_id))
+            if adoptable:
+                self._adopt(record)
 
     # ----- lifecycle
 
@@ -297,10 +309,7 @@ class Acquirer:
         Only a record whose lease is stale is adopted: a live lease belongs to a running process,
         which finishes or fails its own job.
         """
-        for path in sorted(_store(self.vault_root).glob("*.json")):
-            record = _read(self.vault_root, path.stem)
-            if record is not None and record["state"] == _OPEN and _lease_stale(self.vault_root, record["id"]):
-                self._adopt(record)
+        self._adopt_stale_open()
         self._sweep()
 
     def stop(self, *, timeout: float) -> None:
@@ -644,6 +653,9 @@ def _sweep_records(vault_root: Path) -> None:
     for lease in _store(vault_root).glob("*.lease"):
         if not _record_path(vault_root, lease.stem).exists():
             private_state.remove(lease)
+    for mutex in _store(vault_root).glob("*.write.lock"):
+        if not _record_path(vault_root, mutex.name[: -len(".write.lock")]).exists():
+            private_state.remove(mutex)
 
 
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
