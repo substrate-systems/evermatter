@@ -22,6 +22,7 @@ from evermatter import (
     envelope,
     kbdir,
     prominence,
+    records,
     structured_collections,
     table_calls,
     vault,
@@ -525,6 +526,21 @@ def test_a_source_bound_in_a_store_rollback_window_refuses_as_a_changed_binding(
             tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
         with pytest.raises(structured_collections.CollectionError, match="IMPORT_SOURCE_NOT_FOUND"):
             importer.resolve_source(stored_root, released, path)
+
+
+def test_a_bulk_row_s_source_in_a_store_rollback_window_resolves_through_the_current_mode(stored_root):
+    """Defect: the shared source gate let VAULT_STORE_NOT_ACTIVE escape raw from a bulk row's source in a
+    rollback window; only the importer caught it, so bulk_upsert failed whole instead of reading again."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    with store_mode.read_mode_scope(stored_root):
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
+        # This fixture's flip writes no files back, so the file-mode read finds nothing: a row refusal, not a raise.
+        assert records._resolve_bulk_source(stored_root, evidence["path"], lambda _relative: True, {}) is None
 
 
 def test_a_store_bound_source_s_recheck_in_a_rollback_window_is_the_binding_s_refusal(stored_root):

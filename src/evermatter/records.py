@@ -1260,7 +1260,28 @@ def resolve_preserved_source(
     ``released(relative, path)`` holds. Absent, unpreserved, withheld and malformed
     references all return None, so a refusal cannot tell them apart. A raw-release
     fence belongs here.
+
+    A store rollback commits the file mode while a kept answer still says store, so the first store read in
+    that window raises ``VAULT_STORE_NOT_ACTIVE`` from a snapshot that has dropped the answer. The resolve
+    then runs once more through the mode the records now show, as ``vault_store.read.from_store`` does; a
+    second refusal reaches the caller.
     """
+    from .collection_store import connection
+    from .vault_store import read as stored_pages
+
+    try:
+        return _resolve_preserved_source_once(root, reference, released)
+    except connection.CollectionStoreError as error:
+        if error.code != stored_pages.NOT_ACTIVE:
+            raise
+    return _resolve_preserved_source_once(root, reference, released)
+
+
+def _resolve_preserved_source_once(
+    root: Path,
+    reference: object,
+    released: Callable[[str, Path], bool],
+) -> tuple[Path, str] | None:
     if type(reference) is not str or not reference or len(reference.encode("utf-8")) > 1024:
         return None
     lanes = tuple(managed_join(f"{lane}/") for lane in _BULK_SOURCE_LANES)

@@ -4605,10 +4605,13 @@ def _vault_relative_path(
         head = raw.partition("/")[0]
         if head != manifest_rel.partition("/")[0] and is_managed_root_name(head, layout=Layout.NESTED):
             tail = raw.partition("/")[2]
+            # Only a tail that starts with the manifest's layer names the same folder once the prefix goes; a
+            # bare tail would read beside the manifest, so it gets no spelling hint.
+            same_folder = tail.partition("/")[0] == manifest_rel.partition("/")[0]
             raise CollectionError(
                 "INVALID_COLLECTION_PATH",
                 f"{name} must drop the nested vault's {managed_root_label(layout=Layout.NESTED)} prefix"
-                + (f"; spell it {tail}" if tail else ""),
+                + (f"; spell it {tail}" if same_folder else ""),
             )
         vault_path = vault_path and head == manifest_rel.partition("/")[0]
     if vault_path:
