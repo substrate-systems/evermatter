@@ -28,6 +28,7 @@ Idempotent; `dry_run=True` reports without writing.
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import json
 import logging
@@ -362,14 +363,15 @@ def _unheld_steps(phase: str, items: Sequence[Any], step: Callable[[Any], bool |
     """Run one item per step with no vault boundary held, publishing progress between them."""
     from . import foreground_priority
 
-    ran = 0
-    for index, item in enumerate(items):
+    if not items:
+        return
+    done = 0
+    for item in items:
         foreground_priority.yield_to_foreground()
-        maintenance_jobs.checkpoint(phase, done=index, total=len(items))
-        ran += 1
-        if step(item) is False:
-            break
-    maintenance_jobs.checkpoint(phase, done=ran, total=len(items))
+        maintenance_jobs.checkpoint(phase, done=done, total=len(items))
+        if step(item):
+            done += 1
+    maintenance_jobs.checkpoint(phase, done=done, total=len(items))
 
 
 def _current_hash(vault_root: Path, rel: str) -> str | None:
@@ -391,6 +393,13 @@ def _read_hashes(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
         if current is not None:
             hashes[rel] = current
     return hashes
+
+
+class _Encoded(enum.Enum):
+    PUBLISHED = enum.auto()
+    CURRENT = enum.auto()
+    MOVED = enum.auto()
+    DEFERRED = enum.auto()
 
 
 def _corpus_hashes(pages: Mapping[str, Any], paths: Iterable[str]) -> dict[str, str]:
@@ -415,6 +424,21 @@ def _moved_since_read(vault_root: Path, read: Mapping[str, str], paths: Iterable
         if current != read.get(rel):
             moved.append(rel)
     return moved
+
+
+def _encode_unheld(vault_root: Path, rel: str) -> _Encoded:
+    """Encode one page outside the boundary, clearing only the receipts this encode worked off."""
+    from . import deferred_index, index_sync
+
+    read = _read_hashes(vault_root, [rel])
+    receipts = deferred_index.snapshot(vault_root, paths={rel})
+    outcome = index_sync.refresh_embeddings(vault_root, [vault_root / rel])
+    if outcome.outcome in ("completed", "accepted"):  # nosemgrep: ep-word-membership -- closed outcome set
+        deferred_index.clear_receipts(vault_root, receipts)
+        return _Encoded.PUBLISHED if outcome.outcome == "completed" else _Encoded.CURRENT
+    if _moved_since_read(vault_root, read, [rel]):
+        return _Encoded.MOVED
+    return _Encoded.DEFERRED
 
 
 def _against_plan(
@@ -955,18 +979,18 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
 
         # The fan-out costs each parent its own sidecar writes, so a vault with many drifted parents runs
         # it for minutes: in short holds, with a waiting writer let in between them.
-        _phase_holds(vault_root, "reconcile_units", orphans, remove_orphans, dry_run=dry_run, phase="units")
+        _phase_holds(vault_root, "reconcile_units", orphans, remove_orphans, dry_run=dry_run, phase="unit_orphans")
         _phase_holds(vault_root, "reconcile_units", affected, refresh_parents, dry_run=dry_run, phase="units")
         if not mode.service_profile_enabled():
-            def encode(rel: str) -> None:
-                outcome = index_sync.refresh_embeddings(vault_root, [vault_root / rel])
-                if outcome.outcome in ("completed", "accepted"):
-                    index_sync.clear_deferred_work(vault_root, paths=[vault_root / rel])
+            def encode(rel: str) -> bool:
+                return _encode_unheld(vault_root, rel) in (_Encoded.PUBLISHED, _Encoded.CURRENT)
 
-            # Encoding changes no canonical byte, so it takes no vault boundary. The embedding
-            # store's own write transaction re-checks signature, admission and policy identity,
-            # so a page that moved since publishes nothing.
-            _unheld_steps("units", refreshed, encode)
+            # Encoding changes no canonical byte, so it takes no vault boundary. The store's
+            # publication transaction re-checks signature, admission and policy identity and
+            # publishes nothing for a moved page; its drift purge keeps rows a newer publication
+            # wrote. A moved page is left to the write that moved it, the phase continues, and a
+            # failed page records durable deferred work.
+            _unheld_steps("unit_vectors", refreshed, encode)
         report.semantic_unit_parents_moved = sorted(moved)
         report.semantic_unit_parents_refreshed = len(refreshed)
         report.semantic_unit_orphans_removed = len(removed)
@@ -1072,52 +1096,47 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
                 drifted[rel] = candidate
             else:
                 missing_rels.append(rel)
-        drifted_abs = list(drifted.values())
-        refresh_succeeded = True
-        if not dry_run and (missing_rels or drifted_abs):
-            from . import embeddings, index_sync, mode, semantic_drain
+        if not dry_run and (missing_rels or drifted):
+            from . import index_sync
 
             # Found with no hold, then checked again inside each: a file that came back, or went,
-            # since the drift check belongs to the write that moved it. A refresh reads the
-            # current bytes, so a page edited since then is embedded as it is now.
+            # since the drift check belongs to the write that moved it.
             def remove_missing(batch: Sequence[str]) -> None:
                 gone = [rel for rel in batch if audit_module._no_follow_regular_markdown_path(vault_root, rel) is None]
                 if gone:
                     index_sync.delete_after_remove(vault_root, gone)
 
-            refreshed_paths: list[Path] = []
+            published = 0
+            deferred = False
 
-            def refresh_drifted(batch: Sequence[str]) -> bool:
-                nonlocal refresh_succeeded
-                present = [
-                    drifted[rel] for rel in batch
-                    if audit_module._no_follow_regular_markdown_path(vault_root, rel) is not None
-                ]
-                if not present:
-                    return True
-                if mode.service_profile_enabled():
-                    semantic_drain.request(vault_root, present, edited=False)
-                    refresh_succeeded = False
-                    return True
-                refresh_succeeded = embeddings.upsert_after_write(vault_root, present) is not False
-                if refresh_succeeded:
-                    index_sync.clear_deferred_work(vault_root, paths=present)
-                    refreshed_paths.extend(present)
-                return refresh_succeeded
+            def refresh_drifted(rel: str) -> bool:
+                nonlocal published, deferred
+                if audit_module._no_follow_regular_markdown_path(vault_root, rel) is None:
+                    return False
+                encoded = _encode_unheld(vault_root, rel)
+                if encoded is _Encoded.PUBLISHED:
+                    published += 1
+                elif encoded is _Encoded.DEFERRED:
+                    deferred = True
+                return encoded in (_Encoded.PUBLISHED, _Encoded.CURRENT)
 
-            # Encoding changes no canonical byte, so it takes no vault boundary: one page per step,
-            # with progress published between pages.
+            # Encoding changes no canonical byte, so it takes no vault boundary: one page per step.
+            # The store's publication transaction re-checks signature, admission and policy identity
+            # and publishes nothing for a moved page; its drift purge keeps rows a newer publication
+            # wrote. A moved page is left to the write that moved it, the phase continues, and a
+            # failed page records durable deferred work.
             _phase_holds(
-                vault_root, "reconcile_embeddings", missing_rels, remove_missing, dry_run=dry_run, phase="embeddings"
+                vault_root, "reconcile_embeddings", missing_rels, remove_missing, dry_run=dry_run, phase="embedding_removals"
             )
-            _unheld_steps("embeddings", list(drifted), lambda rel: refresh_drifted([rel]))
-            drifted_abs = refreshed_paths
-        # The pages refreshed so far, also when a later batch failed and the rest stays deferred.
-        report.embeddings_refreshed = len(drifted_abs)
-        if not refresh_succeeded:
+            _unheld_steps("embeddings", list(drifted), refresh_drifted)
+        else:
+            published = 0
+            deferred = False
+        report.embeddings_refreshed = published
+        if deferred:
             report.embeddings_status = "deferred"
         else:
-            report.embeddings_status = "refreshed" if drifted_abs else "current"
+            report.embeddings_status = "refreshed" if published else "current"
 
     # ---- 2b. Lexical sidecar (count/mtime reconcile against the walk) ----
     maintenance_jobs.checkpoint("lexical")

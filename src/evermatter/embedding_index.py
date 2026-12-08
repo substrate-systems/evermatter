@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from itertools import chain
 from operator import itemgetter
@@ -57,6 +57,53 @@ _FILE_MTIMES = "SELECT file_path, MAX(file_mtime) AS file_mtime FROM chunks GROU
 #: Per picture page, the picture-terms version its chunks were cut with. No trigger deletes it: the
 #: upsert that replaces a page's chunks rewrites or drops it in the same transaction.
 _PICTURE_TERMS_PREFIX = "picture-terms:"
+#: The stored-state token of a path with no rows, coverage record or change-log entry.
+EMPTY_STORED_STATE = (None, None, (), (), None)
+
+
+def _stored_states_on(
+    conn: sqlite3.Connection, rel_paths: Iterable[str]
+) -> dict[str, Hashable]:
+    """Each path's stored-state token, read from this connection's current transaction."""
+    states: dict[str, Hashable] = {}
+    for rel_path in sorted({path for path in rel_paths if path}):
+        chunk_generation = conn.execute(
+            f"SELECT generation FROM {CHUNK_PATH_LOG.table} WHERE file_path = ?",
+            (rel_path,),
+        ).fetchone()
+        unit_generation = conn.execute(
+            f"SELECT generation FROM {UNIT_PATH_LOG.table} WHERE file_path = ?",
+            (rel_path,),
+        ).fetchone()
+        chunk_mtimes = tuple(
+            row[0]
+            for row in conn.execute(
+                "SELECT DISTINCT file_mtime FROM chunks WHERE file_path = ? ORDER BY file_mtime",
+                (rel_path,),
+            )
+        )
+        unit_states = tuple(
+            (row[0], row[1])
+            for row in conn.execute(
+                "SELECT DISTINCT file_mtime, parent_source_hash FROM semantic_unit_vectors "
+                "WHERE parent_path = ? ORDER BY file_mtime, parent_source_hash",
+                (rel_path,),
+            )
+        )
+        coverage = conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (COVERAGE_PREFIX + rel_path,),
+        ).fetchone()
+        token = (
+            None if chunk_generation is None else chunk_generation[0],
+            None if unit_generation is None else unit_generation[0],
+            chunk_mtimes,
+            unit_states,
+            None if coverage is None else coverage[0],
+        )
+        if token != EMPTY_STORED_STATE:
+            states[rel_path] = token
+    return states
+
 
 
 def _remember_transcript_layout(conn: sqlite3.Connection, paths: AbstractSet[str]) -> None:
@@ -1953,35 +2000,70 @@ class EmbeddingIndex:
         finally:
             conn.close()
 
+    def stored_states(self, rel_paths: list[str]) -> dict[str, Hashable]:
+        """One opaque token per path for what this sidecar stores for it.
+
+        The token joins the path's two change-log generations, its distinct chunk mtimes,
+        its distinct semantic-unit mtime/source-hash pairs and its coverage record. Every read
+        runs in one explicit transaction, so the parts cannot come from different writes. An
+        absent sidecar stores nothing and answers an empty dict; a path missing from the dict
+        has the empty token.
+        """
+        paths = sorted({path for path in rel_paths if path})
+        if not paths or not self.path.exists():
+            return {}
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            try:
+                states = _stored_states_on(conn, paths)
+                conn.commit()
+                return states
+            except Exception:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
+
     def delete_file(self, rel_path: str) -> None:
         """Remove one parent's page and semantic-unit rows if the sidecar exists."""
         self.purge_paths_if_present([rel_path])
 
     def purge_paths_if_present(
-        self, rel_paths: list[str], *, connection_path: Path | None = None
+        self,
+        rel_paths: list[str],
+        *,
+        connection_path: Path | None = None,
+        unless_changed_from: Mapping[str, Hashable] | None = None,
     ) -> int:
         """Model-free, idempotent removal for paths no longer admitted to recall.
 
         This intentionally never calls :meth:`_connect` for an absent sidecar:
         policy changes and disabled-model writes must be able to clean stale rows
         without creating derived state.  The chunk and semantic-unit tables (and
-        vec0's chunk mirror) move together under one transaction.
+        vec0's chunk mirror) move together under one transaction. With
+        ``unless_changed_from``, a path whose stored state no longer matches the
+        token captured before the work that chose this purge is left untouched.
         """
         paths = sorted({path for path in rel_paths if path})
         target = connection_path if connection_path is not None else self.path
-        if target == self.path:
+        conditional = unless_changed_from is not None
+        if target == self.path and not conditional:
             with self._chunk_receipts_lock:
                 for path in paths:
                     self._chunk_receipts.pop(path, None)
         if not paths or not target.exists():
             return 0
         conn = self._connect(target)
+        removed = 0
+        purged_paths: list[str] = []
         try:
             vec_on = vec_gate(self, conn)
-            with conn:
-                removed = 0
+
+            def purge_selected(selected: list[str]) -> tuple[int, list[str]]:
+                count = 0
                 removed_paths: list[str] = []
-                for rel_path in paths:
+                for rel_path in selected:
                     chunk_count = conn.execute(
                         "SELECT COUNT(*) FROM chunks WHERE file_path = ?", (rel_path,)
                     ).fetchone()[0]
@@ -2002,18 +2084,18 @@ class EmbeddingIndex:
                         (rel_path,),
                     )
                     _delete_coverage(conn, [rel_path])
-                    removed += 1
+                    count += 1
                     removed_paths.append(rel_path)
                 conn.executemany(
-                    "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in paths)
+                    "DELETE FROM meta WHERE key = ?", ((_PICTURE_TERMS_PREFIX + path,) for path in selected)
                 )
                 # After the row deletes, whose triggers owe the stamp: a purged page has no stamp.
                 if _has_store_stamps(conn):
                     conn.executemany(
                         "DELETE FROM store_page_vectors WHERE file_path = ?",
-                        ((path,) for path in paths),
+                        ((path,) for path in selected),
                     )
-                if removed:
+                if count:
                     # ONE bump for the whole batch — hence the explicit path list:
                     # the generation delta alone could never say how many, or
                     # which, paths this retired.
@@ -2021,11 +2103,36 @@ class EmbeddingIndex:
                         conn, CHUNK_PATH_LOG, removed_paths
                     )
                     sidecar_store.bump_generation_for_paths(conn, UNIT_PATH_LOG, removed_paths)
+                return count, removed_paths
+
+            if conditional:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    current = _stored_states_on(conn, paths)
+                    selected = [
+                        path for path in paths
+                        if current.get(path, EMPTY_STORED_STATE)
+                        == unless_changed_from.get(path, EMPTY_STORED_STATE)
+                    ]
+                    removed, purged_paths = purge_selected(selected)
+                    own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                if target == self.path:
+                    with self._chunk_receipts_lock:
+                        for path in selected:
+                            self._chunk_receipts.pop(path, None)
+            else:
+                with conn:
+                    removed, purged_paths = purge_selected(paths)
                     own_epoch, own_gen, own_instance = sidecar_store.read_meta_token(conn)
         finally:
             conn.close()
         if removed:
-            self._purge_cache_paths(set(paths), own_epoch, own_gen, own_instance)
+            cache_paths = set(paths) if not conditional else set(purged_paths)
+            self._purge_cache_paths(cache_paths, own_epoch, own_gen, own_instance)
         return removed
 
     def purge_exact_persisted_rows(
