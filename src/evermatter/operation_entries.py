@@ -253,6 +253,9 @@ class OperationEntry:
     #: The service may queue this write when the boundary is busy and apply it later (`write_intake`).
     #: False for a job start and for a protocol step whose reply the caller needs for its next step.
     queues_when_busy: bool = True
+    #: The service writes an open receipt when this write's outcome is unconfirmed, so the answer names a reference
+    #: that settles it (`write_intake`). It never queues the write when the boundary is busy: that stays today's refusal.
+    receipted: bool = False
     #: The intake may accept this write before dispatch when an owner sends it with no explicit key.
     #: Coverage grows one proven replay-safe write at a time, so it stays opt-in.
     accepted_before_dispatch: bool = False
@@ -291,6 +294,8 @@ class OperationEntry:
             raise ValueError(f"overlapping constraint paths: {self.action}")
         if self.custody is not None and self.effect != "write":
             raise ValueError(f"a read keeps no input: {self.action}")
+        if self.receipted and (self.effect != "write" or self.queues_when_busy):
+            raise ValueError(f"only a write that does not queue when busy is receipted alone: {self.action}")
 
     def matches(self, action: object, arguments: Mapping[str, object]) -> bool:
         return self.action == action and all(item.matches(arguments) for item in self.constraints)
@@ -477,6 +482,13 @@ class CommandOperations:
                 return entry.queues_when_busy
         return False
 
+    def receipted(self, action: object, arguments: Mapping[str, object]) -> bool:
+        """Whether the write that `action` and `arguments` select gets an open receipt when its outcome is unconfirmed."""
+        for entry in self.entries:
+            if entry.effect == "write" and (self.selector is None or entry.matches(action, arguments)):
+                return entry.receipted
+        return False
+
     def row_list_route(self, action: object, arguments: Mapping[str, object]) -> tuple[bool, bool, str | None]:
         """Whether `action` lists rows, whether it has a release proof, and the argument that queues that list."""
         for entry in self.entries:
@@ -554,6 +566,7 @@ def _entry(
     outcome_verb: OutcomeVerb | None = None,
     idempotent: bool = False,
     queues_when_busy: bool = True,
+    receipted: bool = False,
     accepted_before_dispatch: bool = False,
     row_list: bool = False,
     release_proof: bool = False,
@@ -572,6 +585,7 @@ def _entry(
         outcome_verb=outcome_verb,
         idempotent=idempotent,
         queues_when_busy=queues_when_busy,
+        receipted=receipted,
         accepted_before_dispatch=accepted_before_dispatch,
         row_list=row_list,
         release_proof=release_proof,
@@ -880,8 +894,8 @@ def _literal(field: str, value: bool | str | None, omitted: bool = False, *, imp
     return LiteralConstraint(tuple(field.split(".")), value, allow_omitted=omitted, implied=implied)
 
 
-def _row(action, tool, fields=None, required=(), *, kind=None, constraints=(), destructive=False, verb=None, idempotent=False, queues_when_busy=True, accepted_before_dispatch=False, custody=None):
-    return (action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, accepted_before_dispatch, custody)
+def _row(action, tool, fields=None, required=(), *, kind=None, constraints=(), destructive=False, verb=None, idempotent=False, queues_when_busy=True, receipted=False, accepted_before_dispatch=False, custody=None):
+    return (action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, receipted, accepted_before_dispatch, custody)
 
 
 # Fields remain grouped by the leaf job that owns them. Conditional values are closed API
@@ -1013,7 +1027,7 @@ _REMAINING = {
         _row("list", "browse_memory", ("path", "recursive", "include_hidden"), kind="files"),
         _row("trash-list", "browse_memory", ("date",)),
         _row("propose-reclassification", "browse_memory", ("path", "source_kind", "domain", "reason", "preview_run_id", "cursor"), ("path",)),
-        *(_row(action, "change_files", ("path", "content", "frontmatter", "overwrite", "allow_curated", "kind", "parents", "validate_only", "draft_id", "draft_hash", "draft_token", "semantic_transition_token", "relation_disposition", "relation_review_hash", "relation_review_reason", "promotion_reason"), ("path",), constraints=(_literal("validate_only", False, True),), destructive=action == "append", verb="updated" if action == "append" else "saved") for action in ("create", "append")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        *(_row(action, "change_files", ("path", "content", "frontmatter", "overwrite", "allow_curated", "kind", "parents", "validate_only", "draft_id", "draft_hash", "draft_token", "semantic_transition_token", "relation_disposition", "relation_review_hash", "relation_review_reason", "promotion_reason"), ("path",), constraints=(_literal("validate_only", False, True),), destructive=action == "append", verb="updated" if action == "append" else "saved", queues_when_busy=False, receipted=True) for action in ("create", "append")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         *(_row(action, "browse_memory", ("path", "content", "frontmatter", "overwrite", "allow_curated", "kind", "parents", "validate_only", "draft_id", "draft_hash", "draft_token", "semantic_transition_token", "relation_disposition", "relation_review_hash", "relation_review_reason", "promotion_reason"), ("path",), kind=f"validate-{action}", constraints=(_literal("validate_only", True, implied=True),)) for action in ("create", "append")),
         _row("move", "change_files", ("old_path", "new_path", "update_wikilinks", "allow_curated", "promotion_reason", "validate_only", "preview_digest", "fields"), ("old_path", "new_path"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("move", "browse_memory", ("old_path", "new_path", "update_wikilinks", "allow_curated", "promotion_reason", "validate_only", "fields"), ("old_path", "new_path"), kind="validate-move", constraints=(_literal("validate_only", True, implied=True),)),
@@ -1336,15 +1350,15 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     available = frozenset(p.name for p in parameters if p.name != selector and p.name != "response_detail")
     signature_required = frozenset(p.name for p in parameters if p.required and p.name != selector)
     entries = []
-    for action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, early, custody in rows:
+    for action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, receipted, early, custody in rows:
         fields = (available if retain else frozenset(required) | frozenset(item.path[0] for item in constraints)) if fields is None else frozenset(fields)
         # Singletons retain their exact required fields from the original signature.
         required = signature_required if selector is None else frozenset(required)
         effect = _TOOL_HELP[tool][0]
         entries.append(_entry(action, tool, fields, required, effect=effect,
                               constraints=constraints, public_kind=kind, destructive=destructive, outcome_verb=verb,
-                              idempotent=idempotent, queues_when_busy=queues_when_busy, accepted_before_dispatch=early,
-                              custody=custody))
+                              idempotent=idempotent, queues_when_busy=queues_when_busy, receipted=receipted,
+                              accepted_before_dispatch=early, custody=custody))
     specs = []
     for name in dict.fromkeys(entry.rendering for entry in entries):
         variants = [entry for entry in entries if entry.rendering == name]

@@ -457,6 +457,10 @@ class Command:
     #: step or a credential must not run later than its caller expects. Within a declaring command,
     #: `commands.busy_intake_applies` decides per operation (`OperationEntry.queues_when_busy`).
     busy_intake: bool = False
+    #: A command with a write that the intake receipts when its outcome is unconfirmed, without queueing it when the
+    #: boundary is busy (`OperationEntry.receipted`). The rows declare it; `commands.receipted_intake_applies` decides
+    #: per operation.
+    receipted_intake: bool = False
     #: A queueable save (`busy_intake`) that can set any frontmatter field of an existing page it names,
     #: a collection manifest's declared fields included. Queued, it can change what a collection declares
     #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses no declared value
@@ -1553,6 +1557,30 @@ def gateway_client_context() -> str | None:
     except (LookupError, RuntimeError):
         return None
     return value if value in prominence.CONTEXTS else None
+
+
+def gateway_app_origin() -> str | None:
+    """The person-facing app origin the Cloud gateway declared for this request, or None.
+
+    Cloud mode only, for the reason `cloud_cell.GATEWAY_APP_ORIGIN_HEADER` gives. Only a strict
+    `https` origin is returned — scheme, host and an optional port, with no userinfo, path, query
+    or fragment — so a reply never builds a link on a caller-shaped value. The origin tunes the
+    reply's handoff only; it is never a tool argument or part of a tool schema.
+    """
+    from . import cloud_cell, cloud_origin
+
+    if not cloud_cell.cloud_mode_enabled():
+        return None
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    try:
+        value = wire_headers.read(dependencies.get_http_headers().get, cloud_cell.GATEWAY_APP_ORIGIN_HEADER)
+    except (LookupError, RuntimeError):
+        return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return cloud_origin.https_origin(value)
 
 
 _service_notice_ignored_logged = False

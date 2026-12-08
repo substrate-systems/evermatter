@@ -1225,26 +1225,76 @@ def test_rich_kind_resolution_rejects_out_of_scope_project(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    "content",
-    ["Looks like an implicit #tag", "Looks like implicit context (desktop)"],
+    ("content", "stored_content", "read_tags", "read_context"),
+    [
+        ("Meeting notes #project #alpha", "Meeting notes", ["project", "alpha"], None),
+        ("Fixed in #3671 and #3673", "Fixed in #3671 and", ["3673"], None),
+        ("Looks like implicit context (desktop)", "Looks like implicit context", [], "desktop"),
+    ],
 )
-def test_compact_content_cannot_be_silently_reinterpreted(
+def test_content_ending_like_tags_or_context_saves_as_written_and_the_reply_names_what_was_read(
     tmp_path: Path,
     content: str,
+    stored_content: str,
+    read_tags: list[str],
+    read_context: str | None,
 ) -> None:
+    """Defect: documented `- [category] text #tags` syntax was refused as ambiguous."""
     page = _write_page(tmp_path)
-    before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="AMBIGUOUS_SEMANTIC_UNIT_CONTENT"):
-        commands.op_observe_memory(
-            tmp_path,
-            path=PAGE,
-            operation="add",
-            category="rule",
-            content=content,
+    result = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="add", category="rule", content=content,
+    )
+
+    # The line keeps the caller's text: nothing is moved or rewritten.
+    assert f"- [rule] {content} ^{result['unit']['anchor']}\n" in page.read_text(encoding="utf-8")
+    assert result["unit"]["content"] == stored_content
+    assert result["unit"]["tags"] == read_tags and result["unit"]["context"] == read_context
+    assert result["suffix_read"] == {"tags": read_tags, "context": read_context}
+    named = [f"#{tag}" for tag in read_tags] + ([f"({read_context})"] if read_context else [])
+    assert all(item in result["outcome"] for item in named)
+
+
+def test_the_summary_the_agent_reads_names_the_tags_read_from_the_text(tmp_path: Path) -> None:
+    """Catches the sentence living in the raw result while the surface the agent reads omits it."""
+    from evermatter import writer_lease
+
+    _write_page(tmp_path)
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "observe_memory")
+
+    with request_scope(owner_principal(surface="cli")):
+        result = writer_lease.invoke_command(
+            command, tmp_path, path=PAGE, operation="add", category="rule",
+            content="Meeting notes #project #alpha",
         )
 
-    assert page.read_bytes() == before
+    assert "#project #alpha" in result["user_summary"]
+
+
+@pytest.mark.parametrize(
+    ("content", "tags", "context"),
+    [
+        ("Text (a)", None, "b"),
+        ("Costs 12 EUR (incl. VAT)", ["price"], None),
+        ("Text #x (a)", ["y"], None),
+    ],
+)
+def test_content_that_already_saves_keeps_its_exact_line_and_fields(
+    tmp_path: Path, content: str, tags: list[str] | None, context: str | None,
+) -> None:
+    page = _write_page(tmp_path)
+
+    result = commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="add", category="rule", content=content,
+        tags=tags, context=context,
+    )
+
+    suffix = "".join(f" #{tag}" for tag in tags or []) + (f" ({context})" if context else "")
+    line = f"- [rule] {content}{suffix} ^{result['unit']['anchor']}\n"
+    assert line in page.read_text(encoding="utf-8")
+    assert result["unit"]["content"] == content
+    assert result["unit"]["tags"] == (tags or []) and result["unit"]["context"] == context
+    assert "suffix_read" not in result
 
 
 def test_validate_then_reviewed_none_commit_round_trips_exact_transition(

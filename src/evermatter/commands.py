@@ -2360,7 +2360,7 @@ def op_bootstrap(
                     if profile != "compact"
                     else {}
                 ),
-                "cloud": "no link or blob; the result names `evermatter cloud download <path>`, which fetches the exact original over the owner's sign-in",
+                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, otherwise run its `next_step`, which fetches the exact original over the owner's sign-in",
             },
         },
         "performance_profiles": {
@@ -10898,12 +10898,22 @@ _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 def _download_outcome(handoffs: list[dict]) -> str:
     """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
+    from . import command_surface
+
     ready = [h for h in handoffs if "error" not in h]
     refused = [str(h["page"]) for h in handoffs if "error" in h]
+    context = command_surface.gateway_client_context()
     lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     for h in ready:
         found = h.get("artifact") or {}
+        if h.get("link") and context != prominence_module.CODING_CONTEXT:
+            # A person taps the link; a coding agent gets the command it can run itself.
+            lines.append(
+                f"Open this link while signed in to Evermatter to download "
+                f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
+                "If it asks you to sign in, sign in; if the download does not start, open the link again.")
+            continue
         if h.get("next_step"):
             how = "downloads with the Evermatter command-line client on a computer with network"
         elif "https" in (h.get("deliveries") or {}):
@@ -11108,16 +11118,27 @@ def op_transfer_artifact(
         # A Cloud cell has the gateway's held-upload receiver and its proved exact-original download: no credential route.
         if operation != "download" or not artifact:
             raise ValueError("INVALID_MODE: an Evermatter Cloud cell supports hold=true uploads and original downloads")
-        from . import artifact_recovery
+        from urllib.parse import quote
 
-        # The agent fetches the bytes itself over its own sign-in; no link or native resource leaves the cell.
+        from . import artifact_recovery, cloud_origin, command_surface, package_skills
+
+        # A person gets the signed-in route's link, which grants nothing without their own
+        # session; the agent fetches the bytes itself over its own sign-in, and no bearer
+        # link or native resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
-        return {
+        reply = {
             "handoff_status": "handoff_prepared",
             "committed": False,
             "artifact": found,
-            "next_step": "evermatter cloud download -- " + shlex.quote(found["path"]),
+            "next_step": f"uvx evermatter@{package_skills.release_version()} cloud download -- "
+                         + shlex.quote(found["path"]),
         }
+        app_origin = command_surface.gateway_app_origin()
+        # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
+        if app_origin is not None and cloud_origin.upload_enabled():
+            reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
+                             f"?path={quote(found['path'], safe='')}")
+        return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:
             raise ValueError("INVALID_MODE: held upload requires upload, expected_sha256 and no artifact")
@@ -17153,6 +17174,23 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def receipted_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
+    """Whether the write these JSON `arguments` select gets an open receipt when its outcome is unconfirmed.
+
+    It is a write that the busy boundary never queues (`OperationEntry.receipted`), so the caller that left on
+    `MUTATION_ACKNOWLEDGEMENT_PENDING` holds a reference to read the outcome by.
+    """
+    if not command.receipted_intake:
+        return False
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return False
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.receipted(action, arguments)
+
+
 def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_entries.Custody | None:
     """The custody of the write these JSON `arguments` select, read from the operation entries.
 
@@ -18370,7 +18408,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 )
                 for param in params
             )
-        operation_entries.register_operations(name, params)
+        registered = operation_entries.register_operations(name, params)
         argument_rules = _ARGUMENT_RULES.get(name)
         if argument_rules is None and name in operation_entries.OPERATIONS:
             argument_rules = ArgumentRules(
@@ -18403,6 +18441,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 outcome_verb=_COMMAND_OUTCOME_VERBS.get(name),
                 names_pages=name in _PAGE_NAMING_COMMANDS,
                 busy_intake=name in _BUSY_INTAKE_COMMANDS,
+                receipted_intake=registered is not None and any(entry.receipted for entry in registered.entries),
                 sets_any_frontmatter_field=bool(meta.get("sets_any_frontmatter_field", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
             )

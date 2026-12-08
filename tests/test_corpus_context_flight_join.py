@@ -804,6 +804,12 @@ _DECLARED_UNBOUNDED_JOINS = {
         "self.lock.wait",
     ): "the due-state drainer is a background thread per vault that idles until an append, a due "
     "replay or the stop notifies it; no request thread runs it",
+    (
+        "write_intake_notice.py",
+        "_Counter._refresh_loop",
+        "self.wake.wait",
+    ): "the save notice's refresh thread is one background daemon per process that idles until a caller "
+    "asks for counts; a caller waits on its own bounded ask, never on this loop",
 
 }
 
