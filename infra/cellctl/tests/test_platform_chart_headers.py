@@ -1365,7 +1365,7 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert deployment["spec"]["strategy"] == {"type": "Recreate"}
     pod = deployment["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
-    assert pod["volumes"] == [{"name": "tmp", "emptyDir": {"sizeLimit": "1Gi"}}]
+    assert pod["volumes"] == [{"name": "tmp", "emptyDir": {"sizeLimit": "1792Mi"}}]
     container, = pod["containers"]
     assert container["command"] == ["python", "-m", "exomem.artifact_broker"]
     assert container["securityContext"]["runAsUser"] == 1000
@@ -1376,7 +1376,8 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert public_key["valueFrom"]["secretKeyRef"] == {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
     assert {e["name"] for e in container["env"]} == {
         "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS",
-        "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS"}
+        "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS", "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS",
+        "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SLOTS_PER_CELL"}
     service = _find(documents, "Service", "exomem-artifact-broker")["spec"]
     assert service["type"] == "ClusterIP"
     assert service["clusterIP"] == "10.43.0.25"

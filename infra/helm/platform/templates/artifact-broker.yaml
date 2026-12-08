@@ -65,6 +65,8 @@ spec:
               value: {{ .Values.artifactBroker.acquire.largeSlots | quote }}
             - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS
               value: {{ .Values.artifactBroker.acquire.usedGrants | quote }}
+            - name: EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SLOTS_PER_CELL
+              value: {{ .Values.artifactBroker.acquire.slotsPerCell | quote }}
           resources:
             {{- .Values.artifactBroker.resources | toYaml | nindent 12 }}
           securityContext:

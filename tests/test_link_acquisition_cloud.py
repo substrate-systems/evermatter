@@ -435,6 +435,82 @@ def test_a_large_item_waits_for_the_large_lane_and_saves(cell, upload_env, origi
     assert reply["outcome"] == "saved"
 
 
+def test_a_cell_at_its_slot_cap_is_answered_busy_while_another_cell_gets_a_slot(broker, gateway, origin):
+    """The broker's per-cell cap is the backstop to the cell's own bound: over it, busy with a retry hint."""
+    origin.serve("/article", ARTICLE)
+
+    async def call(cell: str):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=broker), base_url="http://broker") as client:
+            return await client.post(
+                ACQUIRE_PATH, json={"url": origin.url("/article"), "cell": cell, "max_bytes": ACQUIRE_MAX_BYTES},
+                headers={"Authorization": f"Bearer {gateway.grant(origin.url('/article'), sub=cell)}"})
+
+    async def scenario():
+        pools = broker.acquisition.pools
+        cap = broker.acquisition.per_cell
+        for _ in range(cap):
+            assert await pools.take("small", timeout=1, sub=CELL, per_cell=cap)
+        # A slot moving to the large pool is already counted: the move is allowed at the cap.
+        assert await pools.swap("small", "large", timeout=1, sub=CELL, per_cell=cap)
+        assert pools.cell_use[CELL] == cap
+        at_cap = await call(CELL)
+        other = await call("cell-two")
+        return at_cap, other
+
+    at_cap, other = asyncio.run(scenario())
+    assert at_cap.status_code == 503 and at_cap.json()["cause"] == "busy"
+    assert other.status_code == 200
+
+
+def test_five_saves_from_one_vault_hold_at_most_the_lane_bound_at_the_broker(
+        cell, upload_env, origin, monkeypatch, gateway):
+    """One vault caps its in-flight broker calls at the old lane bound: jobs over it wait in their threads."""
+    real = cloud_artifact_transport.stage_cloud_acquisition
+    in_flight = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def counted(*args, **kw):
+        with lock:
+            in_flight["now"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["now"])
+        time.sleep(0.05)  # stretches each call so jobs that could overlap do
+        try:
+            return real(*args, **kw)
+        finally:
+            with lock:
+                in_flight["now"] -= 1
+
+    monkeypatch.setattr(cloud_artifact_transport, "stage_cloud_acquisition", counted)
+    monkeypatch.setattr(cloud_artifact_transport, "acquire_grant", gateway.grant)  # each job signs its own grant
+    # The write boundary's parked-writer bounds are a separate cap; raise them so the lane bound is
+    # the one this test measures.
+    monkeypatch.setenv("EVERMATTER_SAVE_ABSORB_PER_LOGIN", "8")
+    monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "16")
+    origin.hold = threading.Event()
+    urls = []
+    for number in range(5):
+        origin.serve(f"/article{number}", ARTICLE)
+        urls.append(origin.url(f"/article{number}"))
+    vault, who, *_ = upload_env
+    index(vault)
+
+    replies: list[dict] = []
+    def save(url: str) -> None:
+        with principal.request_scope(who):
+            replies.append(link_acquisition.acquire(vault, title="Notes on tides", url=url))
+
+    threads = [threading.Thread(target=save, args=(url,), daemon=True) for url in urls]
+    for thread in threads:
+        thread.start()
+    time.sleep(2)  # every job has started; over-cap jobs are waiting on their lane in their own threads
+    origin.hold.set()
+    for thread in threads:
+        thread.join(60)
+
+    assert in_flight["peak"] <= 2
+    assert [reply["outcome"] for reply in replies] == ["saved"] * 5, replies
+
+
 def test_a_broker_that_emits_the_renamed_headers_still_saves(cell, upload_env, origin, monkeypatch):
     """Every reader goes through wire_headers: a head spelled `x-evermatter-*` parses exactly the same."""
     real_head = acquisition_broker.artifact_head_headers

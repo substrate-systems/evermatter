@@ -50,10 +50,14 @@ if TYPE_CHECKING:
 SMALL_SLOTS_ENV = "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS"
 LARGE_SLOTS_ENV = "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS"
 USED_GRANTS_ENV = "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS"
+PER_CELL_ENV = "EVERMATTER_ARTIFACT_BROKER_ACQUIRE_SLOTS_PER_CELL"
 #: Starting sizes, from the design: 12 slots at about one start per slot per second over the 15-minute window, rounded up.
 DEFAULT_SMALL_SLOTS = 8
 DEFAULT_LARGE_SLOTS = 4
 DEFAULT_USED_GRANTS = 16_384
+#: A cell's own lanes already bound its in-flight fetches to two; this cap is only the backstop, so
+#: one vault can never hold the fleet's slots.
+DEFAULT_PER_CELL = 2
 #: Requests that may wait for a slot of one pool; the rest end as busy at once.
 DEFAULT_BACKLOG = 64
 #: The broker fetches from the public web's HTTPS port only, as file fetches do; a test points it at a local origin.
@@ -118,13 +122,21 @@ class Pools:
         self._free = {name: asyncio.Semaphore(count) for name, count in self.slots.items()}
         self.in_use = dict.fromkeys(_POOLS, 0)
         self.waiting = dict.fromkeys(_POOLS, 0)
+        self.cell_use: dict[str, int] = {}
         self.busy_at: dict[str, float] = {}
 
-    async def take(self, name: str, *, timeout: float) -> bool:
-        """Wait for a slot until `timeout`; False when none freed or too many wait, which marks the pool saturated."""
+    async def take(self, name: str, *, timeout: float, sub: str = "", per_cell: int = 0) -> bool:
+        """Wait for a slot until `timeout`; False when none freed, too many wait, or the cell is at its cap.
+
+        `per_cell` is a backstop to the cell's own in-flight bound: a cell over its cap answers busy at
+        once rather than queueing behind its own fetches. It does not mark the pool saturated — the pool
+        itself still has room.
+        """
         if self.waiting[name] >= self.backlog:
             # Each waiter holds one connection; a bound keeps a burst from exhausting the server's connection limit.
             self.busy_at[name] = time.monotonic()
+            return False
+        if sub and 0 < per_cell <= self.cell_use.get(sub, 0):
             return False
         self.waiting[name] += 1
         try:
@@ -136,10 +148,33 @@ class Pools:
         finally:
             self.waiting[name] -= 1
         self.in_use[name] += 1
+        if sub:
+            self.cell_use[sub] = self.cell_use.get(sub, 0) + 1
         return True
 
-    def give(self, name: str) -> None:
+    async def swap(self, from_name: str, to_name: str, *, timeout: float, sub: str = "", per_cell: int = 0) -> bool:
+        """Move the cell's held `from_name` slot to `to_name`, inside `timeout`.
+
+        A move cannot push a cell over its cap — the slot it gives is already counted — so the cap
+        checks only the cell's other slots. The pool and backlog bounds apply as for `take`.
+        """
+        if sub and 0 < per_cell <= self.cell_use.get(sub, 0) - 1:
+            return False
+        if not await self.take(to_name, timeout=timeout):
+            return False
+        self.give(from_name, sub)
+        if sub:
+            self.cell_use[sub] = self.cell_use.get(sub, 0) + 1
+        return True
+
+    def give(self, name: str, sub: str = "") -> None:
         self.in_use[name] -= 1
+        if sub:
+            left = self.cell_use.get(sub, 0) - 1
+            if left > 0:
+                self.cell_use[sub] = left
+            else:
+                self.cell_use.pop(sub, None)
         self._free[name].release()
 
     def saturated(self, name: str) -> bool:
@@ -153,6 +188,8 @@ class _Slot:
     """The pool slot one fetch holds; it moves from small to large when the response proves too big."""
 
     pool: str = "small"
+    #: The grant's `sub`, carried so the pool can release the cell's share once the fetch ends.
+    cell: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,6 +199,8 @@ class _Admission:
     expiry: int
     #: The cell's link-acquisition setting, sent in the body, so a row the cell will not keep reads no body.
     setting: policy.Setting
+    #: The grant's `sub`: the cell's name, which the per-cell slot cap keys on.
+    cell: str
 
 
 class AcquisitionBroker:
@@ -173,6 +212,7 @@ class AcquisitionBroker:
         large = _setting(LARGE_SLOTS_ENV, DEFAULT_LARGE_SLOTS)
         self.pools = Pools(small, large)
         self.grants = UsedGrants(_setting(USED_GRANTS_ENV, DEFAULT_USED_GRANTS))
+        self.per_cell = _setting(PER_CELL_ENV, DEFAULT_PER_CELL)
         # One worker for each slot: a fetch holds a slot for as long as its worker thread runs.
         self.executor = ThreadPoolExecutor(max_workers=small + large, thread_name_prefix="acquire-fetch")
 
@@ -223,7 +263,7 @@ class AcquisitionBroker:
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the broker restarted", cause="restarted")
         # No await between validation and admission: all state belongs to this ASGI event loop.
         self.grants.claim(jti, expiry, now_ms // 1000)
-        return _Admission(_without_fragment(url), min(cap, claims["max_bytes"]), expiry, setting)
+        return _Admission(_without_fragment(url), min(cap, claims["max_bytes"]), expiry, setting, cell)
 
     # ----- the request
 
@@ -245,18 +285,19 @@ class AcquisitionBroker:
             admission = self.admit(authorization[0][7:].decode("ascii"), body)
             admitted = True
             disconnected = asyncio.create_task(self.broker._disconnected(receive))
-            taking = asyncio.create_task(self.pools.take("small", timeout=admission.expiry - time.time()))
+            taking = asyncio.create_task(self.pools.take(
+                "small", timeout=admission.expiry - time.time(), sub=admission.cell, per_cell=self.per_cell))
             await asyncio.wait({taking, disconnected}, return_when=asyncio.FIRST_COMPLETED)
             if not taking.done():
                 taking.cancel()
                 return
             if not taking.result():
                 raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "no pool slot freed in time", cause="busy")
-            slot = _Slot()
+            slot = _Slot(cell=admission.cell)
             if disconnected.done():
                 return
             scratch = Path(tempfile.mkdtemp(prefix="acquire-"))
-            fetch = _Fetch(admission, scratch, cancelled, loop, self.pools, slot)
+            fetch = _Fetch(admission, scratch, cancelled, loop, self.pools, slot, self.per_cell)
             worker = loop.run_in_executor(self.executor, fetch.run)
             await asyncio.wait({worker, disconnected}, return_when=asyncio.FIRST_COMPLETED)
             if disconnected.done():
@@ -302,7 +343,7 @@ class AcquisitionBroker:
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
             if slot is not None:
-                self.pools.give(slot.pool)
+                self.pools.give(slot.pool, slot.cell)
 
         if worker is not None and not worker.done():
             worker.add_done_callback(release)
@@ -391,7 +432,7 @@ class _Fetch:
 
     def __init__(
         self, admission: _Admission, scratch: Path, cancelled: threading.Event, loop: asyncio.AbstractEventLoop,
-        pools: Pools, slot: _Slot,
+        pools: Pools, slot: _Slot, per_cell: int,
     ) -> None:
         self.admission = admission
         self.scratch = scratch
@@ -399,6 +440,7 @@ class _Fetch:
         self.loop = loop
         self.pools = pools
         self.slot = slot
+        self.per_cell = per_cell
         self.status: int | None = None
         self.headers: dict[str, str] = {}
         self.final_url = admission.url
@@ -466,9 +508,9 @@ class _Fetch:
         timeout = max(0.0, self.admission.expiry - time.time())
 
         async def move() -> bool:
-            if not await self.pools.take("large", timeout=timeout):
+            if not await self.pools.swap(
+                    "small", "large", timeout=timeout, sub=self.admission.cell, per_cell=self.per_cell):
                 return False
-            self.pools.give("small")
             self.slot.pool = "large"
             return True
 

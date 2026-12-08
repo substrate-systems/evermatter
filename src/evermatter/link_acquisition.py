@@ -442,7 +442,8 @@ def cloud_grant(raw_url: str) -> dict[str, Any] | None:
     token = cloud_artifact_transport.acquire_grant(raw_url)
     if token is None:
         raise _Stop(REFUSED, "this service cannot fetch links yet", _SAVE_TEXT)
-    return {"token": token, "presented": False}
+    claims = cloud_artifact_transport.jwt.decode(token, options={"verify_signature": False})
+    return {"token": token, "presented": False, "expires": claims.get("exp")}
 
 
 def _check_kind(vault_root: Path, supplied: str | None) -> None:
@@ -636,7 +637,7 @@ class _Job:
                                (urlsplit(self.request["fetch"]).hostname or "").lower(), self.request["raw"])
         self.lane = record.get("lane", "small")
         self.held: Lane
-        self._lane_cm: contextlib.AbstractContextManager[Lane] | None = None
+        self._lane_sem: threading.Semaphore | None = None
         self.cap = 0
         self.reservation: policy.Reservation | None = None
         self.row: link_providers.ProviderRow | None = None
@@ -739,13 +740,16 @@ class _Job:
     def _fetch_in_lane(self, scratch: Path) -> _Fetched | None:
         """Fetch once the job holds its lane. A response too big for the small lane fetches again in the large lane.
 
-        The grant path holds no lane while the broker fetches: a grant is single-use, so the cell
-        learns the row and size from the broker's response head and takes its lane inside `_gate`,
-        waiting for it while the broker holds the response open — before it stages a body byte.
+        The grant path takes the small lane before the broker call: one vault's in-flight broker
+        fetches cap at the old lane bound — one small, plus the one it upgraded to large — so a burst
+        of saves from one vault cannot take the fleet's broker slots. The wait sits in the job's own
+        thread inside the grant's window and never fails busy.
         """
         if self.record["grant"] is not None:
-            if self.acquirer.stopped:
-                return None
+            held = self._take_lane("small")
+            if held is None:
+                return None  # the service is stopping: the open record fetches again at the next start
+            self.held = held
             try:
                 return self._fetch(scratch)
             finally:
@@ -761,10 +765,34 @@ class _Job:
                     self.lane = "large"
                     self._note(lane="large")
 
+    def _take_lane(self, name: str) -> Lane | None:
+        """Wait for the `name` lane in the job's thread until the grant's window ends; None when the acquirer stops.
+
+        The wait answers `busy` only when the grant's own window ran out — a full lane never ends the job early.
+        """
+        semaphore = self.acquirer._gate(name)
+        deadline = self._grant_deadline()
+        while not semaphore.acquire(timeout=0.2):
+            if self.acquirer.stopped:
+                return None
+            if deadline is not None and time.monotonic() >= deadline:
+                raise artifacts.SafeFetchError(
+                    "SAFE_FETCH_FAILED", "the grant's window ended while the job waited for a lane", cause="busy")
+        # The new lane is acquired before the one this job held is released: an upgrade never frees
+        # the old lane early enough for another job to outrank the wait.
+        self._release_lane()
+        self._lane_sem = semaphore
+        return Lane(self.acquirer, name)
+
+    def _grant_deadline(self) -> float | None:
+        """The grant's expiry as a monotonic deadline, or None when the record names none."""
+        expires = (self.record["grant"] or {}).get("expires")
+        return None if expires is None else time.monotonic() + max(0.0, expires - time.time())
+
     def _release_lane(self) -> None:
-        held, self._lane_cm = self._lane_cm, None
+        held, self._lane_sem = self._lane_sem, None
         if held is not None:
-            held.__exit__(None, None, None)
+            held.release()
 
     def _fetch(self, scratch: Path) -> _Fetched:
         self._note(phase="fetching")
@@ -854,14 +882,16 @@ class _Job:
         size = int(declared) if declared.isascii() and declared.isdigit() else None
         needs_large = (size or row.max_bytes) > policy.SMALL_LANE_BYTES
         if self.record["grant"] is not None:
-            # A grant is single-use, so the response cannot be fetched again: take the lane the head
-            # names while the broker holds its response open — the same wait a personal job makes.
-            lane = "large" if needs_large else "small"
-            held = self.acquirer.lane(lane)
-            self.held = held.__enter__()
-            self._lane_cm = held
-            self.lane = lane
-            self._note(lane=lane)
+            # A grant is single-use, so the response cannot be fetched again: the job took the small
+            # lane before the call went to the broker, and upgrades in place — while the broker holds
+            # the response open — only when the head names a large body.
+            if needs_large:
+                upgraded = self._take_lane("large")  # releases the small lane once the large is held
+                if upgraded is None:
+                    raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled")
+                self.held = upgraded
+                self.lane = "large"
+                self._note(lane="large")
         elif needs_large and self.lane != "large":
             raise _NeedsLargeLane
         state.update(row=row, headers=dict(response.headers))
