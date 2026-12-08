@@ -264,16 +264,8 @@ def test_inventory_generator_emits_agents_without_sensitive_values(tmp_path: Pat
     terraform_output.chmod(0o600)
 
     result = subprocess.run(
-        [
-            "python3",
-            str(generator),
-            str(terraform_output),
-            str(inventory),
-            "--user",
-            "ops",
-            "--dedicated-hosts",
-            _no_dedicated_hosts(tmp_path),
-        ],
+        ["python3", str(generator), str(terraform_output), str(inventory), "--user", "ops",
+         "--dedicated-hosts", _no_dedicated_hosts(tmp_path)],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -307,14 +299,7 @@ def test_inventory_generator_emits_agents_without_sensitive_values(tmp_path: Pat
         {"01": {"name": "exomem-agent-01", "ipv4": "not-an-ip", "private_ip": "10.50.1.31"}},
         {"01": {"name": "exomem-alpha", "ipv4": "192.0.2.31", "private_ip": "10.50.1.31"}},
         {"01": {"name": "Bad Name", "ipv4": "192.0.2.31", "private_ip": "10.50.1.31"}},
-        {
-            "01": {
-                "name": "exomem-agent-01",
-                "ipv4": "192.0.2.31",
-                "private_ip": "10.50.1.31",
-                "dedicated_cell_id": "aaaaaaaaaaaaaaaa\n",
-            }
-        },
+        {"01": {"name": "exomem-agent-01", "ipv4": "192.0.2.31", "private_ip": "10.50.1.31", "dedicated_cell_id": "aaaaaaaaaaaaaaaa\n"}},
     ],
 )
 def test_inventory_generator_refuses_malformed_agents(tmp_path: Path, agents: dict) -> None:
@@ -332,14 +317,8 @@ def test_inventory_generator_refuses_malformed_agents(tmp_path: Path, agents: di
     )
     terraform_output.chmod(0o600)
     result = subprocess.run(
-        [
-            "python3",
-            str(generator),
-            str(terraform_output),
-            str(tmp_path / "inventory.yml"),
-            "--dedicated-hosts",
-            _no_dedicated_hosts(tmp_path),
-        ],
+        ["python3", str(generator), str(terraform_output), str(tmp_path / "inventory.yml"),
+         "--dedicated-hosts", _no_dedicated_hosts(tmp_path)],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -364,14 +343,8 @@ def test_inventory_generator_refuses_sensitive_agent_output(tmp_path: Path) -> N
     )
     terraform_output.chmod(0o600)
     result = subprocess.run(
-        [
-            "python3",
-            str(generator),
-            str(terraform_output),
-            str(tmp_path / "inventory.yml"),
-            "--dedicated-hosts",
-            _no_dedicated_hosts(tmp_path),
-        ],
+        ["python3", str(generator), str(terraform_output), str(tmp_path / "inventory.yml"),
+         "--dedicated-hosts", _no_dedicated_hosts(tmp_path)],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -418,11 +391,7 @@ def _generate_with_dedicated(tmp_path: Path, dedicated: dict) -> subprocess.Comp
                 "k3s_agent_nodes": {
                     "sensitive": False,
                     "value": {
-                        "01": {
-                            "name": "exomem-agent-01",
-                            "ipv4": "192.0.2.31",
-                            "private_ip": "10.50.1.31",
-                        },
+                        "01": {"name": "exomem-agent-01", "ipv4": "192.0.2.31", "private_ip": "10.50.1.31"},
                     },
                 },
                 "vswitch": _VSWITCH_OUTPUT,
@@ -475,30 +444,14 @@ def test_inventory_generator_joins_hosts_terraform_does_not_create(tmp_path: Pat
         }
     }
     disks = ["/dev/disk/by-id/nvme-a-part4", "/dev/disk/by-id/nvme-b-part4"]
-    common = {
-        "ansible_host": "100.64.0.40",
-        "ansible_user": "ops",
-        "public_ipv4": "203.0.113.40",
-        "dedicated_host_data_disks": disks,
-    }
+    common = {"ansible_host": "100.64.0.40", "ansible_user": "ops", "public_ipv4": "203.0.113.40",
+              "dedicated_host_data_disks": disks}
     assert agents["children"]["dedicated_hosts"]["hosts"] == {
-        "exomem-agent-dx1": {
-            **common,
-            "private_node_ip": "10.51.0.40",
-            "k3s_private_link": "wireguard",
-            "dedicated_host_wipe_disks": wipe,
-        },
-        "exomem-agent-dx2": {
-            **common,
-            "private_node_ip": "10.50.2.41",
-            "k3s_private_link": "vswitch",
-            "k3s_vswitch": {
-                "vlan_id": 4000,
-                "address": "10.50.2.41/24",
-                "gateway": "10.50.2.1",
-                "network": "10.50.0.0/16",
-            },
-        },
+        "exomem-agent-dx1": {**common, "private_node_ip": "10.51.0.40",
+                             "k3s_private_link": "wireguard", "dedicated_host_wipe_disks": wipe},
+        "exomem-agent-dx2": {**common, "private_node_ip": "10.50.2.41", "k3s_private_link": "vswitch",
+                             "k3s_vswitch": {"vlan_id": 4000, "address": "10.50.2.41/24",
+                                             "gateway": "10.50.2.1", "network": "10.50.0.0/16"}},
     }
 
 
@@ -506,18 +459,11 @@ def test_inventory_generator_carries_a_recorded_wireguard_key(tmp_path: Path) ->
     # Task 6.6: a run limited to the server reads a WireGuard peer's key from
     # the inventory. Under any other variable the role would not find it.
     result = _generate_with_dedicated(
-        tmp_path,
-        _dedicated(
-            "exomem-agent-dx1", "10.51.0.40", "wireguard", wireguard_public_key=_RECORDED_KEY
-        ),
+        tmp_path, _dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard", wireguard_public_key=_RECORDED_KEY)
     )
     assert result.returncode == 0, result.stderr
-    hosted = json.loads((tmp_path / "inventory.json").read_text(encoding="utf-8"))["all"][
-        "children"
-    ]["hosted_nodes"]
-    host = hosted["children"]["k3s_agents"]["children"]["dedicated_hosts"]["hosts"][
-        "exomem-agent-dx1"
-    ]
+    hosted = json.loads((tmp_path / "inventory.json").read_text(encoding="utf-8"))["all"]["children"]["hosted_nodes"]
+    host = hosted["children"]["k3s_agents"]["children"]["dedicated_hosts"]["hosts"]["exomem-agent-dx1"]
     assert host["k3s_wireguard_public_key"] == _RECORDED_KEY
 
 
@@ -525,27 +471,15 @@ def test_inventory_generator_requires_the_dedicated_host_list(tmp_path: Path) ->
     # An inventory that omits dedicated hosts makes site.yml retire their
     # WireGuard link, firewall rules and Tang access on every other node.
     terraform_output = tmp_path / "foundation.json"
-    terraform_output.write_text(
-        json.dumps(
-            {
-                "server_ipv4": {"sensitive": False, "value": "192.0.2.10"},
-                "private_node_ip": {"sensitive": False, "value": "10.50.1.10"},
-            }
-        ),
-        encoding="utf-8",
-    )
+    terraform_output.write_text(json.dumps({
+        "server_ipv4": {"sensitive": False, "value": "192.0.2.10"},
+        "private_node_ip": {"sensitive": False, "value": "10.50.1.10"},
+    }), encoding="utf-8")
     terraform_output.chmod(0o600)
     result = subprocess.run(
-        [
-            "python3",
-            str(ROOT / "infra/scripts/generate_ansible_inventory.py"),
-            str(terraform_output),
-            str(tmp_path / "inventory.json"),
-        ],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
+        ["python3", str(ROOT / "infra/scripts/generate_ansible_inventory.py"),
+         str(terraform_output), str(tmp_path / "inventory.json")],
+        cwd=ROOT, check=False, capture_output=True, text=True,
     )
     assert result.returncode == 2 and "--dedicated-hosts" in result.stderr
     assert not (tmp_path / "inventory.json").exists()
@@ -558,102 +492,41 @@ def test_inventory_generator_requires_the_dedicated_host_list(tmp_path: Path) ->
         (_dedicated("exomem-agent-01", "10.51.0.40", "wireguard"), "reuses another node's name"),
         # A second node on an existing node's address breaks the overlay.
         (_dedicated("exomem-agent-dx1", "10.50.1.31", "wireguard"), "own private address"),
-        (
-            _dedicated("exomem-agent-dx1", "fd00::40", "wireguard"),
-            "dx1: private_ip must be an IPv4",
-        ),
-        (
-            {
-                "exomem-agent-dx1": {
-                    **_dedicated("x", "10.51.0.40", "wireguard")["x"],
-                    "private_ip": None,
-                }
-            },
-            "dx1: private_ip must be an IPv4",
-        ),
+        (_dedicated("exomem-agent-dx1", "fd00::40", "wireguard"), "dx1: private_ip must be an IPv4"),
+        ({"exomem-agent-dx1": {**_dedicated("x", "10.51.0.40", "wireguard")["x"], "private_ip": None}},
+         "dx1: private_ip must be an IPv4"),
         # Kernel names move between boots; the wrong disk would be encrypted.
-        (
-            _dedicated(
-                "exomem-agent-dx1",
-                "10.51.0.40",
-                "wireguard",
-                data_disks=["/dev/nvme0n1p4", "/dev/nvme1n1p4"],
-            ),
-            "not kernel names",
-        ),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard",
+                    data_disks=["/dev/nvme0n1p4", "/dev/nvme1n1p4"]), "not kernel names"),
         # Two partitions of one disk mirror nothing.
-        (
-            _dedicated(
-                "exomem-agent-dx1",
-                "10.51.0.40",
-                "wireguard",
-                data_disks=["/dev/disk/by-id/nvme-a-part4", "/dev/disk/by-id/nvme-a-part5"],
-            ),
-            "two different disks",
-        ),
-        (
-            _dedicated(
-                "exomem-agent-dx1",
-                "10.51.0.40",
-                "wireguard",
-                data_disks=[{"path": "/dev/disk/by-id/nvme-a"}, "/dev/disk/by-id/nvme-b"],
-            ),
-            "dx1: data_disks must be a list",
-        ),
-        (
-            _dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard", wipe=[{"path": "/dev/sda"}]),
-            "dx1: wipe must be a list",
-        ),
-        (
-            _dedicated(
-                "exomem-agent-dx1", "10.51.0.40", "wireguard", wipe=["/dev/disk/by-id/nvme-c"]
-            ),
-            "wipe may only name its own data_disks",
-        ),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard",
+                    data_disks=["/dev/disk/by-id/nvme-a-part4", "/dev/disk/by-id/nvme-a-part5"]),
+         "two different disks"),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard",
+                    data_disks=[{"path": "/dev/disk/by-id/nvme-a"}, "/dev/disk/by-id/nvme-b"]),
+         "dx1: data_disks must be a list"),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard", wipe=[{"path": "/dev/sda"}]),
+         "dx1: wipe must be a list"),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard", wipe=["/dev/disk/by-id/nvme-c"]),
+         "wipe may only name its own data_disks"),
         # A vSwitch address must be a host in the Terraform vSwitch subnet.
         (_dedicated("exomem-agent-dx1", "10.50.3.40", "vswitch"), "other than its gateway"),
         (_dedicated("exomem-agent-dx1", "10.50.2.1", "vswitch"), "other than its gateway"),
-        (
-            _dedicated("exomem-agent-dx1", "10.51.0.40", "ipsec"),
-            "link must be wireguard or vswitch",
-        ),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "ipsec"), "link must be wireguard or vswitch"),
         # A recorded key is rendered into every peer's wg-quick file, which runs
         # PreUp and PostUp lines as root.
-        (
-            _dedicated(
-                "exomem-agent-dx1",
-                "10.51.0.40",
-                "wireguard",
-                wireguard_public_key=_RECORDED_KEY + "\nPostUp = touch /tmp/owned",
-            ),
-            "dx1: wireguard_public_key must be one WireGuard public key",
-        ),
-        (
-            _dedicated(
-                "exomem-agent-dx1",
-                "10.51.0.40",
-                "wireguard",
-                wireguard_public_key=base64.b64encode(bytes(31)).decode(),
-            ),
-            "dx1: wireguard_public_key must be one WireGuard public key",
-        ),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard",
+                    wireguard_public_key=_RECORDED_KEY + "\nPostUp = touch /tmp/owned"),
+         "dx1: wireguard_public_key must be one WireGuard public key"),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard",
+                    wireguard_public_key=base64.b64encode(bytes(31)).decode()),
+         "dx1: wireguard_public_key must be one WireGuard public key"),
         # Decodes, but is not the form wg prints, so the host's check never matches it.
-        (
-            _dedicated(
-                "exomem-agent-dx1",
-                "10.51.0.40",
-                "wireguard",
-                wireguard_public_key=_RECORDED_KEY[:-2] + "x=",
-            ),
-            "dx1: wireguard_public_key must be one WireGuard public key",
-        ),
+        (_dedicated("exomem-agent-dx1", "10.51.0.40", "wireguard", wireguard_public_key=_RECORDED_KEY[:-2] + "x="),
+         "dx1: wireguard_public_key must be one WireGuard public key"),
         # Only a WireGuard host's key reaches its peers.
-        (
-            _dedicated(
-                "exomem-agent-dx1", "10.50.2.41", "vswitch", wireguard_public_key=_RECORDED_KEY
-            ),
-            "dx1: wireguard_public_key needs link wireguard",
-        ),
+        (_dedicated("exomem-agent-dx1", "10.50.2.41", "vswitch", wireguard_public_key=_RECORDED_KEY),
+         "dx1: wireguard_public_key needs link wireguard"),
     ],
 )
 def test_inventory_generator_refuses_malformed_dedicated_hosts(
@@ -672,10 +545,7 @@ def test_escrowed_tang_keys_reach_the_variable_the_role_reads() -> None:
     # without keys; per-host passphrases follow one naming rule.
     matrix = json.loads(_read(ROOT / "infra/contracts/secret-destinations-v1.json"))
     destinations = matrix["secrets"]["dedicated_host_tang_keys"]["destinations"]
-    assert (
-        destinations["ansible.hosted-node.tang-keys.active"]["variable"]
-        == "dedicated_host_tang_keys"
-    )
+    assert destinations["ansible.hosted-node.tang-keys.active"]["variable"] == "dedicated_host_tang_keys"
     assert destinations["escrow.tang-keys.active"]["kind"] == "sops_escrow"
     defaults = _yaml(ANSIBLE / "roles/dedicated_host/defaults/main.yml")
     assert defaults["dedicated_host_tang_keys"] == ""
@@ -684,9 +554,7 @@ def test_escrowed_tang_keys_reach_the_variable_the_role_reads() -> None:
 _TERRAFORM_ONLY = {
     "hosted_nodes": {
         "hosts": {"exomem-alpha": {"private_node_ip": "10.50.1.10"}},
-        "children": {
-            "k3s_agents": {"hosts": {"exomem-agent-01": {"private_node_ip": "10.50.1.31"}}}
-        },
+        "children": {"k3s_agents": {"hosts": {"exomem-agent-01": {"private_node_ip": "10.50.1.31"}}}},
     }
 }
 _WITH_DEDICATED = json.loads(json.dumps(_TERRAFORM_ONLY))
@@ -694,17 +562,11 @@ _WITH_DEDICATED["hosted_nodes"]["children"]["k3s_agents"]["children"] = {
     "dedicated_hosts": {
         "hosts": {
             # A WireGuard host's private address sits on its WireGuard interface.
-            "exomem-agent-dx1": {
-                "private_node_ip": "10.51.0.40",
-                "k3s_private_link": "wireguard",
-                "public_ipv4": "203.0.113.40",
-                "k3s_resolved_private_interface": "wgexomem",
-            },
-            "exomem-agent-dx2": {
-                "private_node_ip": "10.50.2.41",
-                "k3s_private_link": "vswitch",
-                "k3s_resolved_private_interface": "vlan4000",
-            },
+            "exomem-agent-dx1": {"private_node_ip": "10.51.0.40", "k3s_private_link": "wireguard",
+                                 "public_ipv4": "203.0.113.40",
+                                 "k3s_resolved_private_interface": "wgexomem"},
+            "exomem-agent-dx2": {"private_node_ip": "10.50.2.41", "k3s_private_link": "vswitch",
+                                 "k3s_resolved_private_interface": "vlan4000"},
         }
     }
 }
@@ -715,41 +577,25 @@ _WITH_DEDICATED["hosted_nodes"]["children"]["k3s_agents"]["children"] = {
     [
         # An inventory of Terraform hosts turns every new branch off, so
         # site.yml converges them exactly as before.
-        (
-            _TERRAFORM_ONLY,
-            {
-                "exomem-alpha": [[], {"10.50.1.31": "priv"}, False],
-                "exomem-agent-01": [[], {"10.50.1.10": "priv"}, False],
-            },
-        ),
+        (_TERRAFORM_ONLY, {
+            "exomem-alpha": [[], {"10.50.1.31": "priv"}, False],
+            "exomem-agent-01": [[], {"10.50.1.10": "priv"}, False],
+        }),
         # A WireGuard agent peers with every node and every node with it;
         # firewall rules for it name the WireGuard interface. Dedicated hosts
         # wait for their TopoLVM pool.
-        (
-            _WITH_DEDICATED,
-            {
-                "exomem-alpha": [
-                    ["exomem-agent-dx1"],
-                    {"10.50.1.31": "priv", "10.51.0.40": "wgexomem", "10.50.2.41": "priv"},
-                    False,
-                ],
-                "exomem-agent-01": [
-                    ["exomem-agent-dx1"],
-                    {"10.50.1.10": "priv", "10.51.0.40": "wgexomem", "10.50.2.41": "priv"},
-                    False,
-                ],
-                "exomem-agent-dx1": [
-                    ["exomem-agent-01", "exomem-agent-dx2", "exomem-alpha"],
-                    {"10.50.1.10": "wgexomem", "10.50.1.31": "wgexomem", "10.50.2.41": "wgexomem"},
-                    True,
-                ],
-                "exomem-agent-dx2": [
-                    ["exomem-agent-dx1"],
-                    {"10.50.1.10": "vlan4000", "10.50.1.31": "vlan4000", "10.51.0.40": "wgexomem"},
-                    True,
-                ],
-            },
-        ),
+        (_WITH_DEDICATED, {
+            "exomem-alpha": [["exomem-agent-dx1"],
+                             {"10.50.1.31": "priv", "10.51.0.40": "wgexomem", "10.50.2.41": "priv"}, False],
+            "exomem-agent-01": [["exomem-agent-dx1"],
+                                {"10.50.1.10": "priv", "10.51.0.40": "wgexomem", "10.50.2.41": "priv"}, False],
+            "exomem-agent-dx1": [["exomem-agent-01", "exomem-agent-dx2", "exomem-alpha"],
+                                 {"10.50.1.10": "wgexomem", "10.50.1.31": "wgexomem",
+                                  "10.50.2.41": "wgexomem"}, True],
+            "exomem-agent-dx2": [["exomem-agent-dx1"],
+                                 {"10.50.1.10": "vlan4000", "10.50.1.31": "vlan4000",
+                                  "10.51.0.40": "wgexomem"}, True],
+        }),
     ],
 )
 def test_private_link_and_storage_defaults_follow_the_inventory(
@@ -758,54 +604,22 @@ def test_private_link_and_storage_defaults_follow_the_inventory(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps(
-            {
-                "all": {
-                    "vars": {
-                        "ansible_connection": "local",
-                        "k3s_resolved_private_interface": "priv",
-                    },
-                    "children": groups,
-                }
-            }
-        )
-    )
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local",
+                                                      "k3s_resolved_private_interface": "priv"},
+                                             "children": groups}}))
     play = tmp_path / "defaults.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "hosted_nodes",
-                    "gather_facts": False,
-                    "vars": {"expected": expected},
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.assert": {
-                                "that": [
-                                    "[k3s_wireguard_peers | sort, k3s_peer_interfaces, k3s_agent_local_storage | bool]"
-                                    " == expected[inventory_hostname]",
-                                ]
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "hosted_nodes", "gather_facts": False,
+        "vars": {"expected": expected}, "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.assert": {"that": [
+                "[k3s_wireguard_peers | sort, k3s_peer_interfaces, k3s_agent_local_storage | bool]"
+                " == expected[inventory_hostname]",
+            ]}},
+        ]}]))
     # --limit leaves a node out of the run, never out of its peers' firewall,
     # WireGuard or Tang configuration: they read the inventory's groups.
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), "--limit", "!exomem-agent-01", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), "--limit", "!exomem-agent-01",
+                             str(play)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -818,16 +632,10 @@ _WIREGUARD_KEY = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
         (_WIREGUARD_KEY, "10.51.0.40", None),
         # Root on one node must not write wg-quick configuration, which runs
         # PreUp and PostUp commands as root, on every other node.
-        (
-            _WIREGUARD_KEY + "\n[Interface]\nPreUp = touch /tmp/owned",
-            "10.51.0.40",
-            "other than one public key",
-        ),
-        (
-            _WIREGUARD_KEY,
-            "10.51.0.40/32 dev wgexomem; touch /tmp/owned; true",
-            "not exactly one IPv4 address",
-        ),
+        (_WIREGUARD_KEY + "\n[Interface]\nPreUp = touch /tmp/owned", "10.51.0.40",
+         "other than one public key"),
+        (_WIREGUARD_KEY, "10.51.0.40/32 dev wgexomem; touch /tmp/owned; true",
+         "not exactly one IPv4 address"),
     ],
 )
 def test_a_peer_cannot_inject_wireguard_configuration(
@@ -840,49 +648,21 @@ def test_a_peer_cannot_inject_wireguard_configuration(
     dedicated["hosts"]["exomem-agent-dx1"]["k3s_wireguard_public_key"] = published
     dedicated["hosts"]["exomem-agent-dx1"]["private_node_ip"] = private_ip
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}})
-    )
-    link = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/private_link.yml")
-        if task["name"] == "Converge the WireGuard private link"
-    )
-    checks = [
-        task
-        for task in link["block"]
-        if task["name"]
-        in (
-            "Refuse a WireGuard key that is not exactly one public key",
-            "Refuse a peer address that is not exactly one IPv4 address",
-        )
-    ]
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}}))
+    link = next(task for task in _yaml(K3S_ROLE / "tasks/private_link.yml")
+                if task["name"] == "Converge the WireGuard private link")
+    checks = [task for task in link["block"] if task["name"] in (
+        "Refuse a WireGuard key that is not exactly one public key",
+        "Refuse a peer address that is not exactly one IPv4 address",
+    )]
     assert len(checks) == 2
     play = tmp_path / "keys.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "exomem-alpha",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        *checks,
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "exomem-alpha", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        *checks,
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if refusal is None:
         assert result.returncode == 0, result.stdout + result.stderr
     else:
@@ -890,11 +670,8 @@ def test_a_peer_cannot_inject_wireguard_configuration(
 
 
 def _wireguard_block() -> list[dict]:
-    link = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/private_link.yml")
-        if task["name"] == "Converge the WireGuard private link"
-    )
+    link = next(task for task in _yaml(K3S_ROLE / "tasks/private_link.yml")
+                if task["name"] == "Converge the WireGuard private link")
     return link["block"]
 
 
@@ -915,132 +692,63 @@ def test_a_wireguard_host_checks_the_key_its_inventory_records(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     groups = json.loads(json.dumps(_WITH_DEDICATED))
-    host = groups["hosted_nodes"]["children"]["k3s_agents"]["children"]["dedicated_hosts"]["hosts"][
-        "exomem-agent-dx1"
-    ]
+    host = groups["hosted_nodes"]["children"]["k3s_agents"]["children"]["dedicated_hosts"]["hosts"]["exomem-agent-dx1"]
     if recorded is not None:
         host["k3s_wireguard_public_key"] = recorded
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}})
-    )
-    checks = [
-        task
-        for task in _wireguard_block()
-        if task["name"]
-        in (
-            "Require the recorded WireGuard key to be this host's key",
-            "Report a WireGuard key to record in the host list",
-        )
-    ]
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}}))
+    checks = [task for task in _wireguard_block() if task["name"] in (
+        "Require the recorded WireGuard key to be this host's key",
+        "Report a WireGuard key to record in the host list",
+    )]
     assert len(checks) == 2
     play = tmp_path / "record.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "exomem-agent-dx1",
-                    "gather_facts": False,
-                    # What the key helper printed on the host.
-                    "vars": {"k3s_wireguard_pubkey": {"stdout": _RECORDED_KEY, "stderr": ""}},
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        *checks,
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "exomem-agent-dx1", "gather_facts": False,
+        # What the key helper printed on the host.
+        "vars": {"k3s_wireguard_pubkey": {"stdout": _RECORDED_KEY, "stderr": ""}},
+        "tasks": [{"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}}, *checks]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if outcome == "refused":
-        assert result.returncode != 0 and f"public key is {_RECORDED_KEY}" in result.stdout, (
-            result.stdout
-        )
+        assert result.returncode != 0 and f"public key is {_RECORDED_KEY}" in result.stdout, result.stdout
     else:
         assert result.returncode == 0, result.stdout + result.stderr
-        assert (f"Record {_RECORDED_KEY}" in result.stdout) == (outcome == "reported"), (
-            result.stdout
-        )
+        assert (f"Record {_RECORDED_KEY}" in result.stdout) == (outcome == "reported"), result.stdout
 
 
 @pytest.mark.parametrize("recorded", [True, False])
-def test_a_run_limited_to_the_server_configures_a_recorded_wireguard_peer(
-    tmp_path: Path, recorded: bool
-) -> None:
+def test_a_run_limited_to_the_server_configures_a_recorded_wireguard_peer(tmp_path: Path, recorded: bool) -> None:
     # Task 6.6: with --limit set to the server, no WireGuard host runs, so its
     # key can only come from the inventory.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     groups = json.loads(json.dumps(_WITH_DEDICATED))
     if recorded:
-        dedicated = groups["hosted_nodes"]["children"]["k3s_agents"]["children"]["dedicated_hosts"][
-            "hosts"
-        ]
+        dedicated = groups["hosted_nodes"]["children"]["k3s_agents"]["children"]["dedicated_hosts"]["hosts"]
         dedicated["exomem-agent-dx1"]["k3s_wireguard_public_key"] = _RECORDED_KEY
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}})
-    )
-    checks = [
-        task
-        for task in _wireguard_block()
-        if task["name"]
-        in (
-            "Require every WireGuard peer in this run or its key in the inventory",
-            "Refuse a WireGuard key that is not exactly one public key",
-        )
-    ]
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}}))
+    checks = [task for task in _wireguard_block() if task["name"] in (
+        "Require every WireGuard peer in this run or its key in the inventory",
+        "Refuse a WireGuard key that is not exactly one public key",
+    )]
     assert len(checks) == 2
     rendered = tmp_path / "wgexomem.conf"
     play = tmp_path / "limited.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "hosted_nodes",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        *checks,
-                        {
-                            "ansible.builtin.template": {
-                                "src": str(K3S_ROLE / "templates/wireguard.conf.j2"),
-                                "dest": str(rendered),
-                                "mode": "0600",
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), "--limit", "exomem-alpha", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "hosted_nodes", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        *checks,
+        {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/wireguard.conf.j2"),
+                                       "dest": str(rendered), "mode": "0600"}},
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), "--limit", "exomem-alpha", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if recorded:
         assert result.returncode == 0, result.stdout + result.stderr
         peer = rendered.read_text(encoding="utf-8").split("[Peer]", 1)[1]
         assert f"PublicKey = {_RECORDED_KEY}" in peer and "Endpoint = 203.0.113.40:51820" in peer
     else:
-        assert result.returncode != 0 and "record each WireGuard host's" in result.stdout, (
-            result.stdout
-        )
+        assert result.returncode != 0 and "record each WireGuard host's" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1048,31 +756,14 @@ def test_a_run_limited_to_the_server_configures_a_recorded_wireguard_peer(
     [
         # 2 x 3.84 TB in RAID1: 64 B per 64 KiB chunk is 895 extents (3.5 GiB),
         # and twice that stays free. A fixed 2 GiB would starve this pool.
-        (
-            915527,
-            {},
-            {
-                "pool_extents": 915527 - 4 * 895,
-                "metadata_kib": 895 * 4096,
-                "reserve_kib": 2 * 895 * 4096,
-            },
-        ),
+        (915527, {}, {"pool_extents": 915527 - 4 * 895, "metadata_kib": 895 * 4096,
+                      "reserve_kib": 2 * 895 * 4096}),
         # Past about 15.8 TiB the metadata stops at LVM's 15.81 GiB limit.
-        (
-            5242880,
-            {},
-            {
-                "pool_extents": 5242880 - 4 * 4048,
-                "metadata_kib": 4048 * 4096,
-                "reserve_kib": 2 * 4048 * 4096,
-            },
-        ),
+        (5242880, {}, {"pool_extents": 5242880 - 4 * 4048, "metadata_kib": 4048 * 4096,
+                       "reserve_kib": 2 * 4048 * 4096}),
         # An operator's sizes replace the computed ones.
-        (
-            1000,
-            {"dedicated_host_thin_metadata_mib": 64, "dedicated_host_vg_reserve_mib": 128},
-            {"pool_extents": 1000 - 32 - 32, "metadata_kib": 65536, "reserve_kib": 131072},
-        ),
+        (1000, {"dedicated_host_thin_metadata_mib": 64, "dedicated_host_vg_reserve_mib": 128},
+         {"pool_extents": 1000 - 32 - 32, "metadata_kib": 65536, "reserve_kib": 131072}),
     ],
 )
 def test_thin_pool_metadata_grows_with_the_pool(
@@ -1081,44 +772,21 @@ def test_thin_pool_metadata_grows_with_the_pool(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     role = ANSIBLE / "roles/dedicated_host"
-    size = next(
-        task
-        for task in _yaml(role / "tasks/volume_group.yml")
-        if task["name"] == "Size the thin pool and its metadata"
-    )
+    size = next(task for task in _yaml(role / "tasks/volume_group.yml")
+                if task["name"] == "Size the thin pool and its metadata")
     play = tmp_path / "size.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {
-                        # What `vgs` reports for the group: free extents of 4 MiB each.
-                        "dedicated_host_vg_free": {"stdout": f"  {free_extents} 4194304"},
-                        "dedicated_host_pool": {"rc": 5},
-                        "expected": expected,
-                    },
-                    "tasks": [
-                        {"ansible.builtin.include_vars": {"file": str(role / "defaults/main.yml")}},
-                        *([{"ansible.builtin.set_fact": overrides}] if overrides else []),
-                        size,
-                        {
-                            "ansible.builtin.assert": {
-                                "that": ["dedicated_host_pool_geometry == expected"]
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
+        # What `vgs` reports for the group: free extents of 4 MiB each.
+        "dedicated_host_vg_free": {"stdout": f"  {free_extents} 4194304"},
+        "dedicated_host_pool": {"rc": 5}, "expected": expected,
+    }, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(role / "defaults/main.yml")}},
+        *([{"ansible.builtin.set_fact": overrides}] if overrides else []),
+        size,
+        {"ansible.builtin.assert": {"that": ["dedicated_host_pool_geometry == expected"]}},
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -1165,55 +833,21 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     rendered = {name: tmp_path / name for name in ("flannel.json", "server.yaml", "agent.yaml")}
     play = tmp_path / "render.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_cluster_cidr": "10.44.0.0/16",
-                                "k3s_flannel_mtu": 1380,
-                                "k3s_server_token": "s" * 32,
-                                "k3s_agent_token": "a" * 32,
-                                "k3s_agent_join_token": "test-token",
-                                "private_node_ip": "10.0.0.2",
-                                "k3s_server_private_ip": "10.0.0.1",
-                                "k3s_resolved_private_interface": "eth0",
-                            }
-                        },
-                        *(
-                            {
-                                "ansible.builtin.template": {
-                                    "src": str(K3S_ROLE / "templates" / source),
-                                    "dest": str(rendered[name]),
-                                    "mode": "0600",
-                                }
-                            }
-                            for source, name in (
-                                ("flannel-net-conf.json.j2", "flannel.json"),
-                                ("config.yaml.j2", "server.yaml"),
-                                ("agent-config.yaml.j2", "agent.yaml"),
-                            )
-                        ),
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        {"ansible.builtin.set_fact": {
+            "k3s_cluster_cidr": "10.44.0.0/16", "k3s_flannel_mtu": 1380,
+            "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
+            "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
+            "k3s_resolved_private_interface": "eth0",
+        }},
+        *({"ansible.builtin.template": {"src": str(K3S_ROLE / "templates" / source), "dest": str(rendered[name]),
+                                        "mode": "0600"}}
+          for source, name in (("flannel-net-conf.json.j2", "flannel.json"), ("config.yaml.j2", "server.yaml"),
+                               ("agent-config.yaml.j2", "agent.yaml"))),
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
     flannel = json.loads(rendered["flannel.json"].read_text(encoding="utf-8"))
     server, agent = _yaml(rendered["server.yaml"]), _yaml(rendered["agent.yaml"])
@@ -1221,11 +855,8 @@ def test_the_pod_network_and_flannel_mtu_render_from_one_place(tmp_path: Path) -
     assert flannel["Backend"] == {"Type": "vxlan", "MTU": 1380}
     conf_path = _yaml(K3S_ROLE / "defaults/main.yml")["k3s_flannel_conf_path"]
     assert server["flannel-conf"] == agent["flannel-conf"] == conf_path
-    install = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/main.yml")
-        if task["name"] == "Install the flannel network configuration"
-    )
+    install = next(task for task in _yaml(K3S_ROLE / "tasks/main.yml")
+                   if task["name"] == "Install the flannel network configuration")
     assert install["ansible.builtin.template"]["dest"] == "{{ k3s_flannel_conf_path }}"
 
 
@@ -1237,52 +868,19 @@ def test_an_unset_flannel_mtu_adds_nothing_a_restart_would_apply(tmp_path: Path)
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     rendered = {name: tmp_path / name for name in ("server.yaml", "agent.yaml")}
     play = tmp_path / "render.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_server_token": "s" * 32,
-                                "k3s_agent_token": "a" * 32,
-                                "k3s_agent_join_token": "test-token",
-                                "private_node_ip": "10.0.0.2",
-                                "k3s_server_private_ip": "10.0.0.1",
-                                "k3s_resolved_private_interface": "eth0",
-                            }
-                        },
-                        *(
-                            {
-                                "ansible.builtin.template": {
-                                    "src": str(K3S_ROLE / "templates" / source),
-                                    "dest": str(rendered[name]),
-                                    "mode": "0600",
-                                }
-                            }
-                            for source, name in (
-                                ("config.yaml.j2", "server.yaml"),
-                                ("agent-config.yaml.j2", "agent.yaml"),
-                            )
-                        ),
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        {"ansible.builtin.set_fact": {
+            "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
+            "private_node_ip": "10.0.0.2", "k3s_server_private_ip": "10.0.0.1",
+            "k3s_resolved_private_interface": "eth0",
+        }},
+        *({"ansible.builtin.template": {"src": str(K3S_ROLE / "templates" / source), "dest": str(rendered[name]),
+                                        "mode": "0600"}}
+          for source, name in (("config.yaml.j2", "server.yaml"), ("agent-config.yaml.j2", "agent.yaml"))),
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
     server, agent = _yaml(rendered["server.yaml"]), _yaml(rendered["agent.yaml"])
     assert "flannel-conf" not in server and "cluster-cidr" not in server
@@ -1311,53 +909,25 @@ def test_the_flannel_mtu_must_fit_every_link_in_use(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}})
-    )
-    check = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/validate.yml")
-        if task["name"] == "Validate the flannel MTU against the links in use"
-    )
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local"}, "children": groups}}))
+    check = next(task for task in _yaml(K3S_ROLE / "tasks/validate.yml")
+                 if task["name"] == "Validate the flannel MTU against the links in use")
     play = tmp_path / "mtu.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "exomem-alpha",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {"ansible.builtin.set_fact": {"k3s_flannel_mtu": mtu}},
-                        check,
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "exomem-alpha", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        {"ansible.builtin.set_fact": {"k3s_flannel_mtu": mtu}},
+        check,
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if refused:
-        assert (
-            result.returncode != 0
-            and "k3s_flannel_mtu must be unset or an integer" in result.stdout
-        ), result.stdout
+        assert result.returncode != 0 and "k3s_flannel_mtu must be unset or an integer" in result.stdout, result.stdout
     else:
         assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("installed", [True, False])
-def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(
-    tmp_path: Path, installed: bool
-) -> None:
+def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(tmp_path: Path, installed: bool) -> None:
     # Unset after a rollout, K3s writes its own configuration and a restart
     # keeps flannel.1 at the role's MTU: a split MTU that nothing reports.
     if ANSIBLE_PLAYBOOK is None:
@@ -1365,42 +935,19 @@ def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(
     conf = tmp_path / "flannel-net-conf.json"
     if installed:
         conf.write_text("{}", encoding="utf-8")
-    checks = [
-        task
-        for task in _yaml(K3S_ROLE / "tasks/validate.yml")
-        if task["name"]
-        in (
-            "Look for a flannel configuration the role installed",
-            "Refuse to unset a flannel MTU the role applied",
-        )
-    ]
+    checks = [task for task in _yaml(K3S_ROLE / "tasks/validate.yml") if task["name"] in (
+        "Look for a flannel configuration the role installed",
+        "Refuse to unset a flannel MTU the role applied",
+    )]
     assert len(checks) == 2
     play = tmp_path / "unset.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf)}},
-                        *checks,
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        {"ansible.builtin.set_fact": {"k3s_flannel_conf_path": str(conf)}},
+        *checks,
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if installed:
         assert result.returncode != 0 and "never by unsetting it" in result.stdout, result.stdout
     else:
@@ -1416,25 +963,13 @@ def test_the_role_refuses_to_unset_a_flannel_mtu_it_applied(
         ("vxlan", 0, ["1400", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1400"], False, True),
         # No flannel device yet: K3s creates it from the configuration at start.
         ("vxlan", 1, ["FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1400"], False, False),
-        (
-            "wireguard-native",
-            0,
-            ["1320", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1320"],
-            False,
-            False,
-        ),
+        ("wireguard-native", 0, ["1320", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1320"], False, False),
         # The switch failed after the file changed: K3s still runs VXLAN, so
         # there is no flannel-wg to read and flannel.1 is still up.
         ("wireguard-native", 1, ["FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1350"], True, True),
         # A plain restart took the new backend but left flannel.1, whose routes
         # to the other nodes' pods win over flannel-wg's.
-        (
-            "wireguard-native",
-            0,
-            ["1320", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1320"],
-            True,
-            True,
-        ),
+        ("wireguard-native", 0, ["1320", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1320"], True, True),
         # The same after a rollback, with flannel-wg left behind.
         ("vxlan", 0, ["1350", "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_MTU=1350"], True, True),
     ],
@@ -1444,56 +979,23 @@ def test_each_run_recreates_a_flannel_device_that_differs_from_the_configuration
 ) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    drift = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/main.yml")
-        if task["name"] == "Recreate a flannel device that differs from the configuration"
-    )
+    drift = next(task for task in _yaml(K3S_ROLE / "tasks/main.yml")
+                 if task["name"] == "Recreate a flannel device that differs from the configuration")
     play = tmp_path / "drift.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    # What the two reads before it found on the node.
-                    "vars": {
-                        "k3s_flannel_running": {"rc": rc, "stdout_lines": lines},
-                        "k3s_flannel_leftover": {
-                            "results": [{"item": "other-device", "stat": {"exists": leftover}}]
-                        },
-                        "recreates": recreates,
-                    },
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_mtu": 1400,
-                                "k3s_flannel_backend": backend,
-                            }
-                        },
-                        # The play has no handlers; the result shows whether it would notify.
-                        {key: value for key, value in drift.items() if key != "notify"},
-                        {
-                            "ansible.builtin.assert": {
-                                "that": ["(k3s_flannel_drift is changed) == recreates"]
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        # What the two reads before it found on the node.
+        "vars": {"k3s_flannel_running": {"rc": rc, "stdout_lines": lines},
+                 "k3s_flannel_leftover": {"results": [{"item": "other-device", "stat": {"exists": leftover}}]},
+                 "recreates": recreates},
+        "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.set_fact": {"k3s_flannel_mtu": 1400, "k3s_flannel_backend": backend}},
+            # The play has no handlers; the result shows whether it would notify.
+            {key: value for key, value in drift.items() if key != "notify"},
+            {"ansible.builtin.assert": {"that": ["(k3s_flannel_drift is changed) == recreates"]}},
+        ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -1501,18 +1003,9 @@ def test_each_run_recreates_a_flannel_device_that_differs_from_the_configuration
     "backend,expected,pod_mtu,port,device",
     [
         ("vxlan", {"Type": "vxlan", "MTU": 1400}, 1350, 8472, "flannel.1"),
-        (
-            "wireguard-native",
-            {
-                "Type": "wireguard",
-                "MTU": 1400,
-                "ListenPort": 51830,
-                "PersistentKeepaliveInterval": 25,
-            },
-            1320,
-            51830,
-            "flannel-wg",
-        ),
+        ("wireguard-native",
+         {"Type": "wireguard", "MTU": 1400, "ListenPort": 51830, "PersistentKeepaliveInterval": 25},
+         1320, 51830, "flannel-wg"),
     ],
 )
 def test_each_flannel_backend_renders_its_file_port_and_pod_mtu(
@@ -1526,86 +1019,36 @@ def test_each_flannel_backend_renders_its_file_port_and_pod_mtu(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps(
-            {
-                "all": {
-                    "vars": {
-                        "ansible_connection": "local",
-                        "k3s_resolved_private_interface": "priv",
-                    },
-                    "children": _WITH_DEDICATED,
-                }
-            }
-        )
-    )
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local",
+                                                      "k3s_resolved_private_interface": "priv"},
+                                             "children": _WITH_DEDICATED}}))
     play = tmp_path / "render.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "exomem-alpha,exomem-agent-dx1",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_backend": backend,
-                                "k3s_flannel_mtu": 1400,
-                                "k3s_server_token": "s" * 32,
-                                "k3s_agent_token": "a" * 32,
-                                "k3s_agent_join_token": "test-token",
-                                "k3s_server_private_ip": "10.50.1.10",
-                            }
-                        },
-                        {
-                            "ansible.builtin.template": {
-                                "src": str(K3S_ROLE / "templates/flannel-net-conf.json.j2"),
-                                "dest": str(tmp_path) + "/{{ inventory_hostname }}-flannel.json",
-                                "mode": "0600",
-                            }
-                        },
-                        {
-                            "ansible.builtin.template": {
-                                "src": str(K3S_ROLE / "templates")
-                                + "/{{ 'agent-' if k3s_node_role == 'agent' else '' }}config.yaml.j2",
-                                "dest": str(tmp_path) + "/{{ inventory_hostname }}-config.yaml",
-                                "mode": "0600",
-                            }
-                        },
-                        {
-                            "ansible.builtin.copy": {
-                                "content": "{{ {'pod_mtu': k3s_flannel_pod_mtu | int, 'port': k3s_flannel_port | int,"
-                                " 'device': k3s_flannel_device, 'link_port': k3s_wireguard_port | int} | to_json }}",
-                                "dest": str(tmp_path) + "/{{ inventory_hostname }}-derived.json",
-                                "mode": "0600",
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "exomem-alpha,exomem-agent-dx1", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        {"ansible.builtin.set_fact": {
+            "k3s_flannel_backend": backend, "k3s_flannel_mtu": 1400,
+            "k3s_server_token": "s" * 32, "k3s_agent_token": "a" * 32, "k3s_agent_join_token": "test-token",
+            "k3s_server_private_ip": "10.50.1.10",
+        }},
+        {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/flannel-net-conf.json.j2"),
+                                      "dest": str(tmp_path) + "/{{ inventory_hostname }}-flannel.json",
+                                      "mode": "0600"}},
+        {"ansible.builtin.template": {
+            "src": str(K3S_ROLE / "templates") + "/{{ 'agent-' if k3s_node_role == 'agent' else '' }}config.yaml.j2",
+            "dest": str(tmp_path) + "/{{ inventory_hostname }}-config.yaml", "mode": "0600"}},
+        {"ansible.builtin.copy": {
+            "content": "{{ {'pod_mtu': k3s_flannel_pod_mtu | int, 'port': k3s_flannel_port | int,"
+                       " 'device': k3s_flannel_device, 'link_port': k3s_wireguard_port | int} | to_json }}",
+            "dest": str(tmp_path) + "/{{ inventory_hostname }}-derived.json", "mode": "0600"}},
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
     for host in ("exomem-alpha", "exomem-agent-dx1"):
         flannel = json.loads((tmp_path / f"{host}-flannel.json").read_text(encoding="utf-8"))
         derived = json.loads((tmp_path / f"{host}-derived.json").read_text(encoding="utf-8"))
         assert flannel["Backend"] == expected
-        assert (
-            derived["pod_mtu"] == pod_mtu
-            and derived["port"] == port
-            and derived["device"] == device
-        )
+        assert derived["pod_mtu"] == pod_mtu and derived["port"] == port and derived["device"] == device
         assert derived["port"] != derived["link_port"]
     server = _yaml(tmp_path / "exomem-alpha-config.yaml")
     agent = _yaml(tmp_path / "exomem-agent-dx1-config.yaml")
@@ -1621,47 +1064,23 @@ def test_each_flannel_backend_renders_its_file_port_and_pod_mtu(
     [
         ({"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": 1400}, None),
         # A routine run on the default backend needs neither the MTU nor the module.
-        (
-            {"k3s_flannel_backend": "vxlan", "k3s_flannel_wireguard_modprobe": ["/usr/bin/false"]},
-            None,
-        ),
+        ({"k3s_flannel_backend": "vxlan", "k3s_flannel_wireguard_modprobe": ["/usr/bin/false"]}, None),
         # Flannel's own name for the backend, which K3s does not accept: without
         # the refusal the node would stay on VXLAN under a commit that says WireGuard.
-        (
-            {"k3s_flannel_backend": "wireguard", "k3s_flannel_mtu": 1400},
-            "k3s_flannel_backend must be one of",
-        ),
+        ({"k3s_flannel_backend": "wireguard", "k3s_flannel_mtu": 1400}, "k3s_flannel_backend must be one of"),
         # The private-link WireGuard port: on a host that joins over it, the
         # second of the two interfaces to start cannot bind.
-        (
-            {
-                "k3s_flannel_backend": "wireguard-native",
-                "k3s_flannel_mtu": 1400,
-                "k3s_flannel_wireguard_port": 51820,
-            },
-            "differs from k3s_wireguard_port",
-        ),
+        ({"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": 1400, "k3s_flannel_wireguard_port": 51820},
+         "differs from k3s_wireguard_port"),
         # A quoted port renders, but the firewall and the comparison need a number.
-        (
-            {
-                "k3s_flannel_backend": "wireguard-native",
-                "k3s_flannel_mtu": 1400,
-                "k3s_flannel_wireguard_port": "51830",
-            },
-            "differs from k3s_wireguard_port",
-        ),
+        ({"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": 1400, "k3s_flannel_wireguard_port": "51830"},
+         "differs from k3s_wireguard_port"),
         # No MTU installs no flannel file: K3s would start WireGuard on flannel's
         # default port, which no firewall rule admits.
         ({"k3s_flannel_backend": "wireguard-native"}, "wireguard-native needs k3s_flannel_mtu set"),
         # A kernel without the module: K3s would restart into no pod network.
-        (
-            {
-                "k3s_flannel_backend": "wireguard-native",
-                "k3s_flannel_mtu": 1400,
-                "k3s_flannel_wireguard_modprobe": ["/usr/bin/false"],
-            },
-            "cannot load the wireguard kernel module",
-        ),
+        ({"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": 1400,
+          "k3s_flannel_wireguard_modprobe": ["/usr/bin/false"]}, "cannot load the wireguard kernel module"),
     ],
 )
 def test_the_flannel_backend_is_checked_before_anything_changes(
@@ -1671,49 +1090,16 @@ def test_the_flannel_backend_is_checked_before_anything_changes(
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     configured = tmp_path / "configured"
     play = tmp_path / "backend.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        # The module loads here unless the case says otherwise.
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_wireguard_modprobe": ["/usr/bin/true"],
-                                **facts,
-                            }
-                        },
-                        {
-                            "ansible.builtin.include_tasks": {
-                                "file": str(K3S_ROLE / "tasks/flannel_backend.yml")
-                            }
-                        },
-                        # Stands for the firewall and K3s configuration that follow the check.
-                        {
-                            "ansible.builtin.copy": {
-                                "content": "configured",
-                                "dest": str(configured),
-                                "mode": "0600",
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        # The module loads here unless the case says otherwise.
+        {"ansible.builtin.set_fact": {"k3s_flannel_wireguard_modprobe": ["/usr/bin/true"], **facts}},
+        {"ansible.builtin.include_tasks": {"file": str(K3S_ROLE / "tasks/flannel_backend.yml")}},
+        # Stands for the firewall and K3s configuration that follow the check.
+        {"ansible.builtin.copy": {"content": "configured", "dest": str(configured), "mode": "0600"}},
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if refusal is None:
         assert result.returncode == 0 and configured.exists(), result.stdout + result.stderr
     else:
@@ -1721,101 +1107,48 @@ def test_the_flannel_backend_is_checked_before_anything_changes(
         assert not configured.exists()
 
 
-def test_a_revert_to_vxlan_passes_validation_and_rewrites_the_installed_file(
-    tmp_path: Path,
-) -> None:
+def test_a_revert_to_vxlan_passes_validation_and_rewrites_the_installed_file(tmp_path: Path) -> None:
     # The rollback: the commit that set wireguard-native is reverted and the MTU
     # stays set. Catches a role that refuses the revert, or reports no change
     # and so never recreates the device, which leaves WireGuard running under
     # a configuration that says VXLAN.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    conf, server, outcome = (
-        tmp_path / "flannel-net-conf.json",
-        tmp_path / "server.yaml",
-        tmp_path / "outcome.json",
-    )
-    validate = [
-        task
-        for task in _yaml(K3S_ROLE / "tasks/validate.yml")
-        if task["name"]
-        in (
-            "Validate the flannel MTU against the links in use",
-            "Look for a flannel configuration the role installed",
-            "Refuse to unset a flannel MTU the role applied",
-        )
-    ]
+    conf, server, outcome = tmp_path / "flannel-net-conf.json", tmp_path / "server.yaml", tmp_path / "outcome.json"
+    validate = [task for task in _yaml(K3S_ROLE / "tasks/validate.yml") if task["name"] in (
+        "Validate the flannel MTU against the links in use",
+        "Look for a flannel configuration the role installed",
+        "Refuse to unset a flannel MTU the role applied",
+    )]
     assert len(validate) == 3
-    install = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/main.yml")
-        if task["name"] == "Install the flannel network configuration"
-    )
+    install = next(task for task in _yaml(K3S_ROLE / "tasks/main.yml")
+                   if task["name"] == "Install the flannel network configuration")
     # The role's own task, less what needs root and a handler.
     install = {key: value for key, value in install.items() if key != "notify"}
     install["ansible.builtin.template"] = {
-        "src": str(K3S_ROLE / "templates/flannel-net-conf.json.j2"),
-        "dest": "{{ k3s_flannel_conf_path }}",
-        "mode": install["ansible.builtin.template"]["mode"],
-    }
+        "src": str(K3S_ROLE / "templates/flannel-net-conf.json.j2"), "dest": "{{ k3s_flannel_conf_path }}",
+        "mode": install["ansible.builtin.template"]["mode"]}
 
     def converge(backend: str) -> dict:
         play = tmp_path / f"{backend}.yml"
-        play.write_text(
-            yaml.safe_dump(
-                [
-                    {
-                        "hosts": "localhost",
-                        "gather_facts": False,
-                        "tasks": [
-                            {
-                                "ansible.builtin.include_vars": {
-                                    "file": str(K3S_ROLE / "defaults/main.yml")
-                                }
-                            },
-                            {
-                                "ansible.builtin.set_fact": {
-                                    "k3s_flannel_backend": backend,
-                                    "k3s_flannel_mtu": 1400,
-                                    "k3s_flannel_conf_path": str(conf),
-                                    "k3s_flannel_wireguard_modprobe": ["/usr/bin/true"],
-                                    "k3s_server_token": "s" * 32,
-                                    "private_node_ip": "10.0.0.2",
-                                    "k3s_resolved_private_interface": "eth0",
-                                }
-                            },
-                            {
-                                "ansible.builtin.include_tasks": {
-                                    "file": str(K3S_ROLE / "tasks/flannel_backend.yml")
-                                }
-                            },
-                            *validate,
-                            install,
-                            {
-                                "ansible.builtin.template": {
-                                    "src": str(K3S_ROLE / "templates/config.yaml.j2"),
-                                    "dest": str(server),
-                                    "mode": "0600",
-                                }
-                            },
-                            {
-                                "ansible.builtin.copy": {
-                                    "content": "{{ {'recreates': k3s_flannel_conf is changed} | to_json }}",
-                                    "dest": str(outcome),
-                                    "mode": "0600",
-                                }
-                            },
-                        ],
-                    }
-                ]
-            )
-        )
-        result = subprocess.run(
-            [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-        )
+        play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.set_fact": {
+                "k3s_flannel_backend": backend, "k3s_flannel_mtu": 1400, "k3s_flannel_conf_path": str(conf),
+                "k3s_flannel_wireguard_modprobe": ["/usr/bin/true"],
+                "k3s_server_token": "s" * 32, "private_node_ip": "10.0.0.2",
+                "k3s_resolved_private_interface": "eth0",
+            }},
+            {"ansible.builtin.include_tasks": {"file": str(K3S_ROLE / "tasks/flannel_backend.yml")}},
+            *validate,
+            install,
+            {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/config.yaml.j2"), "dest": str(server),
+                                          "mode": "0600"}},
+            {"ansible.builtin.copy": {"content": "{{ {'recreates': k3s_flannel_conf is changed} | to_json }}",
+                                      "dest": str(outcome), "mode": "0600"}},
+        ]}]))
+        result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL)
         assert result.returncode == 0, result.stdout + result.stderr
         return json.loads(outcome.read_text(encoding="utf-8"))
 
@@ -1845,58 +1178,24 @@ def test_the_signing_cap_reaches_the_controller_manager_only_when_set(
     # server, so a certificate from the CSR API still lives a year.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    check = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/validate.yml")
-        if task["name"] == "Validate the certificate signing cap"
-    )
+    check = next(task for task in _yaml(K3S_ROLE / "tasks/validate.yml")
+                 if task["name"] == "Validate the certificate signing cap")
     server = tmp_path / "server.yaml"
     play = tmp_path / "cap.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_cluster_signing_duration": duration,
-                                "k3s_node_role": "server",
-                                "k3s_server_token": "s" * 32,
-                                "private_node_ip": "10.0.0.2",
-                                "k3s_resolved_private_interface": "eth0",
-                            }
-                        },
-                        check,
-                        {
-                            "ansible.builtin.template": {
-                                "src": str(K3S_ROLE / "templates/config.yaml.j2"),
-                                "dest": str(server),
-                                "mode": "0600",
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": [
+        {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+        {"ansible.builtin.set_fact": {
+            "k3s_cluster_signing_duration": duration, "k3s_node_role": "server",
+            "k3s_server_token": "s" * 32, "private_node_ip": "10.0.0.2", "k3s_resolved_private_interface": "eth0",
+        }},
+        check,
+        {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/config.yaml.j2"), "dest": str(server),
+                                      "mode": "0600"}},
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if rendered == "refused":
-        assert (
-            result.returncode != 0
-            and "k3s_cluster_signing_duration must be empty or a duration" in result.stdout
-        )
+        assert result.returncode != 0 and "k3s_cluster_signing_duration must be empty or a duration" in result.stdout
         assert not server.exists()
     else:
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1904,44 +1203,26 @@ def test_the_signing_cap_reaches_the_controller_manager_only_when_set(
 
 
 @pytest.mark.parametrize("rotation", ["keeps the token", "changes the token", "never runs"])
-def test_the_resave_helper_reports_any_change_to_the_server_token(
-    tmp_path: Path, rotation: str
-) -> None:
+def test_the_resave_helper_reports_any_change_to_the_server_token(tmp_path: Path, rotation: str) -> None:
     # An empty or different --new-token rotates the real server token, and a
     # server restarted on a changed token no longer finds its bootstrap data.
     token = tmp_path / "token"
-    token.write_text(
-        "" if rotation == "never runs" else "K10invented::server:invented\n", encoding="utf-8"
-    )
+    token.write_text("" if rotation == "never runs" else "K10invented::server:invented\n", encoding="utf-8")
     ran = tmp_path / "k3s-ran"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub = bin_dir / "k3s"
-    stub.write_text(
-        f"#!/bin/sh\ntouch {ran}\n"
-        + (
-            f"echo K10invented::server:other > {token}\n" if rotation == "changes the token" else ""
-        ),
-        encoding="utf-8",
-    )
+    stub.write_text(f"#!/bin/sh\ntouch {ran}\n"
+                    + (f"echo K10invented::server:other > {token}\n" if rotation == "changes the token" else ""),
+                    encoding="utf-8")
     stub.chmod(0o755)
     helper = tmp_path / "helper.sh"
-    helper.write_text(
-        _read(K3S_ROLE / "files/exomem-k3s-resave-bootstrap.sh").replace(
-            "/var/lib/rancher/k3s/server/token", str(token)
-        ),
-        encoding="utf-8",
-    )
-    result = subprocess.run(
-        ["sh", str(helper)],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
-    )
+    helper.write_text(_read(K3S_ROLE / "files/exomem-k3s-resave-bootstrap.sh").replace(
+        "/var/lib/rancher/k3s/server/token", str(token)), encoding="utf-8")
+    result = subprocess.run(["sh", str(helper)], capture_output=True, text=True,
+                            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
     if rotation == "keeps the token":
-        assert result.returncode == 0 and "the server token is unchanged" in result.stdout, (
-            result.stderr
-        )
+        assert result.returncode == 0 and "the server token is unchanged" in result.stdout, result.stderr
     elif rotation == "changes the token":
         assert result.returncode != 0 and "Do not restart K3s" in result.stderr
     else:
@@ -1969,28 +1250,9 @@ def _openssl(*args: str) -> str:
 
 def _invented_ca(directory: Path, name: str) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    _openssl(
-        "ecparam",
-        "-name",
-        "prime256v1",
-        "-genkey",
-        "-noout",
-        "-out",
-        str(directory / "client-ca.key"),
-    )
-    _openssl(
-        "req",
-        "-x509",
-        "-new",
-        "-days",
-        "1",
-        "-subj",
-        f"/CN={name}",
-        "-key",
-        str(directory / "client-ca.key"),
-        "-out",
-        str(directory / "client-ca.crt"),
-    )
+    _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(directory / "client-ca.key"))
+    _openssl("req", "-x509", "-new", "-days", "1", "-subj", f"/CN={name}", "-key", str(directory / "client-ca.key"),
+             "-out", str(directory / "client-ca.crt"))
 
 
 def _client_ca_helper(tmp_path: Path, exit_status: int = 0) -> tuple[Path, Path, list[str]]:
@@ -2002,11 +1264,8 @@ def _client_ca_helper(tmp_path: Path, exit_status: int = 0) -> tuple[Path, Path,
     (bin_dir / "k3s").chmod(0o755)
     (bin_dir / "exit-status").write_text(str(exit_status))
     helper = tmp_path / "helper.sh"
-    helper.write_text(
-        _read(K3S_ROLE / "files/exomem-k3s-rotate-client-ca.sh").replace(
-            "/var/lib/rancher/k3s/server", str(server)
-        )
-    )
+    helper.write_text(_read(K3S_ROLE / "files/exomem-k3s-rotate-client-ca.sh").replace(
+        "/var/lib/rancher/k3s/server", str(server)))
     return server, bin_dir, ["sh", str(helper)]
 
 
@@ -2016,27 +1275,18 @@ def test_the_client_ca_helper_loads_a_new_ca_and_keeps_the_one_it_replaces(tmp_p
     # client certificates nothing accepts. The kept pair is the undo.
     server, bin_dir, helper = _client_ca_helper(tmp_path)
 
-    result = subprocess.run(
-        helper,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
-    )
+    result = subprocess.run(helper, capture_output=True, text=True,
+                            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
 
     assert result.returncode == 0, result.stderr
     args = json.loads((bin_dir / "rotate-ca.json").read_text())
     assert args[:2] == ["certificate", "rotate-ca"] and args[3:] == ["--force"]
     staged = bin_dir / "staged"
     assert sorted(path.name for path in staged.iterdir()) == ["client-ca.crt", "client-ca.key"]
-    assert _openssl("x509", "-noout", "-pubkey", "-in", str(staged / "client-ca.crt")) == _openssl(
-        "pkey", "-pubout", "-in", str(staged / "client-ca.key")
-    )
-    assert "CA:TRUE" in _openssl(
-        "x509", "-noout", "-ext", "basicConstraints", "-in", str(staged / "client-ca.crt")
-    )
-    new = _openssl(
-        "x509", "-noout", "-fingerprint", "-sha256", "-in", str(staged / "client-ca.crt")
-    ).split("=")[1]
+    assert (_openssl("x509", "-noout", "-pubkey", "-in", str(staged / "client-ca.crt"))
+            == _openssl("pkey", "-pubout", "-in", str(staged / "client-ca.key")))
+    assert "CA:TRUE" in _openssl("x509", "-noout", "-ext", "basicConstraints", "-in", str(staged / "client-ca.crt"))
+    new = _openssl("x509", "-noout", "-fingerprint", "-sha256", "-in", str(staged / "client-ca.crt")).split("=")[1]
     assert f"new client CA: {new}" in result.stdout
     [kept] = server.glob("client-ca-before-*")
     for name in ("client-ca.crt", "client-ca.key"):
@@ -2045,9 +1295,7 @@ def test_the_client_ca_helper_loads_a_new_ca_and_keeps_the_one_it_replaces(tmp_p
     assert not list(server.glob("rotate-client-ca.*"))
 
 
-def test_the_client_ca_helper_undoes_a_rotation_with_files_newer_than_the_disk(
-    tmp_path: Path,
-) -> None:
+def test_the_client_ca_helper_undoes_a_rotation_with_files_newer_than_the_disk(tmp_path: Path) -> None:
     # At start K3s stops on a file on disk newer than its datastore copy. A
     # kept pair loaded with its old times would stop the restarted server.
     server, bin_dir, helper = _client_ca_helper(tmp_path)
@@ -2056,12 +1304,8 @@ def test_the_client_ca_helper_undoes_a_rotation_with_files_newer_than_the_disk(
     for name in ("client-ca.crt", "client-ca.key"):
         os.utime(kept / name, (1_700_000_000, 1_700_000_000))
 
-    result = subprocess.run(
-        [*helper, "--restore", str(kept)],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
-    )
+    result = subprocess.run([*helper, "--restore", str(kept)], capture_output=True, text=True,
+                            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
 
     assert result.returncode == 0, result.stderr
     for name in ("client-ca.crt", "client-ca.key"):
@@ -2070,13 +1314,10 @@ def test_the_client_ca_helper_undoes_a_rotation_with_files_newer_than_the_disk(
         assert staged.stat().st_mtime >= (server / "tls" / name).stat().st_mtime
 
 
-@pytest.mark.parametrize(
-    ("pair", "refusal"),
-    [
-        ("mismatched", "key does not match its certificate"),
-        ("live", "already uses this client CA"),
-    ],
-)
+@pytest.mark.parametrize(("pair", "refusal"), [
+    ("mismatched", "key does not match its certificate"),
+    ("live", "already uses this client CA"),
+])
 def test_the_client_ca_helper_refuses_a_pair_k3s_would_take_under_force(
     tmp_path: Path, pair: str, refusal: str
 ) -> None:
@@ -2089,12 +1330,8 @@ def test_the_client_ca_helper_refuses_a_pair_k3s_would_take_under_force(
         _invented_ca(tmp_path / "other", "invented-other-client-ca")
         shutil.copy(tmp_path / "other" / "client-ca.key", restore / "client-ca.key")
 
-    result = subprocess.run(
-        [*helper, "--restore", str(restore)],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
-    )
+    result = subprocess.run([*helper, "--restore", str(restore)], capture_output=True, text=True,
+                            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
 
     assert result.returncode != 0 and refusal in result.stderr, result.stderr
     assert not (bin_dir / "rotate-ca.json").exists()
@@ -2104,12 +1341,8 @@ def test_the_client_ca_helper_keeps_no_copy_when_k3s_refuses_the_rotation(tmp_pa
     # The cluster keeps its CA, so a kept copy would be one more copy of a live key.
     server, bin_dir, helper = _client_ca_helper(tmp_path, exit_status=1)
 
-    result = subprocess.run(
-        helper,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
-    )
+    result = subprocess.run(helper, capture_output=True, text=True,
+                            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"})
 
     assert result.returncode != 0 and "keeps its client CA" in result.stderr
     assert not list(server.glob("client-ca-before-*"))
@@ -2136,65 +1369,26 @@ def test_the_flannel_handler_refuses_a_node_left_on_the_old_mtu_or_backend(
 ) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    check = next(
-        handler
-        for handler in _yaml(K3S_ROLE / "handlers/main.yml")
-        if handler["name"] == "Require the flannel device and new pods at the configured MTU"
-    )
+    check = next(handler for handler in _yaml(K3S_ROLE / "handlers/main.yml")
+                 if handler["name"] == "Require the flannel device and new pods at the configured MTU")
     play = tmp_path / "mtu.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    # What the handler read from the flannel device, /run/flannel/subnet.env
-                    # and the other backend's device.
-                    "vars": {
-                        "k3s_flannel_observed": {
-                            "rc": 0,
-                            "stdout_lines": [
-                                device,
-                                "FLANNEL_NETWORK=10.42.0.0/16",
-                                "FLANNEL_SUBNET=10.42.1.1/24",
-                                subnet_env,
-                            ],
-                        },
-                        "k3s_flannel_observed_leftover": {
-                            "results": [{"item": "other-device", "stat": {"exists": leftover}}]
-                        },
-                    },
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_mtu": 1400,
-                                "k3s_flannel_backend": backend,
-                            }
-                        },
-                        {key: value for key, value in check.items() if key != "listen"},
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        # What the handler read from the flannel device, /run/flannel/subnet.env
+        # and the other backend's device.
+        "vars": {"k3s_flannel_observed": {"rc": 0, "stdout_lines": [
+                     device, "FLANNEL_NETWORK=10.42.0.0/16", "FLANNEL_SUBNET=10.42.1.1/24", subnet_env]},
+                 "k3s_flannel_observed_leftover": {"results": [{"item": "other-device",
+                                                                "stat": {"exists": leftover}}]}},
+        "tasks": [{"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+                  {"ansible.builtin.set_fact": {"k3s_flannel_mtu": 1400, "k3s_flannel_backend": backend}},
+                  {key: value for key, value in check.items() if key != "listen"}]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if passes:
         assert result.returncode == 0, result.stdout + result.stderr
     else:
         assert result.returncode != 0, result.stdout
-        assert f"did not take the {backend} backend at k3s_flannel_mtu 1400" in result.stdout, (
-            result.stdout
-        )
+        assert f"did not take the {backend} backend at k3s_flannel_mtu 1400" in result.stdout, result.stdout
 
 
 def test_join_playbook_skips_a_host_that_removal_marked() -> None:
@@ -2212,9 +1406,7 @@ def test_join_playbook_skips_a_host_that_removal_marked() -> None:
 
 def test_every_node_keeps_the_image_and_log_limits() -> None:
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
-    assert {"image-gc-high-threshold=75", "container-log-max-size=10Mi"} <= set(
-        defaults["k3s_kubelet_args"]
-    )
+    assert {"image-gc-high-threshold=75", "container-log-max-size=10Mi"} <= set(defaults["k3s_kubelet_args"])
 
 
 def test_server_gains_a_distinct_agent_token_only_when_set() -> None:
@@ -2247,7 +1439,7 @@ def test_role_dispatches_on_node_role_and_restarts_the_right_unit() -> None:
 
 def test_agent_join_waits_for_ready_and_published_attach_capacity() -> None:
     agent = _read(K3S_ROLE / "tasks/agent.yml")
-    assert 'delegate_to: "{{ k3s_server_host }}"' in agent
+    assert "delegate_to: \"{{ k3s_server_host }}\"" in agent
     assert "Ready" in agent
     assert "csinode" in agent
     assert "allocatable" in agent
@@ -2277,15 +1469,13 @@ def test_inter_node_firewall_names_peer_addresses_never_the_subnet() -> None:
     # Stale commented rules are pruned, so the set converges to the inventory.
     assert "k3s_firewall_stale" in firewall
     assert "delete: true" in firewall
-    assert 'comment: "{{ k3s_firewall_comment }}"' in firewall
+    assert "comment: \"{{ k3s_firewall_comment }}\"" in firewall
     # 6443 is admitted only on the server.
     api_task = next(task for task in firewall.split("- name:") if 'port: "6443"' in task)
     assert "k3s_node_role == 'server'" in api_task
 
 
-@pytest.mark.parametrize(
-    "backend,admitted,closed", [("vxlan", "8472", "51830"), ("wireguard-native", "51830", "8472")]
-)
+@pytest.mark.parametrize("backend,admitted,closed", [("vxlan", "8472", "51830"), ("wireguard-native", "51830", "8472")])
 def test_the_firewall_admits_only_the_flannel_port_of_the_backend_in_use(
     tmp_path: Path, backend: str, admitted: str, closed: str
 ) -> None:
@@ -2295,79 +1485,31 @@ def test_the_firewall_admits_only_the_flannel_port_of_the_backend_in_use(
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     firewall = _yaml(K3S_ROLE / "tasks/firewall.yml")
-    stale = next(
-        task for task in firewall if task["name"] == "Find inter-node rules that no longer apply"
-    )
-    admit = next(
-        task
-        for task in firewall
-        if task["name"] == "Admit the flannel backend from the other K3s nodes"
-    )
+    stale = next(task for task in firewall if task["name"] == "Find inter-node rules that no longer apply")
+    admit = next(task for task in firewall if task["name"] == "Admit the flannel backend from the other K3s nodes")
     comment = _yaml(K3S_ROLE / "defaults/main.yml")["k3s_firewall_comment"]
     # What `ufw show added` prints on the server after both backends ran once.
-    added = [
-        f"ufw allow in on priv from 10.50.1.31 to any port {port} proto {proto} comment '{comment}'"
-        for port, proto in (("8472", "udp"), ("51830", "udp"), ("10250", "tcp"), ("6443", "tcp"))
-    ]
+    added = [f"ufw allow in on priv from 10.50.1.31 to any port {port} proto {proto} comment '{comment}'"
+             for port, proto in (("8472", "udp"), ("51830", "udp"), ("10250", "tcp"), ("6443", "tcp"))]
     inventory = tmp_path / "inventory.json"
-    inventory.write_text(
-        json.dumps(
-            {
-                "all": {
-                    "vars": {
-                        "ansible_connection": "local",
-                        "k3s_resolved_private_interface": "priv",
-                    },
-                    "children": _TERRAFORM_ONLY,
-                }
-            }
-        )
-    )
+    inventory.write_text(json.dumps({"all": {"vars": {"ansible_connection": "local",
+                                                      "k3s_resolved_private_interface": "priv"},
+                                             "children": _TERRAFORM_ONLY}}))
     outcome = tmp_path / "outcome.json"
     play = tmp_path / "firewall.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "exomem-alpha",
-                    "gather_facts": False,
-                    "vars": {"k3s_firewall_added": {"stdout_lines": added}},
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_backend": backend,
-                                "k3s_flannel_mtu": 1400,
-                            }
-                        },
-                        stale,
-                        {
-                            "ansible.builtin.set_fact": {
-                                "admitted_port": admit["community.general.ufw"]["port"]
-                            }
-                        },
-                        {
-                            "ansible.builtin.copy": {
-                                "content": "{{ {'stale': k3s_firewall_stale, 'admitted': admitted_port} | to_json }}",
-                                "dest": str(outcome),
-                                "mode": "0600",
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "exomem-alpha", "gather_facts": False,
+        "vars": {"k3s_firewall_added": {"stdout_lines": added}},
+        "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.set_fact": {"k3s_flannel_backend": backend, "k3s_flannel_mtu": 1400}},
+            stale,
+            {"ansible.builtin.set_fact": {"admitted_port": admit["community.general.ufw"]["port"]}},
+            {"ansible.builtin.copy": {
+                "content": "{{ {'stale': k3s_firewall_stale, 'admitted': admitted_port} | to_json }}",
+                "dest": str(outcome), "mode": "0600"}},
+        ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(outcome.read_text(encoding="utf-8")) == {
         "stale": [{"interface": "priv", "src": "10.50.1.31", "port": closed, "proto": "udp"}],
@@ -2383,57 +1525,25 @@ def test_an_agent_joins_only_when_every_peer_admits_the_flannel_port_in_use(
     # admits only VXLAN: the node reports Ready with no pod network to that peer.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    check = next(
-        task
-        for task in _yaml(K3S_ROLE / "tasks/agent.yml")
-        if task["name"] == "Require every other K3s node to admit this agent"
-    )
-    rules = "\n".join(
-        f"ufw allow in on priv from 10.50.1.31 to any port {port} proto {proto}"
-        for port, proto in ((peer_admits, "udp"), ("10250", "tcp"), ("6443", "tcp"))
-    )
+    check = next(task for task in _yaml(K3S_ROLE / "tasks/agent.yml")
+                 if task["name"] == "Require every other K3s node to admit this agent")
+    rules = "\n".join(f"ufw allow in on priv from 10.50.1.31 to any port {port} proto {proto}"
+                      for port, proto in ((peer_admits, "udp"), ("10250", "tcp"), ("6443", "tcp")))
     play = tmp_path / "join.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {
-                        "k3s_peer_rules": {"results": [{"item": "exomem-alpha", "stdout": rules}]},
-                        "k3s_server_host": "exomem-alpha",
-                        "private_node_ip": "10.50.1.31",
-                    },
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_backend": "wireguard-native",
-                                "k3s_flannel_mtu": 1400,
-                            }
-                        },
-                        check,
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        "vars": {"k3s_peer_rules": {"results": [{"item": "exomem-alpha", "stdout": rules}]},
+                 "k3s_server_host": "exomem-alpha", "private_node_ip": "10.50.1.31"},
+        "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.set_fact": {"k3s_flannel_backend": "wireguard-native", "k3s_flannel_mtu": 1400}},
+            check,
+        ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if joins:
         assert result.returncode == 0, result.stdout + result.stderr
     else:
-        assert result.returncode != 0 and "does not admit 10.50.1.31" in result.stdout, (
-            result.stdout
-        )
+        assert result.returncode != 0 and "does not admit 10.50.1.31" in result.stdout, result.stdout
 
 
 def test_every_rule_that_admits_the_api_names_an_interface_or_a_source() -> None:
@@ -2465,14 +1575,9 @@ def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_o
     # role keeps its own default; it must stay the vendored base role's value.
     (collection,) = (ANSIBLE / "collections/artifacts").glob("substrate-infrastructure-*.tar.gz")
     with tarfile.open(collection) as archive:
-        member = next(
-            name for name in archive.getnames() if name.endswith("roles/base/defaults/main.yml")
-        )
+        member = next(name for name in archive.getnames() if name.endswith("roles/base/defaults/main.yml"))
         base = yaml.safe_load(archive.extractfile(member).read())
-    assert (
-        _yaml(K3S_ROLE / "defaults/main.yml")["k3s_api_netbird_interface"]
-        == base["base_netbird_interface"]
-    )
+    assert _yaml(K3S_ROLE / "defaults/main.yml")["k3s_api_netbird_interface"] == base["base_netbird_interface"]
 
 
 # --- Ansible: removal --------------------------------------------------------
@@ -2540,6 +1645,7 @@ def test_remove_agent_playbook_orders_its_steps_and_never_forces() -> None:
     assert "k3s_remove_node" in revoke["vars"]["k3s_firewall_peer_ips"]
 
 
+
 def test_the_removal_preflight_runs_alone_and_changes_nothing(tmp_path: Path) -> None:
     # The operator checks room with --tags preflight before moving any cell
     # by hand (cloud-dedicated-host.md, "Remove the host" step 3). A tag that
@@ -2548,42 +1654,16 @@ def test_the_removal_preflight_runs_alone_and_changes_nothing(tmp_path: Path) ->
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     inventory = tmp_path / "inventory.yml"
-    inventory.write_text(
-        yaml.safe_dump(
-            {
-                "all": {
-                    "children": {
-                        "hosted_nodes": {
-                            "hosts": {"server": None},
-                            "children": {"k3s_agents": {"hosts": {"exomem-agent-01": None}}},
-                        }
-                    }
-                }
-            }
-        )
-    )
+    inventory.write_text(yaml.safe_dump({"all": {"children": {"hosted_nodes": {
+        "hosts": {"server": None}, "children": {"k3s_agents": {"hosts": {"exomem-agent-01": None}}}}}}}))
     result = subprocess.run(
-        [
-            str(ANSIBLE_PLAYBOOK),
-            "--list-tasks",
-            "--tags",
-            "preflight",
-            "-i",
-            str(inventory),
-            str(ANSIBLE / "remove-agent.yml"),
-            "-e",
-            "k3s_remove_node=exomem-agent-01",
-        ],
-        cwd=ANSIBLE,
-        capture_output=True,
-        text=True,
+        [str(ANSIBLE_PLAYBOOK), "--list-tasks", "--tags", "preflight", "-i", str(inventory),
+         str(ANSIBLE / "remove-agent.yml"), "-e", "k3s_remove_node=exomem-agent-01"],
+        cwd=ANSIBLE, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    tasks = [
-        line.split("\t")[0].strip()
-        for line in result.stdout.splitlines()
-        if "TAGS:" in line and not line.strip().startswith("play #")
-    ]
+    tasks = [line.split("\t")[0].strip() for line in result.stdout.splitlines()
+             if "TAGS:" in line and not line.strip().startswith("play #")]
 
     assert tasks == [
         "Resolve the one K3s server",
@@ -2614,17 +1694,11 @@ print(json.dumps(scenario["node"] if args[2] == "node" else {"items": scenario[a
 """
 
 
-@pytest.mark.parametrize(
-    ("free_gib", "outcome"),
-    [
-        (100, "moving cells fit the remaining nodes' local pools"),
-        (10, "leaves no remaining node with room for the local volume"),
-    ],
-    ids=["fits", "no-room"],
-)
-def test_the_removal_preflight_refuses_on_its_own_and_only_reads(
-    tmp_path: Path, free_gib: int, outcome: str
-) -> None:
+@pytest.mark.parametrize(("free_gib", "outcome"), [
+    (100, "moving cells fit the remaining nodes' local pools"),
+    (10, "leaves no remaining node with room for the local volume"),
+], ids=["fits", "no-room"])
+def test_the_removal_preflight_refuses_on_its_own_and_only_reads(tmp_path: Path, free_gib: int, outcome: str) -> None:
     # The operator runs `--tags preflight` alone to check room before moving
     # cells by hand. The room check sits in an included task file, which runs
     # under the tag only through the include's `apply`; without it, this run
@@ -2634,82 +1708,31 @@ def test_the_removal_preflight_refuses_on_its_own_and_only_reads(
     k3s = tmp_path / "k3s"
     k3s.write_text(_READ_ONLY_K3S)
     k3s.chmod(0o755)
-    target = {
-        "metadata": {"name": "exomem-agent-01", "labels": {"exomem.io/node-pool": "agent"}},
-        "spec": {},
-        "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-    }
-    spare = {
-        "metadata": {
-            "name": "exomem-agent-02",
-            "labels": {"exomem.io/node-pool": "agent"},
-            "annotations": {"capacity.topolvm.io/thin": str(free_gib * 1024**3)},
-        },
-        "spec": {},
-        "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-    }
-    (tmp_path / "scenario.json").write_text(
-        json.dumps(
-            {
-                "node": target,
-                "nodes": [target, spare],
-                "csinodes": [],
-                "volumeattachments": [],
-                "persistentvolumes": [_local_volume("a" * 16, "exomem-agent-01", "Bound")],
-                "persistentvolumeclaims": [
-                    {
-                        "metadata": {"namespace": f"exo-cell-{'a' * 16}", "name": "cell-data"},
-                        "spec": {
-                            "storageClassName": "exomem-cloud-local",
-                            "resources": {"requests": {"storage": "4Gi"}},
-                        },
-                    }
-                ],
-                "statefulsets": [],
-                "storageclasses": [
-                    {"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"}
-                ],
-            }
-        )
-    )
+    target = {"metadata": {"name": "exomem-agent-01", "labels": {"exomem.io/node-pool": "agent"}}, "spec": {},
+              "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+    spare = {"metadata": {"name": "exomem-agent-02", "labels": {"exomem.io/node-pool": "agent"},
+                          "annotations": {"capacity.topolvm.io/thin": str(free_gib * 1024**3)}},
+             "spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "node": target, "nodes": [target, spare], "csinodes": [], "volumeattachments": [],
+        "persistentvolumes": [_local_volume("a" * 16, "exomem-agent-01", "Bound")],
+        "persistentvolumeclaims": [{"metadata": {"namespace": f"exo-cell-{'a' * 16}", "name": "cell-data"},
+                                    "spec": {"storageClassName": "exomem-cloud-local",
+                                             "resources": {"requests": {"storage": "4Gi"}}}}],
+        "statefulsets": [],
+        "storageclasses": [{"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"}],
+    }))
     playbook = tmp_path / "remove-agent.yml"
     playbook.write_text(_read(ANSIBLE / "remove-agent.yml").replace("/usr/local/bin/k3s", str(k3s)))
-    local = {
-        "ansible_connection": "local",
-        "ansible_python_interpreter": "{{ ansible_playbook_python }}",
-    }
+    local = {"ansible_connection": "local", "ansible_python_interpreter": "{{ ansible_playbook_python }}"}
     inventory = tmp_path / "inventory.yml"
-    inventory.write_text(
-        yaml.safe_dump(
-            {
-                "all": {
-                    "children": {
-                        "hosted_nodes": {
-                            "hosts": {"server": local},
-                            "children": {"k3s_agents": {"hosts": {"exomem-agent-01": local}}},
-                        }
-                    }
-                }
-            }
-        )
-    )
+    inventory.write_text(yaml.safe_dump({"all": {"children": {"hosted_nodes": {
+        "hosts": {"server": local}, "children": {"k3s_agents": {"hosts": {"exomem-agent-01": local}}}}}}}))
 
     result = subprocess.run(
-        [
-            str(ANSIBLE_PLAYBOOK),
-            "--tags",
-            "preflight",
-            "-i",
-            str(inventory),
-            str(playbook),
-            "-e",
-            "k3s_remove_node=exomem-agent-01",
-            "-e",
-            "ansible_become=false",
-        ],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
+        [str(ANSIBLE_PLAYBOOK), "--tags", "preflight", "-i", str(inventory), str(playbook),
+         "-e", "k3s_remove_node=exomem-agent-01", "-e", "ansible_become=false"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL,
         env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")},
     )
 
@@ -2748,10 +1771,7 @@ def test_remove_preflight_refuses_when_other_nodes_lack_attachment_slots() -> No
     assert "k3s_remove_headroom" in preflight
     assert "k3s_cell_namespace_prefix" in preflight
     assert "exomem.io/hold" in preflight
-    assert (
-        "k3s_remove_cell_volumes | int <= k3s_remove_remaining_slots | int - k3s_remove_target_non_cell | int"
-        in preflight
-    )
+    assert "k3s_remove_cell_volumes | int <= k3s_remove_remaining_slots | int - k3s_remove_target_non_cell | int" in preflight
 
 
 # --- Helm and secrets ---------------------------------------------------------
@@ -2776,24 +1796,16 @@ def test_rendered_traefik_deployment_is_pinned_to_the_control_plane() -> None:
     platform = ROOT / "infra/helm/platform"
     rendered = subprocess.run(
         [
-            helm,
-            "template",
-            "contract-test",
-            str(platform),
-            "--namespace",
-            "exomem-platform",
-            "--values",
-            str(platform / "values.validation.yaml"),
+            helm, "template", "contract-test", str(platform),
+            "--namespace", "exomem-platform",
+            "--values", str(platform / "values.validation.yaml"),
         ],
-        check=True,
-        capture_output=True,
-        text=True,
+        check=True, capture_output=True, text=True,
     ).stdout
     deployments = [
         document
         for document in yaml.safe_load_all(rendered)
-        if document
-        and document.get("kind") == "Deployment"
+        if document and document.get("kind") == "Deployment"
         and document["metadata"]["name"].endswith("-traefik")
     ]
     assert len(deployments) == 1
@@ -2861,266 +1873,117 @@ def test_agent_module_terraform_tests_pass_offline() -> None:
 
 @pytest.mark.parametrize("key", ["exomem.io/dedicated-cell", "exomem.io/shared-profile"])
 @pytest.mark.parametrize("reserved_by", ["label", "taint", "selected-template"])
-def test_removal_excludes_reserved_capacity_and_requires_relocation(
-    tmp_path: Path, reserved_by: str, key: str
-) -> None:
+def test_removal_excludes_reserved_capacity_and_requires_relocation(tmp_path: Path, reserved_by: str, key: str) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    nodes = [
-        {
-            "metadata": {"name": name, "labels": {}},
-            "spec": {},
-            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-        }
-        for name in ("target", "shared", "reserved")
-    ]
+    nodes = [{"metadata": {"name": name, "labels": {}}, "spec": {},
+              "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+             for name in ("target", "shared", "reserved")]
     target = nodes[0] if reserved_by == "selected-template" else nodes[2]
     if reserved_by == "taint":
-        target["spec"]["taints"] = [
-            {"key": key, "value": "aaaaaaaaaaaaaaaa", "effect": "NoSchedule"}
-        ]
+        target["spec"]["taints"] = [{"key": key, "value": "aaaaaaaaaaaaaaaa", "effect": "NoSchedule"}]
     else:
         target["metadata"]["labels"][key] = "aaaaaaaaaaaaaaaa"
-    statefulsets = (
-        []
-        if reserved_by != "selected-template"
-        else [
-            {
-                "metadata": {"namespace": "exo-cell-aaaaaaaaaaaaaaaa"},
-                "spec": {
-                    "replicas": 0,
-                    "template": {"spec": {"nodeSelector": {key: "aaaaaaaaaaaaaaaa"}}},
-                },
-            }
-        ]
-    )
+    statefulsets = [] if reserved_by != "selected-template" else [{
+        "metadata": {"namespace": "exo-cell-aaaaaaaaaaaaaaaa"},
+        "spec": {"replicas": 0, "template": {"spec": {"nodeSelector": {key: "aaaaaaaaaaaaaaaa"}}}},
+    }]
     variables = {
-        "k3s_remove_node": "target",
-        "k3s_cell_namespace_prefix": "exo-cell-",
-        "k3s_csi_driver": "csi.hetzner.cloud",
-        "k3s_remove_headroom": 5,
-        "k3s_local_storage_driver": "topolvm.io",
+        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5, "k3s_local_storage_driver": "topolvm.io",
         "k3s_remove_nodes_doc": {"items": nodes},
-        "k3s_remove_csinodes_doc": {
-            "items": [
-                {
-                    "metadata": {"name": n["metadata"]["name"]},
-                    "spec": {
-                        "drivers": [{"name": "csi.hetzner.cloud", "allocatable": {"count": 16}}]
-                    },
-                }
-                for n in nodes
-            ]
-        },
+        "k3s_remove_csinodes_doc": {"items": [{"metadata": {"name": n["metadata"]["name"]},
+            "spec": {"drivers": [{"name": "csi.hetzner.cloud", "allocatable": {"count": 16}}]}}
+            for n in nodes]},
         "k3s_remove_statefulsets_doc": {"items": statefulsets},
-        **{
-            f"k3s_remove_{name}_doc": {"items": []}
-            for name in ("attachments", "pvs", "pvcs", "storageclasses")
-        },
+        **{f"k3s_remove_{name}_doc": {"items": []} for name in ("attachments", "pvs", "pvcs", "storageclasses")},
     }
     play = tmp_path / "preflight.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": variables,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_tasks": str(
-                                K3S_ROLE / "tasks/remove_preflight.yml"
-                            )
-                        },
-                        {
-                            "ansible.builtin.assert": {
-                                "that": ["k3s_remove_remaining_slots | int == 11"]
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        "vars": variables, "tasks": [
+            {"ansible.builtin.include_tasks": str(K3S_ROLE / "tasks/remove_preflight.yml")},
+            {"ansible.builtin.assert": {"that": ["k3s_remove_remaining_slots | int == 11"]}},
+        ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
     if reserved_by == "selected-template":
-        assert result.returncode != 0 and "still selects" in result.stdout, (
-            result.stdout + result.stderr
-        )
+        assert result.returncode != 0 and "still selects" in result.stdout, result.stdout + result.stderr
     else:
         assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _local_volume(cell: str, node: str, phase: str) -> dict:
-    return {
-        "metadata": {"name": f"pv-{cell}"},
-        "spec": {
-            "csi": {"driver": "topolvm.io", "volumeHandle": f"lv-{cell}"},
-            "claimRef": {"namespace": f"exo-cell-{cell}", "name": "cell-data"},
-            "nodeAffinity": {
-                "required": {
-                    "nodeSelectorTerms": [
-                        {
-                            "matchExpressions": [
-                                {
-                                    "key": "topology.topolvm.io/node",
-                                    "operator": "In",
-                                    "values": [node],
-                                }
-                            ]
-                        }
-                    ]
-                }
-            },
-        },
-        "status": {"phase": phase},
-    }
+    return {"metadata": {"name": f"pv-{cell}"},
+            "spec": {"csi": {"driver": "topolvm.io", "volumeHandle": f"lv-{cell}"},
+                     "claimRef": {"namespace": f"exo-cell-{cell}", "name": "cell-data"},
+                     "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [
+                         {"key": "topology.topolvm.io/node", "operator": "In", "values": [node]}]}]}}},
+            "status": {"phase": phase}}
 
 
-@pytest.mark.parametrize(
-    ("hold_on", "hold", "volume_phase", "target_ready", "refusal", "moves"),
-    [
-        # An hourly backup on another node's cell no longer blocks the removal...
-        ("shared", "snapshot-backup", "Bound", "True", None, []),
-        # ...one on a cell whose live volume is on the target still does...
-        ("target", "snapshot-backup", "Bound", "True", "maintenance is in flight", None),
-        # ...but not one on a cell moved off the target before the removal, which
-        # left only its retained volume there and backs up on its new node.
-        ("target", "snapshot-backup", "Released", "True", None, []),
-        # A move or relocation still restoring after it released its old volume
-        # may yet need that volume, which the removal destroys.
-        ("target", "restore", "Released", "True", "maintenance is in flight", None),
-        # A cell still living on the target moves off it before the node goes:
-        # deleting the Node would relocate it from its last backup.
-        (None, None, "Bound", "True", None, ["exo-cell-aaaaaaaaaaaaaaaa"]),
-        # A target that is not Ready cannot take the move's stopped backup.
-        (None, None, "Bound", "Unknown", "is not Ready", None),
-        # A volume a relocation or a move retained holds no live cell.
-        (None, None, "Released", "True", None, []),
-    ],
-    ids=[
-        "hold-elsewhere",
-        "hold-on-target",
-        "hourly-backup-of-a-cell-moved-off-the-target",
-        "restore-of-a-cell-that-released-its-volume-on-the-target",
-        "live-volume-on-target",
-        "live-volume-on-a-target-not-ready",
-        "retained-volume-on-target",
-    ],
-)
+@pytest.mark.parametrize(("hold_on", "hold", "volume_phase", "target_ready", "refusal", "moves"), [
+    # An hourly backup on another node's cell no longer blocks the removal...
+    ("shared", "snapshot-backup", "Bound", "True", None, []),
+    # ...one on a cell whose live volume is on the target still does...
+    ("target", "snapshot-backup", "Bound", "True", "maintenance is in flight", None),
+    # ...but not one on a cell moved off the target before the removal, which
+    # left only its retained volume there and backs up on its new node.
+    ("target", "snapshot-backup", "Released", "True", None, []),
+    # A move or relocation still restoring after it released its old volume
+    # may yet need that volume, which the removal destroys.
+    ("target", "restore", "Released", "True", "maintenance is in flight", None),
+    # A cell still living on the target moves off it before the node goes:
+    # deleting the Node would relocate it from its last backup.
+    (None, None, "Bound", "True", None, ["exo-cell-aaaaaaaaaaaaaaaa"]),
+    # A target that is not Ready cannot take the move's stopped backup.
+    (None, None, "Bound", "Unknown", "is not Ready", None),
+    # A volume a relocation or a move retained holds no live cell.
+    (None, None, "Released", "True", None, []),
+], ids=["hold-elsewhere", "hold-on-target", "hourly-backup-of-a-cell-moved-off-the-target",
+        "restore-of-a-cell-that-released-its-volume-on-the-target", "live-volume-on-target",
+        "live-volume-on-a-target-not-ready", "retained-volume-on-target"])
 def test_removal_refuses_only_for_cells_whose_volume_is_on_the_target(
-    tmp_path: Path,
-    hold_on: str | None,
-    hold: str | None,
-    volume_phase: str,
-    target_ready: str,
-    refusal: str | None,
-    moves: list[str] | None,
+    tmp_path: Path, hold_on: str | None, hold: str | None, volume_phase: str, target_ready: str,
+    refusal: str | None, moves: list[str] | None,
 ) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    nodes = [
-        {
-            "metadata": {
-                "name": name,
-                "labels": {},
-                "annotations": {"capacity.topolvm.io/thin": str(100 * 1024**3)},
-            },
-            "spec": {},
-            "status": {
-                "conditions": [
-                    {"type": "Ready", "status": target_ready if name == "target" else "True"}
-                ]
-            },
-        }
-        for name in ("target", "shared")
-    ]
+    nodes = [{"metadata": {"name": name, "labels": {}, "annotations": {"capacity.topolvm.io/thin": str(100 * 1024**3)}},
+              "spec": {},
+              "status": {"conditions": [{"type": "Ready", "status": target_ready if name == "target" else "True"}]}}
+             for name in ("target", "shared")]
     held = "aaaaaaaaaaaaaaaa"
     volumes = [_local_volume(held, hold_on or "target", volume_phase)]
-    claims = [
-        {
-            "metadata": {"namespace": f"exo-cell-{held}", "name": "cell-data"},
-            "spec": {
-                "storageClassName": "exomem-cloud-local",
-                "resources": {"requests": {"storage": "4Gi"}},
-            },
-        }
-    ]
-    statefulsets = (
-        []
-        if hold_on is None
-        else [
-            {
-                "metadata": {
-                    "namespace": f"exo-cell-{held}",
-                    "annotations": {"exomem.io/hold": hold},
-                },
-                "spec": {"replicas": 1, "template": {"spec": {}}},
-            }
-        ]
-    )
+    claims = [{"metadata": {"namespace": f"exo-cell-{held}", "name": "cell-data"},
+               "spec": {"storageClassName": "exomem-cloud-local", "resources": {"requests": {"storage": "4Gi"}}}}]
+    statefulsets = [] if hold_on is None else [{
+        "metadata": {"namespace": f"exo-cell-{held}", "annotations": {"exomem.io/hold": hold}},
+        "spec": {"replicas": 1, "template": {"spec": {}}},
+    }]
     variables = {
-        "k3s_remove_node": "target",
-        "k3s_cell_namespace_prefix": "exo-cell-",
-        "k3s_csi_driver": "csi.hetzner.cloud",
-        "k3s_remove_headroom": 5,
-        "k3s_local_storage_driver": "topolvm.io",
-        "k3s_local_storage_topology_key": "topology.topolvm.io/node",
-        "k3s_snapshot_backup_hold": _yaml(K3S_ROLE / "defaults/main.yml")[
-            "k3s_snapshot_backup_hold"
-        ],
+        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
+        "k3s_local_storage_driver": "topolvm.io", "k3s_local_storage_topology_key": "topology.topolvm.io/node",
+        "k3s_snapshot_backup_hold": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_snapshot_backup_hold"],
         "k3s_remove_nodes_doc": {"items": nodes},
-        "k3s_remove_csinodes_doc": {
-            "items": [
-                {
-                    "metadata": {"name": n["metadata"]["name"]},
-                    "spec": {
-                        "drivers": [{"name": "csi.hetzner.cloud", "allocatable": {"count": 16}}]
-                    },
-                }
-                for n in nodes
-            ]
-        },
-        "k3s_topolvm_device_class": "thin",
-        "k3s_local_backup_concurrency_per_node": 2,
+        "k3s_remove_csinodes_doc": {"items": [{"metadata": {"name": n["metadata"]["name"]},
+            "spec": {"drivers": [{"name": "csi.hetzner.cloud", "allocatable": {"count": 16}}]}}
+            for n in nodes]},
+        "k3s_topolvm_device_class": "thin", "k3s_local_backup_concurrency_per_node": 2,
         "k3s_local_default_cell_gib": 4,
         "k3s_remove_statefulsets_doc": {"items": statefulsets},
         "k3s_remove_pvs_doc": {"items": volumes},
         "k3s_remove_pvcs_doc": {"items": claims},
-        "k3s_remove_storageclasses_doc": {
-            "items": [{"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"}]
-        },
+        "k3s_remove_storageclasses_doc": {"items": [{"metadata": {"name": "exomem-cloud-local"},
+                                                     "provisioner": "topolvm.io"}]},
         "k3s_remove_attachments_doc": {"items": []},
     }
     play = tmp_path / "preflight.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": variables,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_tasks": str(
-                                K3S_ROLE / "tasks/remove_preflight.yml"
-                            )
-                        },
-                        {"ansible.builtin.assert": {"that": [f"k3s_remove_moves == {moves}"]}},
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": variables,
+        "tasks": [{"ansible.builtin.include_tasks": str(K3S_ROLE / "tasks/remove_preflight.yml")},
+                  {"ansible.builtin.assert": {"that": [f"k3s_remove_moves == {moves}"]}}]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
     if refusal is None:
         assert result.returncode == 0, result.stdout + result.stderr
     else:
@@ -3133,176 +1996,82 @@ GIB = 1024**3
 # D6 at the role's defaults, which are cellctl's: a node keeps 2 x 4 GiB x 2
 # backups = 16 GiB of its pool free for hourly backups beyond the cells it
 # takes. A cell larger than 4 GiB raises that to 2 x its size x 2.
-@pytest.mark.parametrize(
-    ("pools", "cordoned", "moving", "elsewhere", "hetzner_slots", "refusal"),
-    [
-        # A local-only cluster publishes no attachment slots at all.
-        ({"spare": 20}, [], [4], [], None, None),
-        # Free bytes that hold the cell but not the reserve beyond it are no room.
-        ({"spare": 18}, [], [4], [], None, "with room for the local volume"),
-        # A volume cannot span two nodes, so room on two nodes does not add up.
-        ({"spare": 36, "spare-2": 36}, [], [8], [], None, "with room for the local volume"),
-        # The largest cell anywhere sets the reserve, as it does in cellctl.
-        ({"spare": 24}, [], [4], [8], None, "with room for the local volume"),
-        # The target's own pool leaves with it.
-        ({"target": 100, "spare": 18}, [], [4], [], None, "with room for the local volume"),
-        # A cordoned node takes no new claim.
-        (
-            {"spare": 18, "cordoned": 100},
-            ["cordoned"],
-            [4],
-            [],
-            None,
-            "with room for the local volume",
-        ),
-        # A removal holding both kinds counts each against its own capacity.
-        ({"spare": 20}, [], [4], [], 1, None),
-        ({"spare": 18}, [], [4], [], 1, "with room for the local volume"),
-        ({"spare": 20}, [], [4], [], 0, "cell slots"),
-        # The removal moves the largest claim first, the order the placement
-        # assumes, so an early small cell cannot take a later large one's room.
-        ({"spare": 100}, [], [4, 8, 4], [], None, None),
-    ],
-    ids=[
-        "local-with-room",
-        "local-without-room",
-        "room-split-across-nodes",
-        "larger-cell-elsewhere",
-        "target-excluded",
-        "cordoned-node-excluded",
-        "mixed-with-room",
-        "mixed-without-local-room",
-        "mixed-without-attachment-slots",
-        "largest-claim-moves-first",
-    ],
-)
+@pytest.mark.parametrize(("pools", "cordoned", "moving", "elsewhere", "hetzner_slots", "refusal"), [
+    # A local-only cluster publishes no attachment slots at all.
+    ({"spare": 20}, [], [4], [], None, None),
+    # Free bytes that hold the cell but not the reserve beyond it are no room.
+    ({"spare": 18}, [], [4], [], None, "with room for the local volume"),
+    # A volume cannot span two nodes, so room on two nodes does not add up.
+    ({"spare": 36, "spare-2": 36}, [], [8], [], None, "with room for the local volume"),
+    # The largest cell anywhere sets the reserve, as it does in cellctl.
+    ({"spare": 24}, [], [4], [8], None, "with room for the local volume"),
+    # The target's own pool leaves with it.
+    ({"target": 100, "spare": 18}, [], [4], [], None, "with room for the local volume"),
+    # A cordoned node takes no new claim.
+    ({"spare": 18, "cordoned": 100}, ["cordoned"], [4], [], None, "with room for the local volume"),
+    # A removal holding both kinds counts each against its own capacity.
+    ({"spare": 20}, [], [4], [], 1, None),
+    ({"spare": 18}, [], [4], [], 1, "with room for the local volume"),
+    ({"spare": 20}, [], [4], [], 0, "cell slots"),
+    # The removal moves the largest claim first, the order the placement
+    # assumes, so an early small cell cannot take a later large one's room.
+    ({"spare": 100}, [], [4, 8, 4], [], None, None),
+], ids=["local-with-room", "local-without-room", "room-split-across-nodes", "larger-cell-elsewhere",
+        "target-excluded", "cordoned-node-excluded", "mixed-with-room", "mixed-without-local-room",
+        "mixed-without-attachment-slots", "largest-claim-moves-first"])
 def test_removal_counts_each_cell_against_the_storage_it_uses(
-    tmp_path: Path,
-    pools: dict[str, int],
-    cordoned: list[str],
-    moving: list[int],
-    elsewhere: list[int],
-    hetzner_slots: int | None,
-    refusal: str | None,
+    tmp_path: Path, pools: dict[str, int], cordoned: list[str], moving: list[int], elsewhere: list[int],
+    hetzner_slots: int | None, refusal: str | None,
 ) -> None:
     # Counting only attachment slots refuses every removal of a local-storage
     # agent, and never sees a moved cell with nowhere to land: its restore
     # would wait for room while the cell stays stopped.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    nodes = [
-        {
-            "metadata": {
-                "name": name,
-                "labels": {},
-                "annotations": {"capacity.topolvm.io/thin": str(pools[name] * GIB)}
-                if name in pools
-                else {},
-            },
-            "spec": {"unschedulable": True} if name in cordoned else {},
-            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-        }
-        for name in ["target", *(pool for pool in pools if pool != "target")]
-        + (["cloud"] if hetzner_slots is not None else [])
-    ]
+    nodes = [{"metadata": {"name": name, "labels": {},
+                           "annotations": {"capacity.topolvm.io/thin": str(pools[name] * GIB)} if name in pools else {}},
+              "spec": {"unschedulable": True} if name in cordoned else {},
+              "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+             for name in ["target", *(pool for pool in pools if pool != "target")]
+             + (["cloud"] if hetzner_slots is not None else [])]
     volumes, claims, attachments = [], [], []
     for index, gib in enumerate(moving):
         cell = "abcd"[index] * 16
         volumes.append(_local_volume(cell, "target", "Bound"))
-        claims.append(
-            {
-                "metadata": {"namespace": f"exo-cell-{cell}", "name": "cell-data"},
-                "spec": {
-                    "storageClassName": "exomem-cloud-local",
-                    "resources": {"requests": {"storage": f"{gib}Gi"}},
-                },
-            }
-        )
+        claims.append({"metadata": {"namespace": f"exo-cell-{cell}", "name": "cell-data"},
+                       "spec": {"storageClassName": "exomem-cloud-local",
+                                "resources": {"requests": {"storage": f"{gib}Gi"}}}})
     for index, gib in enumerate(elsewhere):
         cell = "mnop"[index] * 16
         volumes.append(_local_volume(cell, "spare", "Bound"))
-        claims.append(
-            {
-                "metadata": {"namespace": f"exo-cell-{cell}", "name": "cell-data"},
-                "spec": {
-                    "storageClassName": "exomem-cloud-local",
-                    "resources": {"requests": {"storage": f"{gib}Gi"}},
-                },
-            }
-        )
+        claims.append({"metadata": {"namespace": f"exo-cell-{cell}", "name": "cell-data"},
+                       "spec": {"storageClassName": "exomem-cloud-local",
+                                "resources": {"requests": {"storage": f"{gib}Gi"}}}})
     if hetzner_slots is not None:
-        volumes.append(
-            {
-                "metadata": {"name": "pv-hetzner"},
-                "spec": {
-                    "csi": {"driver": "csi.hetzner.cloud", "volumeHandle": "123"},
-                    "claimRef": {"namespace": f"exo-cell-{'h' * 16}", "name": "cell-data"},
-                },
-                "status": {"phase": "Bound"},
-            }
-        )
-        claims.append(
-            {
-                "metadata": {"namespace": f"exo-cell-{'h' * 16}", "name": "cell-data"},
-                "spec": {
-                    "storageClassName": "exomem-cloud-encrypted",
-                    "resources": {"requests": {"storage": "10Gi"}},
-                },
-            }
-        )
-        attachments.append(
-            {
-                "spec": {
-                    "attacher": "csi.hetzner.cloud",
-                    "nodeName": "target",
-                    "source": {"persistentVolumeName": "pv-hetzner"},
-                },
-                "status": {"attached": True},
-            }
-        )
+        volumes.append({"metadata": {"name": "pv-hetzner"},
+                        "spec": {"csi": {"driver": "csi.hetzner.cloud", "volumeHandle": "123"},
+                                 "claimRef": {"namespace": f"exo-cell-{'h' * 16}", "name": "cell-data"}},
+                        "status": {"phase": "Bound"}})
+        claims.append({"metadata": {"namespace": f"exo-cell-{'h' * 16}", "name": "cell-data"},
+                       "spec": {"storageClassName": "exomem-cloud-encrypted",
+                                "resources": {"requests": {"storage": "10Gi"}}}})
+        attachments.append({"spec": {"attacher": "csi.hetzner.cloud", "nodeName": "target",
+                                     "source": {"persistentVolumeName": "pv-hetzner"}},
+                            "status": {"attached": True}})
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     variables = {
-        "k3s_remove_node": "target",
-        "k3s_cell_namespace_prefix": "exo-cell-",
-        "k3s_csi_driver": "csi.hetzner.cloud",
-        "k3s_remove_headroom": 5,
-        **{
-            key: defaults[key]
-            for key in (
-                "k3s_local_storage_driver",
-                "k3s_local_storage_topology_key",
-                "k3s_topolvm_device_class",
-                "k3s_local_backup_concurrency_per_node",
-                "k3s_local_default_cell_gib",
-            )
-        },
+        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
+        **{key: defaults[key] for key in ("k3s_local_storage_driver", "k3s_local_storage_topology_key",
+                                          "k3s_topolvm_device_class", "k3s_local_backup_concurrency_per_node",
+                                          "k3s_local_default_cell_gib")},
         "k3s_remove_nodes_doc": {"items": nodes},
-        "k3s_remove_csinodes_doc": {
-            "items": []
-            if hetzner_slots is None
-            else [
-                {
-                    "metadata": {"name": "cloud"},
-                    "spec": {
-                        "drivers": [
-                            {
-                                "name": "csi.hetzner.cloud",
-                                "allocatable": {"count": 5 + hetzner_slots},
-                            }
-                        ]
-                    },
-                }
-            ]
-        },
-        "k3s_remove_storageclasses_doc": {
-            "items": [
-                {"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"},
-                {
-                    "metadata": {"name": "exomem-cloud-encrypted"},
-                    "provisioner": "csi.hetzner.cloud",
-                },
-            ]
-        },
+        "k3s_remove_csinodes_doc": {"items": [] if hetzner_slots is None else [
+            {"metadata": {"name": "cloud"},
+             "spec": {"drivers": [{"name": "csi.hetzner.cloud", "allocatable": {"count": 5 + hetzner_slots}}]}}]},
+        "k3s_remove_storageclasses_doc": {"items": [
+            {"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"},
+            {"metadata": {"name": "exomem-cloud-encrypted"}, "provisioner": "csi.hetzner.cloud"}]},
         "k3s_remove_attachments_doc": {"items": attachments},
         "k3s_remove_pvs_doc": {"items": volumes},
         "k3s_remove_pvcs_doc": {"items": claims},
@@ -3311,36 +2080,14 @@ def test_removal_counts_each_cell_against_the_storage_it_uses(
     # What remove-agent.yml loops its moves over, evaluated after the preflight.
     tasks = {task["name"]: task for task in _tasks_in_order(_yaml(ANSIBLE / "remove-agent.yml"))}
     moves = tasks["Move each cell off the agent's local storage"]["loop"].strip()[2:-2]
-    order = [
-        f"exo-cell-{'abcd'[i] * 16}"
-        for i in sorted(range(len(moving)), key=lambda i: (-moving[i], i))
-    ]
+    order = [f"exo-cell-{'abcd'[i] * 16}" for i in sorted(range(len(moving)), key=lambda i: (-moving[i], i))]
     play = tmp_path / "preflight.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": variables,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_tasks": str(
-                                K3S_ROLE / "tasks/remove_preflight.yml"
-                            )
-                        },
-                        {"ansible.builtin.assert": {"that": [f"({moves}) == {order}"]}},
-                    ],
-                }
-            ]
-        )
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": variables,
+        "tasks": [{"ansible.builtin.include_tasks": str(K3S_ROLE / "tasks/remove_preflight.yml")},
+                  {"ansible.builtin.assert": {"that": [f"({moves}) == {order}"]}}]}]))
 
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
 
     if refusal is None:
         assert result.returncode == 0, result.stdout + result.stderr
@@ -3348,125 +2095,56 @@ def test_removal_counts_each_cell_against_the_storage_it_uses(
         assert result.returncode != 0 and refusal in result.stdout, result.stdout + result.stderr
 
 
-ROOM_CASES = json.loads(_read(ROOT / "infra/cellctl/tests/fixtures/removal-room-cases.json"))[
-    "cases"
-]
+
+ROOM_CASES = json.loads(_read(ROOT / "infra/cellctl/tests/fixtures/removal-room-cases.json"))["cases"]
 
 
 @pytest.mark.parametrize("case", ROOM_CASES, ids=[case["name"] for case in ROOM_CASES])
-def test_the_removal_playbook_agrees_with_cellctl_on_where_a_moved_cell_fits(
-    tmp_path: Path, case: dict
-) -> None:
+def test_the_removal_playbook_agrees_with_cellctl_on_where_a_moved_cell_fits(tmp_path: Path, case: dict) -> None:
     # The preflight copies cellctl's room rule; cellctl's own test checks
     # cellctl on the same cases. A side that drifts places a moved cell on a
     # node whose backups then have no room, or refuses a removal that fits.
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
-    nodes = [
-        {
-            "metadata": {"name": "target", "labels": {}},
-            "spec": {},
-            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-        }
-    ]
+    nodes = [{"metadata": {"name": "target", "labels": {}}, "spec": {},
+              "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]
     for entry in case["nodes"]:
-        nodes.append(
-            {
-                "metadata": {
-                    "name": entry["name"],
-                    "labels": entry.get("labels", {}),
-                    "annotations": {"capacity.topolvm.io/thin": str(entry["free_gib"] * GIB)},
-                },
-                "spec": {
-                    "unschedulable": entry.get("unschedulable", False),
-                    "taints": entry.get("taints", []),
-                },
-                "status": {
-                    "conditions": [
-                        {"type": "Ready", "status": "True" if entry.get("ready", True) else "False"}
-                    ]
-                },
-            }
-        )
-    claims = [
-        {
-            "metadata": {"namespace": f"exo-cell-{letter * 16}", "name": "cell-data"},
-            "spec": {
-                "storageClassName": "exomem-cloud-local",
-                "resources": {"requests": {"storage": f"{gib}Gi"}},
-            },
-        }
-        for letter, gib in zip(
-            "abcd", [case["moving_gib"], *case["other_claims_gib"]], strict=False
-        )
-    ]
+        nodes.append({
+            "metadata": {"name": entry["name"], "labels": entry.get("labels", {}),
+                         "annotations": {"capacity.topolvm.io/thin": str(entry["free_gib"] * GIB)}},
+            "spec": {"unschedulable": entry.get("unschedulable", False), "taints": entry.get("taints", [])},
+            "status": {"conditions": [{"type": "Ready", "status": "True" if entry.get("ready", True) else "False"}]},
+        })
+    claims = [{"metadata": {"namespace": f"exo-cell-{letter * 16}", "name": "cell-data"},
+               "spec": {"storageClassName": "exomem-cloud-local", "resources": {"requests": {"storage": f"{gib}Gi"}}}}
+              for letter, gib in zip("abcd", [case["moving_gib"], *case["other_claims_gib"]], strict=False)]
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     variables = {
-        "k3s_remove_node": "target",
-        "k3s_cell_namespace_prefix": "exo-cell-",
-        "k3s_csi_driver": "csi.hetzner.cloud",
-        "k3s_remove_headroom": 5,
-        **{
-            key: defaults[key]
-            for key in (
-                "k3s_local_storage_driver",
-                "k3s_local_storage_topology_key",
-                "k3s_topolvm_device_class",
-                "k3s_local_backup_concurrency_per_node",
-                "k3s_local_default_cell_gib",
-            )
-        },
+        "k3s_remove_node": "target", "k3s_cell_namespace_prefix": "exo-cell-",
+        "k3s_csi_driver": "csi.hetzner.cloud", "k3s_remove_headroom": 5,
+        **{key: defaults[key] for key in ("k3s_local_storage_driver", "k3s_local_storage_topology_key",
+                                          "k3s_topolvm_device_class", "k3s_local_backup_concurrency_per_node",
+                                          "k3s_local_default_cell_gib")},
         "k3s_remove_nodes_doc": {"items": nodes},
         "k3s_remove_pvs_doc": {"items": [_local_volume("a" * 16, "target", "Bound")]},
         "k3s_remove_pvcs_doc": {"items": claims},
-        "k3s_remove_storageclasses_doc": {
-            "items": [{"metadata": {"name": "exomem-cloud-local"}, "provisioner": "topolvm.io"}]
-        },
-        **{
-            f"k3s_remove_{name}_doc": {"items": []}
-            for name in ("csinodes", "attachments", "statefulsets")
-        },
+        "k3s_remove_storageclasses_doc": {"items": [{"metadata": {"name": "exomem-cloud-local"},
+                                                     "provisioner": "topolvm.io"}]},
+        **{f"k3s_remove_{name}_doc": {"items": []} for name in ("csinodes", "attachments", "statefulsets")},
     }
-    takes = (
-        "k3s_remove_local_rooms | dict2items | selectattr('value', 'ge', "
-        f"{case['moving_gib'] * GIB}) | map(attribute='key') | sort"
-    )
+    takes = ("k3s_remove_local_rooms | dict2items | selectattr('value', 'ge', "
+             f"{case['moving_gib'] * GIB}) | map(attribute='key') | sort")
     play = tmp_path / "preflight.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": variables,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_tasks": str(
-                                K3S_ROLE / "tasks/remove_preflight.yml"
-                            )
-                        },
-                        {
-                            "ansible.builtin.assert": {
-                                "that": [
-                                    f"k3s_remove_snapshot_reserve | int == {case['reserve_bytes']}",
-                                    f"({takes}) == {case['takes_the_moving_cell']}",
-                                ]
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": variables, "tasks": [
+        {"ansible.builtin.include_tasks": str(K3S_ROLE / "tasks/remove_preflight.yml")},
+        {"ansible.builtin.assert": {"that": [f"k3s_remove_snapshot_reserve | int == {case['reserve_bytes']}",
+                                             f"({takes}) == {case['takes_the_moving_cell']}"]}},
+    ]}]))
 
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
 
     assert result.returncode == 0, result.stdout + result.stderr
-
 
 # Plays cellctl's part for remove_move.yml: answers kubectl from a scenario,
 # one namespace listing per poll, and logs every call.
@@ -3491,74 +2169,32 @@ elif args[:2] == ["get", "persistentvolume"]:
 """
 
 
-def _cell_objects(
-    *,
-    hold: str | None = None,
-    outcome: str | None = None,
-    volume: str = "pv-old",
-    ready: bool = True,
-    failed_restore: bool = False,
-) -> list[dict]:
-    annotations = {
-        key: value
-        for key, value in (("exomem.io/hold", hold), ("exomem.io/backup-outcome", outcome))
-        if value
-    }
+def _cell_objects(*, hold: str | None = None, outcome: str | None = None, volume: str = "pv-old",
+                  ready: bool = True, failed_restore: bool = False) -> list[dict]:
+    annotations = {key: value for key, value in (("exomem.io/hold", hold), ("exomem.io/backup-outcome", outcome))
+                   if value}
     objects = [
-        {
-            "kind": "StatefulSet",
-            "metadata": {"name": "cell", "generation": 4, "annotations": annotations},
-            "spec": {"replicas": 1},
-            "status": {"observedGeneration": 4, "readyReplicas": 1 if ready else 0},
-        },
-        {
-            "kind": "PersistentVolumeClaim",
-            "metadata": {"name": "cell-data"},
-            "spec": {"volumeName": volume},
-            "status": {"phase": "Bound"},
-        },
+        {"kind": "StatefulSet", "metadata": {"name": "cell", "generation": 4, "annotations": annotations},
+         "spec": {"replicas": 1}, "status": {"observedGeneration": 4, "readyReplicas": 1 if ready else 0}},
+        {"kind": "PersistentVolumeClaim", "metadata": {"name": "cell-data"},
+         "spec": {"volumeName": volume}, "status": {"phase": "Bound"}},
     ]
     if failed_restore:
-        objects.append(
-            {
-                "kind": "Job",
-                "metadata": {
-                    "name": "cell-restore-0a1b2c3d4e",
-                    "labels": {"exomem.io/cell-job": "restore"},
-                },
-                "status": {"failed": 1},
-            }
-        )
+        objects.append({"kind": "Job", "metadata": {"name": "cell-restore-0a1b2c3d4e",
+                                                    "labels": {"exomem.io/cell-job": "restore"}},
+                        "status": {"failed": 1}})
     return objects
 
 
-@pytest.mark.parametrize(
-    ("polls", "new_volume_nodes", "refusal"),
-    [
-        (
-            [
-                _cell_objects(),
-                _cell_objects(hold="move"),
-                _cell_objects(hold="restore", volume="pv-new", ready=False),
-                _cell_objects(volume="pv-new"),
-            ],
-            "shared",
-            None,
-        ),
-        (
-            [_cell_objects(hold="move"), _cell_objects(hold="move", outcome="failed")],
-            "shared",
-            "failed before its claim changed",
-        ),
-        (
-            [_cell_objects(hold="restore", volume="pv-new", ready=False, failed_restore=True)],
-            "shared",
-            "failed after its claim was retired",
-        ),
-        ([_cell_objects(volume="pv-new")], "target", "not to another node"),
-    ],
-    ids=["moved", "backup-failed", "restore-failed", "landed-back-on-the-agent"],
-)
+@pytest.mark.parametrize(("polls", "new_volume_nodes", "refusal"), [
+    ([_cell_objects(), _cell_objects(hold="move"), _cell_objects(hold="restore", volume="pv-new", ready=False),
+      _cell_objects(volume="pv-new")], "shared", None),
+    ([_cell_objects(hold="move"), _cell_objects(hold="move", outcome="failed")], "shared",
+     "failed before its claim changed"),
+    ([_cell_objects(hold="restore", volume="pv-new", ready=False, failed_restore=True)], "shared",
+     "failed after its claim was retired"),
+    ([_cell_objects(volume="pv-new")], "target", "not to another node"),
+], ids=["moved", "backup-failed", "restore-failed", "landed-back-on-the-agent"])
 def test_removal_moves_a_cell_off_the_agent_and_stops_on_a_failed_move(
     tmp_path: Path, polls: list, new_volume_nodes: str, refusal: str | None
 ) -> None:
@@ -3570,51 +2206,21 @@ def test_removal_moves_a_cell_off_the_agent_and_stops_on_a_failed_move(
     kubectl = tmp_path / "k3s"
     kubectl.write_text(_FAKE_KUBECTL)
     kubectl.chmod(0o755)
-    (tmp_path / "scenario.json").write_text(
-        json.dumps(
-            {
-                "claim_volume": "pv-old",
-                "polls": polls,
-                "volumes": {"pv-old": "vol-old target", "pv-new": new_volume_nodes},
-            }
-        )
-    )
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "claim_volume": "pv-old", "polls": polls,
+        "volumes": {"pv-old": "vol-old target", "pv-new": new_volume_nodes},
+    }))
     defaults = _yaml(K3S_ROLE / "defaults/main.yml")
     play = tmp_path / "move.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {
-                        "k3s_remove_node": "target",
-                        "k3s_remove_move_namespace": "exo-cell-aaaaaaaaaaaaaaaa",
-                        "k3s_remove_kubectl": [str(kubectl), "kubectl"],
-                        "k3s_remove_move_delay": 0,
-                        **{
-                            key: defaults[key]
-                            for key in (
-                                "k3s_remove_move_annotation",
-                                "k3s_remove_move_retries",
-                                "k3s_remove_move_pinned_jsonpath",
-                                "k3s_local_storage_topology_key",
-                            )
-                        },
-                    },
-                    "tasks": [
-                        {"ansible.builtin.include_tasks": str(K3S_ROLE / "tasks/remove_move.yml")}
-                    ],
-                }
-            ]
-        )
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
+        "k3s_remove_node": "target", "k3s_remove_move_namespace": "exo-cell-aaaaaaaaaaaaaaaa",
+        "k3s_remove_kubectl": [str(kubectl), "kubectl"], "k3s_remove_move_delay": 0,
+        **{key: defaults[key] for key in ("k3s_remove_move_annotation", "k3s_remove_move_retries",
+                                          "k3s_remove_move_pinned_jsonpath", "k3s_local_storage_topology_key")},
+    }, "tasks": [{"ansible.builtin.include_tasks": str(K3S_ROLE / "tasks/remove_move.yml")}]}]))
 
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
 
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     marks = [call[2:] for call in calls if call[0] == "annotate"]
@@ -3630,137 +2236,63 @@ def test_removal_moves_a_cell_off_the_agent_and_stops_on_a_failed_move(
         assert marks[1:] == []
 
 
-@pytest.mark.parametrize(
-    "cell_id,profile", [("", ""), ("aaaaaaaaaaaaaaaa", ""), ("", "qualified-test")]
-)
-def test_agent_reservation_registers_and_converges_only_owned_fields(
-    tmp_path: Path, cell_id: str, profile: str
-) -> None:
+@pytest.mark.parametrize("cell_id,profile", [("", ""), ("aaaaaaaaaaaaaaaa", ""), ("", "qualified-test")])
+def test_agent_reservation_registers_and_converges_only_owned_fields(tmp_path: Path, cell_id: str, profile: str) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     key = "exomem.io/dedicated-cell"
     unrelated = {"key": "other", "value": "keep", "effect": "NoExecute"}
-    node = {
-        "metadata": {"resourceVersion": "12", "labels": {"other": "keep", key: "bbbbbbbbbbbbbbbb"}},
-        "spec": {
-            "taints": [unrelated, {"key": key, "value": "bbbbbbbbbbbbbbbb", "effect": "NoSchedule"}]
-        },
-    }
-    expected = [unrelated] + (
-        [{"key": key, "value": cell_id, "effect": "NoSchedule"}] if cell_id else []
-    )
-    expected += (
-        [{"key": "exomem.io/shared-profile", "value": profile, "effect": "NoSchedule"}]
-        if profile
-        else []
-    )
+    node = {"metadata": {"resourceVersion": "12", "labels": {"other": "keep", key: "bbbbbbbbbbbbbbbb"}},
+            "spec": {"taints": [unrelated, {"key": key, "value": "bbbbbbbbbbbbbbbb", "effect": "NoSchedule"}]}}
+    expected = [unrelated] + ([{"key": key, "value": cell_id, "effect": "NoSchedule"}] if cell_id else [])
+    expected += ([{"key": "exomem.io/shared-profile", "value": profile, "effect": "NoSchedule"}] if profile else [])
     tasks = {task["name"]: task for task in _yaml(K3S_ROLE / "tasks/agent.yml")}
     rendered = tmp_path / "agent.yaml"
     play = tmp_path / "reservation.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {
-                        "k3s_agent_dedicated_cell": cell_id,
-                        "k3s_node_role": "agent",
-                        "k3s_agent_shared_profile": profile,
-                        "k3s_agent_node_result": {"stdout": json.dumps(node)},
-                        "k3s_server_private_ip": "10.0.0.1",
-                        "k3s_agent_join_token": "test-token",
-                        "private_node_ip": "10.0.0.2",
-                        "k3s_resolved_private_interface": "eth0",
-                        "k3s_agent_node_label": "exomem.io/node-pool=agent",
-                        "expected_taints": expected,
-                        "k3s_kubelet_args": _yaml(K3S_ROLE / "defaults/main.yml")[
-                            "k3s_kubelet_args"
-                        ],
-                        "k3s_flannel_mtu": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_flannel_mtu"],
-                        "k3s_join_token_file": _yaml(K3S_ROLE / "defaults/main.yml")[
-                            "k3s_join_token_file"
-                        ],
-                    },
-                    "tasks": [
-                        _yaml(K3S_ROLE / "tasks/validate.yml")[0],
-                        {
-                            "ansible.builtin.template": {
-                                "src": str(K3S_ROLE / "templates/agent-config.yaml.j2"),
-                                "dest": str(rendered),
-                                "mode": "0600",
-                            }
-                        },
-                        tasks["Compute the agent reservation"],
-                        {
-                            "ansible.builtin.debug": {
-                                "msg": tasks["Converge the agent reservation"][
-                                    "ansible.builtin.command"
-                                ]["argv"][-1]
-                            },
-                            "register": "patch",
-                        },
-                        {
-                            "ansible.builtin.assert": {
-                                "that": [
-                                    "(patch.msg | from_json).spec.taints == expected_taints",
-                                    "(patch.msg | from_json).metadata.labels == {'exomem.io/dedicated-cell': k3s_agent_dedicated_cell or none, 'exomem.io/shared-profile': k3s_agent_shared_profile or none}",
-                                    "(patch.msg | from_json).metadata.resourceVersion == '12'",
-                                ]
-                            }
-                        },
-                    ],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
+        "k3s_agent_dedicated_cell": cell_id, "k3s_node_role": "agent", "k3s_agent_shared_profile": profile,
+        "k3s_agent_node_result": {"stdout": json.dumps(node)},
+        "k3s_server_private_ip": "10.0.0.1", "k3s_agent_join_token": "test-token",
+        "private_node_ip": "10.0.0.2", "k3s_resolved_private_interface": "eth0",
+        "k3s_agent_node_label": "exomem.io/node-pool=agent", "expected_taints": expected,
+        "k3s_kubelet_args": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_kubelet_args"],
+        "k3s_flannel_mtu": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_flannel_mtu"],
+        "k3s_join_token_file": _yaml(K3S_ROLE / "defaults/main.yml")["k3s_join_token_file"],
+    }, "tasks": [
+        _yaml(K3S_ROLE / "tasks/validate.yml")[0],
+        {"ansible.builtin.template": {"src": str(K3S_ROLE / "templates/agent-config.yaml.j2"),
+                                       "dest": str(rendered), "mode": "0600"}},
+        tasks["Compute the agent reservation"],
+        {"ansible.builtin.debug": {"msg": tasks["Converge the agent reservation"]["ansible.builtin.command"]["argv"][-1]},
+         "register": "patch"},
+        {"ansible.builtin.assert": {"that": [
+            "(patch.msg | from_json).spec.taints == expected_taints",
+            "(patch.msg | from_json).metadata.labels == {'exomem.io/dedicated-cell': k3s_agent_dedicated_cell or none, 'exomem.io/shared-profile': k3s_agent_shared_profile or none}",
+            "(patch.msg | from_json).metadata.resourceVersion == '12'",
+        ]}},
+    ]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     config = _yaml(rendered)
-    assert config["node-label"] == ["exomem.io/node-pool=agent"] + (
-        [f"{key}={cell_id}"] if cell_id else []
-    ) + ([f"exomem.io/shared-profile={profile}"] if profile else [])
-    assert config.get("node-taint", []) == ([f"{key}={cell_id}:NoSchedule"] if cell_id else []) + (
-        [f"exomem.io/shared-profile={profile}:NoSchedule"] if profile else []
-    )
+    assert config["node-label"] == ["exomem.io/node-pool=agent"] + ([f"{key}={cell_id}"] if cell_id else []) + ([f"exomem.io/shared-profile={profile}"] if profile else [])
+    assert config.get("node-taint", []) == ([f"{key}={cell_id}:NoSchedule"] if cell_id else []) + ([f"exomem.io/shared-profile={profile}:NoSchedule"] if profile else [])
 
 
-@pytest.mark.parametrize(
-    "role,cell_id", [("server", "aaaaaaaaaaaaaaaa"), ("agent", "a" * 16 + "\n")]
-)
-def test_agent_reservation_rejects_wrong_role_or_inexact_id(
-    tmp_path: Path, role: str, cell_id: str
-) -> None:
+@pytest.mark.parametrize("role,cell_id", [("server", "aaaaaaaaaaaaaaaa"), ("agent", "a" * 16 + "\n")])
+def test_agent_reservation_rejects_wrong_role_or_inexact_id(tmp_path: Path, role: str, cell_id: str) -> None:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     play = tmp_path / "validation.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {"k3s_node_role": role, "k3s_agent_dedicated_cell": cell_id},
-                    "tasks": [_yaml(K3S_ROLE / "tasks/validate.yml")[0]],
-                }
-            ]
-        )
-    )
-    result = subprocess.run(
-        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
-        capture_output=True,
-        text=True,
-    )
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+        "vars": {"k3s_node_role": role, "k3s_agent_dedicated_cell": cell_id},
+        "tasks": [_yaml(K3S_ROLE / "tasks/validate.yml")[0]]}]))
+    result = subprocess.run([str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+                            capture_output=True, text=True)
     assert result.returncode != 0 and "exact 16-character" in result.stdout
 
 
-def _run_server_token_guard(
-    tmp_path: Path, state_content: str | None, selection: str
-) -> subprocess.CompletedProcess[str]:
+def _run_server_token_guard(tmp_path: Path, state_content: str | None, selection: str) -> subprocess.CompletedProcess[str]:
     if ANSIBLE_PLAYBOOK is None:
         pytest.skip("set ANSIBLE_PLAYBOOK_BIN for local role execution")
     state_file = tmp_path / "server-token-state"
@@ -3777,32 +2309,19 @@ def _run_server_token_guard(
         )
     ]
     play = tmp_path / "guard.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "tasks": [
-                        {
-                            "ansible.builtin.include_vars": {
-                                "file": str(K3S_ROLE / "defaults/main.yml")
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_node_role": "server",
-                                "k3s_server_token": selection,
-                                "k3s_server_token_state_file": str(state_file),
-                            }
-                        },
-                        *guard_tasks,
-                    ],
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "tasks": [
+            {"ansible.builtin.include_vars": {"file": str(K3S_ROLE / "defaults/main.yml")}},
+            {"ansible.builtin.set_fact": {
+                "k3s_node_role": "server",
+                "k3s_server_token": selection,
+                "k3s_server_token_state_file": str(state_file),
+            }},
+            *guard_tasks,
+        ],
+    }]), encoding="utf-8")
     return subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
         capture_output=True,
@@ -3811,9 +2330,7 @@ def _run_server_token_guard(
     )
 
 
-@pytest.mark.skipif(
-    ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution"
-)
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution")
 def test_server_token_guard_accepts_first_install_matching_and_full_forms(tmp_path: Path) -> None:
     sentinel = "guard-token-sentinel-a_0123456789abcdef"
     full = "K10" + "b" * 64 + "::server:" + sentinel
@@ -3831,12 +2348,8 @@ def test_server_token_guard_accepts_first_install_matching_and_full_forms(tmp_pa
     assert bare_state.returncode == 0, bare_state.stdout + bare_state.stderr
 
 
-@pytest.mark.skipif(
-    ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution"
-)
-def test_server_token_guard_refuses_a_stale_selection_without_printing_tokens(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.skipif(ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution")
+def test_server_token_guard_refuses_a_stale_selection_without_printing_tokens(tmp_path: Path) -> None:
     sentinel_a = "guard-token-sentinel-a_0123456789abcdef"
     sentinel_b = "guard-token-sentinel-b_0123456789abcdef"
     full_a = "K10" + "c" * 64 + "::server:" + sentinel_a

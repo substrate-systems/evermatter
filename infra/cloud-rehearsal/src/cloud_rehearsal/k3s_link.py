@@ -254,98 +254,46 @@ def render_role(workdir: Path) -> tuple[dict[str, Any], dict[str, Path]]:
     role declares, which is the value that commit sets."""
 
     values, play = workdir / "role-values.json", workdir / "render-role.yml"
-    confs = {
-        backend: workdir / f"flannel-net-conf-{backend}.json" for backend in (VXLAN, WIREGUARD)
-    }
+    confs = {backend: workdir / f"flannel-net-conf-{backend}.json" for backend in (VXLAN, WIREGUARD)}
     for_each_backend = {"loop": list(confs), "vars": {"k3s_flannel_backend": "{{ item }}"}}
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {"ansible_python_interpreter": "{{ ansible_playbook_python }}"},
-                    # Below task vars, so that each backend's task names its own backend.
-                    "vars_files": [str(ROLE / "defaults/main.yml")],
-                    "tasks": [
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_role_default_flannel_mtu": "{{ k3s_flannel_mtu }}"
-                            }
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_flannel_mtu": (
-                                    "{{ k3s_role_default_flannel_mtu if k3s_role_default_flannel_mtu is not none"
-                                    " else [k3s_vswitch_mtu, k3s_wireguard_mtu] | min }}"
-                                )
-                            }
-                        },
-                        {
-                            "ansible.builtin.template": {
-                                "src": str(ROLE / "templates/flannel-net-conf.json.j2"),
-                                "dest": str(workdir / "flannel-net-conf-{{ item }}.json"),
-                                "mode": "0644",
-                            },
-                            **for_each_backend,
-                        },
-                        {
-                            "ansible.builtin.set_fact": {
-                                "k3s_rehearsal_backends": (
-                                    "{{ k3s_rehearsal_backends | default({}) | combine({item: {"
-                                    "'type': k3s_flannel_backends[item].type, 'device': k3s_flannel_device,"
-                                    " 'other_devices': k3s_flannel_other_devices, 'port': k3s_flannel_port | int,"
-                                    " 'overhead': k3s_flannel_backends[item].overhead | int,"
-                                    " 'pod_mtu': k3s_flannel_pod_mtu | int}}) }}"
-                                )
-                            },
-                            **for_each_backend,
-                        },
-                        {
-                            "ansible.builtin.copy": {
-                                "dest": str(values),
-                                "mode": "0644",
-                                "content": (
-                                    "{{ {'k3s_version': k3s_version, 'cluster_cidr': k3s_cluster_cidr,"
-                                    " 'role_default_flannel_mtu': k3s_role_default_flannel_mtu,"
-                                    " 'flannel_mtu': k3s_flannel_mtu | int, 'conf_path': k3s_flannel_conf_path,"
-                                    " 'server_token_file': k3s_server_token_file, 'agent_token_file': k3s_agent_token_file,"
-                                    " 'join_token_file': k3s_join_token_file,"
-                                    " 'wireguard_interface': k3s_wireguard_interface, 'wireguard_port': k3s_wireguard_port | int,"
-                                    " 'wireguard_mtu': k3s_wireguard_mtu | int, 'backends': k3s_rehearsal_backends} | to_json }}"
-                                ),
-                            }
-                        },
-                    ],
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    run(
-        [
-            "uvx",
-            "--from",
-            f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}",
-            "ansible-playbook",
-            "-i",
-            "localhost,",
-            "-c",
-            "local",
-            str(play),
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "gather_facts": False,
+        "vars": {"ansible_python_interpreter": "{{ ansible_playbook_python }}"},
+        # Below task vars, so that each backend's task names its own backend.
+        "vars_files": [str(ROLE / "defaults/main.yml")],
+        "tasks": [
+            {"ansible.builtin.set_fact": {"k3s_role_default_flannel_mtu": "{{ k3s_flannel_mtu }}"}},
+            {"ansible.builtin.set_fact": {"k3s_flannel_mtu": (
+                "{{ k3s_role_default_flannel_mtu if k3s_role_default_flannel_mtu is not none"
+                " else [k3s_vswitch_mtu, k3s_wireguard_mtu] | min }}")}},
+            {"ansible.builtin.template": {"src": str(ROLE / "templates/flannel-net-conf.json.j2"),
+                                          "dest": str(workdir / "flannel-net-conf-{{ item }}.json"),
+                                          "mode": "0644"}, **for_each_backend},
+            {"ansible.builtin.set_fact": {"k3s_rehearsal_backends": (
+                "{{ k3s_rehearsal_backends | default({}) | combine({item: {"
+                "'type': k3s_flannel_backends[item].type, 'device': k3s_flannel_device,"
+                " 'other_devices': k3s_flannel_other_devices, 'port': k3s_flannel_port | int,"
+                " 'overhead': k3s_flannel_backends[item].overhead | int,"
+                " 'pod_mtu': k3s_flannel_pod_mtu | int}}) }}")}, **for_each_backend},
+            {"ansible.builtin.copy": {"dest": str(values), "mode": "0644", "content": (
+                "{{ {'k3s_version': k3s_version, 'cluster_cidr': k3s_cluster_cidr,"
+                " 'role_default_flannel_mtu': k3s_role_default_flannel_mtu,"
+                " 'flannel_mtu': k3s_flannel_mtu | int, 'conf_path': k3s_flannel_conf_path,"
+                " 'server_token_file': k3s_server_token_file, 'agent_token_file': k3s_agent_token_file,"
+                " 'join_token_file': k3s_join_token_file,"
+                " 'wireguard_interface': k3s_wireguard_interface, 'wireguard_port': k3s_wireguard_port | int,"
+                " 'wireguard_mtu': k3s_wireguard_mtu | int, 'backends': k3s_rehearsal_backends} | to_json }}")}},
         ],
-        cwd=workdir,
-        timeout=600,
-    )
+    }]), encoding="utf-8")
+    run(["uvx", "--from", f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}", "ansible-playbook",
+         "-i", "localhost,", "-c", "local", str(play)], cwd=workdir, timeout=600)
     return json.loads(values.read_text(encoding="utf-8")), confs
 
 
 def image_k3s_version(labels: list[str]) -> str:
     """The version the pinned K3s image's binary reports, e.g. v1.35.6+k3s1."""
 
-    printed = run(
-        ["docker", "run", "--rm", *labels, "--entrypoint", "/bin/k3s", images.K3S, "--version"]
-    ).stdout
+    printed = run(["docker", "run", "--rm", *labels, "--entrypoint", "/bin/k3s", images.K3S, "--version"]).stdout
     # "k3s version v1.35.6+k3s1 (87243446)"
     return printed.split()[2]
 
@@ -356,17 +304,13 @@ def require_role_k3s_version(image_version: str, role_version: str) -> None:
     reconcile and token behaviour of the one the nodes run."""
 
     if image_version != role_version:
-        raise RuntimeError(
-            f"the rehearsal's K3s image reports {image_version}, but the k3s role pins {role_version}"
-        )
+        raise RuntimeError(f"the rehearsal's K3s image reports {image_version}, but the k3s role pins {role_version}")
 
 
 def build_tools_image(run_id: str, workdir: Path, image_labels: list[str]) -> str:
     context = workdir / "tools-image"
     context.mkdir(parents=True, exist_ok=True)
-    (context / "Dockerfile").write_text(
-        TOOLS_DOCKERFILE.format(alpine=images.ALPINE), encoding="utf-8"
-    )
+    (context / "Dockerfile").write_text(TOOLS_DOCKERFILE.format(alpine=images.ALPINE), encoding="utf-8")
     tag = f"rehearsal.local/k3s-link-tools:{run_id}"
     run(["docker", "build", *image_labels, "--tag", tag, str(context)], timeout=900)
     return tag
@@ -374,21 +318,8 @@ def build_tools_image(run_id: str, workdir: Path, image_labels: list[str]) -> st
 
 def create_network(link: Link) -> None:
     network = f"exo-link-{link.stack.run_id}"
-    run(
-        [
-            "docker",
-            "network",
-            "create",
-            *link.labels,
-            "--subnet",
-            SUBNET,
-            "--ip-range",
-            DYNAMIC_RANGE,
-            "--opt",
-            f"com.docker.network.driver.mtu={CLOUD_MTU}",
-            network,
-        ]
-    )
+    run(["docker", "network", "create", *link.labels, "--subnet", SUBNET, "--ip-range", DYNAMIC_RANGE,
+         "--opt", f"com.docker.network.driver.mtu={CLOUD_MTU}", network])
     link.stack.network = network
 
 
@@ -396,11 +327,7 @@ def node_volumes(link: Link, node: str) -> dict[str, str]:
     """A labelled volume on each path the K3s image declares a VOLUME, so Docker
     makes no anonymous volume, and a stopped node's data stays reachable."""
 
-    declared = json.loads(
-        run(
-            ["docker", "image", "inspect", "--format", "{{json .Config.Volumes}}", images.K3S]
-        ).stdout
-    )
+    declared = json.loads(run(["docker", "image", "inspect", "--format", "{{json .Config.Volumes}}", images.K3S]).stdout)
     volumes: dict[str, str] = {}
     for path in sorted(declared or {}):
         name = f"exo-link-{link.stack.run_id}-{node}-{path.strip('/').replace('/', '-')}"
@@ -423,10 +350,8 @@ def node_mounts(link: Link, node: Node) -> list[str]:
         if source is not None:
             token_mounts += ["--mount", f"type=bind,source={source},target={link.role[key]}"]
     return mounts + [
-        "--mount",
-        f"type=bind,source={node.config},target=/etc/rancher/k3s/config.yaml,readonly",
-        "--mount",
-        f"type=bind,source={node.flannel_conf},target={link.role['conf_path']},readonly",
+        "--mount", f"type=bind,source={node.config},target=/etc/rancher/k3s/config.yaml,readonly",
+        "--mount", f"type=bind,source={node.flannel_conf},target={link.role['conf_path']},readonly",
         *token_mounts,
     ]
 
@@ -441,16 +366,8 @@ def node_command(k3s: list[str], before: str = "") -> list[str]:
     """The container's entrypoint and arguments: `before`, then K3s under the
     shell that restarts it in place (supervisor_script)."""
 
-    return [
-        "--entrypoint",
-        "/bin/sh",
-        images.K3S,
-        "-c",
-        before + supervisor_script(HELD, K3S_PID),
-        "k3s-node",
-        "/bin/k3s",
-        *k3s,
-    ]
+    return ["--entrypoint", "/bin/sh", images.K3S,
+            "-c", before + supervisor_script(HELD, K3S_PID), "k3s-node", "/bin/k3s", *k3s]
 
 
 def flannel_args(link: Link) -> list[str]:
@@ -495,119 +412,56 @@ def write_agent_config(link: Link, agent_token: str) -> None:
     assert link.agent is not None and link.agent.join_token_file is not None
     # The CA-pinned secure format the k3s role composes (tasks/agent.yml).
     token = f"K10{link.ca_hash}::node:{link.agent_tokens[agent_token]}"
-    write_config(
-        link.agent.config,
-        {"server": f"https://{SERVER_IP}:6443", "token-file": link.role["join_token_file"]},
-    )
+    write_config(link.agent.config, {"server": f"https://{SERVER_IP}:6443", "token-file": link.role["join_token_file"]})
     write_token_file(link.agent.join_token_file, token)
 
 
 def start_server(link: Link) -> None:
     stack = link.stack
     container = f"exo-link-server-{stack.run_id}"
-    link.server = Node(
-        SERVER_NAME,
-        SERVER_IP,
-        container,
-        stack.workdir / "server-config.yaml",
-        node_volumes(link, "server"),
-        stack.workdir / "server-flannel-net-conf.json",
-    )
+    link.server = Node(SERVER_NAME, SERVER_IP, container, stack.workdir / "server-config.yaml",
+                       node_volumes(link, "server"), stack.workdir / "server-flannel-net-conf.json")
     link.server.server_token_file = stack.workdir / "server-token"
     link.server.agent_token_file = stack.workdir / "agent-token"
     write_flannel_conf(link, link.server, VXLAN)
     link.server_token = secrets.token_hex(24)
     link.agent_tokens = {"A": secrets.token_hex(24), "B": secrets.token_hex(24)}
     write_server_config(link, "A")
-    run(
-        [
-            "docker",
-            "run",
-            "--privileged",
-            "--detach",
-            "--name",
-            container,
-            "--hostname",
-            SERVER_NAME,
-            *link.labels,
-            "--network",
-            stack.network,
-            "--ip",
-            SERVER_IP,
-            *node_mounts(link, link.server),
-            "--mount",
-            f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
-            *node_command(
-                [
-                    "server",
-                    "--cluster-init",
-                    f"--node-name={SERVER_NAME}",
-                    f"--tls-san={SERVER_IP}",
-                    "--disable=traefik",
-                    "--disable=servicelb",
-                    "--disable=metrics-server",
-                    "--disable=local-storage",
-                    "--write-kubeconfig-mode=600",
-                    f"--cluster-cidr={link.role['cluster_cidr']}",
-                    *flannel_args(link),
-                    *infra.node_args(stack),
-                ]
-            ),
-        ]
-    )
+    run([
+        "docker", "run", "--privileged", "--detach", "--name", container, "--hostname", SERVER_NAME, *link.labels,
+        "--network", stack.network, "--ip", SERVER_IP, *node_mounts(link, link.server),
+        "--mount", f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
+        *node_command([
+            "server", "--cluster-init", f"--node-name={SERVER_NAME}", f"--tls-san={SERVER_IP}",
+            "--disable=traefik", "--disable=servicelb", "--disable=metrics-server", "--disable=local-storage",
+            "--write-kubeconfig-mode=600", f"--cluster-cidr={link.role['cluster_cidr']}",
+            *flannel_args(link), *infra.node_args(stack),
+        ]),
+    ])
     stack.containers.append(container)
     stack.k3s = link.server.k3s
     infra.wait_api_server(container, timeout=300)
     infra.import_images(container, [*images.K3S_SYSTEM_IMAGES, link.tools_image])
     wait_ready(link, link.server)
-    ca = run(
-        ["docker", "exec", container, "sha256sum", f"{K3S_DATA}/server/tls/server-ca.crt"]
-    ).stdout
+    ca = run(["docker", "exec", container, "sha256sum", f"{K3S_DATA}/server/tls/server-ca.crt"]).stdout
     link.ca_hash = ca.split()[0]
 
 
 def start_agent(link: Link) -> None:
     stack = link.stack
     container = f"exo-link-agent-{stack.run_id}"
-    link.agent = Node(
-        AGENT_NAME,
-        AGENT_IP,
-        container,
-        stack.workdir / "agent-config.yaml",
-        node_volumes(link, "agent"),
-        stack.workdir / "agent-flannel-net-conf.json",
-    )
+    link.agent = Node(AGENT_NAME, AGENT_IP, container, stack.workdir / "agent-config.yaml",
+                      node_volumes(link, "agent"), stack.workdir / "agent-flannel-net-conf.json")
     link.agent.join_token_file = stack.workdir / "join-token"
     write_flannel_conf(link, link.agent, VXLAN)
     write_agent_config(link, "A")
-    run(
-        [
-            "docker",
-            "run",
-            "--privileged",
-            "--detach",
-            "--name",
-            container,
-            "--hostname",
-            AGENT_NAME,
-            *link.labels,
-            "--network",
-            stack.network,
-            "--ip",
-            AGENT_IP,
-            *node_mounts(link, link.agent),
-            # Every container start, before K3s: the container's interface returns at 1450.
-            *node_command(
-                [
-                    "agent",
-                    f"--node-name={AGENT_NAME}",
-                    *flannel_args(link),
-                    *infra.node_args(stack),
-                ],
-                before=f"ip link set dev eth0 mtu {VSWITCH_MTU} || exit 1\n",
-            ),
-        ]
-    )
+    run([
+        "docker", "run", "--privileged", "--detach", "--name", container, "--hostname", AGENT_NAME, *link.labels,
+        "--network", stack.network, "--ip", AGENT_IP, *node_mounts(link, link.agent),
+        # Every container start, before K3s: the container's interface returns at 1450.
+        *node_command(["agent", f"--node-name={AGENT_NAME}", *flannel_args(link), *infra.node_args(stack)],
+                      before=f"ip link set dev eth0 mtu {VSWITCH_MTU} || exit 1\n"),
+    ])
     stack.containers.append(container)
     wait_ready(link, link.agent)
     infra.import_images(container, [*images.K3S_SYSTEM_IMAGES, link.tools_image])
@@ -616,18 +470,11 @@ def start_agent(link: Link) -> None:
 def wait_ready(link: Link, node: Node, timeout: float = 300) -> None:
     assert link.server is not None
     server = link.server.k3s
-    wait_for(
-        lambda: node_ready(server, node.name),
-        timeout=timeout,
-        interval=2,
-        description=f"node {node.name} to be Ready",
-    )
+    wait_for(lambda: node_ready(server, node.name), timeout=timeout, interval=2, description=f"node {node.name} to be Ready")
 
 
 def running(node: Node) -> bool:
-    state = run(
-        ["docker", "inspect", "--format", "{{.State.Running}}", node.container], check=False
-    ).stdout.strip()
+    state = run(["docker", "inspect", "--format", "{{.State.Running}}", node.container], check=False).stdout.strip()
     return state == "true"
 
 
@@ -642,9 +489,7 @@ def server_outcome(link: Link, timeout: float = 300) -> str:
     def probe() -> str | None:
         if not running(server):
             return "exited"
-        ready = run(
-            ["docker", "exec", server.container, "kubectl", "get", "--raw=/readyz"], check=False
-        )
+        ready = run(["docker", "exec", server.container, "kubectl", "get", "--raw=/readyz"], check=False)
         if ready.stdout.strip() == "ok" and node_ready(server.k3s, server.name):
             return "ready"
         return None
@@ -654,9 +499,7 @@ def server_outcome(link: Link, timeout: float = 300) -> str:
 
 def fatal_line(node: Node, since: str) -> str | None:
     logs = run(["docker", "logs", "--since", since, node.container], check=False)
-    lines = [
-        line for line in (logs.stdout + logs.stderr).splitlines() if NEWER_THAN_DATASTORE in line
-    ]
+    lines = [line for line in (logs.stdout + logs.stderr).splitlines() if NEWER_THAN_DATASTORE in line]
     # The line names files, never their content.
     return lines[-1].split("msg=", 1)[-1][:400] if lines else None
 
@@ -665,20 +508,8 @@ def remove_from_volume(link: Link, node: Node, relative: str) -> None:
     """Delete a file under the node's K3s data while the node is stopped."""
 
     volume = node.volume_at(K3S_DATA)
-    run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            *link.labels,
-            "--mount",
-            f"type=volume,src={volume},dst=/data",
-            images.BUSYBOX,
-            "rm",
-            "-f",
-            f"/data/{relative}",
-        ]
-    )
+    run(["docker", "run", "--rm", *link.labels, "--mount", f"type=volume,src={volume},dst=/data",
+         images.BUSYBOX, "rm", "-f", f"/data/{relative}"])
 
 
 def restart(node: Node) -> str:
@@ -693,22 +524,10 @@ def stop_k3s(node: Node) -> None:
     """Stop K3s and keep its container, network namespace and pods, as
     `systemctl stop` does with KillMode=process."""
 
-    run(
-        [
-            "docker",
-            "exec",
-            node.container,
-            "sh",
-            "-c",
-            f'touch {HELD} && kill -TERM "$(cat {K3S_PID})"',
-        ]
-    )
+    run(["docker", "exec", node.container, "sh", "-c", f'touch {HELD} && kill -TERM "$(cat {K3S_PID})"'])
 
     def stopped() -> bool | None:
-        alive = run(
-            ["docker", "exec", node.container, "sh", "-c", f'kill -0 "$(cat {K3S_PID})"'],
-            check=False,
-        )
+        alive = run(["docker", "exec", node.container, "sh", "-c", f'kill -0 "$(cat {K3S_PID})"'], check=False)
         return alive.returncode != 0 or None
 
     wait_for(stopped, timeout=120, interval=1, description=f"K3s on {node.name} to stop")
@@ -726,29 +545,9 @@ def ping_from_node(link: Link, node: Node, address: str, packet_bytes: int) -> b
     """A ping of exactly `packet_bytes` with fragmentation forbidden, sent
     from the node's own network namespace."""
 
-    result = run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            *link.labels,
-            "--network",
-            f"container:{node.container}",
-            link.tools_image,
-            "ping",
-            "-M",
-            "do",
-            "-c",
-            "2",
-            "-W",
-            "2",
-            "-s",
-            str(packet_bytes - IP_ICMP_HEADERS),
-            address,
-        ],
-        check=False,
-        timeout=60,
-    )
+    result = run(["docker", "run", "--rm", *link.labels, "--network", f"container:{node.container}", link.tools_image,
+                  "ping", "-M", "do", "-c", "2", "-W", "2", "-s", str(packet_bytes - IP_ICMP_HEADERS), address],
+                 check=False, timeout=60)
     return result.returncode == 0
 
 
@@ -756,17 +555,8 @@ def flannel_state(node: Node, device: str) -> dict[str, int] | None:
     """The flannel device's MTU and the FLANNEL_MTU K3s's CNI gives new pods,
     read where the k3s role's handler reads them."""
 
-    result = run(
-        [
-            "docker",
-            "exec",
-            node.container,
-            "cat",
-            f"/sys/class/net/{device}/mtu",
-            "/run/flannel/subnet.env",
-        ],
-        check=False,
-    )
+    result = run(["docker", "exec", node.container, "cat", f"/sys/class/net/{device}/mtu", "/run/flannel/subnet.env"],
+                 check=False)
     lines = result.stdout.splitlines()
     if result.returncode != 0 or not lines:
         return None
@@ -780,29 +570,16 @@ def ping_pod(name: str, node: str, image: str) -> dict[str, Any]:
     # Serves /www over HTTP for the 1.2 cross-node requests.
     serve = f"mkdir -p /www && busybox-extras httpd -p {HTTP_PORT} -h /www && exec sleep 86400"
     return {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": name, "namespace": "default"},
-        "spec": {
-            "nodeName": node,
-            "terminationGracePeriodSeconds": 0,
-            "containers": [
-                {
-                    "name": "ping",
-                    "image": image,
-                    "imagePullPolicy": "Never",
-                    "command": ["sh", "-c", serve],
-                }
-            ],
-        },
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "default"},
+        "spec": {"nodeName": node, "terminationGracePeriodSeconds": 0, "containers": [{
+            "name": "ping", "image": image, "imagePullPolicy": "Never", "command": ["sh", "-c", serve],
+        }]},
     }
 
 
 def pod_status(link: Link, name: str) -> dict[str, Any]:
     assert link.server is not None
-    return json.loads(
-        link.server.k3s.kubectl("get", "pod", name, "--namespace", "default", "-o", "json").stdout
-    )["status"]
+    return json.loads(link.server.k3s.kubectl("get", "pod", name, "--namespace", "default", "-o", "json").stdout)["status"]
 
 
 def server_tls(link: Link, credentials: Path | None = None) -> ssl.SSLContext:
@@ -811,31 +588,20 @@ def server_tls(link: Link, credentials: Path | None = None) -> ssl.SSLContext:
 
     assert link.server is not None
     ca = link.stack.workdir / "server-ca.crt"
-    ca.write_text(
-        run(
-            ["docker", "exec", link.server.container, "cat", f"{K3S_DATA}/server/tls/server-ca.crt"]
-        ).stdout,
-        encoding="utf-8",
-    )
+    ca.write_text(run(["docker", "exec", link.server.container, "cat", f"{K3S_DATA}/server/tls/server-ca.crt"]).stdout,
+                  encoding="utf-8")
     context = ssl.create_default_context(cafile=str(ca))
     if credentials is not None:
-        context.load_cert_chain(
-            credentials / "client-kubelet.crt", credentials / "client-kubelet.key"
-        )
+        context.load_cert_chain(credentials / "client-kubelet.crt", credentials / "client-kubelet.key")
     return context
 
 
 def pod_running_since(status: dict[str, Any], since: dt.datetime) -> bool:
     containers = status.get("containerStatuses") or []
     started = [(c.get("state") or {}).get("running", {}).get("startedAt") for c in containers]
-    return (
-        bool(started)
-        and all(
-            value is not None and dt.datetime.fromisoformat(value.replace("Z", "+00:00")) > since
-            for value in started
-        )
-        and all(c.get("ready") for c in containers)
-    )
+    return bool(started) and all(
+        value is not None and dt.datetime.fromisoformat(value.replace("Z", "+00:00")) > since for value in started
+    ) and all(c.get("ready") for c in containers)
 
 
 # --- 6.5 ------------------------------------------------------------------
@@ -850,15 +616,12 @@ async def check_link(link: Link, record: StepRecord) -> None:
     evidence: dict[str, dict[str, bool]] = {}
     for source, target in ((link.server, link.agent), (link.agent, link.server)):
         evidence[f"{source.name} -> {target.name}"] = {
-            str(size): ping_from_node(link, source, target.ip, size)
-            for size in (CLOUD_MTU, VSWITCH_MTU)
+            str(size): ping_from_node(link, source, target.ip, size) for size in (CLOUD_MTU, VSWITCH_MTU)
         }
     record.evidence["node_df_ping_passed_by_packet_bytes"] = evidence
     for direction, passed in evidence.items():
         if passed[str(CLOUD_MTU)] or not passed[str(VSWITCH_MTU)]:
-            raise StepFailure(
-                f"{direction}: the link does not carry exactly {VSWITCH_MTU}-byte packets: {passed}"
-            )
+            raise StepFailure(f"{direction}: the link does not carry exactly {VSWITCH_MTU}-byte packets: {passed}")
 
 
 async def check_flannel_devices(link: Link, record: StepRecord) -> None:
@@ -870,12 +633,8 @@ async def check_flannel_devices(link: Link, record: StepRecord) -> None:
     flannel = link.flannel(VXLAN)
     expected = {flannel["device"]: flannel["pod_mtu"], "FLANNEL_MTU": flannel["pod_mtu"]}
     observed = {
-        node.name: wait_for(
-            lambda node=node: flannel_state(node, flannel["device"]),
-            timeout=180,
-            interval=3,
-            description=f"flannel on {node.name}",
-        )
+        node.name: wait_for(lambda node=node: flannel_state(node, flannel["device"]), timeout=180, interval=3,
+                            description=f"flannel on {node.name}")
         for node in (link.server, link.agent)
     }
     record.evidence["flannel_mtu_by_node"] = observed
@@ -893,28 +652,16 @@ def ping_pods(link: Link) -> dict[str, str]:
 
 def start_ping_pods(link: Link) -> None:
     assert link.server is not None
-    manifest = {
-        "apiVersion": "v1",
-        "kind": "List",
-        "items": [ping_pod(pod, node, link.tools_image) for node, pod in ping_pods(link).items()],
-    }
+    manifest = {"apiVersion": "v1", "kind": "List", "items": [
+        ping_pod(pod, node, link.tools_image) for node, pod in ping_pods(link).items()]}
     link.server.k3s.kubectl("apply", "-f", "-", input_text=json.dumps(manifest))
     for pod in ping_pods(link).values():
-        link.server.k3s.kubectl(
-            "wait",
-            "--namespace",
-            "default",
-            "--for=condition=Ready",
-            f"pod/{pod}",
-            "--timeout=180s",
-        )
+        link.server.k3s.kubectl("wait", "--namespace", "default", "--for=condition=Ready", f"pod/{pod}", "--timeout=180s")
 
 
 def in_pod(link: Link, pod: str, *command: str) -> subprocess.CompletedProcess[str]:
     assert link.server is not None
-    return link.server.k3s.kubectl(
-        "exec", "--namespace", "default", pod, "--", *command, check=False
-    )
+    return link.server.k3s.kubectl("exec", "--namespace", "default", pod, "--", *command, check=False)
 
 
 def pod_df_pings(link: Link, packet_bytes: int) -> dict[str, bool]:
@@ -924,21 +671,8 @@ def pod_df_pings(link: Link, packet_bytes: int) -> dict[str, bool]:
     first, second = ping_pods(link).values()
     addresses = {pod: pod_status(link, pod)["podIP"] for pod in (first, second)}
     return {
-        f"{source} -> {target}": in_pod(
-            link,
-            source,
-            "ping",
-            "-M",
-            "do",
-            "-c",
-            "3",
-            "-W",
-            "2",
-            "-s",
-            str(packet_bytes - IP_ICMP_HEADERS),
-            addresses[target],
-        ).returncode
-        == 0
+        f"{source} -> {target}": in_pod(link, source, "ping", "-M", "do", "-c", "3", "-W", "2",
+                                        "-s", str(packet_bytes - IP_ICMP_HEADERS), addresses[target]).returncode == 0
         for source, target in ((first, second), (second, first))
     }
 
@@ -947,19 +681,13 @@ def require_pod_traffic(link: Link, record: StepRecord, pod_mtu: int) -> None:
     """Each ping pod's eth0 is at `pod_mtu`, and a ping of that full size with
     fragmentation forbidden crosses between the nodes both ways."""
 
-    mtus = {
-        pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip()
-        for pod in ping_pods(link).values()
-    }
+    mtus = {pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip()
+            for pod in ping_pods(link).values()}
     pings = pod_df_pings(link, pod_mtu)
-    record.evidence.update(
-        {"pod_eth0_mtu": mtus, "df_ping_packet_bytes": pod_mtu, "df_ping_passed": pings}
-    )
+    record.evidence.update({"pod_eth0_mtu": mtus, "df_ping_packet_bytes": pod_mtu, "df_ping_passed": pings})
     if set(mtus.values()) != {str(pod_mtu)} or not all(pings.values()):
-        raise StepFailure(
-            f"pods are not at the role's pod MTU {pod_mtu}, or full-size traffic does not "
-            f"cross the link: mtu {mtus}, ping {pings}"
-        )
+        raise StepFailure(f"pods are not at the role's pod MTU {pod_mtu}, or full-size traffic does not "
+                          f"cross the link: mtu {mtus}, ping {pings}")
 
 
 async def check_pods(link: Link, record: StepRecord) -> None:
@@ -988,10 +716,7 @@ async def check_restart_hazard(link: Link, record: StepRecord) -> None:
         raise StepFailure("the first restart after the agent-token change did not come up")
     since = restart(link.server)
     second = server_outcome(link)
-    record.evidence["first_restart"], record.evidence["second_restart_without_resave"] = (
-        first,
-        second,
-    )
+    record.evidence["first_restart"], record.evidence["second_restart_without_resave"] = first, second
     if second == "exited":
         message = fatal_line(link.server, since)
         if message is None:
@@ -1018,29 +743,20 @@ async def check_resave(link: Link, record: StepRecord) -> None:
     token_file = f"{K3S_DATA}/server/token"
 
     def digest() -> str:
-        return run(
-            ["docker", "exec", link.server.container, "sha256sum", token_file]
-        ).stdout.split()[0]
+        return run(["docker", "exec", link.server.container, "sha256sum", token_file]).stdout.split()[0]
 
     before = digest()
     resave = run(["docker", "exec", link.server.container, "sh", RESAVE], check=False, timeout=120)
     after = digest()
-    record.evidence["resave"] = {
-        "exit": resave.returncode,
-        "stdout": resave.stdout.strip()[-300:],
-        "token_file_sha256_unchanged": before == after,
-    }
+    record.evidence["resave"] = {"exit": resave.returncode, "stdout": resave.stdout.strip()[-300:],
+                                 "token_file_sha256_unchanged": before == after}
     if resave.returncode != 0 or before != after:
-        raise StepFailure(
-            f"the re-save failed or changed the server token: {record.evidence['resave']}"
-        )
+        raise StepFailure(f"the re-save failed or changed the server token: {record.evidence['resave']}")
     since = restart(link.server)
     outcome = server_outcome(link)
     record.evidence["restart_after_resave"] = outcome
     if outcome != "ready":
-        raise StepFailure(
-            f"the server did not restart ready after the re-save: {fatal_line(link.server, since)}"
-        )
+        raise StepFailure(f"the server did not restart ready after the re-save: {fatal_line(link.server, since)}")
 
 
 async def check_token_probe(link: Link, record: StepRecord) -> None:
@@ -1055,25 +771,15 @@ async def check_token_probe(link: Link, record: StepRecord) -> None:
     def probe() -> dict[str, int] | None:
         # The runbook's probe, from the runner instead of the server's loopback.
         with httpx.Client(verify=context, trust_env=False, timeout=15) as client:
-            codes = {
-                label: client.get(
-                    f"https://{SERVER_IP}:6443/v1-k3s/readyz",
-                    auth=("node", link.agent_tokens[label]),
-                ).status_code
-                for label in ("A", "B")
-            }
+            codes = {label: client.get(f"https://{SERVER_IP}:6443/v1-k3s/readyz",
+                                       auth=("node", link.agent_tokens[label])).status_code for label in ("A", "B")}
         attempts.append(codes)
         # 503 comes from the readyz handler, past authentication: the server
         # is still starting its core controllers.
         return None if 503 in codes.values() else codes
 
-    codes = wait_for(
-        probe, timeout=180, interval=3, description="the supervisor to answer past 503"
-    )
-    record.evidence["readyz_status"] = {
-        "old agent token (A)": codes["A"],
-        "new agent token (B)": codes["B"],
-    }
+    codes = wait_for(probe, timeout=180, interval=3, description="the supervisor to answer past 503")
+    record.evidence["readyz_status"] = {"old agent token (A)": codes["A"], "new agent token (B)": codes["B"]}
     record.evidence["probes_until_past_503"] = len(attempts)
     if codes != {"A": 401, "B": 200}:
         raise StepFailure(f"expected 401 for the old agent token and 200 for the new one: {codes}")
@@ -1093,35 +799,15 @@ async def check_agent_rejoin(link: Link, record: StepRecord) -> None:
     since = _now()
     run(["docker", "start", link.agent.container])
     pod = f"link-ping-{AGENT_NAME}"
-    wait_for(
-        lambda: pod_running_since(pod_status(link, pod), since),
-        timeout=300,
-        interval=3,
-        description=f"{pod} to run again on {AGENT_NAME}",
-    )
-    issued = run(
-        [
-            "docker",
-            "exec",
-            link.agent.container,
-            "stat",
-            "-c",
-            "%Y",
-            f"{K3S_DATA}/agent/client-kubelet.crt",
-        ]
-    )
-    record.evidence.update(
-        {
-            "node_ready": node_ready(link.server.k3s, AGENT_NAME) if link.server else None,
-            "kubelet_client_certificate_reissued": int(issued.stdout.strip())
-            >= int(since.timestamp()),
-            "pod_running_since_restart": True,
-        }
-    )
-    if (
-        not record.evidence["node_ready"]
-        or not record.evidence["kubelet_client_certificate_reissued"]
-    ):
+    wait_for(lambda: pod_running_since(pod_status(link, pod), since), timeout=300, interval=3,
+             description=f"{pod} to run again on {AGENT_NAME}")
+    issued = run(["docker", "exec", link.agent.container, "stat", "-c", "%Y", f"{K3S_DATA}/agent/client-kubelet.crt"])
+    record.evidence.update({
+        "node_ready": node_ready(link.server.k3s, AGENT_NAME) if link.server else None,
+        "kubelet_client_certificate_reissued": int(issued.stdout.strip()) >= int(since.timestamp()),
+        "pod_running_since_restart": True,
+    })
+    if not record.evidence["node_ready"] or not record.evidence["kubelet_client_certificate_reissued"]:
         raise StepFailure(f"the agent did not rejoin on the new token: {record.evidence}")
 
 
@@ -1135,17 +821,13 @@ def copy_kubelet_credentials(link: Link, directory: Path) -> Path:
 
     assert link.agent is not None
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    sources = {
-        "client-kubelet.crt": f"{K3S_DATA}/agent/client-kubelet.crt",
-        "client-kubelet.key": f"{K3S_DATA}/agent/client-kubelet.key",
-        "node-password": "/etc/rancher/node/password",
-    }
+    sources = {"client-kubelet.crt": f"{K3S_DATA}/agent/client-kubelet.crt",
+               "client-kubelet.key": f"{K3S_DATA}/agent/client-kubelet.key",
+               "node-password": "/etc/rancher/node/password"}
     for name, source in sources.items():
         target = directory / name
         target.touch(mode=0o600)
-        target.write_text(
-            run(["docker", "exec", link.agent.container, "cat", source]).stdout, encoding="utf-8"
-        )
+        target.write_text(run(["docker", "exec", link.agent.container, "cat", source]).stdout, encoding="utf-8")
     return directory
 
 
@@ -1154,11 +836,7 @@ def throwaway_csr() -> bytes:
     supervisor signs it as it signs an agent's own request, and returns no key."""
 
     key = ec.generate_private_key(ec.SECP256R1())
-    request = (
-        x509.CertificateSigningRequestBuilder()
-        .subject_name(x509.Name([]))
-        .sign(key, hashes.SHA256())
-    )
+    request = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([])).sign(key, hashes.SHA256())
     return request.public_bytes(serialization.Encoding.DER)
 
 
@@ -1175,13 +853,10 @@ def kubelet_credential_status(link: Link, credentials: Path) -> dict[str, int]:
         return {
             "api_server_own_node": client.get(f"{base}/api/v1/nodes/{AGENT_NAME}").status_code,
             "supervisor_kube_proxy_certificate": client.post(
-                f"{base}/v1-k3s/client-kube-proxy.crt", content=throwaway_csr()
-            ).status_code,
+                f"{base}/v1-k3s/client-kube-proxy.crt", content=throwaway_csr()).status_code,
             "supervisor_kubelet_certificate_with_node_password": client.post(
-                f"{base}/v1-k3s/client-kubelet.crt",
-                content=throwaway_csr(),
-                headers={"K3s-Node-Name": AGENT_NAME, "K3s-Node-Password": password},
-            ).status_code,
+                f"{base}/v1-k3s/client-kubelet.crt", content=throwaway_csr(),
+                headers={"K3s-Node-Name": AGENT_NAME, "K3s-Node-Password": password}).status_code,
         }
 
 
@@ -1190,9 +865,7 @@ def settled_status(link: Link, credentials: dict[str, Path]) -> dict[str, dict[s
     gets 503, which means the server is still starting."""
 
     def probe() -> dict[str, dict[str, int]] | None:
-        codes = {
-            label: kubelet_credential_status(link, path) for label, path in credentials.items()
-        }
+        codes = {label: kubelet_credential_status(link, path) for label, path in credentials.items()}
         return None if any(503 in by_request.values() for by_request in codes.values()) else codes
 
     return wait_for(probe, timeout=120, interval=3, description="the server to answer past 503")
@@ -1200,9 +873,8 @@ def settled_status(link: Link, credentials: dict[str, Path]) -> dict[str, dict[s
 
 def public_key(certificate_pem: str) -> bytes:
     certificate = x509.load_pem_x509_certificates(certificate_pem.encode())[0]
-    return certificate.public_key().public_bytes(
-        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
+    return certificate.public_key().public_bytes(serialization.Encoding.DER,
+                                                 serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
 def renewed_lease_since(link: Link, node: Node, since: dt.datetime) -> bool:
@@ -1210,15 +882,8 @@ def renewed_lease_since(link: Link, node: Node, since: dt.datetime) -> bool:
     condition alone can be one the kubelet posted before a restart."""
 
     assert link.server is not None
-    renewed = link.server.k3s.kubectl(
-        "get",
-        "lease",
-        node.name,
-        "--namespace",
-        "kube-node-lease",
-        "--output=jsonpath={.spec.renewTime}",
-        check=False,
-    ).stdout.strip()
+    renewed = link.server.k3s.kubectl("get", "lease", node.name, "--namespace", "kube-node-lease",
+                                      "--output=jsonpath={.spec.renewTime}", check=False).stdout.strip()
     return bool(renewed) and dt.datetime.fromisoformat(renewed.replace("Z", "+00:00")) > since
 
 
@@ -1229,12 +894,7 @@ def node_file(node: Node, path: str) -> str:
 def fingerprint(pem: str) -> str:
     """The SHA-256 fingerprint of a bundle's first certificate, as openssl prints it."""
 
-    return (
-        x509.load_pem_x509_certificates(pem.encode())[0]
-        .fingerprint(hashes.SHA256())
-        .hex(":")
-        .upper()
-    )
+    return x509.load_pem_x509_certificates(pem.encode())[0].fingerprint(hashes.SHA256()).hex(":").upper()
 
 
 def run_client_ca_helper(link: Link) -> subprocess.CompletedProcess[str]:
@@ -1245,27 +905,13 @@ def run_client_ca_helper(link: Link) -> subprocess.CompletedProcess[str]:
     assert link.server is not None
     k3s = link.stack.workdir / "k3s"
     run(["docker", "cp", "--follow-link", f"{link.server.container}:/bin/k3s", str(k3s)])
-    return run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            *link.labels,
-            "--network",
-            f"container:{link.server.container}",
-            "--mount",
-            f"type=volume,src={link.server.volume_at(K3S_DATA)},dst={K3S_DATA}",
-            "--mount",
-            f"type=bind,source={k3s},target=/usr/local/bin/k3s,readonly",
-            "--mount",
-            f"type=bind,source={ROTATE_CLIENT_CA_SOURCE},target={ROTATE_CLIENT_CA},readonly",
-            link.tools_image,
-            "sh",
-            ROTATE_CLIENT_CA,
-        ],
-        check=False,
-        timeout=300,
-    )
+    return run([
+        "docker", "run", "--rm", *link.labels, "--network", f"container:{link.server.container}",
+        "--mount", f"type=volume,src={link.server.volume_at(K3S_DATA)},dst={K3S_DATA}",
+        "--mount", f"type=bind,source={k3s},target=/usr/local/bin/k3s,readonly",
+        "--mount", f"type=bind,source={ROTATE_CLIENT_CA_SOURCE},target={ROTATE_CLIENT_CA},readonly",
+        link.tools_image, "sh", ROTATE_CLIENT_CA,
+    ], check=False, timeout=300)
 
 
 async def check_lost_disk_before(link: Link, record: StepRecord) -> None:
@@ -1277,9 +923,7 @@ async def check_lost_disk_before(link: Link, record: StepRecord) -> None:
     codes = settled_status(link, {"lost disk": link.lost_disk})["lost disk"]
     record.evidence["status_before_rotation"] = codes
     if set(codes.values()) != {200}:
-        raise StepFailure(
-            f"the agent's own credentials were not admitted before the rotation: {codes}"
-        )
+        raise StepFailure(f"the agent's own credentials were not admitted before the rotation: {codes}")
 
 
 async def check_client_ca_rotation(link: Link, record: StepRecord) -> None:
@@ -1290,74 +934,44 @@ async def check_client_ca_rotation(link: Link, record: StepRecord) -> None:
     does not come back on it."""
 
     assert link.server is not None and link.agent is not None
-    server_ca_path, agent_ca_path = (
-        f"{K3S_DATA}/server/tls/client-ca.crt",
-        f"{K3S_DATA}/agent/client-ca.crt",
-    )
+    server_ca_path, agent_ca_path = f"{K3S_DATA}/server/tls/client-ca.crt", f"{K3S_DATA}/agent/client-ca.crt"
     before = node_file(link.server, server_ca_path)
     helper = run_client_ca_helper(link)
-    made = next(
-        (
-            line.removeprefix("new client CA: ")
-            for line in helper.stdout.splitlines()
-            if line.startswith("new client CA: ")
-        ),
-        None,
-    )
-    record.evidence["helper"] = {
-        "exit": helper.returncode,
-        "stdout": helper.stdout.strip()[-600:],
-        "stderr": helper.stderr.strip()[-600:],
-    }
+    made = next((line.removeprefix("new client CA: ") for line in helper.stdout.splitlines()
+                 if line.startswith("new client CA: ")), None)
+    record.evidence["helper"] = {"exit": helper.returncode, "stdout": helper.stdout.strip()[-600:],
+                                 "stderr": helper.stderr.strip()[-600:]}
     if helper.returncode != 0 or made is None:
         raise StepFailure(f"the client-CA helper failed: {record.evidence['helper']}")
     restart(link.server)
     restarted = {link.server.name: _now()}
     if server_outcome(link) != "ready":
-        raise StepFailure(
-            "the server did not restart ready on the new client CA; its log is in the diagnostics"
-        )
+        raise StepFailure("the server did not restart ready on the new client CA; its log is in the diagnostics")
     # The agent stands for the host whose disk left custody: as the runbook
     # directs for that host, its new certificates take new keys.
-    run(
-        ["docker", "exec", link.agent.container, "sh", "-c", f"rm -f {K3S_DATA}/agent/client-*.key"]
-    )
+    run(["docker", "exec", link.agent.container, "sh", "-c", f"rm -f {K3S_DATA}/agent/client-*.key"])
     restart(link.agent)
     restarted[link.agent.name] = _now()
     seconds_to_ready = {}
     for node in (link.server, link.agent):
         since = restarted[node.name]
         try:
-            wait_for(
-                lambda node=node, since=since: (
-                    node_ready(link.server.k3s, node.name)
-                    and renewed_lease_since(link, node, since)
-                ),
-                timeout=300,
-                interval=2,
-                description=f"{node.name} to be Ready on a lease renewed since its restart",
-            )
+            wait_for(lambda node=node, since=since: node_ready(link.server.k3s, node.name)
+                     and renewed_lease_since(link, node, since),
+                     timeout=300, interval=2, description=f"{node.name} to be Ready on a lease renewed since its restart")
         except TimeoutError as error:
             raise StepFailure(f"{node.name} is not Ready on the new client CA: {error}") from error
         seconds_to_ready[node.name] = round((_now() - since).total_seconds(), 1)
     after = node_file(link.server, server_ca_path)
-    record.evidence.update(
-        {
-            "client_ca_sha256_before": fingerprint(before),
-            "client_ca_sha256_after": fingerprint(after),
-            "client_ca_sha256_the_helper_made": made,
-            "agent_holds_the_server_client_ca": node_file(link.agent, agent_ca_path) == after,
-            "seconds_from_restart_to_ready_by_node": seconds_to_ready,
-        }
-    )
-    if (
-        fingerprint(after) != made
-        or after == before
-        or not record.evidence["agent_holds_the_server_client_ca"]
-    ):
-        raise StepFailure(
-            f"the cluster does not run on the client CA the helper made: {record.evidence}"
-        )
+    record.evidence.update({
+        "client_ca_sha256_before": fingerprint(before),
+        "client_ca_sha256_after": fingerprint(after),
+        "client_ca_sha256_the_helper_made": made,
+        "agent_holds_the_server_client_ca": node_file(link.agent, agent_ca_path) == after,
+        "seconds_from_restart_to_ready_by_node": seconds_to_ready,
+    })
+    if fingerprint(after) != made or after == before or not record.evidence["agent_holds_the_server_client_ca"]:
+        raise StepFailure(f"the cluster does not run on the client CA the helper made: {record.evidence}")
 
 
 async def check_lost_disk_refused(link: Link, record: StepRecord) -> None:
@@ -1369,26 +983,15 @@ async def check_lost_disk_refused(link: Link, record: StepRecord) -> None:
 
     assert link.lost_disk is not None
     current = copy_kubelet_credentials(link, link.stack.workdir / "issued-after-rotation")
-    codes = settled_status(
-        link, {"lost disk": link.lost_disk, "issued after the rotation": current}
-    )
-    new_key = public_key(
-        (current / "client-kubelet.crt").read_text(encoding="utf-8")
-    ) != public_key((link.lost_disk / "client-kubelet.crt").read_text(encoding="utf-8"))
-    record.evidence.update(
-        {"status_after_rotation": codes, "kubelet_certificate_on_a_new_key": new_key}
-    )
-    if set(codes["lost disk"].values()) != {401} or set(
-        codes["issued after the rotation"].values()
-    ) != {200}:
-        raise StepFailure(
-            f"expected 401 for every request with the lost disk's certificate and 200 with "
-            f"the certificate issued after the rotation: {codes}"
-        )
+    codes = settled_status(link, {"lost disk": link.lost_disk, "issued after the rotation": current})
+    new_key = public_key((current / "client-kubelet.crt").read_text(encoding="utf-8")) != public_key(
+        (link.lost_disk / "client-kubelet.crt").read_text(encoding="utf-8"))
+    record.evidence.update({"status_after_rotation": codes, "kubelet_certificate_on_a_new_key": new_key})
+    if set(codes["lost disk"].values()) != {401} or set(codes["issued after the rotation"].values()) != {200}:
+        raise StepFailure(f"expected 401 for every request with the lost disk's certificate and 200 with "
+                          f"the certificate issued after the rotation: {codes}")
     if not new_key:
-        raise StepFailure(
-            "the agent's certificate issued after the rotation is on the lost disk's key"
-        )
+        raise StepFailure("the agent's certificate issued after the rotation is on the lost disk's key")
 
 
 async def check_workload_after_rotation(link: Link, record: StepRecord) -> None:
@@ -1400,96 +1003,39 @@ async def check_workload_after_rotation(link: Link, record: StepRecord) -> None:
     assert link.server is not None
     name = "link-after-client-ca"
     pod = {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": name, "namespace": "default"},
-        "spec": {
-            "nodeSelector": {"kubernetes.io/hostname": AGENT_NAME},
-            "terminationGracePeriodSeconds": 0,
-            "containers": [
-                {
-                    "name": "tools",
-                    "image": link.tools_image,
-                    "imagePullPolicy": "Never",
-                    "command": ["sleep", "86400"],
-                }
-            ],
-        },
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": "default"},
+        "spec": {"nodeSelector": {"kubernetes.io/hostname": AGENT_NAME}, "terminationGracePeriodSeconds": 0,
+                 "containers": [{"name": "tools", "image": link.tools_image, "imagePullPolicy": "Never",
+                                 "command": ["sleep", "86400"]}]},
     }
     kubectl = link.server.k3s.kubectl
     kubectl("apply", "-f", "-", input_text=json.dumps(pod))
-    ready = kubectl(
-        "wait",
-        "--namespace",
-        "default",
-        "--for=condition=Ready",
-        f"pod/{name}",
-        "--timeout=180s",
-        check=False,
-    )
-    placed = kubectl(
-        "get",
-        "pod",
-        name,
-        "--namespace",
-        "default",
-        "--output=jsonpath={.spec.nodeName}",
-        check=False,
-    ).stdout.strip()
+    ready = kubectl("wait", "--namespace", "default", "--for=condition=Ready", f"pod/{name}", "--timeout=180s",
+                    check=False)
+    placed = kubectl("get", "pod", name, "--namespace", "default", "--output=jsonpath={.spec.nodeName}",
+                     check=False).stdout.strip()
     execed = kubectl("exec", "--namespace", "default", name, "--", "true", check=False)
-    record.evidence.update(
-        {
-            "pod_ready": ready.returncode == 0,
-            "scheduled_on": placed,
-            "exec_exit": execed.returncode,
-            "exec_stderr": execed.stderr.strip()[-300:],
-        }
-    )
+    record.evidence.update({"pod_ready": ready.returncode == 0, "scheduled_on": placed,
+                            "exec_exit": execed.returncode, "exec_stderr": execed.stderr.strip()[-300:]})
     if not record.evidence["pod_ready"] or placed != AGENT_NAME or execed.returncode != 0:
-        raise StepFailure(
-            f"a new pod on the agent did not run or could not be reached: {record.evidence}"
-        )
+        raise StepFailure(f"a new pod on the agent did not run or could not be reached: {record.evidence}")
 
 
 # --- 1.2 ------------------------------------------------------------------
 
 
 def device_exists(node: Node, device: str) -> bool:
-    return (
-        run(
-            ["docker", "exec", node.container, "test", "-e", f"/sys/class/net/{device}"],
-            check=False,
-        ).returncode
-        == 0
-    )
+    return run(["docker", "exec", node.container, "test", "-e", f"/sys/class/net/{device}"], check=False).returncode == 0
 
 
-def in_namespace(
-    link: Link, node: Node, script: str, input_text: str | None = None, check: bool = True
-) -> subprocess.CompletedProcess[str]:
+def in_namespace(link: Link, node: Node, script: str, input_text: str | None = None,
+                 check: bool = True) -> subprocess.CompletedProcess[str]:
     """Runs `script` in the node's network namespace with the tools image's
     iproute2 and wg, which the K3s image lacks."""
 
-    return run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--interactive",
-            *link.labels,
-            "--network",
-            f"container:{node.container}",
-            "--cap-add",
-            "NET_ADMIN",
-            link.tools_image,
-            "sh",
-            "-c",
-            script,
-        ],
-        input_text=input_text,
-        check=check,
-        timeout=60,
-    )
+    return run(["docker", "run", "--rm", "--interactive", *link.labels, "--network", f"container:{node.container}",
+                "--cap-add", "NET_ADMIN", link.tools_image, "sh", "-c", script],
+               input_text=input_text, check=check, timeout=60)
 
 
 def switch_backend(link: Link, backend: str) -> dict[str, Any]:
@@ -1508,41 +1054,23 @@ def switch_backend(link: Link, backend: str) -> dict[str, Any]:
             write_server_config(link, link.agent_token)
         since = f"{time.time():.3f}"
         stop_k3s(node)
-        deleted = [
-            device
-            for device in [flannel["device"], *flannel["other_devices"]]
-            if device_exists(node, device)
-        ]
+        deleted = [device for device in [flannel["device"], *flannel["other_devices"]] if device_exists(node, device)]
         for device in deleted:
             run(["docker", "exec", node.container, "ip", "link", "delete", device])
         started = start_k3s(node)
         if node is link.server and server_outcome(link) != "ready":
-            raise StepFailure(
-                f"the server did not start on {backend}: "
-                f"{fatal_line(node, since) or 'its log is in the diagnostics'}"
-            )
+            raise StepFailure(f"the server did not start on {backend}: "
+                              f"{fatal_line(node, since) or 'its log is in the diagnostics'}")
         try:
-            wait_for(
-                lambda node=node, started=started: (
-                    flannel_state(node, flannel["device"]) == expected
-                    and renewed_lease_since(link, node, started)
-                ),
-                timeout=300,
-                interval=3,
-                description=f"{node.name} to run flannel on {backend} on a renewed lease",
-            )
+            wait_for(lambda node=node, started=started: flannel_state(node, flannel["device"]) == expected
+                     and renewed_lease_since(link, node, started), timeout=300, interval=3,
+                     description=f"{node.name} to run flannel on {backend} on a renewed lease")
         except TimeoutError as error:
-            raise StepFailure(
-                f"{node.name} does not run flannel on {backend} at {expected}: read "
-                f"{flannel_state(node, flannel['device'])}"
-            ) from error
+            raise StepFailure(f"{node.name} does not run flannel on {backend} at {expected}: read "
+                              f"{flannel_state(node, flannel['device'])}") from error
         left = [device for device in flannel["other_devices"] if device_exists(node, device)]
-        shown[node.name] = {
-            "devices_deleted": deleted,
-            "flannel": expected,
-            "other_backend_devices_left": left,
-            "seconds_from_k3s_stop_to_a_renewed_lease": round(time.time() - float(since), 1),
-        }
+        shown[node.name] = {"devices_deleted": deleted, "flannel": expected, "other_backend_devices_left": left,
+                            "seconds_from_k3s_stop_to_a_renewed_lease": round(time.time() - float(since), 1)}
         if left:
             raise StepFailure(f"{node.name} still has {left} after the switch to {backend}")
     return shown
@@ -1551,12 +1079,8 @@ def switch_backend(link: Link, backend: str) -> dict[str, Any]:
 def backend_annotations(link: Link) -> dict[str, str | None]:
     assert link.server is not None
     items = json.loads(link.server.k3s.kubectl("get", "nodes", "--output=json").stdout)["items"]
-    return {
-        item["metadata"]["name"]: (item["metadata"].get("annotations") or {}).get(
-            BACKEND_TYPE_ANNOTATION
-        )
-        for item in items
-    }
+    return {item["metadata"]["name"]: (item["metadata"].get("annotations") or {}).get(BACKEND_TYPE_ANNOTATION)
+            for item in items}
 
 
 def wireguard_device(link: Link, node: Node, device: str) -> dict[str, Any]:
@@ -1577,70 +1101,41 @@ def require_backend(link: Link, record: StepRecord, backend: str) -> None:
     flannel = link.flannel(backend)
     annotated = {SERVER_NAME: flannel["type"], AGENT_NAME: flannel["type"]}
     try:
-        wait_for(
-            lambda: backend_annotations(link) == annotated,
-            timeout=120,
-            interval=3,
-            description=f"every Node's {BACKEND_TYPE_ANNOTATION} to read {flannel['type']}",
-        )
+        wait_for(lambda: backend_annotations(link) == annotated, timeout=120, interval=3,
+                 description=f"every Node's {BACKEND_TYPE_ANNOTATION} to read {flannel['type']}")
     except TimeoutError as error:
-        raise StepFailure(
-            f"the Nodes' {BACKEND_TYPE_ANNOTATION} is not {flannel['type']}: "
-            f"{backend_annotations(link)}"
-        ) from error
+        raise StepFailure(f"the Nodes' {BACKEND_TYPE_ANNOTATION} is not {flannel['type']}: "
+                          f"{backend_annotations(link)}") from error
     record.evidence["backend_annotation_by_node"] = annotated
     if backend != WIREGUARD:
         return
     port = flannel["port"]
-    peered = {
-        link.server.name: {"listen_port": port, "endpoints": [f"{AGENT_IP}:{port}"]},
-        link.agent.name: {"listen_port": port, "endpoints": [f"{SERVER_IP}:{port}"]},
-    }
+    peered = {link.server.name: {"listen_port": port, "endpoints": [f"{AGENT_IP}:{port}"]},
+              link.agent.name: {"listen_port": port, "endpoints": [f"{SERVER_IP}:{port}"]}}
 
     def shown() -> dict[str, Any]:
-        return {
-            node.name: wireguard_device(link, node, flannel["device"])
-            for node in (link.server, link.agent)
-        }
+        return {node.name: wireguard_device(link, node, flannel["device"]) for node in (link.server, link.agent)}
 
     try:
-        wait_for(
-            lambda: shown() == peered,
-            timeout=120,
-            interval=3,
-            description=f"each {flannel['device']} to peer with the other node",
-        )
+        wait_for(lambda: shown() == peered, timeout=120, interval=3,
+                 description=f"each {flannel['device']} to peer with the other node")
     except TimeoutError as error:
-        raise StepFailure(
-            f"{flannel['device']} does not listen on {port} with the other node as its peer: "
-            f"{shown()}"
-        ) from error
+        raise StepFailure(f"{flannel['device']} does not listen on {port} with the other node as its peer: "
+                          f"{shown()}") from error
     record.evidence["wg_show_by_node"] = peered
 
 
 def ping_pod_containers(link: Link) -> dict[str, list[str | None]]:
-    return {
-        pod: [
-            status.get("containerID")
-            for status in pod_status(link, pod).get("containerStatuses") or []
-        ]
-        for pod in ping_pods(link).values()
-    }
+    return {pod: [status.get("containerID") for status in pod_status(link, pod).get("containerStatuses") or []]
+            for pod in ping_pods(link).values()}
 
 
 def restart_ping_pods(link: Link) -> None:
     """The runbook's restart of the workloads on the pod network, for the ping pods."""
 
     assert link.server is not None
-    link.server.k3s.kubectl(
-        "delete",
-        "pod",
-        "--namespace",
-        "default",
-        "--wait=true",
-        "--timeout=120s",
-        *ping_pods(link).values(),
-    )
+    link.server.k3s.kubectl("delete", "pod", "--namespace", "default", "--wait=true", "--timeout=120s",
+                            *ping_pods(link).values())
     start_ping_pods(link)
 
 
@@ -1653,55 +1148,24 @@ def capture(link: Link, node: Node, interface: str, name: str, expression: str) 
     directory = link.stack.workdir / "captures"
     directory.mkdir(exist_ok=True)
     container = f"exo-link-capture-{link.stack.run_id}-{name}"
-    run(
-        [
-            "docker",
-            "run",
-            "--detach",
-            "--name",
-            container,
-            *link.labels,
-            "--network",
-            f"container:{node.container}",
-            "--cap-add",
-            "NET_ADMIN",
-            "--cap-add",
-            "NET_RAW",
-            "--mount",
-            f"type=bind,source={directory},target=/captures",
-            # Immediate mode: by default libpcap hands packets over a block at a time, after up to a second, and
-            # tcpdump drops the unfinished block when it stops, which can be every packet of a short exchange.
-            link.tools_image,
-            "tcpdump",
-            "-i",
-            interface,
-            "-nn",
-            "--immediate-mode",
-            "-U",
-            "-Z",
-            "root",
-            "-w",
-            f"/captures/{name}.pcap",
-            expression,
-        ]
-    )
+    run(["docker", "run", "--detach", "--name", container, *link.labels, "--network", f"container:{node.container}",
+         "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--mount", f"type=bind,source={directory},target=/captures",
+         # Immediate mode: by default libpcap hands packets over a block at a time, after up to a second, and
+         # tcpdump drops the unfinished block when it stops, which can be every packet of a short exchange.
+         link.tools_image, "tcpdump", "-i", interface, "-nn", "--immediate-mode", "-U", "-Z", "root",
+         "-w", f"/captures/{name}.pcap", expression])
     try:
-
         def listening() -> bool:
             logs = run(["docker", "logs", container], check=False)
             # tcpdump's own notice once it captures.
             return "listening on" in logs.stdout + logs.stderr
 
         try:
-            wait_for(
-                listening, timeout=30, interval=1, description=f"tcpdump on {node.name} {interface}"
-            )
+            wait_for(listening, timeout=30, interval=1, description=f"tcpdump on {node.name} {interface}")
         except TimeoutError as error:
             logs = run(["docker", "logs", container], check=False)
-            raise StepFailure(
-                f"tcpdump did not start on {node.name} {interface}: "
-                f"{(logs.stdout + logs.stderr)[-400:]}"
-            ) from error
+            raise StepFailure(f"tcpdump did not start on {node.name} {interface}: "
+                              f"{(logs.stdout + logs.stderr)[-400:]}") from error
         yield directory / f"{name}.pcap"
     finally:
         run(["docker", "stop", "--time", "10", container], check=False, timeout=60)
@@ -1721,32 +1185,16 @@ def tcpdump_counts(pcap: Path) -> list[str]:
 
 def read_capture(link: Link, pcap: Path, *arguments: str) -> str:
     mount = f"type=bind,source={pcap.parent},target=/captures,readonly"
-    return run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            *link.labels,
-            "--mount",
-            mount,
-            link.tools_image,
-            "tcpdump",
-            "-nn",
-            "-r",
-            f"/captures/{pcap.name}",
-            *arguments,
-        ]
-    ).stdout
+    return run(["docker", "run", "--rm", *link.labels, "--mount", mount, link.tools_image,
+                "tcpdump", "-nn", "-r", f"/captures/{pcap.name}", *arguments]).stdout
 
 
 def packet_counts(link: Link, pcap: Path, filters: dict[str, str]) -> dict[str, int]:
     """How many packets in `pcap` each BPF filter matches, by tcpdump's own
     count: tcpdump prints a VXLAN packet and the frame inside it on two lines."""
 
-    return {
-        category: int(read_capture(link, pcap, "--count", expression).split()[0])
-        for category, expression in filters.items()
-    }
+    return {category: int(read_capture(link, pcap, "--count", expression).split()[0])
+            for category, expression in filters.items()}
 
 
 def first_packets(link: Link, pcap: Path, expression: str) -> list[str]:
@@ -1758,15 +1206,9 @@ def first_packets(link: Link, pcap: Path, expression: str) -> list[str]:
 def link_filters(link: Link) -> dict[str, str]:
     """Each flannel backend's port, the host network's and everything else."""
 
-    vxlan, wireguard = (
-        f"udp port {link.flannel(backend)['port']}" for backend in (VXLAN, WIREGUARD)
-    )
-    return {
-        VXLAN: vxlan,
-        WIREGUARD: wireguard,
-        "host network": HOST_NETWORK_FILTER,
-        "other": f"not ({vxlan} or {wireguard} or {HOST_NETWORK_FILTER})",
-    }
+    vxlan, wireguard = (f"udp port {link.flannel(backend)['port']}" for backend in (VXLAN, WIREGUARD))
+    return {VXLAN: vxlan, WIREGUARD: wireguard, "host network": HOST_NETWORK_FILTER,
+            "other": f"not ({vxlan} or {wireguard} or {HOST_NETWORK_FILTER})"}
 
 
 def capture_findings(packets: dict[str, int], marker_seen: bool, backend: str) -> list[str]:
@@ -1782,25 +1224,18 @@ def capture_findings(packets: dict[str, int], marker_seen: bool, backend: str) -
     if packets[other_backend]:
         findings.append(f"{packets[other_backend]} {other_backend} packets")
     if backend == VXLAN and not marker_seen:
-        findings.append(
-            "the HTTP response is not in clear inside VXLAN, so this capture would miss a leak"
-        )
+        findings.append("the HTTP response is not in clear inside VXLAN, so this capture would miss a leak")
     if backend == WIREGUARD and marker_seen:
         findings.append("the HTTP response crossed the link in clear")
     if backend == WIREGUARD and packets["other"]:
-        findings.append(
-            f"{packets['other']} packets outside flannel's WireGuard and the host network"
-        )
+        findings.append(f"{packets['other']} packets outside flannel's WireGuard and the host network")
     return findings
 
 
 def latency_summary(seconds: list[float]) -> dict[str, float | int]:
     ordered = sorted(seconds)
-    return {
-        "requests": len(ordered),
-        "median_ms": round(statistics.median(ordered) * 1000, 2),
-        "p95_ms": round(ordered[math.ceil(0.95 * len(ordered)) - 1] * 1000, 2),
-    }
+    return {"requests": len(ordered), "median_ms": round(statistics.median(ordered) * 1000, 2),
+            "p95_ms": round(ordered[math.ceil(0.95 * len(ordered)) - 1] * 1000, 2)}
 
 
 def cross_node_http(link: Link, record: StepRecord, backend: str) -> list[str]:
@@ -1820,47 +1255,29 @@ def cross_node_http(link: Link, record: StepRecord, backend: str) -> list[str]:
     between_nodes = f"ip and host {SERVER_IP} and host {AGENT_IP}"
     with capture(link, link.agent, "eth0", f"http-{backend}", between_nodes) as pcap:
         body = in_pod(link, client, "curl", "-sS", "--max-time", "10", url)
-        timed = in_pod(
-            link,
-            client,
-            "sh",
-            "-c",
-            f"for i in $(seq {TIMED_REQUESTS}); do curl -sS --max-time 10 "
-            f'-o /dev/null -w "%{{http_code}} %{{time_total}}\\n" {url}; done',
-        )
+        timed = in_pod(link, client, "sh", "-c", f"for i in $(seq {TIMED_REQUESTS}); do curl -sS --max-time 10 "
+                                                 f'-o /dev/null -w "%{{http_code}} %{{time_total}}\\n" {url}; done')
     filters = link_filters(link)
     packets = packet_counts(link, pcap, filters)
     marker_seen = marker.encode() in pcap.read_bytes()
     answers = [line.split() for line in timed.stdout.splitlines() if line.strip()]
     seconds = [float(answer[1]) for answer in answers if answer[0] == "200"]
     other_first = first_packets(link, pcap, filters["other"]) if packets["other"] else []
-    record.evidence.update(
-        {
-            "capture": {
-                "interface": f"{AGENT_NAME} eth0",
-                "filter": between_nodes,
-                "packets_by_port": packets,
-                "http_marker_in_clear": marker_seen,
-                "other_packets_first": other_first,
-                "tcpdump": tcpdump_counts(pcap),
-            },
-            "http_body_is_the_marker": body.stdout == marker,
-            "timed_requests_answered_200": f"{len(seconds)} of {TIMED_REQUESTS}",
-        }
-    )
+    record.evidence.update({
+        "capture": {"interface": f"{AGENT_NAME} eth0", "filter": between_nodes, "packets_by_port": packets,
+                    "http_marker_in_clear": marker_seen, "other_packets_first": other_first,
+                    "tcpdump": tcpdump_counts(pcap)},
+        "http_body_is_the_marker": body.stdout == marker,
+        "timed_requests_answered_200": f"{len(seconds)} of {TIMED_REQUESTS}",
+    })
     if body.stdout != marker or len(seconds) != TIMED_REQUESTS:
-        raise StepFailure(
-            f"the HTTP request between the pods failed: {body.stderr.strip()[-300:]} "
-            f"{timed.stderr.strip()[-300:]}"
-        )
-    latency = link.report.measurements.setdefault(
-        "cross_node_http_request",
-        {
-            "source": f"curl time_total of {TIMED_REQUESTS} sequential requests from {client} to {served}",
-            "scope": "both nodes share one runner's kernel and CPU: compares the backends on this runner, "
-            "not a production figure",
-        },
-    )
+        raise StepFailure(f"the HTTP request between the pods failed: {body.stderr.strip()[-300:]} "
+                          f"{timed.stderr.strip()[-300:]}")
+    latency = link.report.measurements.setdefault("cross_node_http_request", {
+        "source": f"curl time_total of {TIMED_REQUESTS} sequential requests from {client} to {served}",
+        "scope": "both nodes share one runner's kernel and CPU: compares the backends on this runner, "
+                 "not a production figure",
+    })
     latency[backend] = {"check": record.number, **latency_summary(seconds)}
     return capture_findings(packets, marker_seen, backend)
 
@@ -1889,20 +1306,14 @@ async def check_switch_to_wireguard(link: Link, record: StepRecord) -> None:
     record.evidence["nodes"] = switch_backend(link, WIREGUARD)
     require_backend(link, record, WIREGUARD)
     kept = ping_pod_containers(link) == before
-    record.evidence.update(
-        {
-            "ping_pods_kept_their_containers": kept,
-            "ping_pod_eth0_mtu_before_the_workload_restart": {
-                pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip()
-                for pod in ping_pods(link).values()
-            },
-        }
-    )
+    record.evidence.update({
+        "ping_pods_kept_their_containers": kept,
+        "ping_pod_eth0_mtu_before_the_workload_restart": {
+            pod: in_pod(link, pod, "cat", "/sys/class/net/eth0/mtu").stdout.strip() for pod in ping_pods(link).values()},
+    })
     if not kept:
-        raise StepFailure(
-            "the K3s restarts recreated the ping pods, so the rehearsal does not keep pods on "
-            "their old MTU as a host does"
-        )
+        raise StepFailure("the K3s restarts recreated the ping pods, so the rehearsal does not keep pods on "
+                          "their old MTU as a host does")
 
 
 async def check_wireguard_pods(link: Link, record: StepRecord) -> None:
@@ -1932,22 +1343,15 @@ def underlay_up(link: Link, node: Node, peer: Node, private_key: str, peer_publi
     address routed into it."""
 
     interface, port = link.role["wireguard_interface"], link.role["wireguard_port"]
-    in_namespace(
-        link,
-        node,
-        "\n".join(
-            [
-                "set -e",
-                f"ip link add {interface} type wireguard",
-                f"wg set {interface} listen-port {port} fwmark {UNDERLAY_MARK} private-key /dev/stdin peer "
-                f"{peer_public_key} endpoint {UNDERLAY_IPS[peer.name]}:{port} allowed-ips {peer.ip}/32",
-                f"ip link set dev {interface} mtu {link.role['wireguard_mtu']} up",
-                f"ip route add {peer.ip}/32 dev {interface} src {node.ip} table {UNDERLAY_TABLE}",
-                f"ip rule add not fwmark {UNDERLAY_MARK} table {UNDERLAY_TABLE} priority {UNDERLAY_PRIORITY}",
-            ]
-        ),
-        input_text=private_key + "\n",
-    )
+    in_namespace(link, node, "\n".join([
+        "set -e",
+        f"ip link add {interface} type wireguard",
+        f"wg set {interface} listen-port {port} fwmark {UNDERLAY_MARK} private-key /dev/stdin peer "
+        f"{peer_public_key} endpoint {UNDERLAY_IPS[peer.name]}:{port} allowed-ips {peer.ip}/32",
+        f"ip link set dev {interface} mtu {link.role['wireguard_mtu']} up",
+        f"ip route add {peer.ip}/32 dev {interface} src {node.ip} table {UNDERLAY_TABLE}",
+        f"ip rule add not fwmark {UNDERLAY_MARK} table {UNDERLAY_TABLE} priority {UNDERLAY_PRIORITY}",
+    ]), input_text=private_key + "\n")
 
 
 def underlay_down(link: Link) -> None:
@@ -1955,17 +1359,9 @@ def underlay_down(link: Link) -> None:
     for node in (link.server, link.agent):
         if node is None:
             continue
-        in_namespace(
-            link,
-            node,
-            f"ip rule del not fwmark {UNDERLAY_MARK} table {UNDERLAY_TABLE} "
-            f"priority {UNDERLAY_PRIORITY}; ip link delete {interface}",
-            check=False,
-        )
-        run(
-            ["docker", "network", "disconnect", "--force", link.underlay, node.container],
-            check=False,
-        )
+        in_namespace(link, node, f"ip rule del not fwmark {UNDERLAY_MARK} table {UNDERLAY_TABLE} "
+                                 f"priority {UNDERLAY_PRIORITY}; ip link delete {interface}", check=False)
+        run(["docker", "network", "disconnect", "--force", link.underlay, node.container], check=False)
     run(["docker", "network", "rm", link.underlay], check=False)
     link.underlay = ""
 
@@ -1974,12 +1370,9 @@ def wireguard_keys() -> tuple[str, str]:
     """A private key and its public key, base64 as wg reads them."""
 
     key = x25519.X25519PrivateKey.generate()
-    private = key.private_bytes(
-        serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()
-    )
-    public = key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    )
+    private = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                serialization.NoEncryption())
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return base64.b64encode(private).decode(), base64.b64encode(public).decode()
 
 
@@ -2001,107 +1394,47 @@ async def check_wireguard_underlay(link: Link, record: StepRecord) -> None:
     keys = {node.name: wireguard_keys() for node in (link.server, link.agent)}
     # Internal: no gateway, so the nodes keep their default route.
     link.underlay = f"{link.stack.network}-wg"
-    run(
-        [
-            "docker",
-            "network",
-            "create",
-            *link.labels,
-            "--internal",
-            "--subnet",
-            UNDERLAY_SUBNET,
-            "--ip-range",
-            UNDERLAY_DYNAMIC_RANGE,
-            "--opt",
-            f"com.docker.network.driver.mtu={underlay_mtu}",
-            link.underlay,
-        ]
-    )
+    run(["docker", "network", "create", *link.labels, "--internal", "--subnet", UNDERLAY_SUBNET,
+         "--ip-range", UNDERLAY_DYNAMIC_RANGE, "--opt", f"com.docker.network.driver.mtu={underlay_mtu}",
+         link.underlay])
     try:
         pairs = ((link.server, link.agent), (link.agent, link.server))
         for node, _ in pairs:
-            run(
-                [
-                    "docker",
-                    "network",
-                    "connect",
-                    "--ip",
-                    UNDERLAY_IPS[node.name],
-                    link.underlay,
-                    node.container,
-                ]
-            )
+            run(["docker", "network", "connect", "--ip", UNDERLAY_IPS[node.name], link.underlay, node.container])
         for node, peer in pairs:
             underlay_up(link, node, peer, keys[node.name][0], keys[peer.name][1])
-        routes = {
-            node.name: json.loads(in_namespace(link, node, f"ip -json route get {peer.ip}").stdout)[
-                0
-            ]["dev"]
-            for node, peer in pairs
-        }
+        routes = {node.name: json.loads(in_namespace(link, node, f"ip -json route get {peer.ip}").stdout)[0]["dev"]
+                  for node, peer in pairs}
         # wg prints one line per device: its name, a tab and its port.
-        ports = {
-            node.name: dict(
-                line.split()
-                for line in in_namespace(link, node, "wg show all listen-port").stdout.splitlines()
-            )
-            for node, _ in pairs
-        }
+        ports = {node.name: dict(line.split() for line in in_namespace(
+                     link, node, "wg show all listen-port").stdout.splitlines()) for node, _ in pairs}
         pod_mtu = link.flannel(WIREGUARD)["pod_mtu"]
         with capture(link, link.agent, interface, "underlay", "ip") as pcap:
-            at_pod_mtu, one_byte_larger = (
-                pod_df_pings(link, pod_mtu),
-                pod_df_pings(link, pod_mtu + 1),
-            )
-        inside = {
-            "flannel WireGuard": f"udp port {flannel['port']}",
-            "fragments": "ip[6:2] & 0x3fff != 0",
-        }
+            at_pod_mtu, one_byte_larger = pod_df_pings(link, pod_mtu), pod_df_pings(link, pod_mtu + 1)
+        inside = {"flannel WireGuard": f"udp port {flannel['port']}", "fragments": "ip[6:2] & 0x3fff != 0"}
         packets = packet_counts(link, pcap, inside)
-        fragments_first = (
-            first_packets(link, pcap, inside["fragments"]) if packets["fragments"] else []
-        )
-        record.evidence.update(
-            {
-                "underlay_mtu": underlay_mtu,
-                "route_to_the_other_node_by_node": routes,
-                "wireguard_listen_port_by_node": ports,
-                "df_ping_passed_by_packet_bytes": {
-                    str(pod_mtu): at_pod_mtu,
-                    str(pod_mtu + 1): one_byte_larger,
-                },
-                "capture": {
-                    "interface": f"{AGENT_NAME} {interface}",
-                    "packets": packets,
-                    "fragments_first": fragments_first,
-                    "tcpdump": tcpdump_counts(pcap),
-                },
-            }
-        )
+        fragments_first = first_packets(link, pcap, inside["fragments"]) if packets["fragments"] else []
+        record.evidence.update({
+            "underlay_mtu": underlay_mtu, "route_to_the_other_node_by_node": routes,
+            "wireguard_listen_port_by_node": ports,
+            "df_ping_passed_by_packet_bytes": {str(pod_mtu): at_pod_mtu, str(pod_mtu + 1): one_byte_larger},
+            "capture": {"interface": f"{AGENT_NAME} {interface}", "packets": packets,
+                        "fragments_first": fragments_first,
+                        "tcpdump": tcpdump_counts(pcap)},
+        })
     finally:
         underlay_down(link)
-    expected_ports = {
-        flannel["device"]: str(flannel["port"]),
-        interface: str(link.role["wireguard_port"]),
-    }
-    findings = [
-        f"{name} routes the other node through {device}"
-        for name, device in routes.items()
-        if device != interface
-    ]
-    findings += [
-        f"{name} listens on {shown}, not {expected_ports}"
-        for name, shown in ports.items()
-        if shown != expected_ports
-    ]
+    expected_ports = {flannel["device"]: str(flannel["port"]), interface: str(link.role["wireguard_port"])}
+    findings = [f"{name} routes the other node through {device}" for name, device in routes.items()
+                if device != interface]
+    findings += [f"{name} listens on {shown}, not {expected_ports}" for name, shown in ports.items()
+                 if shown != expected_ports]
     if not all(at_pod_mtu.values()):
         findings.append(f"a {pod_mtu}-byte pod ping did not cross both layers: {at_pod_mtu}")
     if any(one_byte_larger.values()):
         findings.append(f"a {pod_mtu + 1}-byte pod ping crossed: {one_byte_larger}")
     if not packets["flannel WireGuard"]:
-        findings.append(
-            "no flannel WireGuard packet inside the private link, so the pings did not cross it"
-        )
+        findings.append("no flannel WireGuard packet inside the private link, so the pings did not cross it")
     if packets["fragments"]:
         findings.append(f"{packets['fragments']} fragmented packets inside the private link")
     if findings:
@@ -2121,6 +1454,7 @@ async def check_rollback(link: Link, record: StepRecord) -> None:
     require_pod_traffic(link, record, link.flannel(VXLAN)["pod_mtu"])
 
 
+
 # --- 4.1 ------------------------------------------------------------------
 
 
@@ -2129,17 +1463,13 @@ def copy_server_token_state(link: Link, target: Path) -> Path:
 
     assert link.server is not None
     target.touch(mode=0o600)
-    target.write_text(
-        run(["docker", "exec", link.server.container, "cat", f"{K3S_DATA}/server/token"]).stdout,
-        encoding="utf-8",
-    )
+    target.write_text(run(["docker", "exec", link.server.container, "cat", f"{K3S_DATA}/server/token"]).stdout,
+                      encoding="utf-8")
     target.chmod(0o600)
     return target
 
 
-def run_server_token_guard(
-    link: Link, state_file: Path, selected_token: str, workdir: Path
-) -> subprocess.CompletedProcess[str]:
+def run_server_token_guard(link: Link, state_file: Path, selected_token: str, workdir: Path) -> subprocess.CompletedProcess[str]:
     """The validate.yml guard's three tasks, taken by name and run by the pinned ansible-core."""
 
     validate = yaml.safe_load((ROLE / "tasks/validate.yml").read_text(encoding="utf-8"))
@@ -2152,49 +1482,25 @@ def run_server_token_guard(
     if len(tasks) != 3:
         raise RuntimeError("validate.yml no longer carries the three server-token guard tasks")
     play = workdir / "server-token-guard.yml"
-    play.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "hosts": "localhost",
-                    "gather_facts": False,
-                    "vars": {
-                        "ansible_python_interpreter": "{{ ansible_playbook_python }}",
-                        "k3s_server_token": selected_token,
-                        "k3s_server_token_state_file": str(state_file),
-                    },
-                    "vars_files": [str(ROLE / "defaults/main.yml")],
-                    "tasks": tasks,
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    return run(
-        [
-            "uvx",
-            "--from",
-            f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}",
-            "ansible-playbook",
-            "-i",
-            "localhost,",
-            "-c",
-            "local",
-            str(play),
-        ],
-        cwd=workdir,
-        check=False,
-        timeout=600,
-    )
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "gather_facts": False,
+        "vars": {
+            "ansible_python_interpreter": "{{ ansible_playbook_python }}",
+            "k3s_server_token": selected_token,
+            "k3s_server_token_state_file": str(state_file),
+        },
+        "vars_files": [str(ROLE / "defaults/main.yml")],
+        "tasks": tasks,
+    }]), encoding="utf-8")
+    return run(["uvx", "--from", f"ansible-core=={tool_version('ANSIBLE_CORE_VERSION')}", "ansible-playbook",
+                "-i", "localhost,", "-c", "local", str(play)], cwd=workdir, check=False, timeout=600)
 
 
 def rotation_workdir(link: Link) -> Path:
     if link.rotation_workdir is None:
         root = Path("/dev/shm")
         if not root.is_dir():
-            raise StepFailure(
-                "/dev/shm is unavailable; the rotation script requires a tmpfs workdir"
-            )
+            raise StepFailure("/dev/shm is unavailable; the rotation script requires a tmpfs workdir")
         path = root / f"exomem-k3s-link-rotation-{link.stack.run_id}"
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         link.rotation_workdir = path
@@ -2212,35 +1518,16 @@ def rotation_transport(link: Link) -> list[str]:
         run(["docker", "cp", "--follow-link", f"{link.server.container}:/bin/k3s", str(k3s)])
     kubeconfig = workdir / "k3s.yaml"
     if not kubeconfig.exists():
-        run(
-            [
-                "docker",
-                "cp",
-                "--follow-link",
-                f"{link.server.container}:/etc/rancher/k3s/k3s.yaml",
-                str(kubeconfig),
-            ]
-        )
+        run(["docker", "cp", "--follow-link", f"{link.server.container}:/etc/rancher/k3s/k3s.yaml", str(kubeconfig)])
         kubeconfig.chmod(0o600)
     return [
-        "docker",
-        "run",
-        "--rm",
-        "-i",
-        *link.labels,
-        "--network",
-        f"container:{link.server.container}",
-        "--mount",
-        f"type=volume,src={link.server.volume_at(K3S_DATA)},dst={K3S_DATA}",
-        "--mount",
-        f"type=bind,source={k3s},target=/usr/local/bin/k3s,readonly",
-        "--mount",
-        f"type=bind,source={kubeconfig},target=/etc/rancher/k3s/k3s.yaml,readonly",
-        "--mount",
-        f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
-        link.tools_image,
-        "sh",
-        "-c",
+        "docker", "run", "--rm", "-i", *link.labels,
+        "--network", f"container:{link.server.container}",
+        "--mount", f"type=volume,src={link.server.volume_at(K3S_DATA)},dst={K3S_DATA}",
+        "--mount", f"type=bind,source={k3s},target=/usr/local/bin/k3s,readonly",
+        "--mount", f"type=bind,source={kubeconfig},target=/etc/rancher/k3s/k3s.yaml,readonly",
+        "--mount", f"type=bind,source={RESAVE_SOURCE},target={RESAVE},readonly",
+        link.tools_image, "sh", "-c",
     ]
 
 
@@ -2266,28 +1553,14 @@ def run_rotation_step(link: Link, step: str) -> subprocess.CompletedProcess[str]
     if not link.rotation_since:
         link.rotation_since = _now().isoformat()
     command = [
-        sys.executable,
-        str(images.REPO_ROOT / "infra/scripts/rotate_k3s_credentials.py"),
-        "step",
-        step,
-        "--version",
-        "v2",
-        "--previous-version",
-        "v1",
-        "--server",
-        SERVER_IP,
-        "--since",
-        link.rotation_since,
-        "--work-dir",
-        str(workdir),
-        "--repo-root",
-        str(images.REPO_ROOT),
-        "--node-command",
-        json.dumps(rotation_transport(link)),
-        "--escrow-source",
-        f"plain-dir:{rotation_escrow(link)}",
-        "--group-vars",
-        str(images.REPO_ROOT / "infra/ansible/group_vars/hosted_nodes.example.yml"),
+        sys.executable, str(images.REPO_ROOT / "infra/scripts/rotate_k3s_credentials.py"),
+        "step", step,
+        "--version", "v2", "--previous-version", "v1", "--server", SERVER_IP,
+        "--since", link.rotation_since, "--work-dir", str(workdir),
+        "--repo-root", str(images.REPO_ROOT),
+        "--node-command", json.dumps(rotation_transport(link)),
+        "--escrow-source", f"plain-dir:{rotation_escrow(link)}",
+        "--group-vars", str(images.REPO_ROOT / "infra/ansible/group_vars/hosted_nodes.example.yml"),
     ]
     return run(command, check=False, timeout=600)
 
@@ -2297,9 +1570,7 @@ def require_rotation_step(link: Link, step: str, record: StepRecord, expected: s
     lines = result.stdout.splitlines()
     record.evidence[f"rotation_{step}"] = {"exit": result.returncode, "stdout": lines}
     if result.returncode != 0 or not any(expected in line for line in lines):
-        raise StepFailure(
-            f"rotation step {step} did not complete as expected: exit {result.returncode}, {lines}"
-        )
+        raise StepFailure(f"rotation step {step} did not complete as expected: exit {result.returncode}, {lines}")
     return result.stdout
 
 
@@ -2310,10 +1581,7 @@ async def check_guard_accepts_running_server_token(link: Link, record: StepRecor
     workdir = rotation_workdir(link)
     state = copy_server_token_state(link, workdir / "server-token-state.v1")
     result = run_server_token_guard(link, state, link.server_token, workdir)
-    record.evidence["guard"] = {
-        "exit": result.returncode,
-        "state_read_from": f"{K3S_DATA}/server/token",
-    }
+    record.evidence["guard"] = {"exit": result.returncode, "state_read_from": f"{K3S_DATA}/server/token"}
     if result.returncode != 0:
         raise StepFailure("the guard refused the token the server runs")
 
@@ -2324,17 +1592,13 @@ async def check_rotation_rotates_server_token(link: Link, record: StepRecord) ->
     the rotated token, or a rotation transport that cannot reach K3s."""
 
     assert link.server is not None
-    require_rotation_step(
-        link, "14-rotate-server-token", record, "step 14-rotate-server-token: done"
-    )
+    require_rotation_step(link, "14-rotate-server-token", record, "step 14-rotate-server-token: done")
     write_server_token(link, link.rotated_server_token)
     since = restart(link.server)
     outcome = server_outcome(link)
     record.evidence["first_restart_after_rotation"] = outcome
     if outcome != "ready":
-        raise StepFailure(
-            f"the server did not start on the rotated token: {fatal_line(link.server, since)}"
-        )
+        raise StepFailure(f"the server did not start on the rotated token: {fatal_line(link.server, since)}")
 
 
 async def check_resave_after_server_token_rotation(link: Link, record: StepRecord) -> None:
@@ -2364,25 +1628,13 @@ async def check_server_token_probe(link: Link, record: StepRecord) -> None:
     def probe() -> dict[str, int] | None:
         with httpx.Client(verify=context, trust_env=False, timeout=15) as client:
             codes = {
-                version: client.get(
-                    f"https://{SERVER_IP}:6443/v1-k3s/readyz", auth=("server", token)
-                ).status_code
-                for version, token in (
-                    (
-                        "v1",
-                        rotation_escrow(link)
-                        .joinpath("k3s-server-token.v1")
-                        .read_text(encoding="utf-8")
-                        .strip(),
-                    ),
-                    ("v2", link.rotated_server_token),
-                )
+                version: client.get(f"https://{SERVER_IP}:6443/v1-k3s/readyz", auth=("server", token)).status_code
+                for version, token in (("v1", rotation_escrow(link).joinpath("k3s-server-token.v1").read_text(encoding="utf-8").strip()),
+                                       ("v2", link.rotated_server_token))
             }
         return None if 503 in codes.values() else codes
 
-    codes = wait_for(
-        probe, timeout=180, interval=3, description="the supervisor to answer past 503"
-    )
+    codes = wait_for(probe, timeout=180, interval=3, description="the supervisor to answer past 503")
     record.evidence["script_stdout"] = stdout.splitlines()
     record.evidence["runner_readyz_status"] = codes
     if codes != {"v1": 401, "v2": 200}:
@@ -2402,19 +1654,12 @@ async def check_guard_refuses_stale_server_token(link: Link, record: StepRecord)
     output = stale.stdout + stale.stderr + current.stdout + current.stderr
     record.evidence["stale_selection_exit"] = stale.returncode
     record.evidence["current_selection_exit"] = current.returncode
-    record.evidence["refusal_names_correction"] = (
-        "rotate first with infra/scripts/rotate_k3s_credentials.py" in output
-    )
+    record.evidence["refusal_names_correction"] = "rotate first with infra/scripts/rotate_k3s_credentials.py" in output
     record.evidence["tokens_in_guard_output"] = old in output or link.rotated_server_token in output
-    if (
-        stale.returncode == 0
-        or current.returncode != 0
-        or not record.evidence["refusal_names_correction"]
-    ):
+    if stale.returncode == 0 or current.returncode != 0 or not record.evidence["refusal_names_correction"]:
         raise StepFailure("the guard did not refuse the stale selection and accept the running one")
     if record.evidence["tokens_in_guard_output"]:
         raise StepFailure("the guard printed a token")
-
 
 CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("6.5", "the agent's link carries 1400 bytes and drops 1450", check_link),
@@ -2424,72 +1669,37 @@ CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("5.7", "the re-save keeps the server token and clears the fatal", check_resave),
     ("5.7", "the old agent token is refused, the new one admitted", check_token_probe),
     ("5.7", "the agent rejoins on the new token alone", check_agent_rejoin),
-    (
-        "5.8",
-        "a lost disk's kubelet certificate and node password work before the rotation",
-        check_lost_disk_before,
-    ),
-    (
-        "5.8",
-        "the client-CA rotation loads a new CA, and both nodes are Ready on it",
-        check_client_ca_rotation,
-    ),
-    (
-        "5.8",
-        "the lost disk's certificate is refused, one issued after the rotation admitted",
-        check_lost_disk_refused,
-    ),
-    (
-        "5.8",
-        "a new pod schedules on the agent, and the API server execs into it",
-        check_workload_after_rotation,
-    ),
+    ("5.8", "a lost disk's kubelet certificate and node password work before the rotation",
+     check_lost_disk_before),
+    ("5.8", "the client-CA rotation loads a new CA, and both nodes are Ready on it", check_client_ca_rotation),
+    ("5.8", "the lost disk's certificate is refused, one issued after the rotation admitted",
+     check_lost_disk_refused),
+    ("5.8", "a new pod schedules on the agent, and the API server execs into it",
+     check_workload_after_rotation),
     ("1.2", "on VXLAN, a capture on the link holds pod HTTP in clear", check_vxlan_capture),
-    (
-        "1.2",
-        "the switch to wireguard-native, server first, keeps the pods",
-        check_switch_to_wireguard,
-    ),
+    ("1.2", "the switch to wireguard-native, server first, keeps the pods", check_switch_to_wireguard),
     ("1.2", "after the workload restart, full-MTU pod traffic crosses", check_wireguard_pods),
     ("1.2", "a capture on the link holds only flannel's WireGuard", check_wireguard_capture),
-    (
-        "1.2",
-        "inside a WireGuard link, pod-MTU probes cross, one byte more refused",
-        check_wireguard_underlay,
-    ),
+    ("1.2", "inside a WireGuard link, pod-MTU probes cross, one byte more refused",
+     check_wireguard_underlay),
     ("1.2", "the rollback to VXLAN, and full-MTU pod traffic crosses again", check_rollback),
-    (
-        "4.1",
-        "the role's guard accepts the token the server runs",
-        check_guard_accepts_running_server_token,
-    ),
-    (
-        "4.1",
-        "the rotation script rotates the server token and the server starts on it",
-        check_rotation_rotates_server_token,
-    ),
+    ("4.1", "the role's guard accepts the token the server runs", check_guard_accepts_running_server_token),
+    ("4.1", "the rotation script rotates the server token and the server starts on it", check_rotation_rotates_server_token),
     ("4.1", "a second start after the re-save works", check_resave_after_server_token_rotation),
     ("4.1", "the old server token is refused, the new one admitted", check_server_token_probe),
     ("4.1", "the role's guard refuses the stale selection", check_guard_refuses_stale_server_token),
 ]
 
 
-async def run_check(
-    link: Link,
-    number: int,
-    task: str,
-    name: str,
-    body: Callable[[Link, StepRecord], Awaitable[None]],
-) -> None:
+async def run_check(link: Link, number: int, task: str, name: str,
+                    body: Callable[[Link, StepRecord], Awaitable[None]]) -> None:
     record = StepRecord(number=number, name=f"{task} {name}")
     tasks = sorted({task, BUILDS_ON.get(task, task)})
     earlier = [check for check in link.report.checks if check.name.split(" ", 1)[0] in tasks]
     link.report.checks.append(record)
     if any(check.status != PASSED for check in earlier):
-        record.failure = {
-            "message": f"blocked: an earlier {' or '.join(tasks)} check did not pass, and this one runs "
-            "on the state it leaves"
-        }
+        record.failure = {"message": f"blocked: an earlier {' or '.join(tasks)} check did not pass, and this one runs "
+                                     "on the state it leaves"}
         print(f"[k3s-link] check {number} {record.name}: blocked", flush=True)
         return
     record.started_at = _now().isoformat()
@@ -2502,61 +1712,38 @@ async def run_check(
         record.status = FAILED
         record.failure = failure_record(error)
     record.seconds = round(time.monotonic() - began, 1)
-    print(
-        f"[k3s-link] check {number} {record.name}: {record.status} in {record.seconds}s "
-        f"{(record.failure or {}).get('message', '')[:1500]}",
-        flush=True,
-    )
+    print(f"[k3s-link] check {number} {record.name}: {record.status} in {record.seconds}s "
+          f"{(record.failure or {}).get('message', '')[:1500]}", flush=True)
 
 
 async def run_link(args: argparse.Namespace) -> int:
     run_id = secrets.token_hex(4)
-    workdir = (
-        args.workdir or Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"exomem-k3s-link-{run_id}"
-    )
+    workdir = args.workdir or Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"exomem-k3s-link-{run_id}"
     workdir.mkdir(parents=True, exist_ok=True)
     labels = ["--label", args.label] if args.label else []
     image_labels = ["--label", args.image_label] if args.image_label else []
     report = DrillReport(run_id=run_id, schema=SCHEMA)
     report.adaptations.extend(ADAPTATIONS)
     report.inputs = {
-        "exomem_commit": run(
-            ["git", "-C", str(images.REPO_ROOT), "rev-parse", "HEAD"]
-        ).stdout.strip(),
-        "exomem_worktree_clean": run(
-            ["git", "-C", str(images.REPO_ROOT), "status", "--porcelain"]
-        ).stdout.strip()
-        == "",
-        "k3s_image": images.K3S,
-        "environment": infra.environment_facts(),
+        "exomem_commit": run(["git", "-C", str(images.REPO_ROOT), "rev-parse", "HEAD"]).stdout.strip(),
+        "exomem_worktree_clean": run(["git", "-C", str(images.REPO_ROOT), "status", "--porcelain"]).stdout.strip() == "",
+        "k3s_image": images.K3S, "environment": infra.environment_facts(),
     }
-    stack = infra.Stack(
-        run_id=run_id,
-        workdir=workdir,
-        network="",
-        subnet=SUBNET,
-        k3s=None,
-        postgres=None,
-        object_store=None,
-    )  # type: ignore[arg-type]
+    stack = infra.Stack(run_id=run_id, workdir=workdir, network="", subnet=SUBNET,
+                        k3s=None, postgres=None, object_store=None)  # type: ignore[arg-type]
     link = Link(report=report, stack=stack, labels=labels)
     code = 2
     try:
         with stage(report, "inputs"):
             link.role, link.confs = render_role(workdir)
             version = image_k3s_version(labels)
-            report.inputs.update(
-                {
-                    "k3s_image_version": version,
-                    "role_values": link.role,
-                    "role_values_source": "infra/ansible/roles/k3s/defaults/main.yml, evaluated by ansible-core "
-                    + tool_version("ANSIBLE_CORE_VERSION"),
-                    "flannel_conf": {
-                        backend: json.loads(conf.read_text(encoding="utf-8"))
-                        for backend, conf in link.confs.items()
-                    },
-                }
-            )
+            report.inputs.update({
+                "k3s_image_version": version, "role_values": link.role,
+                "role_values_source": "infra/ansible/roles/k3s/defaults/main.yml, evaluated by ansible-core "
+                                      + tool_version("ANSIBLE_CORE_VERSION"),
+                "flannel_conf": {backend: json.loads(conf.read_text(encoding="utf-8"))
+                                 for backend, conf in link.confs.items()},
+            })
             require_role_k3s_version(version, link.role["k3s_version"])
         with stage(report, "images"):
             link.tools_image = build_tools_image(run_id, workdir, image_labels)
@@ -2565,9 +1752,7 @@ async def run_link(args: argparse.Namespace) -> int:
             create_network(link)
             start_server(link)
             start_agent(link)
-        report.adaptations.extend(
-            item for item in stack.adaptations if item not in report.adaptations
-        )
+        report.adaptations.extend(item for item in stack.adaptations if item not in report.adaptations)
         for number, (task, name, body) in enumerate(CHECKS, start=1):
             await run_check(link, number, task, name, body)
         harness_errors = [c.number for c in report.checks if c.failure and "traceback" in c.failure]
@@ -2618,19 +1803,12 @@ def collect_diagnostics(link: Link) -> None:
     for container in link.stack.containers:
         logs = run(["docker", "logs", "--tail", "400", container], check=False)
         (out / f"{container}.log").write_text(logs.stdout + logs.stderr, encoding="utf-8")
-        state = run(
-            ["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container],
-            check=False,
-        ).stdout.strip()
+        state = run(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container],
+                    check=False).stdout.strip()
         if not state.startswith("running"):
             # A node that stopped is the usual cause of a failed stage; show why in the job log itself.
             tail = (logs.stdout + logs.stderr).splitlines()[-30:]
-            print(
-                f"[rehearsal] {container} is {state or 'gone'}; last log lines:",
-                *tail,
-                sep="\n",
-                flush=True,
-            )
+            print(f"[rehearsal] {container} is {state or 'gone'}; last log lines:", *tail, sep="\n", flush=True)
     artifacts = os.environ.get("REHEARSAL_DIAGNOSTICS_DIR")
     if artifacts:
         shutil.copytree(out, Path(artifacts), dirs_exist_ok=True)

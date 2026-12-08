@@ -124,28 +124,13 @@ def _kubectl(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
 
 def _start(name: str) -> None:
     _docker(
-        "run",
-        "-d",
-        "--name",
-        name,
-        "--hostname",
-        name,
-        "--network",
-        NETWORK,
-        "--ip",
-        IPS[name],
+        "run", "-d", "--name", name, "--hostname", name,
+        "--network", NETWORK, "--ip", IPS[name],
         # A private cgroup namespace gives systemd and kubelet the same root
         # paths a real host has; a shared one breaks kubelet's QoS cgroups.
-        "--privileged",
-        "--cgroupns=private",
-        "--tmpfs",
-        "/run",
-        "--tmpfs",
-        "/run/lock",
-        "-v",
-        "/var/lib/rancher",
-        "-v",
-        "/var/lib/kubelet",
+        "--privileged", "--cgroupns=private",
+        "--tmpfs", "/run", "--tmpfs", "/run/lock",
+        "-v", "/var/lib/rancher", "-v", "/var/lib/kubelet",
         IMAGE,
     )
     deadline = time.monotonic() + 60
@@ -162,9 +147,7 @@ def _start(name: str) -> None:
     # Sandbox kernels may run cgroup v1; kubelet 1.35 refuses it unless told.
     _exec(name, "mkdir", "-p", "/etc/rancher/k3s/config.yaml.d")
     _exec(
-        name,
-        "sh",
-        "-c",
+        name, "sh", "-c",
         "printf 'kubelet-arg+:\\n  - fail-cgroupv1=false\\n' "
         "> /etc/rancher/k3s/config.yaml.d/99-test-cgroupv1.yaml",
     )
@@ -222,11 +205,7 @@ def _playbook(inventory: Path, playbook: str, *extra: str) -> tuple[int, dict, s
     env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", str(inventory), str(ANSIBLE / playbook), *extra],
-        cwd=ANSIBLE,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=2400,
+        cwd=ANSIBLE, env=env, capture_output=True, text=True, timeout=2400,
     )
     stats: dict = {}
     for line in result.stdout.splitlines():
@@ -241,12 +220,8 @@ def _changed(stats: dict) -> dict[str, int]:
 
 def _node_ready(name: str) -> str:
     return _kubectl(
-        "get",
-        "node",
-        name,
-        "--ignore-not-found",
-        "-o",
-        'jsonpath={.status.conditions[?(@.type=="Ready")].status}',
+        "get", "node", name, "--ignore-not-found",
+        "-o", 'jsonpath={.status.conditions[?(@.type=="Ready")].status}',
     ).stdout.strip()
 
 
@@ -298,7 +273,9 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     join_token = _exec(AGENT_1, "cat", "/etc/rancher/k3s/join-token").stdout.strip()
     assert agent_config["token-file"] == "/etc/rancher/k3s/join-token"
     assert join_token == server_side
-    assert join_token.startswith("K10") and join_token.endswith("::node:" + AGENT_TOKEN)
+    assert join_token.startswith("K10") and join_token.endswith(
+        "::node:" + AGENT_TOKEN
+    )
     agent_files = _exec(AGENT_1, "sh", "-c", "cat /etc/rancher/k3s/config.yaml").stdout
     assert SERVER_TOKEN not in agent_files
     assert "etcd" not in agent_files
@@ -313,17 +290,8 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     # 3a. A host that is not an inventoried K3s node cannot reach the API:
     # the server's host firewall admits 6443 only from peer addresses.
     blocked = _exec(
-        AGENT_2,
-        "curl",
-        "-sk",
-        "-m",
-        "5",
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-        f"https://{IPS[SERVER]}:6443/cacerts",
-        check=False,
+        AGENT_2, "curl", "-sk", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}",
+        f"https://{IPS[SERVER]}:6443/cacerts", check=False,
     )
     assert blocked.stdout.strip() == "000", blocked.stdout
 
@@ -331,18 +299,8 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     # agent uses refuses a wrong agent password and accepts the right one.
     def node_auth(password: str) -> str:
         return _exec(
-            AGENT_1,
-            "curl",
-            "-sk",
-            "-m",
-            "10",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "-u",
-            f"node:{password}",
-            f"https://{IPS[SERVER]}:6443/v1-k3s/config",
+            AGENT_1, "curl", "-sk", "-m", "10", "-o", "/dev/null", "-w", "%{http_code}",
+            "-u", f"node:{password}", f"https://{IPS[SERVER]}:6443/v1-k3s/config",
             check=False,
         ).stdout.strip()
 
@@ -371,43 +329,25 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     }
     subprocess.run(
         [DOCKER, "exec", "-i", SERVER, "/usr/local/bin/k3s", "kubectl", "apply", "-f", "-"],
-        input=json.dumps(pvc),
-        text=True,
-        check=True,
-        capture_output=True,
+        input=json.dumps(pvc), text=True, check=True, capture_output=True,
     )
-    code, stats, stderr = _playbook(
-        two_agents, "remove-agent.yml", "-e", f"k3s_remove_node={AGENT_2}"
-    )
+    code, stats, stderr = _playbook(two_agents, "remove-agent.yml", "-e", f"k3s_remove_node={AGENT_2}")
     assert code != 0
     node = json.loads(_kubectl("get", "node", AGENT_2, "-o", "json").stdout)
     assert not node["spec"].get("unschedulable"), "the preflight must refuse before cordoning"
-    assert (
-        _exec(AGENT_2, "systemctl", "is-active", "k3s-agent", check=False).stdout.strip()
-        == "active"
-    )
+    assert _exec(AGENT_2, "systemctl", "is-active", "k3s-agent", check=False).stdout.strip() == "active"
     # Only the PVC matters to the preflight; namespace finalization can stall
     # on aggregated APIs that this rig does not serve.
     _kubectl(
-        "delete",
-        "persistentvolumeclaim",
-        "data",
-        "--namespace",
-        "exo-cell-aaaaaaaaaaaaaaaa",
-        "--wait=true",
-        "--timeout=120s",
+        "delete", "persistentvolumeclaim", "data",
+        "--namespace", "exo-cell-aaaaaaaaaaaaaaaa", "--wait=true", "--timeout=120s",
     )
 
     # 6. Removal: stop, delete, revoke.
-    code, stats, stderr = _playbook(
-        two_agents, "remove-agent.yml", "-e", f"k3s_remove_node={AGENT_2}"
-    )
+    code, stats, stderr = _playbook(two_agents, "remove-agent.yml", "-e", f"k3s_remove_node={AGENT_2}")
     assert code == 0, stderr
     assert _kubectl("get", "node", AGENT_2, "--ignore-not-found", "-o", "name").stdout == ""
-    assert (
-        _exec(AGENT_2, "systemctl", "is-active", "k3s-agent", check=False).stdout.strip()
-        != "active"
-    )
+    assert _exec(AGENT_2, "systemctl", "is-active", "k3s-agent", check=False).stdout.strip() != "active"
     assert _exec(AGENT_2, "pgrep", "-f", "containerd-shim", check=False).returncode == 1
     assert _exec(AGENT_2, "test", "-f", "/etc/rancher/k3s/removed", check=False).returncode == 0
     assert IPS[AGENT_2] not in _ufw_added(SERVER)
@@ -415,9 +355,7 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     assert _node_ready(AGENT_1) == "True"
 
     # 7. Rerun removal: completes and changes nothing.
-    code, stats, stderr = _playbook(
-        two_agents, "remove-agent.yml", "-e", f"k3s_remove_node={AGENT_2}"
-    )
+    code, stats, stderr = _playbook(two_agents, "remove-agent.yml", "-e", f"k3s_remove_node={AGENT_2}")
     assert code == 0, stderr
     assert sum(_changed(stats).values()) == 0, stats
 
@@ -425,9 +363,6 @@ def test_node_pool_join_rerun_second_agent_preflight_removal_and_rejoin_refusal(
     code, stats, stderr = _playbook(two_agents, "site.yml")
     assert code == 0, stderr
     assert _kubectl("get", "node", AGENT_2, "--ignore-not-found", "-o", "name").stdout == ""
-    assert (
-        _exec(AGENT_2, "systemctl", "is-active", "k3s-agent", check=False).stdout.strip()
-        != "active"
-    )
+    assert _exec(AGENT_2, "systemctl", "is-active", "k3s-agent", check=False).stdout.strip() != "active"
     assert _exec(AGENT_2, "test", "-e", "/etc/rancher/k3s/config.yaml", check=False).returncode != 0
     assert _node_ready(AGENT_1) == "True"
