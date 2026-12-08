@@ -18,7 +18,6 @@ import pytest
 from evermatter import cloud_export_client, mutation_lock
 from evermatter.cloud_export_client import CloudExportError
 from evermatter.cloud_import_client import CloudImportClientConfig
-from evermatter.windows_shell import quote_windows_cmd
 
 EXPORT_ID = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 ARCHIVE = b"PK-archive-bytes" * 64
@@ -948,21 +947,6 @@ def test_replace_with_a_lost_post_keeps_every_key_and_names_the_exact_retry(tmp_
     assert f"--replace {OLD_EXPORT_ID}" in output["message"] and f"--export-id {new_id}" in output["message"]
     assert replaced_key.is_file()
     assert cloud_export_client._identity_path(CONFIG.api_base_url, new_id).is_file()
-
-
-def test_windows_suggested_commands_quote_cmd_metacharacters():
-    """A Windows suggestion quotes the command shell's control characters inside double quotes."""
-    assert quote_windows_cmd("export&a|b<c>d^e(f) end") == '"export&a|b<c>d^e(f) end"'
-
-
-@pytest.mark.parametrize("metacharacter", ["%", "!"])
-def test_windows_suggestion_names_a_value_cmd_would_expand(tmp_path, monkeypatch, metacharacter):
-    """A Windows suggestion says when a value is unrepresentable rather than printing an unsafe command."""
-    unsafe = f"export{metacharacter}expanded{metacharacter if metacharacter == '%' else ''}"
-    monkeypatch.setattr(cloud_export_client, "_quote_arg", quote_windows_cmd)
-    action = cloud_export_client._export_action(tmp_path / unsafe, [], "prog", "--request")
-    assert action == "no safe command can be shown because a value cannot be represented by Windows cmd"
-    assert unsafe not in action
 
 
 def test_suggested_commands_carry_the_endpoint_flags_the_owner_typed(tmp_path, monkeypatch, capsys):

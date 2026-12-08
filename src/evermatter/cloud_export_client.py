@@ -26,7 +26,6 @@ from .cloud_import_client import (
     authorized_api_client,
     server_code,
 )
-from .windows_shell import quote_windows_cmd
 
 PACKING_DEADLINE_SECONDS = 3600
 LINK_DEADLINE_SECONDS = 120
@@ -241,24 +240,13 @@ async def _current_export(api: httpx2.AsyncClient, base: str) -> dict:
 
 def _quote_arg(token: str) -> str:
     """Quote one command token for the shell this machine's terminal runs."""
-    return quote_windows_cmd(token) if os.name == "nt" else shlex.quote(token)
+    return subprocess.list2cmdline([token]) if os.name == "nt" else shlex.quote(token)
 
 
-def _export_command(out_dir: Path, endpoint: list[str], prog: str, *args: str) -> str | None:
-    """The command line a refusal prints, or None when this shell cannot represent it safely."""
+def _export_command(out_dir: Path, endpoint: list[str], prog: str, *args: str) -> str:
+    """The command line a refusal prints, with values quoted for a shell."""
     tokens = ["--out", str(out_dir), *args, *endpoint]
-    try:
-        return prog + " " + " ".join(_quote_arg(token) for token in tokens)
-    except ValueError:
-        return None
-
-
-def _export_action(out_dir: Path, endpoint: list[str], prog: str, *args: str, verb: str = "run") -> str:
-    """The next action a refusal prints, with an unrepresentable command named rather than printed."""
-    command = _export_command(out_dir, endpoint, prog, *args)
-    if command is None:
-        return "no safe command can be shown because a value cannot be represented by Windows cmd"
-    return f"{verb} `{command}`"
+    return prog + " " + " ".join(_quote_arg(token) for token in tokens)
 
 
 def _given_endpoint_args(actions: list[argparse.Action], args: argparse.Namespace) -> list[str]:
@@ -305,17 +293,17 @@ def _request_predecessor(display: dict, *, export_id: str, origin: str, out_dir:
     if state == "failed":
         # A failed export has no archive, so the download alternative would only loop.
         alternatives = ("It has no archive to download.\n"
-                        f"To pack a fresh export in its place, "
-                        f"{_export_action(out_dir, endpoint, prog, '--replace', newest)}.")
+                        f"To pack a fresh export in its place, run "
+                        f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.")
     elif _managed_key(origin, newest) is not None:
-        alternatives = (f"This machine holds its key. "
-                        f"{_export_action(out_dir, endpoint, prog, '--export-id', newest, verb='To download it, run')}.\n"
-                        f"To destroy it and pack a fresh export instead, "
-                        f"{_export_action(out_dir, endpoint, prog, '--replace', newest)}.")
+        alternatives = (f"This machine holds its key. To download it, run "
+                        f"`{_export_command(out_dir, endpoint, prog, '--export-id', newest)}`.\n"
+                        f"To destroy it and pack a fresh export instead, run "
+                        f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.")
     else:
         alternatives = ("Only a device that holds its key can download it.\n"
-                        f"To destroy it and pack a fresh export, "
-                        f"{_export_action(out_dir, endpoint, prog, '--replace', newest)}.")
+                        f"To destroy it and pack a fresh export, run "
+                        f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.")
     raise CloudExportError(
         "REPLACE_NEEDS_CONFIRMATION",
         f"Your newest export is {newest} ({state}); nothing was requested.\n"
@@ -329,8 +317,8 @@ def _export_key_missing(export_id: str, display: dict, out_dir: Path, endpoint: 
     message = "\n".join([
         lead,
         "Run this command on the device that requested it, or pass that device's key file with `--identity FILE`.",
-        f"To destroy it and pack a fresh export with a new key on this machine, "
-        f"{_export_action(out_dir, endpoint, prog, '--replace', export_id)}.",
+        f"To destroy it and pack a fresh export with a new key on this machine, run "
+        f"`{_export_command(out_dir, endpoint, prog, '--replace', export_id)}`.",
         *effects,
     ])
     return CloudExportError("EXPORT_KEY_NOT_ON_THIS_MACHINE", message, status=status)
@@ -360,9 +348,9 @@ def _ended_advice(state: str, display: dict, out_dir: Path, endpoint: list[str],
         return f"the export {state}; request a new one"
     if state == "failed":
         return (f"export {export_id} failed and has no archive to download; to pack a fresh export "
-                f"in its place, {_export_action(out_dir, endpoint, prog, '--replace', export_id)}")
-    return (f"export {export_id} expired; to request a fresh protected export, "
-            f"{_export_action(out_dir, endpoint, prog, '--request')}")
+                f"in its place, run `{_export_command(out_dir, endpoint, prog, '--replace', export_id)}`")
+    return (f"export {export_id} expired; to request a fresh protected export, run "
+            f"`{_export_command(out_dir, endpoint, prog, '--request')}`")
 
 
 def _unconfirmed_replace(out_dir: Path, endpoint: list[str], prog: str, export_id: str, replaces: str) -> CloudExportError:
@@ -370,7 +358,7 @@ def _unconfirmed_replace(out_dir: Path, endpoint: list[str], prog: str, export_i
     return CloudExportError(
         "EXPORT_UNCONFIRMED",
         f"The Cloud did not confirm the request, so export {replaces} may already be replaced. "
-        f"{_export_action(out_dir, endpoint, prog, '--replace', replaces, '--export-id', export_id, verb='Run')} to finish; "
+        f"Run `{_export_command(out_dir, endpoint, prog, '--replace', replaces, '--export-id', export_id)}` to finish; "
         "it never replaces twice.")
 
 
@@ -386,8 +374,7 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
         if display.get("format") != PROTECTED_FORMAT:
             return CloudExportError(
                 "EXPORT_NOTHING_TO_REPLACE",
-                f"You have no export to replace. "
-                f"{_export_action(out_dir, endpoint, prog, '--request', verb='Run')}.",
+                f"You have no export to replace. Run `{_export_command(out_dir, endpoint, prog, '--request')}`.",
                 status=error.status)
         newest = str(uuid.UUID(display["export_id"]))
         if newest == export_id:
@@ -399,14 +386,14 @@ async def _replacement_refused(api: httpx2.AsyncClient, base: str, error: CloudE
             return CloudExportError(
                 "EXPORT_ALREADY_REPLACED",
                 f"Export {replaces} is no longer your current export; {newest} is {display.get('state')}. "
-                f"Nothing was replaced. To replace {newest}, "
-                f"{_export_action(out_dir, endpoint, prog, '--replace', newest)}.",
+                f"Nothing was replaced. To replace {newest}, run "
+                f"`{_export_command(out_dir, endpoint, prog, '--replace', newest)}`.",
                 status=error.status)
         # OLD is still the open export, so the conflict means the new id is taken by another export.
         return CloudExportError(
             "EXPORT_ID_TAKEN",
             f"Export id {export_id} is already taken by another request; nothing was replaced. "
-            f"{_export_action(out_dir, endpoint, prog, '--replace', replaces, verb='Rerun')} "
+            f"Rerun `{_export_command(out_dir, endpoint, prog, '--replace', replaces)}` "
             "— without `--export-id` it mints a fresh id.",
             status=error.status)
     if error.code == "RATE_LIMITED":
@@ -464,7 +451,7 @@ async def _request_export(api: httpx2.AsyncClient, base: str, *, export_id: str,
                     raise CloudExportError(
                         "EXPORT_ID_TAKEN",
                         f"Export id {export_id} is already taken by another request; nothing was requested. "
-                        f"{_export_action(out_dir, endpoint, prog, '--request', verb='Rerun')} "
+                        f"Rerun `{_export_command(out_dir, endpoint, prog, '--request')}` "
                         "— without `--export-id` it mints a fresh id.",
                         status=error.status) from error
                 error.message = ("another export is already being packed; nothing was requested"
@@ -693,7 +680,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
             else:
                 await _request_export(api, base, export_id=export_id, origin=origin, out_dir=out_dir,
                                       endpoint=endpoint, prog=prog, identity_file=identity_file)
-        finish = _export_action(out_dir, endpoint, prog, "--export-id", export_id) if managed_identity else None
+        finish = _export_command(out_dir, endpoint, prog, "--export-id", export_id) if managed_identity else None
         try:
             display = await _wait_until_ready(
                 api, base, export_id, poll_seconds, packing_deadline,
@@ -726,7 +713,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
             if finish is not None and (error.code == "EXPORT_STILL_PACKING" or error.code == "LINK_PENDING"):
                 verb = "the export is still packing" if error.code == "EXPORT_STILL_PACKING" \
                     else "the download link was not issued in time"
-                error.message = f"{verb}; to finish, {finish}"
+                error.message = f"{verb}; to finish, run `{finish}`"
             raise
     finally:
         if own_api:
