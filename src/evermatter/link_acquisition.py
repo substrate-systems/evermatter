@@ -908,8 +908,8 @@ class _Job:
             raise
 
     def _reserved(self, reservation: policy.Reservation) -> None:
-        """A hosted or business deployment keeps only the link when the site reserves its pages; a personal one records it."""
-        if self.setting.column != "personal":
+        """What a reservation does is the deployment column's own pack data; the broker reads the same value."""
+        if link_providers.reservation_action(self.setting.column) != "record":
             raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "")
         self.reservation = self.reservation or reservation
 
