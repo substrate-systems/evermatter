@@ -97,8 +97,9 @@ def _user_log_dir() -> Path:
     `Lib`/`site-packages` directory is not writable by convention and not
     where a log directory belongs.
 
-    Windows is machine-wide (`%PROGRAMDATA%/exomem/logs`, through the same
-    `mode.windows_machine_wide_root()` fallback chain as `mode.config_path()`), NOT the user profile:
+    Windows is machine-wide (`%PROGRAMDATA%\\evermatter\\logs`, or `%PROGRAMDATA%\\exomem\\logs`
+    on an install that has not moved, decided by `install_names.windows_machine_dir()`
+    over the `mode.windows_machine_wide_root()` fallback chain), NOT the user profile:
     the exomem service commonly runs as `LocalSystem` while an operator's
     `exomem` CLI runs as their own logged-in user, and a home- or
     `%LOCALAPPDATA%`-relative path resolves to two different, mutually

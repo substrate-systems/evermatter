@@ -645,6 +645,16 @@ The move refuses while a failed install transition is waiting to resume. The
 state directory that `evermatter move-state` handles and the in-vault `.exomem`
 directory are untouched by this move.
 
+These names are boundary decisions and do not move:
+
+- `%LOCALAPPDATA%\Exomem\managed-install.json`
+- `~/Library/Logs/Exomem`
+- `~/.cache/exomem`
+- the temp-dir `exomem/logs` fallback
+
+After a Windows move, update the configured service name in `cold-standby.ps1` to
+`evermatter`.
+
 The structured collection store checks this before it writes its live
 database. Store custody stays unverified while the vault or the state directory
 is inside a file-sync root. Custody recognizes a root from the evidence in the
