@@ -675,6 +675,64 @@ def test_a_restricted_listing_names_no_imported_folder_that_holds_only_withheld_
     assert "Sources/Sealed/" in owner and "Sources/Archive/" in owner
 
 
+def test_a_restricted_listing_omits_a_plain_notes_row_of_a_folder_that_holds_only_withheld_pages(stored, writer):  # noqa: F811
+    """The refresh writes a Notes folder row as plain text, which links no folder for the page filter to decide, so a
+    restricted caller read the name and description of a folder whose pages are all withheld."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Notes\n\n## By type\n\n### Research (2)\n\n"
+        "- Acme Merger (1) — merger planning\n"
+        "- Open Project (1) — public work\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Notes/Research/Acme Merger/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Open Project/Plan.md", b"# Open plan\n"),
+            write.PagePut(f"{kb}/Notes/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["body"]
+
+    assert "- Acme Merger (1) — merger planning" in owner
+    assert "Acme Merger" not in external and "merger planning" not in external
+    assert "- Open Project (1) — public work" in external
+
+
+def test_a_restricted_listing_omits_a_plain_entity_type_row_whose_entities_are_all_withheld(stored, writer):  # noqa: F811
+    """A plain type row links no folder for the page filter to decide, so a restricted caller read the row of a type
+    whose entities it may not read, with a count of 0."""
+    kb = "Knowledge Base"
+    restrict_external(stored, 'tags: ["secret"]')
+    entity = "---\ntype: entity\nentity_type: {kind}\nstatus: active\n{extra}---\n# {name}\n"
+    index = "# Entities\n\n## By type\n\n- People (1)\n- Organizations (1)\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Entities/People/Hidden Person.md",
+                          entity.format(kind="person", extra="tags: [secret]\n", name="Hidden Person").encode()),
+            write.PagePut(f"{kb}/Entities/Organizations/Open Org.md",
+                          entity.format(kind="organization", extra="", name="Open Org").encode()),
+            write.PagePut(f"{kb}/Entities/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md")["body"]
+
+    assert "- People (1)" in owner
+    assert "People" not in external
+    assert "- Organizations (1)" in external
+
+
 def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(stored_root):  # noqa: F811
     """A root vault keeps its generated listings at the vault root. The filter named them under the wrapper folder of a
     nested vault, matched none of them and served each whole, withheld page names included."""

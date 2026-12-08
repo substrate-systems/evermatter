@@ -1018,8 +1018,11 @@ def _refresh_notes_subindex_text(
     counts_by_type: dict[str, int],
     counts_by_subfolder: dict[str, dict[str, int]],
     owners: tuple[_NotesOwner, ...] | None = None,
+    withheld_rows: frozenset[tuple[str, str]] = frozenset(),
 ) -> str:
     """Rewrite count numbers in `Notes/index.md` without touching descriptions.
+
+    A subfolder bullet whose (counts dict key, row key) is in ``withheld_rows`` is left out.
 
     Counts are rewritten in two places:
     - H3 section headers `### Research — desc (43)` → updates `(43)` from `counts_by_type`.
@@ -1062,7 +1065,7 @@ def _refresh_notes_subindex_text(
         title = match.group("name")
         return (title, None) if title in counts_by_subfolder else None
 
-    def _bullet_line(line: str) -> str:
+    def _bullet_line(line: str) -> str | None:
         nonlocal current_section
         if line.startswith("## "):
             current_section = None
@@ -1086,6 +1089,8 @@ def _refresh_notes_subindex_text(
             folder, pinned = current_section
             sub = plain.group("name")
             if pinned is None or sub == pinned:
+                if (folder, pinned or sub) in withheld_rows:
+                    return None
                 actual = counts_by_subfolder.get(folder, {}).get(pinned or sub)
                 if actual is not None:
                     return f"- {sub} ({actual}){plain.group('rest') or ''}"
@@ -1093,7 +1098,7 @@ def _refresh_notes_subindex_text(
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
     text = _add_home_sections(text, owners, counts_by_type, _owner_titled)
-    return "\n".join(_bullet_line(line) for line in text.split("\n"))
+    return "\n".join(kept for line in text.split("\n") if (kept := _bullet_line(line)) is not None)
 
 
 def _add_home_sections(
@@ -1146,8 +1151,11 @@ def _refresh_entities_subindex_text(
     *,
     counts_by_type: dict[str, int],
     registry: EntityTypeRegistry | None = None,
+    withheld_types: frozenset[str] = frozenset(),
 ) -> str:
-    """Refresh registered entity rows while preserving hand-authored prose."""
+    """Refresh registered entity rows while preserving hand-authored prose.
+
+    A plain row of an entity type in ``withheld_types`` is left out, and the type is not added back as missing."""
     registry = registry or core_registry()
     pattern = _entities_bullet_re(
         managed_join(""),
@@ -1177,7 +1185,7 @@ def _refresh_entities_subindex_text(
 
     present: set[str] = set()
 
-    def _bullet_line(index: int, line: str) -> str:
+    def _bullet_line(index: int, line: str) -> str | None:
         legacy = pattern.match(line)
         if legacy is not None:
             folder = legacy.group("folder")
@@ -1196,10 +1204,13 @@ def _refresh_entities_subindex_text(
             definition = registry.by_folder.get(plain.group("name").casefold())
             if definition is not None:
                 present.add(definition.folder.casefold())
+                if definition.id in withheld_types:
+                    return None
                 actual = counts_by_type.get(definition.id, 0)
                 return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
         return line
 
+    # A left-out row stays as None until the end, so that section_end still indexes the lines.
     refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
     missing = [
         definition
@@ -1207,7 +1218,7 @@ def _refresh_entities_subindex_text(
         if definition.folder.casefold() not in present
     ]
     if not missing or section_start is None:
-        return "\n".join(refreshed_lines)
+        return "\n".join(line for line in refreshed_lines if line is not None)
 
     rows = [
         f"- {definition.folder} "
@@ -1215,9 +1226,9 @@ def _refresh_entities_subindex_text(
         for definition in missing
     ]
     insert = section_end
-    while insert > section_start + 1 and refreshed_lines[insert - 1].strip() == "":
+    while insert > section_start + 1 and (refreshed_lines[insert - 1] or "").strip() == "":
         insert -= 1
-    return "\n".join(refreshed_lines[:insert] + rows + refreshed_lines[insert:])
+    return "\n".join(line for line in refreshed_lines[:insert] + rows + refreshed_lines[insert:] if line is not None)
 
 
 def compute_subindex_writes(
@@ -1444,6 +1455,10 @@ class _ListingCounts:
     notes: dict[str, int]
     entities: dict[str, int]
     notes_by_subfolder: dict[str, dict[str, int]]
+    # A restricted view's rows to leave out: a plain row links no folder for the page filter to decide, so the
+    # rewriters drop the row of each Notes folder (type folder, row key) and entity type id whose pages are all withheld.
+    withheld_notes_rows: frozenset[tuple[str, str]] = frozenset()
+    withheld_entity_types: frozenset[str] = frozenset()
 
 
 def _listing_counts(
@@ -1501,8 +1516,11 @@ def _render_listing(
     if kind == "notes":
         return _refresh_notes_subindex_text(
             logical, counts_by_type=counts.notes, counts_by_subfolder=counts.notes_by_subfolder, owners=owners,
+            withheld_rows=counts.withheld_notes_rows,
         )
-    return _refresh_entities_subindex_text(logical, counts_by_type=counts.entities, registry=registry)
+    return _refresh_entities_subindex_text(
+        logical, counts_by_type=counts.entities, registry=registry, withheld_types=counts.withheld_entity_types,
+    )
 
 
 def _update_log(
@@ -1608,6 +1626,7 @@ def released_listing(
     hidden_folders = _folders_holding_pages(vault_root, every) - shown_folders
     registry = load_entity_types(vault_root)
     owned = _listing_counts(vault_root, areas, released, home_set=home_set, registry=registry)
+    held = _listing_counts(vault_root, areas, every, home_set=home_set, registry=registry)
     # The refresh's counts, over released pages only: a row of a type or folder that holds none reads 0.
     counts = _ListingCounts(
         sources=_ReleasedCounts(owned.sources),
@@ -1616,6 +1635,16 @@ def released_listing(
         notes_by_subfolder=_ReleasedCounts(
             {folder: _ReleasedCounts(inner) for folder, inner in owned.notes_by_subfolder.items()},
             missing=_ReleasedCounts({}),
+        ),
+        withheld_notes_rows=frozenset(
+            (folder, row)
+            for folder, inner in held.notes_by_subfolder.items()
+            for row, count in inner.items()
+            if row and count and not owned.notes_by_subfolder.get(folder, {}).get(row)
+        ),
+        withheld_entity_types=frozenset(
+            entity_type for entity_type, count in held.entities.items()
+            if count and not owned.entities.get(entity_type)
         ),
     )
 
