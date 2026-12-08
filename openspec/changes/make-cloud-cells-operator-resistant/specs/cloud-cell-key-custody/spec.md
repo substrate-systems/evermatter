@@ -203,7 +203,7 @@ A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an 
 
 ### Requirement: A PRF passkey unlocks in its own ceremony
 
-The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL request PRF only in the unlock ceremony and the unwrap ceremony, never at sign-in, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs either ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
+The unlock SHALL use the same passkey credential as sign-in, under the sign-in relying party ID `evermatter.ai`. Home SHALL evaluate PRF only in the unlock ceremony and the unwrap ceremony, never at sign-in, with a per-credential random salt that the wrap stores, and user verification SHALL be required. Only Home's origin SHALL serve code that runs either ceremony. Enrolment SHALL unlock twice and check the key-check value before the wrap counts.
 
 #### Scenario: Unlock with a PRF passkey
 
