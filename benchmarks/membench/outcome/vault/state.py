@@ -32,7 +32,6 @@ from evermatter import (
     context_catalogue,
     entity_evidence,
     original_fixity,
-    ownership_rotation,
     review_state,
     served_context,
     working_set_heat,
@@ -215,15 +214,11 @@ SERVER_OWN: tuple[tuple[str, Callable[[str], bool]], ...] = (
 #: the next case's recall, so ``reset_turn_state`` puts them back to the rows the server settled with.
 TURN_STATE = (working_set_heat.SIDECAR_NAME, brief_watermarks.SIDECAR_NAME)
 #: Per-turn state kept as a whole file: the review ledger, where listing the review queue stamps when each
-#: item first surfaced, and a later listing reports that stamp; and the ownership rotation's asked ledger and
-#: day file, which a read's background rotation writes once a day and a later read's ownership questions
-#: answer from. Put back by its bytes, or removed when the server settled without it; the store reloads a
-#: file whose inode, size or time moved.
-TURN_FILES = (
-    review_state.STATE_FILENAME,
-    ownership_rotation.ASKED_FILENAME,
-    ownership_rotation.ROTATION_FILENAME,
-)
+#: item first surfaced, and a later listing reports that stamp. Put back by its bytes, or removed when the
+#: server settled without it; the store reloads a file whose inode, size or time moved. The ownership
+#: rotation's files are not here: putting its day file back makes the rotation due again, so the next case
+#: reruns it; the server runs it once before the settled snapshot instead (``run.run_daily_work``).
+TURN_FILES = (review_state.STATE_FILENAME,)
 
 TurnRows = dict[str, dict[str, list[tuple]] | bytes]
 
