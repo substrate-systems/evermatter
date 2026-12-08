@@ -264,6 +264,12 @@ class Acquirer:
         for thread in threads:
             if thread is not threading.current_thread():
                 thread.join(timeout)
+        with self._lock:
+            abandoned = list(self._open)
+        for job_id in abandoned:
+            # A clean stop releases the jobs it could not finish: the lease is dropped, so the next start
+            # reads it as stale and adopts the job at once instead of waiting out the stale window.
+            _drop_lease(self.vault_root, job_id)
 
     @property
     def stopped(self) -> bool:
@@ -346,7 +352,7 @@ class Acquirer:
             result = {"outcome": UNCLASSIFIED, "reason": "the fetch failed for a reason the service cannot name",
                       "fix": "try again later", "diagnostics": {"cause": "internal"}}
         if self._stop.is_set() and result is None:
-            return  # the service is stopping: the open record resumes at the next start
+            return  # the service is stopping: stop() releases the job's lease, and the next start adopts it at once
         record = _read(self.vault_root, job_id) or record
         if result is not None:
             # The grant is a bearer credential that the job no longer needs.

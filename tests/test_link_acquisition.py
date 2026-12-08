@@ -584,14 +584,13 @@ def test_a_fetch_that_a_restart_interrupted_runs_again_and_saves(upload_env, ori
     first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
 
     threading.Timer(0.5, origin.hold.set).start()
-    link_acquisition.stop_all()  # the service stops while the fetch is open
-    restarted_reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
-    vault = upload_env[0]
-    job_id = first["ref"].rsplit("/", 1)[-1]
-    lease = link_acquisition._lease_path(vault, job_id)
-    moment = time.time() - link_acquisition.LEASE_STALE_SECONDS - 60
-    os.utime(lease, (moment, moment))
+    link_acquisition.stop_all()  # the service stops while the fetch is open, and releases the job's lease
+    # No wait and no stale window: a clean stop hands its jobs to the next start at once. (A read in between
+    # would honestly answer failed — the owner is gone — and close the record, so the read comes after.)
+    origin.hold = threading.Event()  # re-armed, so the resumed fetch is still open when the read happens
     link_acquisition.start(upload_env[0])
+    restarted_reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+    origin.hold.set()
     done = _poll(upload_env, monkeypatch, tmp_path, first["ref"])
 
     assert (first["outcome"], restarted_reply["outcome"]) == ("still_working", "still_working")
