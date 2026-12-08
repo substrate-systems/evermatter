@@ -527,7 +527,7 @@ def test_one_setting_bounds_a_file_on_every_upload_route(upload_env, monkeypatch
     cap = 4096
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(cap))
     monkeypatch.delenv("EVERMATTER_UPLOAD_MAX_BYTES", raising=False)
-    monkeypatch.delenv("EXOMEM_LOCAL_UPLOAD_MAX_BYTES", raising=False)
+    monkeypatch.delenv("EVERMATTER_LOCAL_UPLOAD_MAX_BYTES", raising=False)
     vault, who, *_ = upload_env
 
     # One request never carries more than one file may hold, on the public and the loopback route.

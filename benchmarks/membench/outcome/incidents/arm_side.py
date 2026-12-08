@@ -117,6 +117,7 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
     capture raises: a case whose seed is missing would measure nothing.
     """
     from evermatter import commands, held_uploads, upload_sessions
+    from evermatter.governance.principal import (
         ClientBinding,
         OriginSessionBinding,
         owner_principal,

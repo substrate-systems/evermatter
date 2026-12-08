@@ -19,7 +19,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from duplicate_fixtures import index
-from test_agent_upload_handoff import _ASGISyncTransport, _mcp_client, upload_env  # noqa: F401 - the fixture is used by name
+from test_agent_upload_handoff import (  # noqa: F401 - the fixture is used by name
+    _ASGISyncTransport,
+    _mcp_client,
+    upload_env,
+)
 
 from evermatter import held_uploads, link_providers, state_paths, upload_sessions
 from evermatter.__main__ import _save_main

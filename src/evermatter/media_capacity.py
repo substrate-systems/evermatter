@@ -401,7 +401,7 @@ def _allocation_unit(vault: Path) -> int:
     if hasattr(os, "statvfs"):
         geometry = os.statvfs(vault)
         return geometry.f_frsize or geometry.f_bsize
-    from ctypes import WinDLL, WinError, byref, create_unicode_buffer, c_wchar_p
+    from ctypes import WinDLL, WinError, byref, c_wchar_p, create_unicode_buffer
     from ctypes.wintypes import DWORD
 
     kernel = WinDLL("kernel32", use_last_error=True)

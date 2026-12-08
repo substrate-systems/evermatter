@@ -985,7 +985,7 @@ def _release_credit(vault_root: Path | None, session_id: str) -> None:
         return
     try:
         media_capacity.release_commit_credit(vault_root, session_id)
-    except Exception:  # The terminal receipt survives and expiry can retire its credit again.
+    except Exception:  # noqa: BLE001 - the terminal receipt survives and expiry can retire its credit again.
         log.warning("upload session credit cleanup will retry at expiry", exc_info=True)
 
 

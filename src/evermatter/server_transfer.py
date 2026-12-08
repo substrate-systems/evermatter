@@ -1401,7 +1401,6 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     reply carries the held handle and the refusal, and the agent can still redeem it with `save_evidence`.
     """
     from . import client_artifacts, commands
-    from . import preserve as preserve_module
     from .cli_ops import OpError
     from .vault_store import media as store_media
     from .writer_lease import invoke_command

@@ -1,6 +1,6 @@
 ## Context
 
-A personal server already serves tus 1.0 upload sessions under `/upload/sessions`. Before this change only two clients used them: `evermatter attach` for a local file, and a Source ticket without a hold. Every other `upload_files` ticket refused a file above a fixed 100 MiB. Three constants held the largest file: the ticket's `MAX_BYTES`, the preserve path's `MAX_UPLOAD_BYTES` and the transfer default. The session limit was a fourth value, `EXOMEM_UPLOAD_SESSION_MAX_BYTES` with a 2 GiB default.
+A personal server already serves tus 1.0 upload sessions under `/upload/sessions`. Before this change only two clients used them: `evermatter attach` for a local file, and a Source ticket without a hold. Every other `upload_files` ticket refused a file above a fixed 100 MiB. Three constants held the largest file: the ticket's `MAX_BYTES`, the preserve path's `MAX_UPLOAD_BYTES` and the transfer default. The session limit was a fourth value, `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` with a 2 GiB default.
 
 Disk admission keeps its floors, eviction and room checks. A session checks room, free disk and the vault's upload allowance when it opens, and the save checks them again before it keeps the bytes. This change alters only what a held session's commit allocates (D6).
 
@@ -8,7 +8,7 @@ Disk admission keeps its floors, eviction and room checks. A session checks room
 
 ### D1. One setting bounds a file, with a 10 GiB default
 
-`EXOMEM_UPLOAD_SESSION_MAX_BYTES` (shown to operators as `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`) is the largest file that an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle may carry on a standalone server. `upload_sessions.max_bytes_from_env()` is its only reader. An import archive has a lower bound (D7).
+`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (shown to operators as `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`) is the largest file that an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle may carry on a standalone server. `upload_sessions.max_bytes_from_env()` is its only reader. An import archive has a lower bound (D7).
 
 The default is 10 GiB. A session carries any length in parts of at most 64 MiB, so the limit no longer protects memory or one request. The disk checks bound what the server stores. The default only stops a mistaken declaration, and 10 GiB keeps a long recording. Nothing in the code argues for more: a session lasts 24 hours, which covers 10 GiB at about 125 KB/s. An operator who needs more raises the setting.
 
@@ -16,11 +16,11 @@ A Cloud cell keeps the cap that its artifact broker grants, because the gateway 
 
 ### D2. Two request limits: the listener's and the proxy edge's
 
-`EXOMEM_UPLOAD_MAX_BYTES` stays the most that one plain request carries, 100 MiB by default. `single_request_max_bytes()` clamps it to the per-file setting, and the loopback limit is clamped the same way.
+`EVERMATTER_UPLOAD_MAX_BYTES` stays the most that one plain request carries, 100 MiB by default. `single_request_max_bytes()` clamps it to the per-file setting, and the loopback limit is clamped the same way.
 
-`EXOMEM_UPLOAD_EDGE_MAX_BYTES` (shown as `EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, default 100 MiB) is the proxy edge's body cap. A ticket sends at most the smaller of the two in one request, through `ticket_request_max_bytes()`, and sends a larger file in parts. `upload_sessions` holds both settings and the one 100 MiB default. A deployment with no proxy in front of the listener raises both.
+`EVERMATTER_UPLOAD_EDGE_MAX_BYTES` (shown as `EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, default 100 MiB) is the proxy edge's body cap. A ticket sends at most the smaller of the two in one request, through `ticket_request_max_bytes()`, and sends a larger file in parts. `upload_sessions` holds both settings and the one 100 MiB default. A deployment with no proxy in front of the listener raises both.
 
-Upgrade effect: before this change a ticket took at most the smaller of `EXOMEM_UPLOAD_MAX_BYTES` and a fixed 100 MiB. With the edge setting at its default, a ticket routes exactly as before. A deployment that raised `EXOMEM_UPLOAD_MAX_BYTES` still gets one-request tickets of at most 100 MiB, and larger files in parts, until it raises the edge setting too.
+Upgrade effect: before this change a ticket took at most the smaller of `EVERMATTER_UPLOAD_MAX_BYTES` and a fixed 100 MiB. With the edge setting at its default, a ticket routes exactly as before. A deployment that raised `EVERMATTER_UPLOAD_MAX_BYTES` still gets one-request tickets of at most 100 MiB, and larger files in parts, until it raises the edge setting too.
 
 ### D3. The ticket routes by declared size on every lane
 
@@ -64,7 +64,7 @@ Where the link fails, because the stores sit on different volumes or the volume 
 
 ### D7. The import lane is bounded by what one import unpacks
 
-`imports.file` refuses an archive whose members unpack to more than `EXOMEM_IMPORT_MAX_EXPANDED_BYTES` (default 512 MiB), and a zip member above 2 GiB. An archive's members take about its own size or more, so `upload_files` with lane `import` refuses a declared `size_bytes` above that cap with `ARCHIVE_TOO_LARGE`, before any byte is sent. The refusal names the cap and its setting.
+`imports.file` refuses an archive whose members unpack to more than `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES` (default 512 MiB), and a zip member above 2 GiB. An archive's members take about its own size or more, so `upload_files` with lane `import` refuses a declared `size_bytes` above that cap with `ARCHIVE_TOO_LARGE`, before any byte is sent. The refusal names the cap and its setting.
 
 ## Risks and trade-offs
 

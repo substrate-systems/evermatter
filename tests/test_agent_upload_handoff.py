@@ -324,9 +324,10 @@ def test_resumable_ticket_uses_shared_login_when_optional_cache_cannot_open(vaul
 def test_attach_resumes_the_large_source_and_returns_one_verified_receipt(
     upload_env, tmp_path, monkeypatch, capsys,
 ):
+    from test_governance_receipts import _write_restricting_policy
+
     from evermatter import reserved_paths, source_imports, upload_sessions
     from evermatter.governance import lifecycle
-    from test_governance_receipts import _write_restricting_policy
 
     monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setattr(upload_sessions, "MAX_PATCH_BYTES", 16)
@@ -447,9 +448,8 @@ def test_attach_checks_the_advertised_source_session_contract(upload_env, monkey
 
 def test_attach_accepts_a_descriptor_naming_the_renamed_secret_header(upload_env, monkeypatch, tmp_path, capsys):
     """While writers flip, a handoff descriptor may already name `Evermatter-Upload-Secret`."""
-    from evermatter import upload_handoff
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = b"exact Source original"
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     descriptor["resumable"]["resend_header"] = "Evermatter-Upload-Secret"
@@ -1213,7 +1213,13 @@ def test_a_read_only_cloud_cell_refuses_cancellation_before_deleting_bytes(uploa
 @pytest.mark.parametrize("managed_worker", [False, True])
 def test_only_a_standalone_server_is_its_own_cancellation_launcher(monkeypatch, tmp_path, managed_worker):
     """Cloud cells and foreground servers can cancel; a managed worker still needs its launcher's claim."""
-    from evermatter import artifact_lifecycle, cuda_containment, logging_config, server, state_migration
+    from evermatter import (
+        artifact_lifecycle,
+        cuda_containment,
+        logging_config,
+        server,
+        state_migration,
+    )
 
     class Started(Exception):
         pass
@@ -2108,10 +2114,10 @@ def test_upload_files_refuses_a_file_the_hold_quota_has_no_room_for(upload_env, 
 def test_a_held_resumable_session_is_admitted_by_the_session_limit_its_commit_applies(upload_env, monkeypatch):
     # Catches a held resumable ticket quota-checked against its own size: once the session holds anything, the ticket
     # is refused for a total that the commit would accept under the session limit.
-    from evermatter import upload_handoff, upload_sessions
+    from evermatter import upload_sessions
 
     who = upload_env[1]
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, "64")
     with principal.request_scope(who):
         held_uploads.hold(upload_env[0], BytesIO(b"eleven byte"), lane="source", filename="a.bin",
@@ -2237,9 +2243,8 @@ def _open_session(app, descriptor, data, *, request_id=None):
 
 def test_a_resumable_ticket_waits_for_room_before_any_session_is_opened(upload_env, monkeypatch):
     # Catches the claim that precedes the room check: a full disk would spend a ticket that no session ever used.
-    from evermatter import upload_handoff
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = _TWO_MIB
     free = [_ROOMY]
     _disk(upload_env[0], monkeypatch, free=free)
@@ -2258,7 +2263,7 @@ def test_a_resumable_ticket_comes_back_after_a_typed_refusal_before_any_session_
     # Catches a ticket spent by a refusal that left no session behind, such as too many open sessions.
     from evermatter import upload_handoff, upload_sessions
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = b"A recording larger than one shot."
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     _, _, create = _open_session(upload_env[-1], descriptor, data)
@@ -2281,9 +2286,9 @@ def test_a_resumable_ticket_comes_back_after_a_typed_refusal_before_any_session_
 
 def test_a_cancelled_resumable_ticket_stays_spent(upload_env, monkeypatch):
     # Catches a restore that follows a cancel: a session record existed, so the ticket is spent whatever came after.
-    from evermatter import upload_handoff, upload_sessions
+    from evermatter import upload_sessions
 
-    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "8")
     data = b"A recording larger than one shot."
     descriptor = _prepare(upload_env, data, size_bytes=len(data))
     client, _, create = _open_session(upload_env[-1], descriptor, data)

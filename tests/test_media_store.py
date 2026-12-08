@@ -1026,7 +1026,11 @@ def test_withheld_candidates_do_not_change_status_coverage(vault: Path, selected
 
     from evermatter import commands, media_jobs, media_store, writer_lease
     from evermatter.governance.principal import request_scope
-    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import (
+        parse_frontmatter,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
 
     visible = _preserved(vault, category="aaa-visible")
     _offload(vault, visible)
@@ -1254,7 +1258,14 @@ def test_eviction_survives_real_reconciliation_and_deletion_fanout(vault: Path, 
 
     import numpy as np
 
-    from evermatter import embeddings, index_sync, media_processing, media_store, preserve, reconcile
+    from evermatter import (
+        embeddings,
+        index_sync,
+        media_processing,
+        media_store,
+        preserve,
+        reconcile,
+    )
     from evermatter.governance import companions
 
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
@@ -1294,7 +1305,14 @@ def test_the_restart_scan_queues_the_pending_extraction_of_an_evicted_original(v
     """
     import base64
 
-    from evermatter import extract, media_jobs, media_processing, media_store, media_worker, preserve
+    from evermatter import (
+        extract,
+        media_jobs,
+        media_processing,
+        media_store,
+        media_worker,
+        preserve,
+    )
 
     ledger = media_jobs.MediaJobStore(vault)
     report = vault / preserve.preserve(vault, scope="Test", category="documents", filename="report.pdf",
@@ -1691,7 +1709,14 @@ def test_a_bound_writer_withholds_an_evicted_trashed_original_from_a_confined_mo
     """Catches an owner exemption keyed on the bound writer instead of on the caller. A bound store's filter leaves
     the trash out of the owner's view too, and a fix that skips the filter whenever a writer is bound let a caller
     other than the owner move an evicted original that it may not see out of the trash."""
-    from evermatter import delete_file, media_jobs, media_processing, media_store, move_file, preserve
+    from evermatter import (
+        delete_file,
+        media_jobs,
+        media_processing,
+        media_store,
+        move_file,
+        preserve,
+    )
     from evermatter.collection_store import connection, preview
     from evermatter.collection_store.writer import CollectionWriter
     from evermatter.governance import principal
@@ -2342,7 +2367,11 @@ def test_a_companion_candidate_with_an_unterminated_header_is_refused_not_skippe
 def test_reference_usage_rejects_conflicting_sizes_and_ignores_a_foreign_store(vault: Path, selected_store):
     """One version has one original size; a foreign store never spends this cell's allowance."""
     from evermatter import media_allowance, move_file
-    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import (
+        parse_frontmatter,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
 
     path = _preserved(vault)
     expected = len(path.read_bytes())
@@ -2866,7 +2895,11 @@ def test_archive_reuse_rechecks_the_last_reference_after_confirmation(vault: Pat
     from dataclasses import replace
 
     from evermatter import media_allowance, media_jobs, media_store, move_file
-    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import (
+        parse_frontmatter,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
 
     values, config = selected_store
     first = _preserved(vault, category="archive-reuse")
@@ -4912,7 +4945,11 @@ def test_a_trash_transfer_without_its_exact_retirement_proof_keeps_the_drain_unk
         preserve,
         trash_metadata,
     )
-    from evermatter.vault import parse_frontmatter, render_frontmatter_document, serialize_frontmatter
+    from evermatter.vault import (
+        parse_frontmatter,
+        render_frontmatter_document,
+        serialize_frontmatter,
+    )
 
     path = vault / "Knowledge Base/Notes/Media/retained.txt"
     path.parent.mkdir(parents=True)
