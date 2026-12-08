@@ -462,15 +462,35 @@ def test_a_reader_that_never_pauses_does_not_fail_the_import(arrived, monkeypatc
     """Defect: a read that borrows the runtime when a hold starts fails the whole import job, though that hold
     wrote nothing and the next instant would have been free."""
     retire = runtime.CollectionStoreRuntime.retire_idle_handle
-    borrowed = []
+    taken = served_import._taken_runtime
+    holding, borrowed = [], []
+    entered, release = threading.Event(), threading.Event()
+
+    def a_read_in_flight(manager):
+        with manager._collection_store_checkout():
+            entered.set()
+            release.wait(_JOB_SECONDS)
 
     def watched(self, **keywords):
-        if retire(self):
-            return True
-        borrowed.append(True)  # a read held the store's writer when a hold came for it
+        # The first hold meets a read that is still borrowing the writer: arranged, because a reader thread
+        # alone meets a hold only by chance and a loaded runner can miss it.
+        if holding and not borrowed:
+            threading.Thread(target=a_read_in_flight, args=(self.manager,), daemon=True).start()
+            assert entered.wait(_JOB_SECONDS), "the read never borrowed the writer"
+            borrowed.append(not retire(self))
+            # Well inside the hold's drain bound, so the hold waits for this read rather than failing on it.
+            threading.Timer(0.05, release.set).start()
         return retire(self, **keywords)
 
+    def hold_takes(session):
+        holding.append(True)
+        try:
+            return taken(session)
+        finally:
+            holding.pop()
+
     monkeypatch.setattr(runtime.CollectionStoreRuntime, "retire_idle_handle", watched)
+    monkeypatch.setattr(served_import, "_taken_runtime", hold_takes)
     stop, reads = threading.Event(), []
 
     def reader():
@@ -491,7 +511,8 @@ def test_a_reader_that_never_pauses_does_not_fail_the_import(arrived, monkeypatc
             stop.set()
             thread.join(_JOB_SECONDS)
 
-    assert borrowed, "no hold met a borrowed runtime, so this run did not reach the defect"
+    release.set()
+    assert borrowed == [True], "the first hold did not meet the read's borrow"
     assert job["state"] == maintenance_jobs.COMPLETED, job
     assert set(ARRIVALS) <= set(store_collections(arrived)), job
     assert len(reads) > 1
