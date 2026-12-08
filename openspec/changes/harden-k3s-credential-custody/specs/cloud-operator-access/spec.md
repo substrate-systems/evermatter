@@ -2,45 +2,32 @@
 
 ### Requirement: K3s server-token and upload-key rotation runs through the operator rotation procedure
 
-The repository SHALL document the rotation procedure in the runbook and implement it in the rotation script. The script SHALL:
+The repository SHALL document the rotation of the K3s server token and the etcd snapshot upload key as a runbook procedure, and SHALL implement it as the operator rotation script. The procedure SHALL NOT rotate the agent token, which keeps its own documented procedure. The script SHALL require at least one explicit age recipient, print the recipients' public keys before its first step, seal new ciphertexts only to them whatever `SOPS_AGE_RECIPIENTS` its caller holds, and refuse an empty or malformed set. It SHALL refuse a work directory that is not tmpfs or ramfs, a dirty tree outside its own outputs, a NotReady node and a Terraform plan other than the single upload-key replacement. It SHALL print no secret value. It SHALL keep its non-secret step state in an on-disk state directory and secret temporaries only in the tmpfs work directory, and a rerun with the same arguments after a reboot SHALL continue from the first incomplete step without generating a new value for a ciphertext it already wrote.
 
-- require explicit age recipients, print their public keys and refuse an empty set;
-- refuse a non-tmpfs/ramfs work directory, a dirty tree outside its own outputs, a NotReady node and an unexpected Terraform plan;
-- print no secret;
-- keep its non-secret step state on disk and secrets only in the tmpfs work directory;
-- continue a rerun after a reboot.
-
-An agent session cannot read these credentials only once root SSH leaves agent enrolment and the SOPS age identity moves to operator-only custody, which another programme owns.
+This requirement does not make the new values unreadable to agent sessions. That holds only once root SSH leaves agent enrolment and the SOPS age identity moves to operator-only custody, which another programme owns.
 
 #### Scenario: Recipients shown and an empty set refused
 
 - **WHEN** the operator starts the rotation script with explicit age recipients
-- **THEN** it prints their public keys before running a step
-- **AND** an invocation without a recipient is refused
+- **THEN** it prints their public keys before running a step and hands exactly those recipients to the ciphertext handoff
+- **AND** an invocation without a valid recipient is refused before any step
 
 #### Scenario: Rotation resumes after a reboot
 
-- **WHEN** the operator reruns the rotation with the same arguments after a reboot
-- **THEN** non-secret step state lets it continue without repeating completed secret handoffs
+- **WHEN** the operator reruns the rotation with the same arguments after a reboot emptied the tmpfs work directory
+- **THEN** the run continues from the first incomplete step, keeps the ciphertexts it already recorded byte for byte, and plans the upload-key replacement again if the saved plan was lost
 
 #### Scenario: K3s credentials need rotation
 
 - **WHEN** the K3s server token or etcd snapshot upload key is rotated
-- **THEN** the operator runs the documented server-token and upload-key rotation procedure and no agent session performs it
+- **THEN** the operator runs the documented server-token and upload-key procedure
 - **AND** an agent-token rotation follows the separate documented agent-token procedure
 
 ### Requirement: The access runbook names operator-only access
 
-`cloud-operator-access.md` SHALL name root SSH, `exomem-admin` sudo, the admin kubeconfig and production Ansible runs as operator-only access. Production Ansible runs SHALL include `site.yml`, the convergence gate and the host procedures that log in as `exomem-admin` with become. The runbook SHALL state that this change neither time-bounds nor audits that access.
+The operator access runbook SHALL name the routine reader as the only identity an agent session holds, and SHALL name root SSH to a node, `exomem-admin` with sudo, the admin kubeconfig and production Ansible runs (`site.yml`, the convergence gate and the host procedures that log in as `exomem-admin` with become) as operator-only access. It SHALL state that this access is neither time-bounded nor audited, unlike the one-hour break-glass identity. It SHALL also state that nothing in this repository enforces the boundary: the boundary depends on root SSH leaving agent enrolment and the SOPS age identity moving to operator-only custody, which another programme owns.
 
-An agent session cannot read the K3s token or etcd snapshot key credentials only once root SSH leaves agent enrolment and the SOPS age identity moves to operator-only custody, which another programme owns.
+#### Scenario: Reader of the access runbook
 
-#### Scenario: Agent session requests root access
-
-- **WHEN** work is assigned to an agent session
-- **THEN** it receives no root SSH credential, `exomem-admin` sudo identity, admin kubeconfig or production Ansible authority
-
-#### Scenario: Production Ansible is required
-
-- **WHEN** `site.yml`, the convergence gate or a host procedure must run against production
-- **THEN** the operator runs it outside an agent session as `exomem-admin` with become
+- **WHEN** an operator reads who may hold which identity
+- **THEN** the runbook names the operator-only access, says it is not time-bounded or audited, and names the custody dependency

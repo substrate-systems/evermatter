@@ -7,9 +7,9 @@ The acceptance bar, that an agent with ordinary production access cannot read th
 ## What Changes
 
 - Render K3s token references as root-only token files instead of token values in `config.yaml`; carry the etcd snapshot keys only in a root-only systemd environment file.
-- Add the server-side guard that refuses a selected server token other than the token the server runs.
-- Add the operator-only rotation script that escrows new ciphertexts, rotates the upload key and server token in order, converges, re-saves bootstrap data, proves old-token refusal and checks the snapshot bucket.
-- Restrict production Ansible and root host access to operator sessions in the access documentation and specification.
+- Add the server-side guard that refuses a selected server token other than the token the server runs, with one one-shot input for the converge that follows a cluster-reset restore.
+- Add the operator-only rotation script and its runbook procedure. It escrows the new server token and upload key to explicit age recipients, rotates them in order, converges, re-saves bootstrap data, proves old-token refusal, checks the snapshot bucket and resumes after a reboot. The agent token keeps its own procedure.
+- Name production Ansible and root host access as operator-only access in the access runbook, and state that this repository does not enforce it.
 - Rehearse the token-file configuration and server-token rotation on the disposable K3s-link cluster.
 
 ## Capabilities
@@ -20,7 +20,7 @@ None.
 
 ### Modified Capabilities
 
-- `cloud-operator-access`: agent sessions hold only the routine reader; root host access, the admin kubeconfig, production Ansible and credential rotation are operator break-glass.
+- `cloud-operator-access`: the server-token and upload-key rotation runs only through the documented operator procedure, and the access runbook names root host access, the admin kubeconfig and production Ansible as operator-only access, neither time-bounded nor audited by this change.
 - `cloud-node-pool`: K3s credentials stay out of rendered configuration, and a server-token change outside a rotation is refused.
 
 ## Impact
