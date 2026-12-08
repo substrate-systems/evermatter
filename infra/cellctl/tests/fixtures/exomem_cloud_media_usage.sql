@@ -1,6 +1,7 @@
--- Mirrors the Substrate migration that adds a cell's media usage columns (add-cloud-media-store 4.9) and its
--- grants stanza. It stands in for both until the contract pin in substrate-contract.json reaches a Substrate
--- commit that has them; the pinned files then replace this one.
+-- Local mirror of Substrate migration 0096_exomem_cloud_media_usage.sql and its grants stanza. The
+-- contract pin carries both. This file remains because control_test_contract.py still builds the disposable
+-- database from fixture mirrors rather than reading 0096 as a pinned artifact; its column checks express the
+-- canonical bounds in a different shape, and the final grants application makes the stanza redundant.
 
 -- A cell with no media store, or one that never reported, has all four NULL. A set time with a NULL figure
 -- states that figure as unknown, and Home shows "unknown" for it, never 0.

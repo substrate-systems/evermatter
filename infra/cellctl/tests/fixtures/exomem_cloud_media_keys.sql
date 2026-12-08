@@ -1,7 +1,7 @@
--- Mirrors Substrate migration 0081_exomem_cloud_media_keys.sql and its stanza in
--- scripts/exomem-cloud-grants.sql. It stands in for both until the contract pin in
--- substrate-contract.json reaches a Substrate commit that has them; the pinned files
--- then replace this one.
+-- Local mirror of Substrate migration 0081_exomem_cloud_media_keys.sql and its stanza in
+-- scripts/exomem-cloud-grants.sql. The contract pin carries both. This file remains because
+-- control_test_contract.py still builds the disposable database from fixture mirrors rather than
+-- reading 0081 as a pinned artifact; the final grants application makes the stanza redundant.
 
 -- Migration 0081: a cell's media key bundle, wrapped under its cell root key.
 ALTER TABLE exomem_cloud_cells

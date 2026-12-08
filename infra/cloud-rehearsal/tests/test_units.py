@@ -345,6 +345,13 @@ def test_pki_signs_both_names(tmp_path: Path) -> None:
     assert pki.ca_path.read_text(encoding="utf-8").startswith("-----BEGIN CERTIFICATE-----")
 
 
+def test_the_mcp_host_pairs_with_the_substrate_app_origin() -> None:
+    """The pinned gateway refuses an accepted MCP resource whose host is neither an app origin nor below one."""
+    assert tls.MCP_HOST == tls.SUBSTRATE_HOST or tls.MCP_HOST.endswith(f".{tls.SUBSTRATE_HOST}")
+    assert substrate.PUBLIC_BASE_URL == f"https://{tls.SUBSTRATE_HOST}"
+    assert substrate.MCP_URL == f"https://{tls.MCP_HOST}{substrate.MCP_PATH}"
+
+
 @pytest.mark.parametrize("path", ["Dockerfile", "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"])
 def test_repository_inputs_exist(path: str) -> None:
     from cloud_rehearsal import images
@@ -402,7 +409,7 @@ def test_the_token_request_observer_records_the_verifier_shape_not_the_verifier(
     client.verifier_seen = None
     verifier = "a" * 40 + ".b~" + "c" * 40
     request = httpx.Request(
-        "POST", "https://substrate.rehearsal.test/api/evermatter/oauth/token",
+        "POST", f"{substrate.PUBLIC_BASE_URL}/api/evermatter/oauth/token",
         data={"grant_type": "authorization_code", "code_verifier": verifier},
     )
     asyncio.run(client._observe_token_request(request))

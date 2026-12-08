@@ -347,7 +347,7 @@ def test_a_refused_call_names_the_gateways_error_code_and_the_next_poll_opens_a_
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer), event_hooks={"response": hooks}) as client:
             with pytest.raises(httpx.HTTPStatusError) as raised:
-                async with client.stream("POST", "https://mcp.rehearsal.test/mcp") as response:
+                async with client.stream("POST", substrate.MCP_URL) as response:
                     response.raise_for_status()
         return raised.value
 
@@ -370,7 +370,7 @@ def _http_error(status: int, body: bytes) -> httpx.HTTPStatusError:
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer), event_hooks={"response": [read_refusal_body]}) as client:
             with pytest.raises(httpx.HTTPStatusError) as raised:
-                async with client.stream("POST", "https://mcp.rehearsal.test/mcp") as response:
+                async with client.stream("POST", substrate.MCP_URL) as response:
                     response.raise_for_status()
         return raised.value
 

@@ -64,8 +64,9 @@ def export_test_sql(fixtures: Path) -> str:
 def media_key_test_sql(fixtures: Path) -> str:
     """The media key columns and cellctl's grant on them, run after the pinned grants.
 
-    The pinned grants script revokes every earlier grant on the cell table, so this must follow it.
-    It mirrors Substrate migration 0081 and its grants stanza until the pin reaches a commit with both.
+    The pin carries canonical migration 0081 and its guarded grants stanza. This mirror stays because the
+    disposable contract still builds the columns from a fixture instead of reading 0081 as a pinned artifact;
+    the final grants application makes the mirror's grant stanza redundant.
     """
     return (fixtures / "exomem_cloud_media_keys.sql").read_text(encoding="utf-8")
 
@@ -73,8 +74,10 @@ def media_key_test_sql(fixtures: Path) -> str:
 def media_usage_test_sql(fixtures: Path) -> str:
     """The media usage columns and cellctl's grant on them, run after the pinned grants.
 
-    The pinned grants script revokes every earlier grant on the cell table, so this must follow it.
-    It mirrors the Substrate migration of task 4.9 and its grants stanza until the pin reaches a commit with both.
+    The pin carries canonical migration 0096 and its guarded grants stanza. This mirror stays because the
+    disposable contract still builds the columns from a fixture instead of reading 0096 as a pinned artifact;
+    its column checks express the canonical bounds in a different shape, and the final grants application
+    makes the mirror's grant stanza redundant.
     """
     return (fixtures / "exomem_cloud_media_usage.sql").read_text(encoding="utf-8")
 
@@ -82,7 +85,9 @@ def media_usage_test_sql(fixtures: Path) -> str:
 def operation_grant_test_sql(fixtures: Path) -> str:
     """The grant columns of an export and an import, and Substrate's grants on them, run after the pinned grants.
 
-    It mirrors Substrate migration 0082 and its grants stanzas until the pin reaches a commit with both.
+    The pin carries canonical migration 0082 and its guarded grants stanzas. This mirror stays because the
+    disposable contract still builds the columns from a fixture instead of reading 0082 as a pinned artifact;
+    the final grants application makes the mirror's grant stanzas redundant.
     """
     return (fixtures / "exomem_cloud_operation_grants.sql").read_text(encoding="utf-8")
 
@@ -90,7 +95,10 @@ def operation_grant_test_sql(fixtures: Path) -> str:
 def deletion_grant_test_sql(fixtures: Path) -> str:
     """Substrate's deletion grant column (automate-cell-storage-deletion D1), run after the pinned grants.
 
-    It mirrors the Substrate migration of task 2.1 until the pin reaches a commit with it.
+    The pin carries canonical migration 0084. This mirror is only its `deletion_grant` column: it omits
+    `deletion_stopped_at`, the live-cell constraint and the finality and stop-time triggers. It stays because the
+    disposable contract still builds the column from a fixture instead of reading 0084 as a pinned artifact; the
+    final grants application grants Substrate's write on the column.
     """
     return (fixtures / "exomem_cloud_deletion_grants.sql").read_text(encoding="utf-8")
 
@@ -98,9 +106,9 @@ def deletion_grant_test_sql(fixtures: Path) -> str:
 def key_expiry_test_sql(fixtures: Path) -> str:
     """The key-expiry evidence columns and cellctl's grant on them, run after the pinned grants.
 
-    Substrate migration 0100 comes from its own commit. Its grants stanza stays a mirror: the pinned
-    grants script runs before these columns exist here, so its guarded 0100 stanza skips them and the
-    mirror grants them after the migration.
+    Substrate migration 0100 comes from its own commit. The first grants application runs before these columns
+    exist in this fixture order, so its guarded 0100 stanza skips them and this mirror grants them immediately;
+    the final grants application repeats the pinned stanza and makes the mirror redundant.
     """
     return (_committed_sql(fixtures, "key_expiry_migration") + "\n"
             + (fixtures / "exomem_cloud_key_expiry_grants.sql").read_text(encoding="utf-8"))

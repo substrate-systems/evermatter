@@ -1,7 +1,7 @@
--- Mirrors Substrate migration 0082_exomem_cloud_operation_grants.sql and its stanzas in
--- scripts/exomem-cloud-grants.sql. It stands in for both until the contract pin in
--- substrate-contract.json reaches a Substrate commit that has them; the pinned files
--- then replace this one.
+-- Local mirror of Substrate migration 0082_exomem_cloud_operation_grants.sql and its stanzas in
+-- scripts/exomem-cloud-grants.sql. The contract pin carries both. This file remains because
+-- control_test_contract.py still builds the disposable database from fixture mirrors rather than
+-- reading 0082 as a pinned artifact; the final grants application makes the stanzas redundant.
 
 -- Migration 0082: the signed grant for an export and for an import, nullable while no grant key is configured.
 ALTER TABLE exomem_cloud_exports ADD COLUMN operation_grant text;

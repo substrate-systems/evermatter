@@ -16,10 +16,13 @@ uv run --frozen exomem-cloud-rehearsal run --report cloud-rehearsal-report.json
 ```
 
 It needs Docker (privileged containers), Node 24 with npm, git, and the
-pinned `uv`. Set `CELLCTL_SUBSTRATE_CONTRACT_ROOT` to a Substrate checkout that
-holds the commits in `infra/cellctl/tests/fixtures/substrate-contract.json`, as
-the cellctl live suite needs. It needs egress to GitHub, Docker Hub, the npm registry, PyPI and
-Hugging Face for the builds. The stack itself has no egress.
+pinned `uv`. The standard run builds the control database with Substrate's own
+migrator at the pin. The local-storage drill and the cellctl live suite use
+cellctl's disposable-database fixtures, which also need
+`CELLCTL_SUBSTRATE_CONTRACT_ROOT` set to a Substrate checkout that holds the
+commits in `infra/cellctl/tests/fixtures/substrate-contract.json`. It needs
+egress to GitHub, Docker Hub, the npm registry, PyPI and Hugging Face for the
+builds. The stack itself has no egress.
 
 The `Cloud rehearsal` workflow runs the same command on a GitHub runner.
 Trigger it by hand before P4.
@@ -50,7 +53,7 @@ With `--harness-check`, a failing step passes the check only when `known-finding
 | Kubernetes | The pinned K3s image (the same gate contract the cellctl live suite reads), privileged in Docker. Traefik, servicelb and metrics-server are off, and secrets are encrypted at rest. |
 | Control database | PostgreSQL 17 with the four control-database roles. It runs Substrate's real `scripts/migrate.ts`, which also applies Substrate's real `scripts/exomem-cloud-grants.sql`. The pin carries every migration and grant cellctl requires, so the runner's schema needs nothing more. |
 | Substrate | Cloned at a pinned commit (`substrate.SUBSTRATE_COMMIT`) and built with `next build`. `next start` runs in the gateway's pinned Node image on an `--internal` Docker network, so it can reach PostgreSQL and nothing else. A Traefik edge terminates TLS for `substrate.rehearsal.test`. |
-| Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.rehearsal.test`. |
+| Gateway | Built from Substrate's `Dockerfile.exomem-gateway`. It is deployed by the platform chart's `cloud-gateway.yaml` behind a Traefik stand-in that terminates TLS for `mcp.substrate.rehearsal.test`. |
 | cellctl | Deployed by the platform chart's `cellctl.yaml`, with its RBAC, admission policy and NetworkPolicies. It runs the real `run_loop`, under the chart's static seccomp profile (`cellctl.seccompProfile=Localhost`). The run copies the profile into the node and labels the node, as the k3s role does. After cellctl rolls out, a probe in its Pod requires `Seccomp: 2`, `EPERM` for splice, ptrace, `msgget`, `memfd_create`, `modify_ldt`, an `AF_TIPC` socket and a netlink socket with the audit protocol, and a working `AF_INET` socket and netlink route socket. |
 | Cell | Built from this repository's `Dockerfile --target cloud`. The run builds three variants. `v2` is the same source rebuilt with a later build time, so it has a new digest. `broken` runs `cell-init` for real but never serves. |
 | Object storage | An S3 double (Versity Gateway) on the Docker network. The real backup and restore Jobs run restic against it. |
