@@ -11,6 +11,7 @@
 - [x] 2.5 Add post-hoc `compare` and planning `mde` commands; keep measurement runs single-arm and record the smallest worthwhile effect.
 - [x] 2.6 Report per-case subject-page coverage: decisive-reference links and opened subject pages.
 - [x] 2.7 Test on a generated vault with fake builder sessions: frozen input publication and tamper refusal, tool filtering, existing-note refusal, cap removal and refusal, final-pass behaviour, comparison and MDE output, report coverage, byte-identical frozen input and real-environment blindness.
+- [ ] 2.8 Prove on a real store-mode copy that removing an over-cap page leaves it absent from the active vault and the store, and that a further convergence changes nothing.
 
 ## 3. Evidence
 
