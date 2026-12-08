@@ -1905,7 +1905,9 @@ class _RollingAllowance(request_budget.RequestBudget):
     Each wait sized from it lasts at most ``seconds``; only ``until`` ends work that keeps running.
     Wall time is the wrong measure of an open that runs beside the store thread: a store unit that
     keeps the interpreter lock busy stretches every statement of the open, and a fallback would queue
-    behind that same unit.
+    behind that same unit. A loop must not use ``deadline`` as its exit test, because it keeps moving
+    until ``until`` (``_admitted_receipt_writer`` in governance/receipts.py re-reads it in such a loop;
+    the open reaches no such loop today).
     """
 
     __slots__ = ("until",)
