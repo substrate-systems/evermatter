@@ -443,6 +443,25 @@ def test_attach_checks_the_advertised_source_session_contract(upload_env, monkey
     ) == 2
 
 
+def test_attach_accepts_a_descriptor_naming_the_renamed_secret_header(upload_env, monkeypatch, tmp_path, capsys):
+    """While writers flip, a handoff descriptor may already name `Evermatter-Upload-Secret`."""
+    from evermatter import upload_handoff
+
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    data = b"exact Source original"
+    descriptor = _prepare(upload_env, data, size_bytes=len(data))
+    descriptor["resumable"]["resend_header"] = "Evermatter-Upload-Secret"
+    handoff = tmp_path / "contract.json"
+    handoff.write_text(json.dumps(descriptor))
+    (tmp_path / "original.bin").write_bytes(data)
+
+    assert _attach_main(
+        ["--handoff-file", str(handoff), "--root", str(tmp_path), "original.bin"],
+        transport=_ASGISyncTransport(upload_env[-1]),
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["size"] == len(data)
+
+
 def test_attach_reads_the_definitive_failure_of_a_retained_source_session(upload_env, monkeypatch, tmp_path, capsys):
     from evermatter import upload_handoff, upload_sessions
 

@@ -34,9 +34,10 @@ from .cloud_export import (
     _put,
     etag_digest,
 )
+from .cloud_export_protocol import PACK_PHASE, PAUSE_PHASE, UPLOAD_PHASE
 
 # The step that cellctl names on the command line; a closed protocol set.
-PAUSE, PACK, UPLOAD = "pause", "pack", "upload"
+PAUSE, PACK, UPLOAD = PAUSE_PHASE, PACK_PHASE, UPLOAD_PHASE
 # The media modes cellctl sets for a cell with a media store: the edge serves it, or it keeps a disabled
 # store identity without an edge credential (manifests.media_store_retained). A closed protocol set.
 MEDIA_SERVED, MEDIA_RETAINED = "served", "retained"
@@ -433,8 +434,13 @@ def _staged_source(members: Path, path: object) -> Path:
     raise vault_portability.PortabilityError("UNSAFE_STAGED_MEMBER", "a planned member leaves staging or passes a link")
 
 
-def upload(staging: Path, part_urls: list[str], *, sleep: Callable[[float], None] = time.sleep) -> dict:
-    """Send each spooled part in order to its presigned URL and delete it; report the parts as C6 checks them."""
+def upload(staging: Path, part_url: Callable[[int], str], *, max_parts: int,
+           sleep: Callable[[float], None] = time.sleep) -> dict:
+    """Send each spooled part in order to its presigned URL and delete it; report the parts as C6 checks them.
+
+    `part_url` names the URL of one part by its number: cellctl's list for the legacy export, the executor's answer
+    for a protected one, which issues each URL when its part is ready.
+    """
     spool = staging / EXPORT_DIR / SPOOL_NAME
     etags: list[str] = []
     sent = 0
@@ -446,10 +452,10 @@ def upload(staging: Path, part_urls: list[str], *, sleep: Callable[[float], None
                 raise ExportRefused(reported if isinstance(reported, str) and reported in _PACK_CODES else EXPORT_FAILED)
             part = spool / f"part-{len(etags) + 1:05d}"
             if part.exists():
-                if len(etags) >= len(part_urls):
+                if len(etags) >= max_parts:
                     raise ExportRefused(EXPORT_TOO_LARGE)
                 with open(part, "rb") as stream:
-                    etags.append(_put(part_urls[len(etags)], stream))
+                    etags.append(_put(part_url(len(etags) + 1), stream))
                     sent += os.fstat(stream.fileno()).st_size
                 part.unlink()
                 continue

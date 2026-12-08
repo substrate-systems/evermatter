@@ -31,7 +31,6 @@ from evermatter import (
     cloud_export_steps,
     duplicates,
     held_fs,
-    local_import,
     media_jobs,
     media_processing,
     media_store,
@@ -57,7 +56,7 @@ DAMAGED = b"Field recording, side A: the river gauge read 9.9 m at dawn.\n"  # s
 def _fixity_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
     # Local import journals live in the user's state folder; a test reads only its own.
-    monkeypatch.setattr(local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 def _pool(vault: Path, monkeypatch: pytest.MonkeyPatch, path: Path) -> str:

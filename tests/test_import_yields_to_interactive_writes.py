@@ -46,7 +46,6 @@ from evermatter.governance import principal as principal_module
 
 DOCUMENTS = 8
 CHUNK_ITEMS = 2
-CHUNK_SECONDS = 1.5
 # A write's whole wait is shorter than the import's call, so only an early release can serve it.
 CAPTURE_WAIT_SECONDS = 3
 BOUNDARY_ATTEMPT_SECONDS = 2
@@ -108,15 +107,11 @@ def test_agent_and_cli_writes_commit_while_an_import_apply_runs(
     sources_before = set((vault / "Knowledge Base" / "Sources").rglob("*.md"))
 
     chunk_running = threading.Event()
-    real_commit = adoption_run._commit_chunk
-
-    def slow_commit(*args, **kwargs):
-        result = real_commit(*args, **kwargs)
-        chunk_running.set()
-        time.sleep(CHUNK_SECONDS)
-        return result
-
-    monkeypatch.setattr(adoption_run, "_commit_chunk", slow_commit)
+    # The first chunk holds after its commit until a writer waits: the call ends at the boundary the chunk
+    # committed for, whenever the writer got there — no sleep decides it.
+    _held_until_a_writer_waits(
+        monkeypatch, adoption_run, "_commit_chunk", vault, running=chunk_running, after=True
+    )
 
     gate = tmp_path / "cli-gate"
     cli = subprocess.Popen(
@@ -189,6 +184,7 @@ def test_agent_and_cli_writes_commit_while_an_import_apply_runs(
 # --------------------------------------------------------------------------- #
 STAGED_FILES = 6
 # The boundary's overdue limit, scaled down from 30 s: a writer is refused `holder_overdue` once a hold reaches it.
+# A test that keeps a time-based step scales the sleeps and the limit together so every margin stays at least 2 s.
 OVERDUE_SECONDS = 3.0
 # Kept back from a call's end for what follows its last item; scaled down with the limit.
 RESERVE_SECONDS = 1.0
@@ -215,7 +211,7 @@ def scaled_boundary(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 @pytest.fixture
 def private_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The filer's stage record goes to a temporary private folder, as in the filer's own tests."""
-    monkeypatch.setattr(filing_tests.consume.local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 def _settle(monkeypatch: pytest.MonkeyPatch, settled: threading.Event) -> None:
@@ -238,22 +234,41 @@ def _slowed(monkeypatch: pytest.MonkeyPatch, module, name: str, seconds: float, 
     monkeypatch.setattr(module, name, slow)
 
 
-def _held_until_a_writer_waits(monkeypatch: pytest.MonkeyPatch, module, name: str, root: Path, *, running: threading.Event) -> None:
+def _hold_for_writer(root: Path, at_least: float = 0.0) -> None:
+    """Block until an interactive writer waits for `root`'s boundary, and never less than `at_least` seconds.
+
+    A loop whose turn must run first (`TURN_SECONDS`) hears the writer only after it, so a step that stands in
+    for that turn's item passes it here. The 30 s bound is failure slack, not the plan.
+    """
+    started = time.monotonic()
+    deadline = started + 30
+    while not adoption_run._writer_waits(root) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    left = started + at_least - time.monotonic()
+    if left > 0:
+        time.sleep(left)
+
+
+def _held_until_a_writer_waits(
+    monkeypatch: pytest.MonkeyPatch, module, name: str, root: Path, *,
+    running: threading.Event, at_least: float = 0.0, after: bool = False,
+) -> None:
     """Hold the first call of `module.name` until a writer waits for the boundary, and say when it starts.
 
     It waits for the writer's arrival, not for a time, so a slow machine only makes the test slower.
+    `after` runs the real call first and holds between that unit's commit and the next (a unit the call may
+    only yield once committed); `at_least` is `_hold_for_writer`'s.
     """
     real = getattr(module, name)
     held = threading.Event()
 
     def hold(*args, **kwargs):
         running.set()
+        result = real(*args, **kwargs) if after else None
         if not held.is_set():
             held.set()
-            deadline = time.monotonic() + 30
-            while not adoption_run._writer_waits(root) and time.monotonic() < deadline:
-                time.sleep(0.02)
-        return real(*args, **kwargs)
+            _hold_for_writer(root, at_least)
+        return result if after else real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, hold)
 
@@ -296,8 +311,13 @@ def test_agent_and_cli_writes_commit_while_a_slow_plan_runs(
 ) -> None:
     """Catches a `plan` loop that holds the boundary for its whole budget while writers wait for it."""
     staged = _staged_folder(vault)
-    running, settled = threading.Event(), threading.Event()
-    _slowed(monkeypatch, adoption_plan, "plan_item", 0.6, running=running, settled=settled)
+    running = threading.Event()
+    # The first plan item holds until a writer waits (at least a turn, so the loop may end for it): the
+    # call then ends at the next item boundary, whenever the writer arrived — no sleep decides it.
+    _held_until_a_writer_waits(
+        monkeypatch, adoption_plan, "plan_item", vault, running=running,
+        at_least=adoption_run.TURN_SECONDS,
+    )
     gate = tmp_path / "cli-gate"
     cli = subprocess.Popen(
         [
@@ -317,7 +337,6 @@ def test_agent_and_cli_writes_commit_while_a_slow_plan_runs(
             agent_write = await client.call_tool(*public_call("create_note", _remember("agent")), raise_on_error=False)
             first = await filing
             await asyncio.to_thread(cli.wait, 60)
-            _settle(monkeypatch, settled)
             return first, agent_write.structured_content, await _file_to_done(client, staged, first, "next")
 
     try:
@@ -342,7 +361,12 @@ def test_a_second_file_call_is_served_while_a_slow_plan_runs(
     """Catches the agent's next `file` call refused busy because the call before it planned past the overdue limit."""
     staged = _staged_folder(vault)
     running = threading.Event()
-    _slowed(monkeypatch, adoption_plan, "plan_item", 0.6, running=running, settled=threading.Event())
+    # The first plan item holds until a writer waits (at least a turn, so the loop may end for it): the
+    # call then ends at the next item boundary, whenever the writer arrived — no sleep decides it.
+    _held_until_a_writer_waits(
+        monkeypatch, adoption_plan, "plan_item", vault, running=running,
+        at_least=adoption_run.TURN_SECONDS,
+    )
 
     async def journey() -> tuple[dict, dict]:
         async with Client(server.build_server(require_auth=False)) as client:
@@ -364,11 +388,10 @@ def test_a_file_call_ends_between_its_steps_when_a_writer_waits(
 ) -> None:
     """Catches a `file` call that runs its next step, and the first item of it, with a writer already waiting."""
     staged = _staged_folder(vault)
-    running, never = threading.Event(), threading.Event()
-    # The selection takes 2 s and the first plan item 1.5 s: only a call that ends after the selection
-    # releases the boundary before the overdue limit.
-    _slowed(monkeypatch, adoption_run, "select", 2.0, running=running, settled=never)
-    _slowed(monkeypatch, adoption_plan, "plan_item", 1.5, running=threading.Event(), settled=never)
+    running = threading.Event()
+    # The selection holds until a writer waits: a call that ends between its steps releases whenever the
+    # writer arrived; one that runs the plan anyway is caught by the plan it made, with no clock involved.
+    _held_until_a_writer_waits(monkeypatch, adoption_run, "select", vault, running=running)
 
     async def journey() -> tuple[dict, dict]:
         async with Client(server.build_server(require_auth=False)) as client:
@@ -389,8 +412,15 @@ def test_a_file_call_that_no_writer_waits_for_ends_before_the_overdue_limit(
 ) -> None:
     """Catches a plan that holds the boundary past its overdue limit because its request budget is longer."""
     staged = _stage(vault, {f"doc{number}.pdf": PDF + bytes([number]) for number in range(20)})
-    settled = threading.Event()
-    _slowed(monkeypatch, adoption_plan, "plan_item", 0.25, running=threading.Event(), settled=settled)
+    # The property is a hold that ends before it goes overdue, so the shape stays time-based: the item cost,
+    # the limit and the reserve scale together to keep every margin at least 2 s — the stopped call's
+    # distance to the limit (~2.5 s here) and a runaway call's excess of it (~4 s).
+    monkeypatch.setitem(
+        mutation_lock.VaultMutationCoordinator.__init__.__kwdefaults__, "long_holder_seconds", 6.0
+    )
+    monkeypatch.setattr(request_budget, "DELIVERY_RESERVE_SECONDS", 3.0)
+    writer_lease.reset_managers_for_tests()
+    _slowed(monkeypatch, adoption_plan, "plan_item", 0.5, running=threading.Event(), settled=threading.Event())
 
     async def journey() -> dict:
         async with Client(server.build_server(require_auth=False)) as client:
@@ -420,14 +450,19 @@ def test_a_finish_call_ends_for_a_waiting_write_and_the_next_call_removes_the_re
 
     running, removals = threading.Event(), []
     real_remove = adoption_consume.remove_staged
+    held = threading.Event()
 
-    def slow_remove(*args, **kwargs):
+    def held_remove(*args, **kwargs):
         running.set()
         removals.append(args[2]["original_path"])
-        time.sleep(0.6)
+        # The first removal holds until a writer waits (at least a turn, so the loop may end for it): the
+        # call then ends at the next removal, whenever the writer arrived — no sleep decides it.
+        if not held.is_set():
+            held.set()
+            _hold_for_writer(vault, adoption_run.TURN_SECONDS)
         return real_remove(*args, **kwargs)
 
-    monkeypatch.setattr(adoption_consume, "remove_staged", slow_remove)
+    monkeypatch.setattr(adoption_consume, "remove_staged", held_remove)
 
     async def journey() -> tuple[dict, dict, dict]:
         async with Client(server.build_server(require_auth=False)) as client:
@@ -436,7 +471,6 @@ def test_a_finish_call_ends_for_a_waiting_write_and_the_next_call_removes_the_re
             assert await asyncio.to_thread(running.wait, 30), "the import never reached a staged copy"
             note = await client.call_tool(*public_call("create_note", _remember("agent")), raise_on_error=False)
             first = (await finishing).structured_content
-            _settle(monkeypatch, threading.Event())
             # The call that removes the rest leaves the checks to the call after it.
             removing = await client.call_tool(*public_call("import_memory", finish_args), raise_on_error=False)
             assert removing.structured_content["stop_reason"] == adoption_run.STOP_FOR_TAIL, removing.structured_content
@@ -510,12 +544,13 @@ def test_a_slow_first_read_of_the_sources_ends_for_a_waiting_write_and_the_plan_
 ) -> None:
     """Catches a plan whose read of the earlier imports cannot stop, on a vault with many Sources the process has not read."""
     staged = _staged_folder(vault)
-    running, settled = threading.Event(), threading.Event()
+    running = threading.Event()
     # The call's plan is a later step of its chain, so it reads no page before asking whether to stop; a floor that
     # applied to it would read all five pages here.
     monkeypatch.setattr(adoption_plan, "INDEX_READ_FLOOR", 1000)
-    # Five Source pages at 0.9 s each take longer than the room that the scaled overdue limit leaves a call.
-    _slowed(monkeypatch, adoption_plan, "page_import_entries", 0.9, running=running, settled=settled)
+    # The first page read holds until a writer waits: the pass ends before the next page whenever the
+    # writer arrived; a pass that read on anyway is caught by the plan it made, with no clock involved.
+    _held_until_a_writer_waits(monkeypatch, adoption_plan, "page_import_entries", vault, running=running)
 
     async def journey() -> tuple[dict, dict, dict]:
         async with Client(server.build_server(require_auth=False)) as client:
@@ -523,7 +558,6 @@ def test_a_slow_first_read_of_the_sources_ends_for_a_waiting_write_and_the_plan_
             assert await asyncio.to_thread(running.wait, 30), "the plan never read an earlier Source"
             note = await client.call_tool(*public_call("create_note", _remember("agent")), raise_on_error=False)
             first = await filing
-            _settle(monkeypatch, settled)
             return first, note.structured_content, await _file_to_done(client, staged, first, "next")
 
     first, note, done = asyncio.run(journey())
@@ -540,9 +574,13 @@ def test_a_file_call_ends_an_export_expansion_for_a_waiting_write_and_the_next_c
     """Catches an export expansion that reads every conversation of a large export in one hold while a writer waits."""
     conversations = [claude_conversation(number) for number in range(12)]
     staged = _stage(vault, {"conversations.json": json.dumps(conversations).encode()})
-    running, settled = threading.Event(), threading.Event()
-    # Twelve conversations at 0.4 s take longer than the room that the scaled overdue limit leaves a call.
-    _slowed(monkeypatch, export_expansion, "_take", 0.4, running=running, settled=settled)
+    running = threading.Event()
+    # The first conversation's read holds until a writer waits (at least a turn, so the expansion may end
+    # for it): the call ends at the next conversation, whenever the writer arrived — no sleep decides it.
+    _held_until_a_writer_waits(
+        monkeypatch, export_expansion, "_take", vault, running=running,
+        at_least=adoption_run.TURN_SECONDS,
+    )
 
     async def journey() -> tuple[dict, dict, dict, int]:
         async with Client(server.build_server(require_auth=False)) as client:
@@ -554,7 +592,6 @@ def test_a_file_call_ends_an_export_expansion_for_a_waiting_write_and_the_next_c
             note = await client.call_tool(*public_call("create_note", _remember("agent")), raise_on_error=False)
             first = await filing
             read = len(list(import_stage.read_expansion_rows(vault, staged.rsplit("/", 1)[1])))
-            _settle(monkeypatch, settled)
             return first, note.structured_content, await _file_to_done(client, staged, first, "next"), read
 
     first, note, done, read = asyncio.run(journey())
@@ -659,7 +696,27 @@ def test_the_import_filer_lets_a_waiting_cli_write_in_before_its_next_call(
     """Catches a filer, which binds no request budget, that plans past the overdue limit while a writer in another process waits."""
     import_id = filing_tests._stage(vault, files={f"doc{number}.pdf": PDF + bytes([number]) for number in range(STAGED_FILES)})
     running, settled = threading.Event(), threading.Event()
-    _slowed(monkeypatch, adoption_plan, "plan_item", 0.6, running=running, settled=settled)
+    # The first plan item holds until the CLI's write waits (at least a turn, so the loop may end for it):
+    # the call releases whenever the writer arrived, far inside the default 30 s limit. The items after it
+    # stay slow until the write is served, so a call that ignored the writer outlasts the write's patience
+    # (the scaled capture wait plus one attempt) and refuses it — the refusal comes from the event, not a sleep.
+    monkeypatch.setitem(
+        mutation_lock.VaultMutationCoordinator.__init__.__kwdefaults__, "long_holder_seconds", 30.0
+    )
+    writer_lease.reset_managers_for_tests()
+    held = threading.Event()
+    real_plan_item = adoption_plan.plan_item
+
+    def held_then_slow(*args, **kwargs):
+        running.set()
+        if not held.is_set():
+            held.set()
+            _hold_for_writer(vault, adoption_run.TURN_SECONDS)
+        elif not settled.is_set():
+            time.sleep(2.0)
+        return real_plan_item(*args, **kwargs)
+
+    monkeypatch.setattr(adoption_plan, "plan_item", held_then_slow)
     gate = tmp_path / "cli-gate"
     cli = subprocess.Popen(
         [
@@ -707,7 +764,14 @@ def test_a_filer_call_that_no_writer_waits_for_and_no_budget_bounds_ends_before_
 ) -> None:
     """Catches a call of the filer, which no dispatcher bounds, that plans on past the boundary's overdue limit."""
     import_id = filing_tests._stage(vault, files={f"doc{number}.pdf": PDF + bytes([number]) for number in range(20)})
-    _slowed(monkeypatch, adoption_plan, "plan_item", 0.25, running=threading.Event(), settled=threading.Event())
+    # Same scaled shape as the `file` call variant above: the item cost, the limit and the reserve keep
+    # every margin at least 2 s.
+    monkeypatch.setitem(
+        mutation_lock.VaultMutationCoordinator.__init__.__kwdefaults__, "long_holder_seconds", 6.0
+    )
+    monkeypatch.setattr(request_budget, "DELIVERY_RESERVE_SECONDS", 3.0)
+    writer_lease.reset_managers_for_tests()
+    _slowed(monkeypatch, adoption_plan, "plan_item", 0.5, running=threading.Event(), settled=threading.Event())
     filer = import_filing.Filer(vault)
     assert filer.register(import_id, principal=filing_tests._owner(), surface=None)
     assert request_budget.current() is None
@@ -747,16 +811,24 @@ def test_the_import_filer_waiting_for_the_boundary_is_no_interactive_writer_and_
 
     with manager.mutation_guard(vault, operation="test_holder"):
         filer_thread = run(lambda: filer.run_once(import_id))
-        time.sleep(0.6)  # the filer's call is at the boundary by now
-        counted_with_the_filer = manager.writers_waiting(vault)
-        agent_thread = run(agent_file_call)
-        deadline = time.monotonic() + 1.2
-        while manager.writers_waiting(vault) < 1 and time.monotonic() < deadline:
+        # The count is sampled across the filer's whole boundary wait, not at one instant, so a filer that
+        # counted as an interactive writer is caught however late it reached the boundary on a slow host.
+        counted_with_the_filer = 0
+        deadline = time.monotonic() + 10
+        while filer_thread.is_alive() and time.monotonic() < deadline:
+            counted_with_the_filer = max(counted_with_the_filer, manager.writers_waiting(vault))
             time.sleep(0.02)
-        counted_with_the_agent = manager.writers_waiting(vault)
+        agent_thread = run(agent_file_call)
+        counted_with_the_agent = 0
+        deadline = time.monotonic() + 10
+        while counted_with_the_agent < 1 and time.monotonic() < deadline:
+            counted_with_the_agent = manager.writers_waiting(vault)
+            time.sleep(0.02)
     for thread in (filer_thread, agent_thread):
         thread.join(120)
 
+    unexpected = [error for error in ends if getattr(error, "code", None) != "MUTATION_BUSY"]
+    assert unexpected == [], f"a worker thread failed: {unexpected!r}"
     assert counted_with_the_filer == 0, "the filer's wait counted as an interactive writer's"
     assert counted_with_the_agent == 1, "only the agent's call is an interactive writer"
 
@@ -856,6 +928,15 @@ class _TwoImporters:
 def two_importers(
     vault: Path, scaled_boundary: Path, private_journal: None, monkeypatch: pytest.MonkeyPatch
 ) -> _TwoImporters:
+    # A call keeps its ~0.9 s turn of set-up plus items while the other agent waits: the limit it must
+    # not reach and the patience the waiter's attempts get scale with the turn, every margin at least 2 s
+    # on a loaded host (a ~0.9 s hold tolerates ~4-8x stretching before it is refused or overdue).
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "6")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "10")
+    monkeypatch.setitem(
+        mutation_lock.VaultMutationCoordinator.__init__.__kwdefaults__, "long_holder_seconds", 8.0
+    )
+    writer_lease.reset_managers_for_tests()
     monkeypatch.setattr(adoption_run, "TURN_SECONDS", TURN_SECONDS)
     planned = [0]
     real_plan_item = adoption_plan.plan_item

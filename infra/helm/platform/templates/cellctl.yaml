@@ -96,6 +96,24 @@ which cellctl.manifests holds; a chart test keeps the two equal.
 {{- if and $allowImportRegistration (not $closedWorkload) }}
 {{- fail "cellOperations.allowProtectedImportRegistration requires closed pod templates" }}
 {{- end }}
+{{- /*
+Protected exports: the pause, upload and pack Jobs of an owner's encrypted export call the protected executor with
+the platform's export worker account. The executor holds the staging key, so a flaw in cellctl reaches no
+ciphertext. The audience of the Jobs' token is the executor origin plus this path
+(src/evermatter/cloud_export_protocol.py EXPORT_PATH; a chart test keeps the two equal).
+*/ -}}
+{{- $allowProtectedExports := .Values.cellOperations.allowProtectedExports }}
+{{- $exportExecutorUrl := printf "%s/internal/v1/export" (include "exomem.protectedExecutorUrl" .) }}
+{{- if and $allowProtectedExports (not .Values.protectedExecutor.enabled) }}
+{{- fail "cellOperations.allowProtectedExports requires protectedExecutor.enabled" }}
+{{- end }}
+{{- if and $allowProtectedExports (not $closedWorkload) }}
+{{- fail "cellOperations.allowProtectedExports requires closed pod templates" }}
+{{- end }}
+{{- /* The staging bucket hides an object after its expiry days and the signed link cannot outlive the seven-day presign maximum. */ -}}
+{{- if and $allowProtectedExports (gt (int .Values.cellctl.exportTtlHours) (min 168 (mul 24 (int .Values.cellData.stagingObjectExpiryDays)))) }}
+{{- fail "cellctl.exportTtlHours must not exceed cellData.stagingObjectExpiryDays in hours or the seven-day presign maximum when protected exports are allowed" }}
+{{- end }}
 {{- $operationKeys := list }}
 {{- range concat $proofKeys $grantKeys }}
 {{- if has (trim .) $operationKeys }}
@@ -691,8 +709,16 @@ spec:
             {{- if $allowImportRegistration }}
             - name: CELLCTL_IMPORT_REGISTRATION_URL
               value: {{ $importRegistrationUrl | quote }}
+            {{- end }}
+            {{- if or $allowImportRegistration $allowProtectedExports }}
             - name: CELLCTL_PROTECTED_EXECUTOR_NAMESPACE
               value: {{ .Values.protectedExecutor.namespace | quote }}
+            {{- end }}
+            {{- if $allowProtectedExports }}
+            - name: CELLCTL_EXPORT_EXECUTOR_URL
+              value: {{ $exportExecutorUrl | quote }}
+            - name: CELLCTL_EXPORT_READBACK_FLOOR_MIB
+              value: {{ .Values.cellctl.exportReadbackFloorMiB | quote }}
             {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT
@@ -1014,6 +1040,18 @@ spec:
     - name: importRegistration
       expression: >-
         request.resource.resource == 'statefulsets' && variables.importRegistrationNamespace
+    # Only enrolment labels a namespace for protected exports, after it creates the export worker account and the
+    # executor CA ConfigMap. The worker account then selects the Job as protected; nothing else grants it.
+    - name: protectedExportsNamespace
+      expression: >-
+        {{ if $allowProtectedExports -}}
+        namespaceObject != null &&
+          namespaceObject.metadata.?labels.orValue({})[?'exomem.io/protected-exports'].orValue('') == 'true'
+        {{- else }}false{{ end }}
+    - name: protectedExport
+      expression: >-
+        request.resource.resource == 'jobs' && variables.protectedExportsNamespace &&
+          variables.podSpec.?serviceAccountName.orValue('') == 'exomem-export-worker'
     {{- if $closedWorkload }}
     {{- if $allowImportRegistration }}
     - name: validImportProjection
@@ -1023,6 +1061,17 @@ spec:
           v.projected.sources.size() == 2 &&
           v.projected.sources[0] == {'serviceAccountToken': {
             'audience': dyn({{ $importRegistrationUrl | toJson }}), 'expirationSeconds': dyn(600), 'path': dyn('token')}} &&
+          v.projected.sources[1] == {'configMap': {
+            'name': dyn({{ include "exomem.protectedExecutorCaConfigMap" . | toJson }}), 'items': dyn([{'key': 'ca.pem', 'path': 'ca.pem'}])}})
+    {{- end }}
+    {{- if $allowProtectedExports }}
+    - name: validExportProjection
+      expression: >-
+        variables.protectedExport && variables.podSpec.?volumes.orValue([]).exists(v,
+          v.name == 'export-authority' && has(v.projected) && v.projected.defaultMode == 288 &&
+          v.projected.sources.size() == 2 &&
+          v.projected.sources[0] == {'serviceAccountToken': {
+            'audience': dyn({{ $exportExecutorUrl | toJson }}), 'expirationSeconds': dyn(600), 'path': dyn('token')}} &&
           v.projected.sources[1] == {'configMap': {
             'name': dyn({{ include "exomem.protectedExecutorCaConfigMap" . | toJson }}), 'items': dyn([{'key': 'ca.pem', 'path': 'ca.pem'}])}})
     {{- end }}
@@ -1039,7 +1088,8 @@ spec:
         request.resource.resource == 'statefulsets'
           ? (variables.namespaceName.substring(9) in {{ .Values.cloudGateway.uploadCellIds | toJson }}
               ? {{ $uploadAnchors | toJson }} : {{ $servingAnchors | toJson }})
-          : variables.podSpec.containers[0].name in ['import', 'export']
+          : variables.podSpec.containers[0].name in ['import', 'export'] ||
+            (variables.protectedExport && variables.podSpec.containers[0].name == 'export-pack')
           ? {{ $operationAnchors | toJson }}
           : {}
     - name: publicAnchorNames
@@ -1068,6 +1118,10 @@ spec:
     - name: transferArgumentCount
       expression: >-
         variables.jobCommand.size() - (variables.transferHasGrant ? 1 : 0)
+    # A protected pause carries one more argument, `--protected`, before its optional media mode.
+    - name: protectedFlags
+      expression: >-
+        variables.protectedExport ? 1 : 0
     - name: exportUploadPrefix
       expression: >-
         {{ concat $cellDirectCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
@@ -1105,11 +1159,12 @@ spec:
       expression: >-
         (variables.transferPhase == 'verify' ? ['tmp'] : ['tmp', 'cache', 'data']) +
         (variables.transferPhase == 'pause' ? ['staging'] : []) +
-        (variables.workloadMediaFiles.size() > 0 ? ['media'] : [])
+        (variables.workloadMediaFiles.size() > 0 ? ['media'] : []) +
+        (variables.protectedExport ? ['export-authority'] : [])
     - name: transferMountPaths
       expression: >-
         {'tmp': '/tmp', 'cache': '/cache', 'data': variables.isExportUpload ? '/data/.cell-export/spool' : '/data',
-         'staging': '/staging', 'media': '/run/exomem/media'}
+         'staging': '/staging', 'media': '/run/exomem/media', 'export-authority': '/run/exomem/export-authority'}
     - name: exportStagingClaim
       expression: >-
         'export-staging-' + variables.transferOperationId.replace('-', '')
@@ -1281,6 +1336,14 @@ spec:
             dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/import-registration']
           : !('exomem.io/import-registration' in variables.labels))
       message: Only the platform may set or remove a namespace's import registration label.
+    # Only the platform may select a namespace for protected exports.
+    - expression: >-
+        request.resource.resource != 'namespaces' || request.operation == 'DELETE' ||
+        (request.operation == 'UPDATE'
+          ? variables.labels[?'exomem.io/protected-exports'] ==
+            dyn(oldObject).metadata.?labels.orValue({})[?'exomem.io/protected-exports']
+          : !('exomem.io/protected-exports' in variables.labels))
+      message: Only the platform may set or remove a namespace's protected exports label.
     # A retained egress policy still selects this label after chart rollback.
     - expression: >-
         !variables.checksPodTemplate ||
@@ -1380,10 +1443,24 @@ spec:
             variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_SERVING_POD_UID') &&
             variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL') &&
             variables.validImportProjection
-          : variables.podSpec.?serviceAccountName.orValue('default') in ['', 'default'] &&
+          : (variables.podSpec.?serviceAccountName.orValue('default') in ['', 'default'] || variables.protectedExport) &&
             variables.servingContainer.?env.orValue([]).all(e, e.name != 'EXOMEM_CLOUD_IMPORT_REGISTRATION_URL'))
       message: Only the canonical protected serving Pod may take the dedicated account and the pinned import registration credential.
     {{- end }}
+    # The export worker account is the executor's proof that a Pod is one of an export's three Jobs, so only such a
+    # Job, in a namespace that enrolment labelled, takes the account and the one projection that carries its token.
+    - expression: >-
+        !variables.checksPodTemplate ||
+        {{- if $allowProtectedExports }}
+        (variables.protectedExport
+          ? variables.servingContainer.name in ['export-pause', 'export', 'export-pack'] &&
+            variables.transferPhase in ['pause', 'upload', 'pack'] && variables.validExportProjection &&
+            variables.servingContainer.env.exists(e, e.name == 'EXOMEM_CLOUD_EXPORT_EXECUTOR_URL')
+          : variables.podSpec.?serviceAccountName.orValue('') != 'exomem-export-worker')
+        {{- else }}
+        variables.podSpec.?serviceAccountName.orValue('') != 'exomem-export-worker'
+        {{- end }}
+      message: Only a protected export Job in a namespace that enrolment labelled may take the export worker account and its executor credential.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $preparationRoles }}) ||
@@ -1487,16 +1564,21 @@ spec:
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
               [variables.transferOperationId, '--phase', 'pause', '--staging', '/staging', '--max-bytes',
                 string(variables.jobCommand[13])] +
-              (variables.jobCommand.size() == 16 && variables.jobCommand[15] in ['served', 'retained'] ?
-                ['--media-mode', string(variables.jobCommand[15])] : []) &&
+              (variables.protectedExport ? ['--protected'] : []) +
+              (variables.jobCommand.size() == 16 + variables.protectedFlags &&
+                variables.jobCommand[15 + variables.protectedFlags] in ['served', 'retained'] ?
+                ['--media-mode', string(variables.jobCommand[15 + variables.protectedFlags])] : []) &&
             variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') :
            variables.servingContainer.name == 'export-pack' ? variables.transferPhase == 'pack' &&
-            variables.jobCommand.size() == 18 &&
+            (variables.protectedExport ? variables.transferHasGrant && variables.transferArgumentCount == 21 &&
+              variables.jobCommand[20].matches('^[1-9][0-9]{0,9}$') : variables.jobCommand.size() == 18) &&
             [variables.jobCommand[13], variables.jobCommand[15], variables.jobCommand[17]].all(arg, arg.matches('^[1-9][0-9]{0,18}$')) &&
             variables.jobCommand == {{ concat $cellScratchCommand (list "exomem" "cell-export" "--export-id") | toJson }} +
               [variables.transferOperationId, '--phase', 'pack', '--staging', '/data', '--part-bytes',
                 string(variables.jobCommand[13]), '--max-parts', string(variables.jobCommand[15]),
-                '--max-bytes', string(variables.jobCommand[17])] :
+                '--max-bytes', string(variables.jobCommand[17])] +
+              (variables.protectedExport ? ['--protected', '--deadline-seconds', string(variables.jobCommand[20]),
+                string(variables.jobCommand[21])] : []) :
            variables.transferPhase == 'verify' ? variables.transferArgumentCount == 19 &&
              [variables.jobCommand[9], variables.jobCommand[11], variables.jobCommand[14]].all(arg, arg.matches('^[1-9][0-9]{0,18}$')) &&
              variables.jobCommand[16].matches('^[0-9a-f]{64}$') &&
@@ -1506,11 +1588,13 @@ spec:
                 string(variables.jobCommand[11]), '--verify', '--archive-bytes', string(variables.jobCommand[14]),
                 '--archive-sha256', string(variables.jobCommand[16]), '--archive-version-id',
                 string(variables.jobCommand[18])] + (variables.transferHasGrant ? [string(variables.jobCommand[19])] : []) :
-           variables.transferPhase == 'upload' && variables.transferArgumentCount >= 16 && variables.transferArgumentCount % 2 == 0 &&
-             variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') &&
-             variables.jobCommand.all(i, arg, i < 13 ? arg == variables.exportUploadPrefix[i] :
-               i == 13 || i >= variables.transferArgumentCount ||
-               (i % 2 == 0 ? arg == '--part-url' : arg.startsWith('https://')))))
+           variables.transferPhase == 'upload' && variables.jobCommand[13].matches('^[1-9][0-9]{0,18}$') &&
+             (variables.protectedExport ? variables.transferArgumentCount == 15 && !variables.transferHasGrant &&
+                variables.jobCommand == variables.exportUploadPrefix + [string(variables.jobCommand[13]), '--protected'] :
+              variables.transferArgumentCount >= 16 && variables.transferArgumentCount % 2 == 0 &&
+                variables.jobCommand.all(i, arg, i < 13 ? arg == variables.exportUploadPrefix[i] :
+                  i == 13 || i >= variables.transferArgumentCount ||
+                  (i % 2 == 0 ? arg == '--part-url' : arg.startsWith('https://'))))))
       message: A cell export Job must use the fixed command for its named phase.
     - expression: >-
         !variables.checksPodTemplate || !variables.transferJob ||
@@ -1520,6 +1604,10 @@ spec:
              e.name in variables.transferMediaEnvironment ? !has(e.valueFrom) && e.value == variables.transferMediaEnvironment[e.name] :
              e.name == 'EXOMEM_LOG_DIR' ? variables.servingContainer.name != 'import' && variables.transferPhase != 'verify' &&
                !has(e.valueFrom) && e.value == '/tmp/exomem-logs' :
+             {{- if $allowProtectedExports }}
+             e.name == 'EXOMEM_CLOUD_EXPORT_EXECUTOR_URL' ? variables.protectedExport && !has(e.valueFrom) &&
+               e.value == {{ $exportExecutorUrl | toJson }} :
+             {{- end }}
              e.name in variables.workloadAnchors ||
              (variables.transferPhase == 'verify' ? e.name == 'EXOMEM_EXPORT_VERIFY_URL' : e.name == 'EXOMEM_CLOUD_CELL_BACKED_UP'))) &&
           (variables.transferPhase != 'verify' || variables.servingContainer.env.exists(e, e.name == 'EXOMEM_EXPORT_VERIFY_URL')) &&
@@ -1531,12 +1619,15 @@ spec:
         (variables.validMediaVolumes && variables.servingContainer.volumeMounts.size() == variables.transferVolumeNames.size() &&
           variables.servingContainer.volumeMounts.all(m, m.name in variables.transferVolumeNames &&
             m.mountPath == variables.transferMountPaths[m.name] &&
-            m.?readOnly.orValue(false) == (m.name == 'media') &&
+            m.?readOnly.orValue(false) == (m.name in ['media', 'export-authority']) &&
             (!variables.isExportUpload || m.name != 'data' || m.subPath == '.cell-export/spool')) &&
           variables.podSpec.volumes.size() == variables.transferVolumeNames.size() &&
           variables.podSpec.volumes.all(v, v.name in variables.transferVolumeNames &&
             (v.name in ['tmp', 'cache'] ? has(v.emptyDir) && v.emptyDir.medium == 'Memory' && v.emptyDir.sizeLimit == '64Mi' :
              v.name == 'media' ? true :
+             {{- if $allowProtectedExports }}
+             v.name == 'export-authority' ? variables.validExportProjection :
+             {{- end }}
              has(v.persistentVolumeClaim) && !v.persistentVolumeClaim.?readOnly.orValue(false) &&
                v.persistentVolumeClaim.claimName == (v.name == 'staging' || variables.transferPhase in ['pack', 'upload'] ?
                  variables.exportStagingClaim : 'cell-data'))))
@@ -1709,6 +1800,9 @@ spec:
             v.projected.sources.all(s, has(s.configMap) || has(s.secret) || has(s.downwardAPI))
             {{- if $allowImportRegistration }} ||
             (v.name == 'import-recipient' && variables.validImportProjection)
+            {{- end }}
+            {{- if $allowProtectedExports }} ||
+            (v.name == 'export-authority' && variables.validExportProjection)
             {{- end }}))
       message: cellctl may run only pod templates whose volumes are persistentVolumeClaim, emptyDir, secret, configMap, downwardAPI or projected, with no CSI inline volume, and only the permitted projected volume sources.
     # 4d. ...and they run only in a namespace labelled for its own cell, the
@@ -1975,7 +2069,7 @@ spec:
     # Each serving selector carries the same cell ID as the namespace.
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
-        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress'{{ if $allowImportRegistration }}, 'import-registration'{{ end }}]
+        variables.target.metadata.name in ['default-deny', 'runtime-ingress', 'job-egress'{{ if $allowImportRegistration }}, 'import-registration'{{ end }}{{ if $allowProtectedExports }}, 'export-executor'{{ end }}]
       message: cellctl may write only the NetworkPolicies defined by the platform.
     {{- if $allowImportRegistration }}
     - expression: >-
@@ -1992,6 +2086,21 @@ spec:
           {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.protectedExecutor.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
           {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
       message: A protected cell's import registration policy may connect only its own serving Pod to the executor and cluster DNS.
+    {{- end }}
+    {{- if $allowProtectedExports }}
+    - expression: >-
+        request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
+        variables.target.metadata.name != 'export-executor' ||
+        (variables.protectedExportsNamespace &&
+          variables.np.policyTypes == ['Egress'] &&
+          !has(variables.np.podSelector.matchLabels) &&
+          variables.np.podSelector.?matchExpressions.orValue([]) ==
+            [{'key': dyn('exomem.io/cell-job'), 'operator': dyn('In'),
+              'values': dyn(['export-pause', 'export', 'export-pack'])}] &&
+          !has(variables.np.ingress) && size(variables.np.egress) == 2 &&
+          {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.protectedExecutor.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
+          {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
+      message: A protected cell's export policy may connect only its export Jobs to the executor and cluster DNS.
     {{- end }}
     - expression: >-
         request.resource.resource != 'networkpolicies' || request.operation == 'DELETE' ||
