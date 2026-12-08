@@ -618,8 +618,8 @@ def _wait_for_target(
                 expected = float(migration.get("expected_seconds") or 0.0)
                 print(
                     "managed upgrade: migrating the vault to store mode, "
-                    f"{elapsed:.0f} s elapsed of an expected {expected:g} s "
-                    f"(upper bound {bound:g} s)",
+                    f"{elapsed:.0f} s elapsed of an estimated {expected:g} s for the migration step "
+                    f"alone (planning rate, not a measurement; upper bound {bound:g} s)",
                     file=sys.stderr,
                 )
                 next_progress = time.monotonic() + progress_interval

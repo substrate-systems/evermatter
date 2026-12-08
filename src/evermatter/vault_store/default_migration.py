@@ -52,7 +52,11 @@ def downtime_estimate(vault_root: Path) -> dict:
         "store_mode": False,
         "downtime": {
             "expected_seconds": expected_downtime_seconds(pages),
-            "basis": f"{_PLANNING_SECONDS_PER_PAGE} s a page (planning rate), scaled by page count",
+            "basis": (
+                f"an estimate from a planning rate of {_PLANNING_SECONDS_PER_PAGE} s a page, scaled by "
+                "page count, not a measurement; it covers the migration step only, not the backup or "
+                "the service starts"
+            ),
         },
     }
 

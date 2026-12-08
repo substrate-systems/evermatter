@@ -585,6 +585,7 @@ def init_vault(
             report["store_migration"] = {
                 "pages": migration["pages"],
                 "expected_downtime_seconds": migration["downtime"]["expected_seconds"],
+                "expected_downtime_basis": migration["downtime"].get("basis"),
                 "collection_store": migration["collection_store"],
             }
         return report

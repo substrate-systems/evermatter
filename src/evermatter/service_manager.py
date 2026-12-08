@@ -1374,7 +1374,9 @@ class Supervisor:
                             else:
                                 expected = plan["downtime"]["expected_seconds"]
                                 handoff["vault_store"] = {
-                                    "state": "requested", "expected_downtime_seconds": expected,
+                                    "state": "requested",
+                                    "expected_downtime_seconds": expected,
+                                    "expected_downtime_basis": plan["downtime"].get("basis"),
                                 }
                                 self.records.phase(
                                     "migrating",
@@ -1382,6 +1384,7 @@ class Supervisor:
                                     store_migration={
                                         "expected_seconds": expected,
                                         "bound_seconds": STORE_DEFAULT_MIGRATION_SECONDS,
+                                        "basis": plan["downtime"].get("basis"),
                                         "started_at": time.time(),
                                     },
                                 )

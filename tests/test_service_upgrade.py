@@ -392,7 +392,7 @@ def test_operator_reports_store_migration_progress_on_stderr(
     lines = capsys.readouterr().err.splitlines()
     assert any(
         "migrating the vault to store mode" in line
-        and "expected 290" in line
+        and "estimated 290" in line
         and "upper bound 3600" in line
         for line in lines
     )

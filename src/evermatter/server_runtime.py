@@ -69,7 +69,8 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         return
     plan = default_migration.migration_plan(vault_root)
     log.warning(
-        "migrating the vault to store mode before serving; expected downtime %.1f seconds",
+        "migrating the vault to store mode before serving; estimated %.1f seconds for the migration "
+        "step alone, from a planning rate (the backup and the starts are not included)",
         plan["downtime"]["expected_seconds"],
     )
     try:
