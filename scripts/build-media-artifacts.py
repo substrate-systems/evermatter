@@ -306,7 +306,8 @@ def main() -> None:
             source = args.source / sources.get(name, name)
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if args.externalized and source.with_suffix(".data").exists():
+            # A renamed graph is re-saved: copying it would keep the old .data name inside the .onnx.
+            if args.externalized and source.name == target.name and source.with_suffix(".data").exists():
                 shutil.copyfile(source, target)
                 shutil.copyfile(source.with_suffix(".data"), target.with_suffix(".data"))
             else:
