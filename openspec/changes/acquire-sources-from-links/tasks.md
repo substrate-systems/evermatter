@@ -5,7 +5,7 @@
 - [ ] 1.1 Let `save_source` treat `url` with blank or absent `content`, absent or empty `files` and absent or empty `options` as a fetch request (`null` counts as absent); refuse a `url` over 2048 characters with its fix; make `source_kind` optional for it; refuse `http://` with "use the https address" and a non-URL with the search hint; raise the tool text budget deliberately.
 - [ ] 1.2 Add the acquisition job store, the acquisition ref (caller-only, kept 30 days), the closed outcome set, the `text` state on `saved`, and `read_page` on an acquisition ref without waiting.
 - [ ] 1.3 Add host-suffix and content-type rows with `route`, `max_bytes`, `source_kind` and the `personal`, `hosted` and `business` columns to `link-providers`; change `link_providers.parse` to accept them; keep `keeps()` on extractor rows.
-- [ ] 1.4 Add the deployment setting: the column plus route and host-suffix overrides of `off` or `link-only`.
+- [ ] 1.4 Add the deployment setting: the column plus route and host-suffix overrides of `off` or `link-only`; a host-suffix override resolves by the longest matching suffix, a malformed setting fails each fetch with the error in the diagnostics, and cellctl validates the column and route names.
 - [ ] 1.5 Add the `audio` source kind.
 - [ ] 1.6 Add the pack-only boolean attribute `holds_work_text` to the `document-forms` registry in `document_forms.py` and to `document-forms.yaml`: true for `full-text`, false for every other form.
 - [ ] 1.7 Add `holds_content` to `sources.by_url`, true for an original file or a form with `holds_work_text`.
@@ -14,10 +14,11 @@
 ## 2. Fetching
 
 - [ ] 2.1 Give `SafeFetchError` the status and documented headers, send the Evermatter `User-Agent`, and allow six redirects for a final audio response.
-- [ ] 2.2 Add the `page-capture` route (raw HTML original, trafilatura main text as supplied text up to 100,000 characters, JSON-LD paywall check), the `direct-http` route (MIME and magic-byte check, document and audio) and the `feed-list` route (`defusedxml`, refusal with five episodes).
-- [ ] 2.3 Honour `robots.txt` and TDMRep on every route, by `location` pattern and by column; map protocol signals and fetcher errors to outcomes.
-- [ ] 2.4 Run the small and large lanes per vault on the personal server; cap open jobs at five; apply the narrow retry rule.
-- [ ] 2.5 Run the duplicate check on `holds_content`, join open jobs, return an existing link-only Source, and file every link-only save as `citation-record`.
+- [ ] 2.2 Add the `page-capture` route (raw HTML original, trafilatura main text as supplied text up to 100,000 characters — the raw bytes so it reads the page's own charset, under a fixed HTML byte budget with `text: none` plus diagnostics over it — JSON-LD paywall check), the `direct-http` route (MIME and magic-byte check, document and audio) and the `feed-list` route (`defusedxml`, refusal with five episodes).
+- [ ] 2.3 Honour `robots.txt` (protego, RFC 9309 wildcards and anchors, oversized files cut and parsed) and TDMRep on every route, by `location` pattern and by column; map protocol signals and fetcher errors to outcomes.
+- [ ] 2.4 Run the small and large lanes per vault on the personal server; cap open jobs at five; apply the narrow retry rule. On the grant path, learn the row and size from the broker's response head and take the lane inside the gate before a body byte is staged.
+- [ ] 2.5 Run the duplicate check on `holds_content`, join open jobs, return an existing link-only Source — re-asked at filing so a moved or deleted one is not returned — and file every link-only save as `citation-record`. `read_page` follows a queued write to its settled outcome.
+- [ ] 2.6 Apply each redirect hop's and the final host's row verdict before the body is read; drop a redirect's fragment and refuse an https-to-http hop with a named reason; check the capture arguments before the job starts, refusing `document_form`, `detail` and `fetch_link` with `content` or `files`.
 
 ## 3. Cloud
 

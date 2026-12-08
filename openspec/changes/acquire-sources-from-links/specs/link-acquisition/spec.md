@@ -21,6 +21,18 @@
 - **WHEN** an agent calls `save_source(title, url, files=[])`
 - **THEN** the service treats the call as a fetch request
 
+### Requirement: A fetch call's arguments are checked before the job starts
+
+A fetch call SHALL check its capture arguments with a `content` save's checks before the job starts: `sensitivity` and `domain` take the same refusals, and `document_form` and `detail` are refused with the instruction to drop them. `fetch_link` together with `content` or `files` SHALL be refused.
+
+#### Scenario: A form on a url-only fetch
+- **WHEN** an agent calls `save_source(title, url, document_form="full-text")`
+- **THEN** the service refuses, tells the agent to drop `document_form`, and fetches nothing
+
+#### Scenario: fetch_link with content
+- **WHEN** a caller sends `fetch_link` together with `content` or `files`
+- **THEN** the service refuses the combination and fetches nothing
+
 ### Requirement: The service refuses an address it cannot fetch
 
 The service SHALL refuse an `http://` URL with "use the https address". It SHALL refuse a value that is not a URL and tell the caller to find the item's web address with its own search. It SHALL refuse a URL that carries a login with "remove the login from the address; Evermatter fetches public pages only".
@@ -84,7 +96,7 @@ A page SHALL be filed as `saved_link_only` with the reason "behind a paywall" wh
 
 ### Requirement: An acquisition ref belongs to its caller
 
-An acquisition ref SHALL be readable only by the principal that made the call, the same rule as a queued-write ref. A call whose sign-in cannot carry such a job SHALL be refused with "this sign-in cannot start a fetch that runs after the call ends". The service SHALL keep each ref for 30 days. Filing SHALL go through the normal write path. When the write store is busy, the acquisition ref SHALL report the queued-write ref that the write path returns.
+An acquisition ref SHALL be readable only by the principal that made the call, the same rule as a queued-write ref. A call whose sign-in cannot carry such a job SHALL be refused with "this sign-in cannot start a fetch that runs after the call ends". The service SHALL keep each ref for 30 days. Filing SHALL go through the normal write path. When the write store is busy, the acquisition ref SHALL report the queued-write ref and SHALL follow it to its settled outcome.
 
 #### Scenario: Another principal reads the ref
 - **WHEN** a principal other than the caller calls `read_page` on an acquisition ref
@@ -98,9 +110,13 @@ An acquisition ref SHALL be readable only by the principal that made the call, t
 - **WHEN** the job's write is queued because the write store is busy
 - **THEN** `read_page` on the acquisition ref reports the queued-write ref
 
+#### Scenario: A queued write that settles
+- **WHEN** a job closed behind a queued write and that write has since been applied
+- **THEN** `read_page` on the acquisition ref reports the write's settled outcome, not `still_working`
+
 ### Requirement: A Source that holds the content stops a second fetch
 
-The service SHALL check the canonical URL with `sources.by_url` before it fetches. A Source that holds the content SHALL answer `already_saved` with its ref. Any other Source SHALL NOT stop a fetch. A repeat that still gives a link-only result SHALL return the existing Source and SHALL NOT file a second one. A check in the `unknown` state SHALL wait inside the call's answer window, then inside a fixed budget in the job; a check still unready at the budget's end SHALL NOT stop the fetch.
+The service SHALL check the canonical URL with `sources.by_url` before it fetches. A Source that holds the content SHALL answer `already_saved`; any other SHALL NOT stop a fetch. A repeat that still gives a link-only result SHALL return the existing Source, re-asked at filing so a moved or deleted one is not returned, and SHALL NOT file a second one. An `unknown` check SHALL wait inside the call's window, then a fixed budget in the job; still unready SHALL NOT stop the fetch.
 
 #### Scenario: A link saved before without content
 - **WHEN** a URL has only a link-only Source and the caller saves it again
@@ -164,11 +180,19 @@ The service SHALL select a host row first, then a content-type row, then the fal
 
 ### Requirement: A deployment setting selects the column and its overrides
 
-A deployment setting SHALL select the column. It MAY override the state of a route or a host suffix with `off` or `link-only`. On a personal server, the setting SHALL be a service setting. On Cloud, cellctl SHALL render it for each cell or for the fleet. An override SHALL take effect without a release.
+A deployment setting SHALL select the column. It MAY override a route or a host suffix with `off` or `link-only`; a host-suffix override SHALL resolve by the longest matching suffix. On a personal server, the setting SHALL be a service setting; on Cloud, cellctl SHALL render it for each cell or for the fleet and SHALL refuse an unknown column or route name. A malformed setting SHALL fail each fetch with what to change in the diagnostics. An override SHALL take effect without a release.
 
 #### Scenario: The operator turns a route off
 - **WHEN** the operator sets an override of `page-capture` to `off` in the deployment setting
 - **THEN** a page link is refused with the reason, and no new release was installed
+
+#### Scenario: A malformed setting
+- **WHEN** the link-acquisition setting cannot be parsed
+- **THEN** each fetch reports `failed`, and the diagnostics carry the setting error and what to change
+
+#### Scenario: The longest suffix wins
+- **WHEN** the setting overrides `example.com` to `link-only` and `longer.example.com` to `off`
+- **THEN** a link to `longer.example.com` takes the `off` verdict
 
 ### Requirement: The service fetches honestly
 
@@ -177,6 +201,34 @@ Each fetch SHALL send a `User-Agent` that names Evermatter and states that it fe
 #### Scenario: robots.txt disallows the agent
 - **WHEN** a site's `robots.txt` disallows the Evermatter agent token for the path
 - **THEN** the service does not fetch the item and reports `refused` with "the site asks not to be fetched"
+
+### Requirement: robots.txt is honoured by RFC 9309
+
+The service SHALL match `robots.txt` rules as RFC 9309 defines them: `*` wildcards, `$` end anchors and the most specific rule winning. A `robots.txt` over the size bound SHALL be cut at the bound and parsed, not failed.
+
+#### Scenario: A wildcard and an anchor
+- **WHEN** `robots.txt` carries `Disallow: /*.pdf$`
+- **THEN** the service refuses `/files/paper.pdf` and may still fetch a page elsewhere
+
+#### Scenario: A more specific Disallow
+- **WHEN** `robots.txt` carries `Allow: /` before `Disallow: /private/`
+- **THEN** the service refuses `/private/post`
+
+#### Scenario: An oversized robots.txt
+- **WHEN** a `robots.txt` exceeds the size bound
+- **THEN** the service cuts it to the bound, parses it and applies its rules
+
+### Requirement: A redirect hop's host takes its row's verdict
+
+Each redirect hop's host and the final host SHALL take its row's or override's verdict before the response body is read: an `off` or `link-only` verdict ends the fetch with the row's outcome and reason. A redirect's fragment SHALL be dropped; an https-to-http hop SHALL be refused with a named reason and next step.
+
+#### Scenario: A short link onto a link-only host
+- **WHEN** a link redirects onto a host whose row or override is `link-only`
+- **THEN** the service files nothing from the page and reports `saved_link_only` with the row's reason
+
+#### Scenario: An https-to-http hop
+- **WHEN** a link's redirect targets a plain `http://` address
+- **THEN** the service refuses with the named reason and next step
 
 ### Requirement: A text and data mining reservation keeps a hosted fetch to the link
 
@@ -249,6 +301,18 @@ A `page-capture` route SHALL keep the raw HTML as the original and file its main
 #### Scenario: Existing HTML Sources keep their text
 - **WHEN** this change is installed on a vault that holds HTML Sources
 - **THEN** each existing HTML Source keeps its derived text unchanged
+
+### Requirement: Page-text extraction is bounded
+
+The serving process SHALL extract a page's main text only when the HTML is under a fixed byte budget sized for ordinary articles, and the extractor SHALL read the page's encoding from the raw response bytes. A page over the budget SHALL file its original with `text: none`, and the diagnostics SHALL name the reason.
+
+#### Scenario: A page over the extraction budget
+- **WHEN** a fetched page's HTML exceeds the extraction budget
+- **THEN** the service files the original, reports `saved` with `text: none`, and the diagnostics name the reason
+
+#### Scenario: A page in a legacy encoding
+- **WHEN** a fetched page is encoded in cp1252 or Shift_JIS
+- **THEN** the extractor reads the encoding from the raw bytes and the filed text is not garbled
 
 ### Requirement: A very long page is filed without supplied text
 
