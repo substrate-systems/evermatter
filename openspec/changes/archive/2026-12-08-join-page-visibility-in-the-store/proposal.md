@@ -56,7 +56,7 @@ None.
 
 - `video-scene-frames`: a MODIFIED copy of the requirement "Find Groups Frames Under the Parent Video" adds one exception. For a filtering caller in store mode, a withheld frame lends its parent video no match.
 
-This change archives after `make-vault-store-canonical`, because both its `canonical-vault-store` and its `epistemic-graph` delta build on specs that only that change creates.
+Its `canonical-vault-store` requirements ride the delta of `make-vault-store-canonical`, which creates that capability, and its `epistemic-graph` amendment is carried in that change's refreshed MODIFIED block.
 
 ## Impact
 
