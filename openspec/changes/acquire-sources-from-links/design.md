@@ -88,7 +88,7 @@ The `document-forms` pack gains the closed boolean attribute `holds_work_text`. 
 
 Every link-only save files with the `document_form` `citation-record`, from this change and from the link-only path of `evermatter save`. The link-only rule of `evermatter save` lives in `link-capture`. A page with no main text files a link-only Source and keeps no HTML.
 
-A Source that does not hold the content does not stop a fetch. When a repeat fetch still gives a link-only result, the call returns the existing Source and files no second one. A lookup in the `unknown` state waits inside the call's answer window for the index to come up — the catalogue is only cold in the first seconds after a start. When the window ends with the check still unready, the call keeps the job running, and the job retries the check once before it fetches; a check still unready inside the job does not stop the fetch, since filing's own duplicate check is the backstop.
+A Source that does not hold the content does not stop a fetch. When a repeat fetch still gives a link-only result, the call returns the existing Source and files no second one. A lookup in the `unknown` state waits inside the call's answer window for the index to come up — the catalogue is only cold in the first seconds after a start. When the window ends with the check still unready, the call keeps the job running, and the job waits for the check within a small fixed budget before it fetches; byte dedup is no backstop, since two fetches of one page rarely give identical bytes. A check still unready at the budget's end does not stop the fetch, and the job's diagnostics say so.
 
 Residual risks:
 
@@ -130,7 +130,7 @@ Residual risk: a platform such as Substack also serves custom domains. A host ro
 ### D6. Honest fetching
 
 - The `User-Agent` names Evermatter and states that it fetches for one person.
-- Each request fetches one item. Besides the item, it fetches only its origin's `robots.txt` and `/.well-known/tdmrep.json`. The service does not crawl.
+- Each request fetches one item. Besides the item, it fetches only `robots.txt` and `/.well-known/tdmrep.json`: on the address's origin, and again on the final origin when a redirect crosses origins, before the body is read. The service does not crawl.
 - `robots.txt` `Disallow` for the Evermatter agent token is honoured.
 - The service never solves a bot check and never bypasses a paywall.
 - A page whose schema.org JSON-LD sets `isAccessibleForFree` to false is filed as `saved_link_only` with the reason "behind a paywall". False is the JSON boolean or the string "false" in any letter case. The service reads the property from top-level JSON-LD objects, `@graph` arrays and `hasPart` entries. It parses the JSON-LD with `json`. This reads documented structured markup, not page words.

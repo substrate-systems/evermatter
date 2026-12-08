@@ -48,3 +48,19 @@ A row that keeps `link`, or a link with no row, SHALL save a text Source. The So
 #### Scenario: A link-only save is a citation record
 - **WHEN** the command saves a link whose row keeps `link`
 - **THEN** the saved Source has the `document_form` `citation-record`
+
+### Requirement: A read-only operation finds a link that is already saved
+
+`inspect_memory` SHALL offer one read-only operation, `sources.by_url`. It SHALL return the caller-visible Sources for a canonical URL, at most five, including the owner's raw-protected ones. It SHALL also return the largest file that the service accepts. It SHALL add no public tool. The command SHALL call it before any download, and only a Source that `holds_content` SHALL stop it with "already saved". Identical bytes SHALL dedupe by hash. A matching URL SHALL NOT make two Sources duplicates.
+
+#### Scenario: A rerun finds the earlier save
+- **WHEN** a person saves a link that an owner-only Source already holds under its canonical URL
+- **THEN** the command says "already saved", names the Source and downloads nothing
+
+#### Scenario: A caller may not read the earlier save
+- **WHEN** a caller without access to raw-protected pages runs the operation
+- **THEN** the owner-only match is not disclosed
+
+#### Scenario: A link-only match does not stop the download
+- **WHEN** a Source at the link's canonical URL keeps only the link, and a person saves that link
+- **THEN** the command continues to the download
