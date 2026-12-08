@@ -2008,9 +2008,9 @@ class CollectionWriter:
                     result["next_path"] = min(consumed, previous)
                 else:
                     result["next_path"] = consumed if more else None
-        if result["next_path"] is None and batch.cut:
-            # A cut at the publication step left pages pending: this pass is not finished, and
-            # resuming after `consumed` would skip the pending page at or behind it.
+        if batch.cut:
+            # A cut at the publication step left this window's pages pending: resume at the window's
+            # start, since resuming after `consumed` would skip them, and None would count a finished pass.
             result["next_path"] = after or ""
         return result
 

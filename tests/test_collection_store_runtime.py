@@ -668,6 +668,29 @@ def test_a_window_cut_at_publication_reports_an_unfinished_pass(runtime, monkeyp
             "SELECT COUNT(*) FROM projection_state WHERE state='pending'").fetchone() == (0,)
 
 
+def test_a_one_row_window_cut_at_publication_is_published_by_the_rest_of_the_pass(runtime, monkeypatch):
+    # The serving loop's windows hold one row, so a cut page usually has pending rows after it.
+    paths = _pending_item_views(runtime, monkeypatch)
+    assert len(paths) >= 2
+    cut = threading.Event()
+    stage_all = views.PublicationBatch.stage_all
+
+    def cut_at_publication(batch):
+        stage_all(batch)
+        cut.set()
+
+    with runtime.manager.consistency_guard(runtime.root), preview_store(runtime.root, runtime) as writer:
+        with monkeypatch.context() as publication:
+            publication.setattr(views.PublicationBatch, "stage_all", cut_at_publication)
+            after = writer.reconcile_views(limit=1, pending_only=True, stop=cut.is_set)["next_path"]
+        for _ in range(4 * len(paths)):
+            if after is None:
+                break
+            after = writer.reconcile_views(limit=1, after=after, pending_only=True)["next_path"]
+        assert after is None
+        assert all((runtime.root / path).exists() for path in paths)
+
+
 def test_shutdown_leaves_the_released_head_in_the_store_file_while_another_reader_is_open(runtime, tmp_path):
     """Defect: another process holding the live store open at a clean shutdown keeps the acknowledged
     commits in the WAL only, so a copy of collections.sqlite alone lacks the head the lease was released at."""
