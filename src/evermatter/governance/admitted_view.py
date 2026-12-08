@@ -31,6 +31,7 @@ import json
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     import sqlite3
 
 
+@dataclass(frozen=True, slots=True)
 class PageCut:
     """The stored pages that one floor of a request's view admits, and a digest of their paths (D9).
 
@@ -50,11 +52,9 @@ class PageCut:
     reader keeps for it.
     """
 
-    __slots__ = ("paths", "_digest")
-
-    def __init__(self, paths: frozenset[str]) -> None:
-        self.paths = paths
-        self._digest: str | None = None
+    paths: frozenset[str]
+    # The digest sorts the whole set, so it stays lazy; only that private cache may change after construction.
+    _digest: str | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def digest(self) -> str:
@@ -63,7 +63,8 @@ class PageCut:
         digest = self._digest
         if digest is None:
             text = "\0".join(sorted(self.paths)).encode("utf-8", "surrogatepass")
-            digest = self._digest = hashlib.blake2b(text, digest_size=16).hexdigest()
+            digest = hashlib.blake2b(text, digest_size=16).hexdigest()
+            object.__setattr__(self, "_digest", digest)
         return digest
 
 
