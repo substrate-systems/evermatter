@@ -814,3 +814,101 @@ def test_reboot_resume_uses_persistent_state_without_repeating_handoffs(
             contents = path.read_text(encoding="utf-8")
             for sentinel in SENTINELS:
                 assert sentinel not in contents
+
+
+def _without_state_dir(arguments: list[str]) -> list[str]:
+    result: list[str] = []
+    skip = False
+    for item in arguments:
+        if skip:
+            skip = False
+            continue
+        if item == "--state-dir":
+            skip = True
+            continue
+        result.append(item)
+    return result
+
+
+def _with_versions(arguments: list[str], previous: str, version: str) -> list[str]:
+    result = list(arguments)
+    result[result.index("--previous-version") + 1] = previous
+    result[result.index("--version") + 1] = version
+    return result
+
+
+def test_keyed_state_dirs_allow_the_next_rotation(tmp_path: Path, shm_workdir: Path) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    xdg = tmp_path / "xdg-state"
+    env = {**_tool_stubs(tmp_path), "XDG_STATE_HOME": str(xdg)}
+    args = _without_state_dir(_base_args(repo, shm_workdir, node))
+    first_args = _with_versions(args, "v2", "v3")
+    first = _invoke(["step", "06-pre-snapshot", *first_args], env)
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    old_state = xdg / "exomem/k3s-credential-rotation/v2-to-v3/rotate-k3s-credentials.state.json"
+    assert old_state.exists()
+    before = old_state.read_bytes()
+
+    next_args = _with_versions(args, "v3", "v4")
+    second = _invoke(["run", *next_args], env)
+    assert "options differ from the recorded rotation" not in second.stdout
+    assert (
+        second.returncode != 0
+    )  # the fixture has no Terraform cloud tokens; progression is enough
+    new_state = xdg / "exomem/k3s-credential-rotation/v3-to-v4/rotate-k3s-credentials.state.json"
+    assert new_state.exists()
+    assert old_state.read_bytes() == before
+
+
+def test_default_state_dir_is_keyed_by_the_rotation_versions(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    xdg = tmp_path / "xdg-state"
+    env = {**_tool_stubs(tmp_path), "XDG_STATE_HOME": str(xdg)}
+    args = _with_versions(_without_state_dir(_base_args(repo, shm_workdir, node)), "v2", "v3")
+    result = _invoke(["step", "06-pre-snapshot", *args], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        xdg / "exomem/k3s-credential-rotation/v2-to-v3/rotate-k3s-credentials.state.json"
+    ).exists()
+    assert not (xdg / "exomem/k3s-credential-rotation/rotate-k3s-credentials.state.json").exists()
+
+
+def test_status_needs_versions_unless_state_dir_is_explicit(tmp_path: Path) -> None:
+    xdg = tmp_path / "xdg-state"
+    keyed = xdg / "exomem/k3s-credential-rotation/v2-to-v3"
+    keyed.mkdir(parents=True)
+    document = {
+        "schema": "exomem-k3s-credential-rotation-state-v1",
+        "version": "v3",
+        "previous_version": "v2",
+        "server": "192.0.2.10",
+        "since": "2026-01-01T00:00:00Z",
+        "completed": {"06-pre-snapshot": "2026-01-01T00:00:00Z"},
+        "written": {},
+        "options_sha256": "test",
+    }
+    (keyed / "rotate-k3s-credentials.state.json").write_text(json.dumps(document), encoding="utf-8")
+    env = {"XDG_STATE_HOME": str(xdg)}
+
+    missing = _invoke(["status"], env)
+    assert missing.returncode == 2
+    assert (
+        "status: refused (give --state-dir or --version and --previous-version)" in missing.stdout
+    )
+
+    keyed_status = _invoke(["status", "--version", "v3", "--previous-version", "v2"], env)
+    assert keyed_status.returncode == 0, keyed_status.stdout + keyed_status.stderr
+    assert "06-pre-snapshot: done" in keyed_status.stdout
+
+    explicit = tmp_path / "explicit-state"
+    explicit.mkdir()
+    empty = dict(document, completed={})
+    (explicit / "rotate-k3s-credentials.state.json").write_text(json.dumps(empty), encoding="utf-8")
+    explicit_status = _invoke(["status", "--state-dir", str(explicit)], env)
+    assert explicit_status.returncode == 0
+    assert "06-pre-snapshot: pending" in explicit_status.stdout

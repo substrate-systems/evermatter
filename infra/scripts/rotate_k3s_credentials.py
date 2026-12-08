@@ -173,6 +173,11 @@ def _state_path(work_dir: Path) -> Path:
     return work_dir / STATE_NAME
 
 
+def _default_state_root() -> Path:
+    base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+    return base / "exomem/k3s-credential-rotation"
+
+
 def _options_fingerprint(options: Options) -> str:
     comparable = {
         "version": options.version,
@@ -1122,12 +1127,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--server", required=True)
     parser.add_argument("--since", required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument(
-        "--state-dir",
-        type=Path,
-        default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-        / "exomem/k3s-credential-rotation",
-    )
+    parser.add_argument("--state-dir", type=Path, default=None)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--node-command", default="")
     parser.add_argument("--escrow-source", default="sops")
@@ -1147,12 +1147,9 @@ def _parser() -> argparse.ArgumentParser:
     step.add_argument("step_id", choices=STEPS)
     _common(step)
     status = subparsers.add_parser("status")
-    status.add_argument(
-        "--state-dir",
-        type=Path,
-        default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-        / "exomem/k3s-credential-rotation",
-    )
+    status.add_argument("--state-dir", type=Path, default=None)
+    status.add_argument("--version")
+    status.add_argument("--previous-version")
     return parser
 
 
@@ -1180,6 +1177,8 @@ def _options(args: argparse.Namespace) -> Options:
     work_dir = args.work_dir
     work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     state_dir = args.state_dir
+    if state_dir is None:
+        state_dir = _default_state_root() / f"{args.previous_version}-to-{args.version}"
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     state_dir.chmod(0o700)
     return Options(
@@ -1202,7 +1201,16 @@ def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     args = _parser().parse_args(argv)
     if args.command == "status":
-        return _status(args.state_dir)
+        state_dir = args.state_dir
+        if state_dir is None:
+            if not args.version or not args.previous_version:
+                print("status: refused (give --state-dir or --version and --previous-version)")
+                return 2
+            if not VERSION.fullmatch(args.version) or not VERSION.fullmatch(args.previous_version):
+                print("status: refused (versions must look like v1)")
+                return 2
+            state_dir = _default_state_root() / f"{args.previous_version}-to-{args.version}"
+        return _status(state_dir)
     try:
         options = _options(args)
         _require_tmpfs(options.work_dir)
