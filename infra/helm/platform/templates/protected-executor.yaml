@@ -25,6 +25,7 @@ Secrets enter by reference only.
 {{- /* namespaces.yaml already refuses an empty edge.apiServerCidrs. */ -}}
 {{- $apiServerCidrs := .Values.edge.apiServerCidrs }}
 {{- $tlsDir := "/run/exomem/tls" }}
+{{- $contractAlerts := (.Files.Get "files/observability-v1.json" | fromJson).alerts }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -176,6 +177,52 @@ spec:
       targetPort: metrics
       protocol: TCP
 ---
+# The executor's Prometheus alerts. Their thresholds come from the observability contract, as the cell and rollout
+# alerts do; the receiver outside the platform decides delivery. The error alert counts only dependency and defect
+# outcomes, never refusals; latency uses the route histograms the process already exports.
+{{- $alertWindow := $contractAlerts.executor_alert_window_seconds | int64 }}
+{{- $errorRatio := $contractAlerts.executor_route_error_ratio }}
+{{- $latencyP95 := $contractAlerts.executor_route_latency_p95_seconds }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  groups:
+    - name: exomem-protected-executor
+      rules:
+        - alert: ExomemExecutorRouteErrors
+          expr: >-
+            (
+              sum(rate(exomem_executor_restore_permission_total{outcome=~"unavailable|failed"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_restore_permission_total[{{ $alertWindow }}s]))
+              or
+              sum(rate(exomem_executor_import_registration_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_import_registration_total[{{ $alertWindow }}s]))
+              or
+              sum(rate(exomem_executor_export_total{outcome="unavailable"}[{{ $alertWindow }}s]))
+                / sum(rate(exomem_executor_export_total[{{ $alertWindow }}s]))
+            ) > {{ $errorRatio }}
+          annotations:
+            summary: Protected executor route errors are elevated
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+        - alert: ExomemExecutorRouteLatency
+          expr: >-
+            (
+              histogram_quantile(0.95, sum(rate(exomem_executor_restore_permission_seconds_bucket[{{ $alertWindow }}s])) by (le))
+              or
+              histogram_quantile(0.95, sum(rate(exomem_executor_import_registration_seconds_bucket[{{ $alertWindow }}s])) by (le))
+              or
+              max(histogram_quantile(0.95, sum(rate(exomem_executor_export_seconds_bucket[{{ $alertWindow }}s])) by (le, step)))
+            ) > {{ $latencyP95 }}
+          annotations:
+            summary: Protected executor route latency is elevated
+            runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -251,11 +298,13 @@ spec:
                 secretKeyRef:
                   name: {{ $executor.stagingSecretName }}
                   key: keyId
+                  optional: true
             - name: EXOMEM_EXECUTOR_STAGING_APPLICATION_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ $executor.stagingSecretName }}
                   key: applicationKey
+                  optional: true
             # One value feeds this and cellctl's own setting, so a link never outlives the cellctl export row.
             - name: EXOMEM_EXPORT_TTL_HOURS
               value: {{ .Values.cellctl.exportTtlHours | quote }}

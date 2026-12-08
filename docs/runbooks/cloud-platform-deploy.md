@@ -518,8 +518,8 @@ Pod, claim, volume and LogicalVolume from the Kubernetes API with get-only acces
 6. Set `protectedExecutor.metricsScrapeNamespace` to the namespace of your metrics scraper, or leave it empty to admit none.
 7. When `cellOperations.allowProtectedExports` is `true`, also create the Secret `protectedExecutor.stagingSecretName`
    in the executor namespace, with the `executor_staging` key's fields `keyId` and `applicationKey`. The Pod mounts it
-   only with the switch on; a missing Secret then keeps the whole Pod from starting — the export, restore and
-   registration routes all stay down, and `kubectl describe pod` names the Secret in a `CreateContainerConfigError`.
+   only with the switch on. If the Secret is missing, the executor still serves restore and registration while every
+   export step answers `EXPORT_EXECUTOR_STAGING_UNAVAILABLE`; create the Secret and roll the executor again.
 8. Render and apply the release. The executor becomes Ready.
 
 A faulty kubelet or storage driver that mounts another volume than the Pod's claim names is outside this design.
@@ -1107,6 +1107,13 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 | `cloud-rollout-held` | A cell's upgrade or restore hold is older than `alerts.rollout_held_warn_seconds` | Find the cell in cellctl's log (`grep cloud-rollout-held`). Check its pod and its backup or restore Job with `kubectl -n exo-cell-<cell id> get pods,jobs` |
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
+
+### Respond to a protected-executor alert
+
+| Alert | Meaning | Step |
+|---|---|---|
+| `ExomemExecutorRouteErrors` | More than `alerts.executor_route_error_ratio` of the executor's restore, registration or export answers over `alerts.executor_alert_window_seconds` were `unavailable` or `failed` | Read the executor log (`kubectl -n exomem-protected-executor logs deployment/exomem-protected-executor`). Check the control database, the Kubernetes API and Substrate first; for export-only errors check the staging Secret and bucket as "Enable the protected executor" says. Correct the dependency, then roll the executor |
+| `ExomemExecutorRouteLatency` | The executor's p95 route latency over `alerts.executor_alert_window_seconds` is above `alerts.executor_route_latency_p95_seconds` | Check the same dependencies and the executor's CPU use. A relay under export load is capacity, not an attack: raise `protectedExecutor.resources` or reduce concurrent exports after measuring the relay |
 
 ### Find the cells pinned off the fleet image
 

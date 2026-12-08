@@ -206,6 +206,8 @@ def test_the_protected_export_settings_reach_the_executor_and_cellctl_as_one_set
     keys = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in executor["env"] if "secretKeyRef" in e.get("valueFrom", {})}
     assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ID_ENV)]["key"] == "keyId"
     assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ENV)]["key"] == "applicationKey"
+    assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ID_ENV)]["optional"] is True
+    assert keys[_chart_name(cloud_executor_service.STAGING_KEY_ENV)]["optional"] is True
 
 
 def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_three_jobs_and_their_one_projection() -> None:
@@ -224,3 +226,18 @@ def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_thre
     off = _find(_helm_template(), "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
     assert _squashed("'audience': dyn(" + json.dumps(audience)) not in _squashed(
         "".join(v["expression"] for v in off["spec"]["variables"]))
+
+
+def test_a_namespace_enrolled_for_protected_exports_refuses_the_legacy_plaintext_export_job() -> None:
+    """Defect: enrolment labels the namespace, but admission still lets cellctl start the plaintext upload there,
+    so the controller can read the export it was meant to lose."""
+    documents = _helm_template(*EXPORTS)
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+
+    refusal = [v for v in policy["spec"]["validations"] if "legacy plaintext export" in v["message"]]
+
+    assert len(refusal) == 1
+    expression = _squashed(refusal[0]["expression"])
+    assert _squashed("variables.protectedExportsNamespace") in expression
+    assert _squashed("variables.protectedExport") in expression
+    assert _squashed("variables.podLabels[?'exomem.io/cell-job'].orValue('') != 'export'") in expression

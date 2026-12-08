@@ -47,7 +47,7 @@ from .cloud_executor_db import executor_pool
 from .cloud_export_attempts import ExportAttempts
 from .cloud_export_executor import Outcome as ExportOutcome
 from .cloud_export_executor import ProtectedExports
-from .cloud_export_protocol import EXPORT_PATH, PRESIGN_MAX_SECONDS
+from .cloud_export_protocol import EXPORT_PATH, PHASE_STEPS, PRESIGN_MAX_SECONDS
 from .cloud_export_storage import ExportStorage, staging_client
 from .cloud_export_sweeper import ExportSweeper, SweepResult
 from .cloud_import_registration import (
@@ -146,6 +146,7 @@ class StagingConfig:
     key_id: str
     key_secret: str
     export_ttl_hours: int
+    available: bool = True
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> StagingConfig | None:
@@ -161,7 +162,12 @@ class StagingConfig:
         # The provider's presign maximum is seven days; the chart's guard states the same bound.
         if not (hours.isascii() and hours.isdecimal() and 1 <= int(hours) <= PRESIGN_MAX_SECONDS // 3600):
             raise ServiceConfigError(f"{EXPORT_TTL_ENV} must be a whole number of hours within the presign maximum")
-        return cls(endpoint, bucket, setting(env, STAGING_KEY_ID_ENV), setting(env, STAGING_KEY_ENV), int(hours))
+        # The two key fields arrive together from one Secret. When that Secret is absent the executor must still
+        # serve restore and registration; the export routes then answer unavailable until the next rollout.
+        key_id, key_secret = env.get(STAGING_KEY_ID_ENV, ""), env.get(STAGING_KEY_ENV, "")
+        if (key_id == "") != (key_secret == ""):
+            raise ServiceConfigError(f"{STAGING_KEY_ID_ENV} and {STAGING_KEY_ENV} must arrive together")
+        return cls(endpoint, bucket, key_id, key_secret, int(hours), bool(key_id))
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,6 +427,22 @@ def build_export_routes(
     return exports.routes(), ExportSweeper(attempts, storage, report=metrics.swept_pass)
 
 
+def unavailable_export_routes(registry: prometheus_client.CollectorRegistry) -> list[Route]:
+    """The export protocol's answer while the staging key is absent: a clear retryable refusal on every step."""
+    metrics = _ExportMetrics(registry)
+
+    def route(step: str) -> Route:
+        async def unavailable(_request: Request) -> Response:
+            started = time.monotonic()
+            metrics.observe(step, ExportOutcome.UNAVAILABLE, time.monotonic() - started, 0)
+            return JSONResponse({"code": "EXPORT_EXECUTOR_STAGING_UNAVAILABLE"}, status_code=503,
+                                headers={**_NO_STORE, "Retry-After": "30"})
+
+        return Route(f"{EXPORT_PATH}/{step}", unavailable, methods=["POST"])
+
+    return [route(step) for steps in PHASE_STEPS.values() for step in steps]
+
+
 def build_issuer(
     config: ExecutorConfig, *, pool: asyncpg.Pool, kubernetes_api: httpx.AsyncClient, substrate: httpx.AsyncClient,
 ) -> RestorePermissionIssuer:
@@ -468,12 +490,15 @@ async def serve(config: ExecutorConfig) -> None:
         # The listener loads its certificate again when cert-manager rewrites the files.
         background = [asyncio.create_task(reload_when_rewritten(own, lambda: listener_context.load_cert_chain(*own)))]
         if config.staging is not None:
-            export_routes, sweeper = build_export_routes(
-                config, config.staging, attempts=ExportAttempts(pool), kubernetes_api=kubernetes_api, relay=relay,
-                registry=prometheus_client.REGISTRY,
-            )
+            if config.staging.available:
+                export_routes, sweeper = build_export_routes(
+                    config, config.staging, attempts=ExportAttempts(pool), kubernetes_api=kubernetes_api, relay=relay,
+                    registry=prometheus_client.REGISTRY,
+                )
+                background.append(asyncio.create_task(sweeper.run()))
+            else:
+                export_routes = unavailable_export_routes(prometheus_client.REGISTRY)
             routes += export_routes
-            background.append(asyncio.create_task(sweeper.run()))
         app = executor_app(*routes)
         prometheus_client.start_http_server(METRICS_PORT, registry=prometheus_client.REGISTRY)
         await server(app, listener_context, port=LISTEN_PORT, concurrency=_LISTENER_CONCURRENCY).serve()

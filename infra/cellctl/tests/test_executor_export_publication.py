@@ -46,7 +46,7 @@ from evermatter.cloud_export_protocol import (
     WORKER_SERVICE_ACCOUNT,
     pod_name_prefix,
 )
-from evermatter.cloud_export_storage import UploadedPart
+from evermatter.cloud_export_storage import StorageUnavailable, UploadedPart
 from evermatter.cloud_export_sweeper import ExportSweeper
 from evermatter.cloud_storage_binding import StorageBindings
 from starlette.applications import Starlette
@@ -594,3 +594,74 @@ async def test_one_addresss_forged_calls_past_its_per_client_cap_answer_busy(cel
         world.kube.review_gate.set()
         replies = await asyncio.gather(*held)
         assert [reply.status_code for reply in replies] == [401] * len(held)
+
+
+async def test_a_repeated_part_read_does_not_rewrite_the_attempt_row(cell_db) -> None:
+    async with _world(cell_db) as world:
+        pause, upload = uuid4(), uuid4()
+        world.kube.run_pod(PAUSE_PHASE, pause)
+        assert (await world.call(ADMIT, pause)).status_code == 200
+        assert (await world.call(CAPTURE, pause)).status_code == 200
+        assert (await world.call(PART, upload, {"part": 1})).status_code == 200
+        before = (await world.owner(
+            "SELECT xmin FROM exomem_cloud_export_attempts WHERE export_id = $1", world.export_id,
+        ))[0]["xmin"]
+
+        repeated = await world.call(PART, upload, {"part": 2})
+
+        after = (await world.owner(
+            "SELECT xmin FROM exomem_cloud_export_attempts WHERE export_id = $1", world.export_id,
+        ))[0]["xmin"]
+        assert repeated.status_code == 200
+        assert after == before, "a repeat must not leave a dead tuple behind"
+
+
+async def test_a_removal_that_keeps_failing_backs_off_instead_of_holding_back_newer_removals() -> None:
+    exports = [(uuid4(), "cell") for _ in range(21)]
+    newest = str(exports[-1][0])
+    failing = {export_id for export_id, _ in exports[:-1]}
+
+    class Attempts:
+        async def end_unpublished_due(self) -> int:
+            return 0
+
+        async def end_published_due(self) -> int:
+            return 0
+
+        async def unremoved(self, excluding=()):
+            excluded = set(excluding)
+            return [pair for pair in exports if pair[0] not in excluded][:20]
+
+        async def mark_removed(self, export_ids) -> None:
+            for export_id in export_ids:
+                exports.remove(next(pair for pair in exports if pair[0] == export_id))
+
+        async def unpurged_cells(self):
+            return []
+
+        async def mark_purged(self, cell_ids) -> None:
+            pass
+
+        async def overdue(self, grace_seconds):
+            return 0, 0
+
+    class Storage:
+        def __init__(self) -> None:
+            self.removed = []
+
+        async def remove_key(self, cell_id, export_id) -> None:
+            if uuid.UUID(export_id) in failing:
+                raise StorageUnavailable("fixture storage unavailable")
+            self.removed.append(export_id)
+
+        async def purge_prefix(self, cell_id) -> bool:
+            return True
+
+    storage = Storage()
+    sweeper = ExportSweeper(Attempts(), storage, period=1.0)  # type: ignore[arg-type]
+
+    first = await sweeper.run_once()
+    second = await sweeper.run_once()
+
+    assert first.removed == 0
+    assert second.removed == 1 and storage.removed == [newest]

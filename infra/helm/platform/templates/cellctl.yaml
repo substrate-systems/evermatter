@@ -1461,6 +1461,13 @@ spec:
         variables.podSpec.?serviceAccountName.orValue('') != 'exomem-export-worker'
         {{- end }}
       message: Only a protected export Job in a namespace that enrolment labelled may take the export worker account and its executor credential.
+    # Enrolment replaces the plaintext export path in a labelled namespace. A Job labelled as the legacy upload
+    # there may exist only as the protected upload, which the export worker account and projection already pin.
+    - expression: >-
+        !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
+        !variables.protectedExportsNamespace || variables.protectedExport ||
+        variables.podLabels[?'exomem.io/cell-job'].orValue('') != 'export'
+      message: A namespace enrolled for protected exports admits no legacy plaintext export Job.
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $preparationRoles }}) ||
