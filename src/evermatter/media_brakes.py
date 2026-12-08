@@ -68,10 +68,11 @@ _DEFAULT_MARGIN_MIB = 128
 # The service-v1 profile's 80% cgroup peak gate (add-cloud-service-resource-policy).
 _DEFAULT_ADMISSION_FRACTION = 0.80
 # The image-view decode budget, reserved for the `images` engine's bounded child
-# (`show-preserved-images-to-agents` D1): it is the child's whole memory cap, margin
-# included, measured to cover the MAX_DECODE_PIXELS ceiling with margin. cellctl's
-# manifests.IMAGE_VIEW_MEMORY_MIB raises the cell pod's request and limit by the same
-# amount, so the reservation is scheduler-visible and the child may not exceed it.
+# (preserved-image-access, "Agents see stored images as image content"): it is the
+# child's whole memory cap, margin included, measured to cover the MAX_DECODE_PIXELS
+# ceiling with margin. cellctl raises the cell pod's request and limit by this budget
+# divided by the admission fraction, so the reservation is scheduler-visible and the
+# child may not exceed it.
 IMAGES_VMDATA_MIB = 1024
 # Percent of the last 10 s that tasks stalled on memory; 10% is sustained reclaim,
 # well above the idle cell's ~0%, and below the stalls that precede an OOM kill.
