@@ -646,6 +646,28 @@ def test_cancelled_reconcile_continuation_keeps_the_unfinished_path(runtime, mon
         assert writer.connection.execute("SELECT COUNT(*) FROM txns").fetchone() == (3,)
 
 
+def test_a_window_cut_at_publication_reports_an_unfinished_pass(runtime, monkeypatch):
+    paths = _pending_item_views(runtime, monkeypatch)
+    cut = threading.Event()
+    stage_all = views.PublicationBatch.stage_all
+
+    def cut_at_publication(batch):
+        stage_all(batch)
+        cut.set()
+
+    with runtime.manager.consistency_guard(runtime.root), preview_store(runtime.root, runtime) as writer:
+        with monkeypatch.context() as publication:
+            publication.setattr(views.PublicationBatch, "stage_all", cut_at_publication)
+            result = writer.reconcile_views(pending_only=True, stop=cut.is_set)
+        assert result["next_path"] == "" and "projection_pending" in result["warnings"]
+        assert not any((runtime.root / path).exists() for path in paths)
+        writer.reconcile_views(after=result["next_path"], pending_only=True)
+        writer.reconcile_views(pending_only=True)
+        assert all((runtime.root / path).exists() for path in paths)
+        assert writer.connection.execute(
+            "SELECT COUNT(*) FROM projection_state WHERE state='pending'").fetchone() == (0,)
+
+
 def test_shutdown_leaves_the_released_head_in_the_store_file_while_another_reader_is_open(runtime, tmp_path):
     """Defect: another process holding the live store open at a clean shutdown keeps the acknowledged
     commits in the WAL only, so a copy of collections.sqlite alone lacks the head the lease was released at."""
