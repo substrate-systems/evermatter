@@ -344,12 +344,20 @@ def _outcome(lane: str, saved_to: dict | None, resumable: bool, resumable_hold: 
     return "The file is not kept yet; it is kept once it is sent and saved."
 
 
+#: What a destination upload's terminal and waiting states mean, repeated where the reply names them.
+_STATUS_ENDINGS = (
+    "`saved` means the file is kept; cite it. `held` means the bytes are held until `hold_until`; run the redeem "
+    "step that `next` names. `waiting` means the server retries the save; run `check` again. `unknown` means the "
+    "save may have landed; check whether the file is already kept before resending."
+)
+
+
 def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
     return {"step": "status", "tool": "inspect_memory",
             "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
-            "text": ("Read this upload's state at any time, for example after the person opens the link. Once the "
-                     "file is kept, `state` is `saved` and `receipt` names the stored file and its `hash`.")}
+            "text": ("Read this upload's state at any time, for example after the person opens the link. "
+                     + _STATUS_ENDINGS)}
 
 
 def _import_steps(token: str, endpoint: str, *, filename: str | None = None) -> list[dict]:
@@ -393,6 +401,7 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
 
 def _session_steps(
     endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
+    end_states: str = "",
 ) -> list[dict]:
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
@@ -415,6 +424,7 @@ def _session_steps(
     # A part that does not move the offset was refused: show the server's answer and stop with an error.
     stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
     arrival = f" {arrival}" if arrival else ""
+    end_states = f" {end_states}" if end_states else ""
     fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
     if lane in upload_tokens.UPLOAD_LANES:
         # The lanes that `evermatter attach` sends; it refuses an import ticket.
@@ -448,8 +458,8 @@ def _session_steps(
         {"step": "check",
          "text": ("Read the upload's state, with <location> and <secret> filled in. Repeat it every few seconds until "
                   f"`state` is `committed`; then its `receipt` {last}. A `failed` state names why in `code` and "
-                  "`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
-                  "the send line again, which prints why the server refuses a part."),
+                  f"`reason`. A `receiving` state whose `offset` stays below `length` is still waiting for parts: run "
+                  f"the send line again, which prints why the server refuses a part.{end_states}"),
          "shell": f"curl -sS {tus} {secret} {url}"},
     ]
 
@@ -638,7 +648,7 @@ def prepare_upload(
                 last = "is the saved file: its stored_path, hash and `cite` wikilink"
                 arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
                            "`saved`, with the stored file's hash. A `waiting` status means every byte arrived and the "
-                           "save waits: `reason` says why, and `retry` says what retries it.")
+                           "save waits: `reason` says why, and `retry` says what retries it. " + _STATUS_ENDINGS)
             elif lane == held_uploads.IMPORT_LANE:
                 last = "says the archive is held for the import step"
             elif resumable_hold:
@@ -650,7 +660,7 @@ def prepare_upload(
                 last = "names the kept Source"
                 arrival = "The server keeps the Source as its last part arrives."
             steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last,
-                                   arrival=arrival)
+                                   arrival=arrival, end_states=_STATUS_ENDINGS if saved_to is not None else "")
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token, endpoint)[1])
             elif resumable_hold and saved_to is None:

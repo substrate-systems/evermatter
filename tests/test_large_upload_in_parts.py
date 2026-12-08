@@ -337,6 +337,54 @@ def test_a_parked_save_on_arrival_reads_waiting_until_it_is_saved(upload_env, tm
 
 
 @needs_shell
+def test_a_retryable_save_on_arrival_waits_then_reads_saved(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a transient save failure reported as saved, or left failed after the cause clears."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 3600.0)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    from evermatter.cli_ops import OpError
+
+    preserve = commands.op_preserve_artifacts
+    refused = []
+
+    def busy_once(*args, **kwargs):
+        if not refused:
+            refused.append(True)
+            raise OpError("COLLECTION_STORE_BUSY", "the collection store is busy")
+        return preserve(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "op_preserve_artifacts", busy_once)
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        _shell(steps["send"]["shell"], listener, file=str(original), **session)
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(steps["check"]["shell"], listener, **session)))["state"] != "retryable":
+            assert state["state"] not in ("committed", "failed") and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+        with principal.request_scope(who):
+            waiting = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+        assert (waiting["state"], waiting["code"]) == ("waiting", "COLLECTION_STORE_BUSY")
+        assert "check" in waiting["retry"]
+
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(steps["check"]["shell"], listener, **session)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    assert status["state"] == "saved"
+    assert status["receipt"]["hash"] == hashlib.sha256(_DATA).hexdigest()
+    assert not {"code", "reason", "retry"} & status.keys()
+
+
+@needs_shell
 def test_a_parked_save_on_arrival_that_expires_reads_failed(upload_env, tmp_path, monkeypatch):  # noqa: F811
     """Catches a waiting status that outlives its expired session instead of saying that nothing was kept."""
     vault, who, *_, receiver = upload_env

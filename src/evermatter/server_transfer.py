@@ -826,6 +826,12 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         # The save may have committed before the break, so its status is unknown, as for a one-shot send.
         upload_handoff.update_status(vault_root, key, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
+    save_reply = saved.get("save") if isinstance(saved, Mapping) else None
+    if (isinstance(save_reply, Mapping) and save_reply.get("state") == "failed"
+            and upload_sessions.retries_itself(str(save_reply.get("code")))):
+        raise upload_sessions.CommitFailed(
+            str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
+            retryable=True)
     _record_send_outcome(vault_root, key, 201, saved)
     return saved
 
@@ -1239,6 +1245,8 @@ def _record_send_outcome(vault_root: Path, key: str, status: int, body: dict, *,
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if body["save"].get("state") == "unknown" else "held"
         fields: dict[str, Any] = {"state": state, "code": body["save"].get("code")}
+        if body.get("next") is not None:
+            fields["next"] = body["next"]
         if body.get("file") is not None:
             fields["file"] = body["file"]
         if isinstance(body["save"].get("diagnostics"), Mapping):
