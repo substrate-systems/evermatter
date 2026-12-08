@@ -604,6 +604,7 @@ def resolve_invocation(
     strict: bool = True,
     subject: str | None = None,
     sibling: str | None = None,
+    operation_label: str | None = None,
 ) -> tuple[Command, dict[str, typing.Any]]:
     """Resolve one public call to its command and the arguments a direct call would carry.
 
@@ -616,6 +617,7 @@ def resolve_invocation(
     is the server's `strict_input_validation`, which FastMCP applies to the grouped call.
     `subject` is how a type refusal names the call, for a caller whose tool is not the rendering.
     `sibling` is the tool that such a caller sends the operation's other side to, which a wrong-side refusal names.
+    `operation_label` is the public operation name that caller gave, when it differs from the rendering's kind.
 
     Raises the command's own refusal for arguments the rendering does not carry, and
     `UnresolvedInvocation` for a name nothing resolves: a name that routes no call
@@ -675,7 +677,8 @@ def resolve_invocation(
                     flat.setdefault(constraint.path[0], constraint.value)
     try:
         return _resolve_rendered(command, rendering, arguments, carried, tool_arguments,
-                                 parsed, strict=strict, subject=subject, sibling=sibling)
+                                 parsed, strict=strict, subject=subject, sibling=sibling,
+                                 operation_label=operation_label)
     except OpError as error:
         error.command = command
         error.arguments = flat
@@ -683,8 +686,66 @@ def resolve_invocation(
         raise
 
 
+_MISSING_ARGUMENT = object()
+
+
+def _argument_path_value(arguments: Mapping[str, typing.Any], path: tuple[str, ...]) -> object:
+    current: object = arguments
+    for part in path:
+        if not isinstance(current, Mapping) or part not in current:
+            return _MISSING_ARGUMENT
+        current = current[part]
+    return current
+
+
+def _json_literal(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _join_clauses(parts: list[str]) -> str:
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
+def _selection_guidance(rendering, kind: str, fields: Mapping[str, typing.Any]) -> tuple[str, str] | None:
+    """The current constraint state and the change that admits this rendering's nearest variant."""
+    variants = [variant for variant in rendering.variants if variant.kind == kind]
+    if not variants:
+        return None
+
+    def failed_constraints(variant) -> tuple[operation_entries.LiteralConstraint, ...]:
+        return tuple(constraint for constraint in variant.constraints if not constraint.matches(fields))
+
+    variant = min(variants, key=lambda item: len(failed_constraints(item)))
+    failed = failed_constraints(variant)
+    if not failed:
+        return None
+    aliases = {leaf: wire for wire, leaf in rendering.field_aliases}
+    states = []
+    changes = []
+    for constraint in failed:
+        wire_path = (aliases.get(constraint.path[0], constraint.path[0]), *constraint.path[1:])
+        path_text = ".".join(wire_path)
+        constraint_text = _json_literal(constraint.value)
+        current = _argument_path_value(fields, constraint.path)
+        if current is _MISSING_ARGUMENT:
+            required = "" if constraint.value is None else f"={constraint_text}"
+            states.append(f"without {path_text}{required}")
+        elif current is None or isinstance(current, (bool, int, float, str)):
+            states.append(f"with {path_text}={_json_literal(current)}")
+        else:
+            states.append(f"with {path_text} set")
+        if constraint.allow_omitted or constraint.implied:
+            changes.append(f"leave out {path_text}")
+        else:
+            changes.append(f"set {path_text}={constraint_text}")
+    return _join_clauses(states), _join_clauses(changes)
+
+
 def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, parsed, *, strict, subject=None,
-                      sibling=None):
+                      sibling=None, operation_label=None):
     """Validate business fields after the public discriminator selects its command."""
     from .cli_ops import argument_misfit_text
 
@@ -706,7 +767,14 @@ def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, pa
             # surface, and a grouped call names the rendering.
             to = sibling or ("/".join(capabilities.active_tools(command.name, other_side.effect))
                              if capabilities.current_tool_shape() != "grouped" else "") or other_side.name
-            rules.refuse(f"{kind} is not a {rendering.effect} operation: send it to {to}")
+            guidance = _selection_guidance(rendering, kind, fields)
+            kind_text = operation_label or kind
+            if guidance is None:
+                rules.refuse(f"{kind_text} is not a {rendering.effect} operation: send it to {to}")
+            state, change = guidance
+            rules.refuse(
+                f"{kind_text} {state} is a {other_side.effect} operation: send it to {to}, or {change} here instead."
+            )
         if hint := rendering.constraint_hint(kind):
             rules.refuse(hint)
         rules.refuse(f"{subject or rendering.name} takes {label} as one of: {', '.join(rendering.kinds)}")
