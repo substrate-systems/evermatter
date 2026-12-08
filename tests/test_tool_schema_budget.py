@@ -130,10 +130,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # profiles, and the two doors list `schema.bind_project`, `schema.unbind_project` and `schema.preview_binding`. The
 # wire measures 36,412 B; the total, `recall_context` and `inspect_memory` round up to 10.
 # With `add_record.held` and the `evermatter://` save_episode wording from main, the total rounds the wire up to 10.
+# `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
+# 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the total rounds
+# the merged wire up to 10.
 # The write door's `maintenance.collections` operation, the owner's import of a file collection into the store
-# (make-vault-store-canonical D16), added 26 B to manage_memory; the wire measures 36,541 B with
-# main's changes, and the total rounds it up to 10.
-TOTAL_BUDGET = 36_550
+# (make-vault-store-canonical D16), adds to manage_memory; the total rounds the merged wire up to 10.
+TOTAL_BUDGET = 37_010
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -178,7 +180,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
+    "upload_files": 2260,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

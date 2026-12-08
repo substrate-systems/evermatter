@@ -4,11 +4,11 @@ OpenSpec join-page-visibility-in-the-store, D9. A trusted view reads a protected
 for governance kernel reads, background builders, writers with their existence and integrity checks, and reads of
 paths that the caller names; no request's visibility cuts them. Only this module hands out their names, through
 `name` and `source`, so a grep for `trusted_views.`, `_trusted(` and the wrappers of `source` (`trusted_source(` for
-the graph readers, `unit_source(` and `edge_source(` for the unit readers) lists every reader that bypasses the
-governed page views. A trusted read that serves a caller returns paths for the terminal postfilter to decide, so a
-reader that counts pages for a caller filters each row before it counts. A name is random for each connection, and
-the store guard (`vault_store.store_guard`) lets a read of a protected table pass only through the connection's inner
-view or one of these.
+the graph readers, `unit_source(` and `edge_source(` for the unit readers, `lexical_source(` for the lexical
+catalogue) lists every reader that bypasses the governed page views. A trusted read that serves a caller returns paths
+for the terminal postfilter to decide, so a reader that counts pages for a caller filters each row before it counts. A
+name is random for each connection, and the store guard (`vault_store.store_guard`) lets a read of a protected table
+pass only through the connection's inner view or one of these.
 """
 
 from __future__ import annotations
