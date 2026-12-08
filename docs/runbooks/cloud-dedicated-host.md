@@ -1018,18 +1018,125 @@ those disks. Unless the wipe is confirmed,
 
 ## Rotate the server token and etcd upload key
 
-Operator-only, outside any agent session. This procedure depends on the separate credential-custody programme: root SSH must have left agent enrolment and the SOPS age identity must be operator-only. Set `TF_CLOUD_ORGANIZATION` and `TF_TOKEN_app_terraform_io`, use a clean worktree from `origin/main`, and use a tmpfs work directory such as `/run/user/$UID/k3s-rotation`. Non-secret resume state lives in `--state-dir` (default `~/.local/state/exomem/k3s-credential-rotation`); secrets stay only in the tmpfs work directory.
+`infra/scripts/rotate_k3s_credentials.py` rotates the K3s server token and the
+etcd snapshot upload key together, as steps 06 to 21 of one procedure. It does
+not rotate the agent token: use [Rotate the agent token](#rotate-the-agent-token)
+for that. It does not rotate a CA either.
 
-1. Search incident transcripts path-only for reads under `/var/lib/rancher/k3s/server/tls`, `/var/lib/rancher/k3s/server/cred` and `/var/lib/rancher/k3s/server/db`, using `grep -c`. A server token alone can fetch bootstrap data, including CA keys and the secrets-encryption key, from `/v1-k3s/server-bootstrap` over NetBird 6443. If CA exposure remains possible, stop and run “Rotate the client CA” and `k3s secrets-encrypt rotate-keys` as separate work; this procedure does not rotate CAs.
-2. Invoke `infra/scripts/rotate_k3s_credentials.py run` or `step <id>` with `--version`, `--previous-version`, `--server`, `--since` (the leak time checked for tampering), `--work-dir` (tmpfs secrets), `--state-dir` (persistent non-secret state), `--repo-root`, `--node-command` (JSON argv transport, default SSH as `exomem-admin` with sudo), `--escrow-source` (`sops`, or rehearsal-only `plain-dir:PATH`), `--restore-key-version`, `--group-vars` and one or more `--age-recipient` values. `status` takes `--state-dir`. Example: `infra/scripts/rotate_k3s_credentials.py run --version v2 --previous-version v1 --server <server> --since <RFC3339> --work-dir /run/user/$UID/k3s-rotation --age-recipient age1...`.
-3. Freeze production convergence in text: from step 13 until the merge, no session runs `site.yml` or a gate.
-4. When step 13 pauses, push the branch, open the selection pull request and get it reviewed, but do not merge. Resume with the same arguments.
-5. After step 12, update the key watcher pinned set as `cloud-key-custody.md` describes: replace the old upload key ID with the new one, run `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <file>`, then `gh workflow run b2-key-watcher.yml`.
-6. Immediately after step 17 succeeds, merge the pull request; nothing after step 17 can undo the rotation.
-7. After step 21, lift the freeze and run the governed gate. Expect the second pass to show no change.
-8. Only on the operator's explicit go after steps 18-21 pass, irreversibly delete the pre-rotation S3 snapshot objects in the B2 console (no etcd key has `deleteFiles`), delete the local `pre-credential-rotation` snapshot, and keep escrow of the previous version only while an S3 copy needs it.
-9. For the failure branches the script prints — wrong token, `newer than datastore` and re-save refusal — follow the failure-branch text elsewhere in this runbook.
-10. After a reboot, rerun the same command. Recorded ciphertext handoffs are accepted byte-for-byte and are not regenerated; a missing Terraform plan makes step 11 replan on the next run.
+The operator runs it outside any agent session. The rotation protects the new
+values only once root SSH has left agent enrolment and the SOPS age identity is
+in operator-only custody. Another programme owns that custody work. Until it
+lands, an agent with production access can still read the new values.
+
+The script prints one content-free line per step: its outcome, counts, HTTP
+codes and Terraform's plan summary, never a value. It keeps its non-secret step
+state on disk in `--state-dir`, and the saved Terraform plan and other secret
+temporaries only in the tmpfs `--work-dir`. A rerun with the same arguments
+skips completed steps.
+
+### Arguments
+
+The subcommands are `run` (every step not yet done), `step <id>` (one step) and
+`status` (which steps are done; takes only `--state-dir`). `run` and `step`
+take:
+
+- `--version`: the new version, for example `v3`. Every target ciphertext of
+  this version must be new.
+- `--previous-version`: the version the server runs now. Step 17 expects 401
+  for it.
+- `--server`: the server's NetBird address.
+- `--since`: an RFC 3339 time from before the leak or the last trusted
+  snapshot. Step 20 checks every snapshot object written since.
+- `--work-dir`: a tmpfs or ramfs directory, for example
+  `/run/user/$UID/k3s-rotation`. The script refuses any other filesystem.
+- `--state-dir`: where the step state lives across reboots. The default is
+  `${XDG_STATE_HOME:-~/.local/state}/exomem/k3s-credential-rotation`. Keep the
+  file after the rotation: a later restore reads step 14's time from it.
+- `--age-recipient`: an age public key that the new ciphertexts are sealed to.
+  Repeat it for each recipient. The script needs at least one, prints them all
+  before the first step, and ignores `SOPS_AGE_RECIPIENTS` in its environment.
+- `--node-command`: the transport to the server as a JSON argv list. The
+  default is `["ssh", "-T", "exomem-admin@<server>", "sudo"]`. The rehearsal
+  passes its container command.
+- `--escrow-source`: `sops` (the default) reads values from
+  `infra/secrets/escrow/`. `plain-dir:PATH` is for the rehearsal only.
+- `--restore-key-version`: the escrowed restore key version for steps 19 and 20.
+  The default is `v1`.
+- `--group-vars`: the group variables that give the S3 endpoint, region and
+  bucket. The default is `infra/ansible/group_vars/hosted_nodes.yml`.
+- `--repo-root`: the worktree. The default is the script's own checkout.
+
+### Procedure
+
+1. Search the incident transcripts for reads of the server's CA material, by
+   path only: `grep -c -E '/var/lib/rancher/k3s/server/(tls|cred|db)' <transcripts>`.
+   Expect 0.
+2. List who reaches port 6443 over NetBird. The server token alone fetches the
+   bootstrap data, CA keys and secrets-encryption key included, from
+   `/v1-k3s/server-bootstrap`. If step 1 found a read, or the token reached
+   anyone who can also reach 6443, stop. Rotate the client CA and run
+   `k3s secrets-encrypt rotate-keys` as separate work first.
+3. Create a worktree from `origin/main` and check that `git status --short`
+   prints nothing.
+4. Set `SOPS_AGE_KEY_FILE`, `TF_CLOUD_ORGANIZATION` and
+   `TF_TOKEN_app_terraform_io` in your shell.
+5. Start the rotation:
+
+   ```bash
+   infra/scripts/rotate_k3s_credentials.py run --version v3 --previous-version v2 \
+     --server <server> --since <RFC 3339 time> --work-dir "/run/user/$UID/k3s-rotation" \
+     --age-recipient <operator age public key>
+   ```
+
+   Check that the `recipients:` line names exactly the operator-only
+   recipients. If it does not, press Ctrl-C before step 06 ends.
+6. Wait for the run to stop after `step 13-select-version: done`. Steps 06 to
+   12 take the pre-rotation snapshot, escrow the new server token, wait for an
+   upload, plan and apply the upload-key replacement, and escrow the new key.
+   Step 10 refuses any plan other than `Plan: 1 to add, 0 to change, 1 to destroy.`
+7. Update the B2 key watcher's pinned set as in
+   [cloud-key-custody.md](cloud-key-custody.md). In your copy of the pinned
+   set, replace the old upload key's ID with the new one. Then run
+   `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>` and
+   `gh workflow run b2-key-watcher.yml`.
+8. Push the branch that step 13 committed, and open the selection pull request.
+   Get it reviewed, but do not merge it yet.
+9. Freeze production convergence. From now until the merge in step 11, no
+   session runs `site.yml` or a gate. The freeze is text only.
+10. Run the same command as in step 5 again. Steps 14 to 17 rotate the running
+    server token, converge the fleet, save the bootstrap data again, restart
+    the server and probe both tokens. Step 17 expects 401 for the previous
+    version and 200 for the new one.
+11. As soon as `step 17-probe-tokens: done` prints, merge the selection pull
+    request. Nothing after step 17 can undo the rotation.
+12. Let the run finish steps 18 to 21: a post-rotation snapshot, the bucket
+    check, the tamper check and the next scheduled upload. Step 21 waits for
+    the next scheduled snapshot, up to 30 minutes.
+13. Lift the freeze and run the governed gate twice. Expect the second pass to
+    report no change.
+14. Ask the operator for an explicit go to delete the pre-rotation snapshots.
+    This cannot be undone.
+15. With that go, delete the pre-rotation snapshot objects in the B2 console.
+    No etcd key has `deleteFiles`.
+16. Delete the local `pre-credential-rotation` snapshot on the server.
+17. Keep the previous version's escrow only while an S3 snapshot still needs
+    it.
+
+If a step fails, the script prints `failed` or `refused` and the next action.
+For step 14 to 16 failures (wrong token, `newer than datastore`, a re-save that
+refuses), follow the failure branches of
+[Rotate the agent token](#rotate-the-agent-token), with the server token's
+escrow files.
+
+After a reboot or a lost session, run the same command again. The state
+directory survives the reboot, so the run continues at the first step that is
+not done. A ciphertext that this rotation already wrote, with the digest the
+state file records, is kept as it is, and no new value is generated. A Terraform
+plan lost with the tmpfs makes step 11 refuse once. The next run plans again.
+
+Expected result: the run ends with `step 21-scheduled-upload: done`, and the
+governed gate's second pass reports no change. The key watcher reports
+`0 active`. The old token gets 401 and the new one 200.
 
 ## Rotate the agent token
 
