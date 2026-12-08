@@ -400,19 +400,20 @@ def test_a_hosted_cell_under_a_tdmrep_rule_keeps_only_the_link(cell, origin, upl
     assert not _pages(upload_env[0])  # the citation record alone is filed; no HTML original
 
 
-def test_a_cloud_cell_cannot_select_the_personal_column_for_a_reservation(
+def test_a_cloud_cell_refuses_a_record_reservation_column_before_fetching(
         cell, origin, upload_env, monkeypatch):
-    """The broker decides a reservation for the hosted column it serves: the cell's setting never steers it."""
+    """A hand-set column whose pack reservation is `record` is refused before the broker or origin is called."""
     _set_setting(monkeypatch, {"column": "personal"})
-    origin.serve(
-        "/.well-known/tdmrep.json", b'[{"location": "/", "tdm-reservation": 1}]', content_type="application/json")
-    origin.serve("/article", ARTICLE)
+    reserved = ARTICLE.replace(b"</head>", b'<meta name="tdm-reservation" content="1"></head>')
+    origin.serve("/article", reserved)
     cell.sign(origin.url("/article"))
 
     reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
 
-    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "this site reserves its pages")
-    assert not _pages(upload_env[0])  # the citation record alone is filed; no HTML original
+    assert (reply["outcome"], reply["reason"]) == ("failed", "this service's link-acquisition setting is malformed")
+    assert "EVERMATTER_LINK_ACQUISITION" in reply["diagnostics"]["setting"]
+    assert origin.requests == []
+    assert not _pages(upload_env[0])
 
 
 @pytest.mark.parametrize("extra", [

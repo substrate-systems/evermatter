@@ -664,11 +664,12 @@ def _stranded_open_record(
     record = link_acquisition._read(vault, job_id)
     record["state"] = "open"
     record.pop("result", None)
-    link_acquisition._write(vault, record)
-    lease = link_acquisition._lease_path(vault, job_id)
-    lease.touch()
-    moment = time.time() - lease_age
-    os.utime(lease, (moment, moment))
+    with link_acquisition._record_mutex(vault, job_id):
+        link_acquisition._write(vault, record)
+        lease = link_acquisition._lease_path(vault, job_id)
+        lease.touch()
+        moment = time.time() - lease_age
+        os.utime(lease, (moment, moment))
     return save["ref"]
 
 
@@ -733,6 +734,7 @@ def test_the_heartbeat_adopts_a_lease_that_goes_stale_after_start(upload_env, or
     monkeypatch.setattr(link_acquisition, "LEASE_HEARTBEAT_SECONDS", 0.05)
     monkeypatch.setattr(link_acquisition, "LEASE_STALE_SECONDS", 0.2)
     ref = _stranded_open_record(upload_env, monkeypatch, tmp_path, origin, lease_age=0)
+    origin.hold = threading.Event()  # the adopted fetch stays open long enough to observe it
     vault = upload_env[0]
     job_id = ref.rsplit("/", 1)[-1]
     acquirer = link_acquisition._acquirer(vault)[0]
@@ -743,6 +745,7 @@ def test_the_heartbeat_adopts_a_lease_that_goes_stale_after_start(upload_env, or
         time.sleep(0.05)
 
     assert job_id in acquirer._open
+    origin.hold.set()
     acquirer.stop(timeout=1)
 
 

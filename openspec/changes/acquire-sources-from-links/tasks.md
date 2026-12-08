@@ -38,3 +38,4 @@
 - [ ] 4.5 Before archiving, re-check the three shared link-capture requirements ("Links are fetched on the person's device", "A link that keeps only the link saves a note", "A read-only operation finds a link that is already saved") against any newer change that touches them and reconcile the wording.
 - [ ] 4.6 Deferred follow-up, not built here: apply the hosted rows to `files` handle download URLs on Cloud — that path is not checked against the rows.
 - [ ] 4.7 Deferred follow-up, not built here: a CI job that installs `media-cpu`, so the page-text happy-path tests run in CI.
+- [x] 4.8 Apply the post-review follow-up batch: Cloud refusal of record-reservation columns, reservation-action keying, final-record compare-and-write, heartbeat adoption, markup precheck, the broker slot comment and the double-fetch note.
