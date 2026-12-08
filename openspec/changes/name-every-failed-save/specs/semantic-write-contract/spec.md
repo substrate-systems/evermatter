@@ -22,13 +22,24 @@ When the compact line of an observation parses with tags or a context that its c
 
 ### Requirement: A stale prepared slot on a live page is replaced
 
-When a live page's prepared lifecycle slot matches neither its bytes nor either side of the slot, and no trash proof binds it, the next edit or observation SHALL replace the slot under the prepared guard and log one line naming page and slot. It SHALL NOT refuse every edit with `LIFECYCLE_TRANSITION_STALE`. A relocation still refuses with that code and asks for reconcile. A slot with a trash proof, and any slot of a page in the trash, SHALL keep its refusal.
+This rule covers a live page whose prepared lifecycle slot matches neither its bytes nor either slot side, with no binding trash proof. The next lifecycle transition on that page SHALL replace the slot under the prepared guard. An edit, an observation, a relation decision, or a move that carries the lifecycle SHALL each do so. The transition SHALL log one line naming page and slot. It SHALL NOT refuse every edit with `LIFECYCLE_TRANSITION_STALE`. A curation proposal or a link repoint SHALL refuse the page until reconcile. A slot with a trash proof, and any slot of a page in the trash, SHALL keep its refusal.
 
 #### Scenario: An edit replaces a stale slot
 
 - **WHEN** a live page's prepared slot matches neither its current hash nor its own sides
 - **THEN** the next edit of the page commits and the slot holds that edit's transition
 - **AND** the log holds one warning that names the page and the slot
+
+#### Scenario: A move replaces a stale slot it carries forward
+
+- **WHEN** a live page's prepared slot matches neither its current hash nor its own sides
+- **AND** a move carries that page's lifecycle forward
+- **THEN** the move commits and the slot holds the move's transition
+
+#### Scenario: A relocation proposal still refuses a stale slot
+
+- **WHEN** a curation proposal or a link repoint writes a live page with a stale slot
+- **THEN** it refuses before writing and asks for reconcile
 
 #### Scenario: A trash proof keeps the refusal
 
