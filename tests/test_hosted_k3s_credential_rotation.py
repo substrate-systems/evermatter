@@ -305,6 +305,10 @@ if "list-object-versions" in sys.argv:
     ]
     print(json.dumps({"Versions": versions, "DeleteMarkers": []}))
 elif "list-objects-v2" in sys.argv:
+    override = fixture / "aws-list-objects-v2.json"
+    if override.exists():
+        print(override.read_text())
+        raise SystemExit(0)
     contents = [
         {"Key": (item.get("spec") or {}).get("location", "").split("/", 3)[-1], "LastModified": now(), "Size": 1}
         for item in items
@@ -796,6 +800,57 @@ def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
     for token in (*full_tokens.values(), *SENTINELS):
         assert token not in output
         assert token not in state
+
+
+def _step19_result(tmp_path: Path, shm_workdir: Path, contents: list[dict[str, object]], label: str):
+    case = tmp_path / label
+    case.mkdir()
+    repo = _make_repo(case)
+    node, fixture = _make_node(case)
+    escrow = _plain_escrow(case)
+    (fixture / "aws-list-objects-v2.json").write_text(
+        json.dumps({"Contents": contents}), encoding="utf-8"
+    )
+    return _invoke(
+        [
+            "step",
+            "19-bucket-check",
+            *_base_args(repo, shm_workdir, node, escrow, state_dir=case / "state"),
+        ],
+        _tool_stubs(case),
+    )
+
+
+def test_step19_requires_the_snapshot_object_not_only_its_metadata(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    metadata_only = _step19_result(
+        tmp_path,
+        shm_workdir,
+        [{"Key": "etcd-snapshot/.metadata/post-credential-rotation-test", "Size": 1}],
+        "metadata-only",
+    )
+    assert metadata_only.returncode == 1
+
+    accepted = _step19_result(
+        tmp_path,
+        shm_workdir,
+        [
+            {"Key": "etcd-snapshot/post-credential-rotation-test", "Size": 1},
+            {"Key": "etcd-snapshot/.metadata/post-credential-rotation-test", "Size": 1},
+        ],
+        "accepted",
+    )
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert "step 19-bucket-check: done" in accepted.stdout
+
+    empty = _step19_result(
+        tmp_path,
+        shm_workdir,
+        [{"Key": "etcd-snapshot/post-credential-rotation-test", "Size": 0}],
+        "empty",
+    )
+    assert empty.returncode == 1
 
 
 def test_step17_fails_unless_the_old_token_is_refused(tmp_path: Path, shm_workdir: Path) -> None:

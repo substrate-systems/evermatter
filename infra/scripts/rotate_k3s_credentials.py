@@ -906,13 +906,20 @@ def _step19(options: Options, state: State) -> str:
     )
     document = _parse_aws_json(result)
     contents = document.get("Contents") or []
-    matches = [
-        item
-        for item in contents
-        if isinstance(item, dict)
-        and "post-credential-rotation" in str(item.get("Key", ""))
-        and int(item.get("Size", 0)) > 0
-    ]
+    prefix = "etcd-snapshot/"
+    matches = []
+    for item in contents:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("Key", ""))
+        name = key[len(prefix) :] if key.startswith(prefix) else ""
+        if (
+            name
+            and "/" not in name
+            and "post-credential-rotation" in name
+            and int(item.get("Size", 0)) > 0
+        ):
+            matches.append(item)
     if not matches:
         raise RotationError("failed", "exit 1", 1)
     return f"{len(matches)} post-rotation objects"
