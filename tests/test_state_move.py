@@ -1132,6 +1132,58 @@ def test_the_cat_fallback_parses_the_merged_unit_and_an_environment_reset(
     assert _readers() == machine.new()
 
 
+def test_a_continued_environment_line_exposes_the_pin_in_the_cat_fallback(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """systemd joins a continued directive before reading it, with comment lines inside the block ignored."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    pin = machine.old()["state"]
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\n"
+        "Environment=OTHER=1 \\\n"
+        "# a comment inside the continuation\n"
+        f"    EVERMATTER_STATE_ROOT={pin}\n"
+        "ExecStart=/venv/bin/exomem serve\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "exomem" in refusal
+    assert "environment pins the state root" in refusal
+    assert str(pin) in refusal
+    assert _readers() == machine.old()
+
+
+def test_a_continued_execstart_line_still_identifies_the_product(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A module launch split onto a continuation line still counts as the product in the cat fallback."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "helper.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/usr/bin/other\n", encoding="utf-8")
+    cat_output = (
+        "# /user-units/helper.service\n"
+        "[Service]\n"
+        "ExecStart=/venv/bin/python \\\n"
+        "    -m exomem serve\n"
+    )
+    _systemctl_cat_only(tmp_path, {"helper": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "service: helper is not running and stays stopped" in out
+    assert "service: helper is left alone" not in out
+    assert _readers() == machine.old()
+
+
 def test_a_drop_in_decides_what_the_unit_runs(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

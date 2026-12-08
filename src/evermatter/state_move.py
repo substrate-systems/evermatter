@@ -387,6 +387,26 @@ def _execstart_words(props: dict[str, list[str]]) -> list[str]:
     ]
 
 
+def _unit_logical_lines(text: str) -> list[str]:
+    """The logical lines of systemd unit text: a final unescaped backslash joins the next line as a
+    space, and whole comment lines inside such a continuation are ignored, as systemd.syntax(7) says."""
+    lines: list[str] = []
+    pending: str | None = None
+    for physical in text.splitlines():
+        if physical.lstrip().startswith(("#", ";")):
+            continue
+        current = physical if pending is None else pending + physical
+        trailing = len(current) - len(current.rstrip("\\"))
+        if trailing % 2:
+            pending = current[:-1] + " "
+            continue
+        lines.append(current)
+        pending = None
+    if pending is not None:
+        lines.append(pending)
+    return lines
+
+
 _EXEC_KEYS = ("ExecStart", "ExecStartPre", "ExecStartPost")
 
 
@@ -395,7 +415,7 @@ def _exec_vectors(text: str) -> list[list[str]]:
     each `ExecStart*` directive keeps one list, an empty `ExecStart=` line clears it, and a drop-in's
     values come after the unit file's."""
     merged: dict[str, list[list[str]]] = {key: [] for key in _EXEC_KEYS}
-    for line in text.splitlines():
+    for line in _unit_logical_lines(text):
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() not in merged:
             continue
@@ -410,7 +430,7 @@ def _exec_vectors(text: str) -> list[list[str]]:
 def _environment_words(text: str) -> list[str]:
     """The `Environment=` assignments of merged unit text: each directive appends, and an empty one resets."""
     merged: list[str] = []
-    for line in text.splitlines():
+    for line in _unit_logical_lines(text):
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() != "Environment":
             continue
@@ -536,7 +556,7 @@ def _unit_moving_args(text: str, moves: list[Move], skip_keys: tuple[str, ...] =
     directives the merged `systemctl --user show` view already covered, so a path is never reported twice.
     """
     merged: dict[str, list[str]] = {}
-    for line in text.splitlines():
+    for line in _unit_logical_lines(text):
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
             continue
@@ -817,7 +837,7 @@ def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path
                 if raw.strip():
                     found.extend(_environment_file_matches(_env_file_path(raw, unit_text=False), flag == "yes" or raw.strip().startswith("-")))
         return found
-    for line in text.splitlines():
+    for line in _unit_logical_lines(text):
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() != "EnvironmentFile":
             continue
