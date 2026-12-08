@@ -100,11 +100,15 @@ An acquisition ref SHALL be readable only by the principal that made the call, t
 
 ### Requirement: A Source that holds the content stops a second fetch
 
-The service SHALL check the canonical URL with `sources.by_url` before it fetches. A Source that holds the content SHALL answer `already_saved` with its ref. Any other Source SHALL NOT stop a fetch. A repeat that still gives a link-only result SHALL return the existing Source and SHALL NOT file a second one. A check that cannot complete SHALL answer busy with a retry hint and SHALL NOT fetch.
+The service SHALL check the canonical URL with `sources.by_url` before it fetches. A Source that holds the content SHALL answer `already_saved` with its ref. Any other Source SHALL NOT stop a fetch. A repeat that still gives a link-only result SHALL return the existing Source and SHALL NOT file a second one. A check in the `unknown` state SHALL wait inside the call's answer window; when the window ends with the check still unready, the job SHALL retry the check once before it fetches.
 
 #### Scenario: A link saved before without content
 - **WHEN** a URL has only a link-only Source and the caller saves it again
 - **THEN** the service fetches the link
+
+#### Scenario: The earlier-save check is unready at the call's window end
+- **WHEN** the `sources.by_url` lookup still answers `unknown` when the call's answer window ends
+- **THEN** the call answers `still_working` with the acquisition ref, and the job retries the check once before it fetches
 
 #### Scenario: Two calls for the same link
 - **WHEN** a second call for a URL arrives while the first fetch runs

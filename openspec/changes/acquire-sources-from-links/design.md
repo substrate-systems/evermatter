@@ -88,7 +88,7 @@ The `document-forms` pack gains the closed boolean attribute `holds_work_text`. 
 
 Every link-only save files with the `document_form` `citation-record`, from this change and from the link-only path of `evermatter save`. The link-only rule of `evermatter save` lives in `link-capture`. A page with no main text files a link-only Source and keeps no HTML.
 
-A Source that does not hold the content does not stop a fetch. When a repeat fetch still gives a link-only result, the call returns the existing Source and files no second one. A lookup in the `unknown` state answers busy with a retry hint and fetches nothing.
+A Source that does not hold the content does not stop a fetch. When a repeat fetch still gives a link-only result, the call returns the existing Source and files no second one. A lookup in the `unknown` state waits inside the call's answer window for the index to come up — the catalogue is only cold in the first seconds after a start. When the window ends with the check still unready, the call keeps the job running, and the job retries the check once before it fetches; a check still unready inside the job does not stop the fetch, since filing's own duplicate check is the backstop.
 
 Residual risks:
 
@@ -231,7 +231,7 @@ Broker changes:
 
 ### D10. Filing and the job store
 
-The job files as `evermatter save` does: a held upload, then `capture_source(files=[held], link=<record>, transcriptions=…)`, as the owner who asked.
+The job files as `evermatter save` does: a held upload, then `capture_source(files=[held], link=<record>, transcriptions=…)`, as the owner who asked. A hold is bound to a verified client session, and a caller may have none — a stdio server resolves the owner with no client binding — so the job binds its holds to the job's own identity (`link-acquire:<job id>`), which the upload store honours inside the job's scope. Custody, duplicate and expiry rules are unchanged.
 
 The job store is new. Write intake does not fit: it queues a complete save's arguments for replay, and an acquisition must fetch before it has those arguments. Filing goes through the normal write path. When the write store is busy, that path returns a queued-write ref, and the acquisition ref then reports it.
 
