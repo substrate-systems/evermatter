@@ -143,7 +143,8 @@ REATTEMPT_MAX_SECONDS = 60.0
 # These parks can resolve without another request. Other codes wait for the client, or for expiry.
 # nosemgrep: ep-word-set -- these are the vault's documented transient error codes.
 _REATTEMPT_CODES = frozenset({
-    "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING", "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
+    "EVIDENCE_OUTCOME_UNKNOWN", "MUTATION_BUSY", "COLLECTION_STORE_BUSY", "MUTATION_WARMING",
+    "UPLOAD_ORIGIN_BUSY", media_capacity.UPLOAD_SPACE_BUSY,
 })
 _now = time.time
 
