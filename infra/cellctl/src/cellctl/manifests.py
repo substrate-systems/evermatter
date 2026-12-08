@@ -1404,29 +1404,33 @@ HOURLY_RETENTION_ARGS = ["--keep-hourly", "24", *RETENTION_ARGS]
 # D8: what a backup covers and a restore rewrites. The volume root, including
 # lost+found, is never in scope.
 BACKUP_PATHS = ("/data/vault", "/data/host")
+# A cell keeps its state under the old or the new name until its state moves, so every backup
+# exclude covers both homes; each state-relative name is written once and composes onto each.
+_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
 # Closed SQLite runtime names, anchored outside the vault; no note can match them.
 # Mirrors reserved_paths' families: cellctl is a separate package; test_catalogue_build pins this boundary.
-CATALOGUE_BACKUP_EXCLUDES = tuple(
-    f"/data/host/.local/state/exomem/state/*/{name}{suffix}"
+_CATALOGUE_STATE_NAMES = tuple(
+    f"state/*/{name}{suffix}"
     for name in (".lexical-staged-*.sqlite", ".lexical.sqlite.rebuild-*.tmp")
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+CATALOGUE_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _CATALOGUE_STATE_NAMES)
 # The face index holds face vectors, which a re-scan rebuilds and no backup may keep. Mirrors the rebuildable
 # `face-index` family; tests/test_face_store.py pins this mirror to the registry.
-FACE_INDEX_BACKUP_EXCLUDES = tuple(
-    f"/data/host/.local/state/exomem/state/*/faces/index.sqlite{suffix}"
+_FACE_INDEX_STATE_NAMES = tuple(
+    f"state/*/faces/index.sqlite{suffix}"
     for suffix in ("", "-wal", "-shm", "-journal")
 )
+FACE_INDEX_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _FACE_INDEX_STATE_NAMES)
 # restore-original-from-operator-offer D8: a pending kept copy holds an original's full bytes, which the backup already
 # holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
-ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = ("/data/host/.local/state/exomem/state/*/original-fixity/*.kept",)
-# A cell keeps its state under the old or the new name until its state moves, so every exclude covers both.
+_KEPT_COPY_STATE_NAMES = ("state/*/original-fixity/*.kept",)
+ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _KEPT_COPY_STATE_NAMES)
 # Mirrors `cell_backup`, which excludes under `machine_paths.NAME` and `LEGACY_NAME`; cellctl cannot import it.
-_OLD_STATE_HOME, _NEW_STATE_HOME = "/data/host/.local/state/exomem/", "/data/host/.local/state/evermatter/"
 STATE_BACKUP_EXCLUDES = tuple(
-    pattern.replace(_OLD_STATE_HOME, home, 1)
+    home + name
     for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
-    for pattern in (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES)
+    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES)
 )
 
 
