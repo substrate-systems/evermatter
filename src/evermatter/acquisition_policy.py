@@ -311,6 +311,12 @@ def tdm_header(headers: Mapping[str, str]) -> Reservation | None:
     return None
 
 
+# The protocol tokens `_Markup` recognizes. The raw-byte precheck reads these same constants, so the
+# cheap scan and the parser can never drift into two copies of the marker vocabulary.
+TDM_META_NAME = "tdm-reservation"
+JSON_LD_SCRIPT_TYPE = "application/ld+json"
+
+
 class _Markup(HTMLParser):
     """Reads the two machine-readable parts of a page: its `tdm-reservation` meta tag and its JSON-LD blocks."""
 
@@ -322,9 +328,9 @@ class _Markup(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {name: (value or "") for name, value in attrs}
-        if tag == "meta" and values.get("name", "").lower() == "tdm-reservation" and _reserved(values.get("content", "").strip()):
+        if tag == "meta" and values.get("name", "").lower() == TDM_META_NAME and _reserved(values.get("content", "").strip()):
             self.tdm = self.tdm or Reservation("page", None, None)
-        elif tag == "script" and values.get("type", "").split(";")[0].strip().lower() == "application/ld+json":
+        elif tag == "script" and values.get("type", "").split(";")[0].strip().lower() == JSON_LD_SCRIPT_TYPE:
             self._capture = []
 
     def handle_data(self, data: str) -> None:
@@ -344,8 +350,10 @@ def read_markup(html: bytes) -> _Markup:
     or reserved page must never be stored whole, and the row's cap bounds the parse, which the job thread runs.
     """
     parser = _Markup()
-    parser.feed(html.decode("utf-8", errors="replace"))
-    parser.close()
+    raw = html.lower()
+    if TDM_META_NAME.encode("ascii") in raw or JSON_LD_SCRIPT_TYPE.encode("ascii") in raw:
+        parser.feed(html.decode("utf-8", errors="replace"))
+        parser.close()
     return parser
 
 

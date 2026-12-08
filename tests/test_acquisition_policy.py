@@ -199,6 +199,31 @@ def test_the_markup_parse_covers_the_whole_page() -> None:
     assert policy.read_markup(meta).tdm is not None
 
 
+def test_the_markup_parse_is_skipped_only_when_no_marker_token_occurs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The byte precheck covers the whole page; a marker past the head still parses, and a plain page does not."""
+    instances = []
+
+    class Probe(policy._Markup):
+        def __init__(self) -> None:
+            super().__init__()
+            self.feeds = 0
+            instances.append(self)
+
+        def feed(self, data: str) -> None:
+            self.feeds += 1
+            super().feed(data)
+
+    monkeypatch.setattr(policy, "_Markup", Probe)
+    padding = b"<script>" + b"x" * (300 * 1024) + b"</script>"
+
+    policy.read_markup(padding + b"<article>plain reporting</article>")
+    assert instances[-1].feeds == 0
+    policy.read_markup(padding + b'<meta name="tdm-reservation" content="1">')
+    assert instances[-1].feeds == 1
+    policy.read_markup(padding + b'<script type="application/ld+json">{}</script>')
+    assert instances[-1].feeds == 1
+
+
 def test_an_atom_feed_lists_its_episodes_from_enclosure_links() -> None:
     feed = (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>One</title>'
             b'<link rel="enclosure" href="https://example.org/one.mp3"/></entry></feed>')
