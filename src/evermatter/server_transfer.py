@@ -871,7 +871,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     save_reply = saved.get("save") if isinstance(saved, Mapping) else None
     if not isinstance(save_reply, Mapping) and isinstance(diagnostics, Mapping):
         save_reply = diagnostics.get("save")
-    if (isinstance(save_reply, Mapping) and save_reply.get("state") == "failed"
+    if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
@@ -2636,6 +2636,7 @@ def register_transfer_routes(
         await run_in_threadpool(upload_sessions.start_commit, session, commit)
         state = session.record["state"]
         if request.method == "GET":
+            await run_in_threadpool(upload_sessions.refresh_ticket_status, session)
             view = session.view()
             if (who is not None and state == upload_sessions.COMMITTED
                     and session.record["target"].get("hold") is not True):

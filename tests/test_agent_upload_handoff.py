@@ -2500,7 +2500,7 @@ def test_a_terminal_status_write_waits_for_a_busy_lock(upload_env, monkeypatch):
     finished = []
 
     def write_terminal():
-        upload_handoff.update_status(vault, key, state="saved", receipt={"hash": "0" * 64})
+        upload_handoff.update_status(vault, name, state="saved", receipt={"hash": "0" * 64})
         finished.append(True)
 
     writer = threading.Thread(target=write_terminal)
