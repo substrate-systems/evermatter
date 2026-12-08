@@ -197,6 +197,36 @@ def id_head(item_id: str) -> str:
     return page_ids.part_head(key) if key is not None else item_id.partition(".")[0]
 
 
+def no_such_row(item_id: str) -> OpError:
+    """The refusal of an id that names no row of the collection."""
+    return OpError(
+        ROW_NOT_FOUND,
+        f"id {item_id} names no row of this collection; query it again for the current ids.",
+    )
+
+
+def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
+    """The refusal that `item_id` gets whatever the collection holds, or None where the rows decide.
+
+    The binder finds a row by the head of its id (`id_head`), and every row's head has the shape
+    that `page_ids.part_head` mints. An id with another head, such as a page path, a memory or
+    queued-write reference or a word, names no row of any collection, and no earlier save can
+    make one. A bare record key and an id with a head's shape are left to the binder, which
+    answers from the rows: `ITEM_ID_IS_KEY`, `STALE_ITEM` or `ITEM_NOT_FOUND`. A page id and a
+    unit id share a row id's shape, so they pass. This reads no collection, so a busy save is
+    refused with it before it queues.
+    """
+    if not isinstance(item_id, str):
+        return None
+    try:
+        named = row_reference(item_id, profile=profile)
+    except OpError as error:
+        return error
+    if is_record_key(named) or page_ids.is_part_head(id_head(named)):
+        return None
+    return no_such_row(named)
+
+
 def bound_row(
     item_id: str, matches: Sequence[tuple[str, str]], snapshot: str | None, *, profile: str, stale_ok: bool = False
 ) -> dict[str, str]:
@@ -220,10 +250,7 @@ def bound_row(
             )
         matches = []
     if not matches:
-        raise OpError(
-            "ITEM_NOT_FOUND",
-            f"id {item_id} names no row of this collection; query it again for the current ids.",
-        )
+        raise no_such_row(item_id)
     if len(matches) > 1 or snapshot is None:
         raise OpError("AMBIGUOUS_ITEM", f"id {item_id} names more than one row of this collection.")
     key, version = matches[0]
