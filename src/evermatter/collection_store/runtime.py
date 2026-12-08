@@ -1893,13 +1893,39 @@ def _may_share_collection(written, read):
     return written_id is None or read_id is None or written_id == read_id
 
 
+# The longest one wait of a reply's snapshot open (a lock, an admission or coordinator call) may last
+# before the reply queues for the store thread; it bounds waiting, not the open's own work.
 _TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
 
 
+class _RollingAllowance(request_budget.RequestBudget):
+    """A deadline that stays ``seconds`` ahead of now and never passes ``until``.
+
+    Each wait sized from it lasts at most ``seconds``; only ``until`` ends work that keeps running.
+    Wall time is the wrong measure of an open that runs beside the store thread: a store unit that
+    keeps the interpreter lock busy stretches every statement of the open, and a fallback would queue
+    behind that same unit.
+    """
+
+    __slots__ = ("until",)
+
+    def __init__(self, *, seconds: float, until: float) -> None:
+        self.until = until
+        super().__init__(seconds=seconds)
+
+    @property
+    def deadline(self) -> float:
+        return min(self.until, time.monotonic() + self.seconds)
+
+    @deadline.setter
+    def deadline(self, _fixed: float) -> None:
+        """``RequestBudget`` sets a fixed deadline; this one rolls."""
+
+
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
-    def __init__(self) -> None:
+    def __init__(self, until: float) -> None:
         super().__init__(
-            request_budget.RequestBudget(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS),
+            _RollingAllowance(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS, until=until),
             bound_store_reads=True,
         )
         self.opened = False
@@ -2098,7 +2124,9 @@ class StoreServer:
         from ..cli_ops import OpError
         from . import capability
 
-        allowance = _TerminalSnapshotOpen()
+        # The instant that would bound the fallback's take also ends the open.
+        until = self._deadlines(time.monotonic(), None)[2]
+        allowance = _TerminalSnapshotOpen(until)
 
         def release():
             allowance()
@@ -2112,6 +2140,9 @@ class StoreServer:
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
                 raise
+            if time.monotonic() >= until:
+                # The open ran to the reply's own deadline, so a queued fallback has no time to be taken.
+                raise TerminalReadUnavailable("snapshot_open_timeout") from None
             fallback_reason = "snapshot_open_timeout"
         except OpError as error:
             if allowance.opened or error.code != "COLLECTION_STORE_BUSY":

@@ -814,6 +814,76 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     assert rows == [(replay["path"],)]
 
 
+def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_interpreter_busy(
+    stored, monkeypatch
+):
+    """A store-thread unit that keeps the interpreter lock busy stretches the snapshot open behind
+    it, and the fallback would queue behind that same unit: the reply still opens beside it."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import call_spans, semantic_contract
+    from evermatter.governance import egress
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
+    entered, release = threading.Event(), threading.Event()
+    worker = threading.current_thread()
+    filtered, spans = [], []
+    postfilter = egress.postfilter
+    slug = "busy-store-reply"
+
+    def busy_unit():
+        # Pure Python work, as a long derivation slice is: it gives up the interpreter lock only
+        # when the switch interval forces it.
+        entered.set()
+        give_up = time.monotonic() + 60  # a safety net; the reply's return ends the unit
+        while not release.is_set() and time.monotonic() < give_up:
+            sum(i * i for i in range(2000))
+
+    def filter_reply(name, result, root, **kwargs):
+        if name == "remember" and not result.get("replayed"):
+            filtered.append(
+                (threading.current_thread(), result["path"], read.page_exists(root, result["path"]))
+            )
+        return postfilter(name, result, root, **kwargs)
+
+    monkeypatch.setattr(egress, "postfilter", filter_reply)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            unit = threading.Thread(
+                target=lambda: server.call(busy_unit, read_only=True, wake_maintenance=False)
+            )
+            unit.start()
+            try:
+                assert entered.wait(10)
+                trace = call_spans.MCP_CALL_TOKEN.set(slug)
+                try:
+                    return terminal(work)
+                finally:
+                    spans.extend(call_spans.pop_call_spans(slug))
+                    call_spans.MCP_CALL_TOKEN.reset(trace)
+            finally:
+                release.set()
+                unit.join(10)
+
+        with monkeypatch.context() as busy:
+            busy.setattr(server, "read_write_terminal", after_leaf)
+            reply = call(stored, "remember", **{**QUOKKA, "slug": slug})
+
+    assert "withheld" not in reply and "sync" not in reply, reply
+    assert reply["path"].endswith(f"/{slug}.md")
+    # The filter ran beside the busy unit, on the caller's thread, over a snapshot holding the save.
+    assert filtered == [(worker, reply["path"], True)]
+    assert [span for span in spans if span["name"] == "store.terminal_fallback"] == []
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(reply["path"],)]
+
+
 @pytest.mark.parametrize(
     "cause", ["store_handoff", "store_publication", "store_bootstrap", "store_idle_release"]
 )
