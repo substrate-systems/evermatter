@@ -1409,7 +1409,7 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
 
 
 def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: Path, monkeypatch) -> None:
-    """A batch that fails ends the phase, and the report still counts the batches that were refreshed."""
+    """A page that fails ends the phase, and the report still counts the pages refreshed before it."""
     monkeypatch.setenv("EVERMATTER_MODE", "quiet")
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     from evermatter import find, lexstore, maintenance_jobs, writer_lease
@@ -1427,7 +1427,7 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
 
     def refresh(root, paths):
         refreshes.append(list(paths))
-        return None if len(refreshes) == 1 else False  # the second batch fails
+        return None if len(refreshes) == 1 else False  # the second page fails
 
     monkeypatch.setattr("evermatter.embeddings.upsert_after_write", refresh)
     monkeypatch.setattr(
@@ -1443,4 +1443,4 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
 
     assert len(refreshes) == 2
     assert rep.embeddings_status == "deferred"
-    assert rep.embeddings_refreshed == maintenance_jobs.BATCH_PAGES
+    assert rep.embeddings_refreshed == len(refreshes[0])
