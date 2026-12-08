@@ -41,9 +41,6 @@ SMALL_LANE_BYTES = 25 * 1024 * 1024
 AUDIO_REDIRECTS = 6
 #: The largest HTML page trafilatura reads in the serving process; a bigger original is filed with `text: none`.
 MAX_EXTRACT_HTML_BYTES = 2 * 1024 * 1024
-#: The meta and JSON-LD markers `read_markup` reads live in the document head; a bounded prefix keeps the
-#: in-process parse cost flat as the page grows toward the extraction budget.
-MAX_MARKUP_PREFIX_BYTES = 256 * 1024
 # nosemgrep: ep-word-set -- the closed states a deployment setting may override a row to; the service implements exactly these.
 _OVERRIDE_STATES = ("off", "link-only")
 #: The reasons the service gives a caller in each closed case. One place, so a test and a reply read the same text.
@@ -334,9 +331,13 @@ class _Markup(HTMLParser):
 
 
 def read_markup(html: bytes) -> _Markup:
-    """The page's `tdm-reservation` meta and JSON-LD markers, read from its head prefix only."""
+    """The page's `tdm-reservation` meta and JSON-LD markers, read over the whole page.
+
+    A head can run to hundreds of KiB of inline CSS or JS, so a prefix would miss markers; a paywalled
+    or reserved page must never be stored whole, and the row's cap bounds the parse, which the job thread runs.
+    """
     parser = _Markup()
-    parser.feed(html[:MAX_MARKUP_PREFIX_BYTES].decode("utf-8", errors="replace"))
+    parser.feed(html.decode("utf-8", errors="replace"))
     parser.close()
     return parser
 

@@ -181,15 +181,14 @@ def test_a_block_that_is_not_json_does_not_hide_a_later_paywall_marker() -> None
     assert policy.marked_paid(policy.read_markup(page)) is True
 
 
-def test_a_marker_inside_the_prefix_is_found_and_a_huge_page_is_not_parsed_in_full() -> None:
-    inside = (b'<html><head>' + b' ' * 100
-              + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script></head>')
-    # A marker beyond the head prefix is not the parse's business: the bound keeps the cost flat.
-    outside = (b'<html><head></head><body>' + b' ' * policy.MAX_MARKUP_PREFIX_BYTES
-               + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script></body>')
+def test_the_markup_parse_covers_the_whole_page() -> None:
+    """A head of inline CSS or JS never hides a marker: a paywalled or reserved page is never stored whole."""
+    padding = b"<script>" + b"x" * (300 * 1024) + b"</script>"
+    json_ld = padding + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script>'
+    meta = padding + b'<meta name="tdm-reservation" content="1">'
 
-    assert policy.marked_paid(policy.read_markup(inside)) is True
-    assert policy.marked_paid(policy.read_markup(outside)) is False
+    assert policy.marked_paid(policy.read_markup(json_ld)) is True
+    assert policy.read_markup(meta).tdm is not None
 
 
 def test_an_atom_feed_lists_its_episodes_from_enclosure_links() -> None:

@@ -32,6 +32,7 @@ from test_agent_upload_handoff import (  # noqa: F401 - upload_env is a fixture
     upload_env,
 )
 
+from evermatter import acquisition_policy as policy
 from evermatter import client_artifacts, link_acquisition
 
 # The page-text extractor is an optional extra (`media-cpu`): cases that assert `text: ready`
@@ -220,6 +221,43 @@ def test_a_page_marked_as_paid_is_kept_as_a_link_only(upload_env, origin, monkey
     (page,) = _holding(upload_env[0], origin.url("/members"))
     assert "document_form: citation-record" in page.read_text(encoding="utf-8")
     assert not page.with_suffix("").exists()  # no HTML original was kept
+
+
+def test_a_paywall_marker_after_a_long_inline_script_is_still_found(upload_env, origin, monkeypatch, tmp_path):
+    """The parse covers the whole page: a head of inline script never hides a paywall marker."""
+    padding = b"<script>" + b"x" * (300 * 1024) + b"</script>"
+    page = (b"<html><head>" + padding
+            + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script></head><body></body></html>')
+    origin.serve("/members", page)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Members post", "url": origin.url("/members")})
+
+    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "behind a paywall")
+
+
+def test_a_paywall_marker_past_the_extraction_budget_is_still_found(upload_env, origin, monkeypatch, tmp_path):
+    """A page over the extraction budget keeps no text either way: it must still answer link-only when it is paid."""
+    padding = b"<p>" + b"x" * (policy.MAX_EXTRACT_HTML_BYTES + 100) + b"</p>"
+    page = (b"<html><head></head><body>" + padding
+            + b'<script type="application/ld+json">{"isAccessibleForFree": false}</script></body></html>')
+    origin.serve("/members", page)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Members post", "url": origin.url("/members")})
+
+    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "behind a paywall")
+
+
+def test_a_hosted_fetch_with_a_tdm_meta_after_a_long_inline_style_keeps_only_the_link(
+        upload_env, origin, monkeypatch, tmp_path):
+    """On Cloud only the cell checks the meta tag, and its parse covers the whole page too."""
+    _hosted(monkeypatch)
+    padding = b"<style>" + b"x" * (300 * 1024) + b"</style>"
+    page = b"<html><head>" + padding + b'<meta name="tdm-reservation" content="1"></head><body></body></html>'
+    origin.serve("/article", page)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "this site reserves its pages")
 
 
 def test_a_repeat_that_is_still_link_only_returns_the_source_that_is_there(upload_env, origin, monkeypatch, tmp_path):
