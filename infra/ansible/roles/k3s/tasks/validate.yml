@@ -105,7 +105,7 @@
       it would stop the server at its next start. Select the version the server
       runs in infra/contracts/active-ansible-selection-v1.json, or rotate first
       with infra/scripts/rotate_k3s_credentials.py. After a cluster-reset
-      restore, pass -e k3s_etcd_restore=true on the converge that follows the
+      restore, pass --k3s-etcd-restore to ansible_with_sops.sh on the converge that follows the
       reset, as docs/runbooks/cloud-node-loss.md describes. The input has effect
       only until the server's first start after the reset.
   when: k3s_node_role == 'server'
