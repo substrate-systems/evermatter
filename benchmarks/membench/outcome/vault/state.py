@@ -402,7 +402,13 @@ def side(
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | None) -> dict:
+def prepare(
+    root: Path,
+    inputs: Mapping[str, str],
+    arm_env: Mapping[str, str] | None,
+    *,
+    settle: Callable[[Path, object, Mapping[str, str] | None], dict] | None = None,
+) -> dict:
     """Lay the arm's working copy under ``root/work`` and keep its prepared vault and state under ``root/golden``.
 
     The Records copy migrates to this checkout's schema, and preparation refuses a store still behind it
@@ -444,6 +450,9 @@ def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | 
         # once the store is admitted, under the unit's lease and operator credential, and before the
         # golden copy is kept, so the golden copy and every restore are in store mode.
         store_mode = unit.activate_store(work / "vault", arm_env)
+        # A copied store and the frozen view files need the serving store's own reconciliation. Run it
+        # before golden is kept: after this, the baseline is the state a server converges to, not the input mix.
+        settled = settle(work / "vault", unit, arm_env) if settle is not None else None
     state = work / "exomem-state"
     shutil.copytree(work / "vault", golden / "vault", copy_function=shutil.copy2)
     prepared_vault, frozen_tree = tree(golden / "vault"), tree(frozen_vault)
@@ -463,6 +472,7 @@ def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | 
         "warm": warm,
         "adopt_local": adopted,
         "store_mode": store_mode,
+        "served_settle": settled,
         "vault_added": sorted(set(prepared_vault) - set(frozen_tree)),
         "vault_changed": sorted(
             k for k in set(prepared_vault) & set(frozen_tree) if prepared_vault[k] != frozen_tree[k]

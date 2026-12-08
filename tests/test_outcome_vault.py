@@ -662,6 +662,12 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
 
     frozen = tmp_path / "frozen"
     _write(frozen / "Knowledge Base" / "Notes" / "kettle.md", "The kettle is in the shed.\n")
+
+    def settle(vault, running_unit, arm_env):
+        commands.append("serve-converge")
+        events.append(("serve-converge", coordinator_up["up"]))
+        return {"changed_views": 0}
+
     made = state.prepare(
         tmp_path / "arm",
         {
@@ -671,12 +677,24 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
             "snapshot_sha256": reach.snapshot_digest(frozen),
         },
         {},
+        settle=settle,
     )
 
-    assert commands == ["seed", "warm", "adopt-local", "activate-store"]
-    # The unit's coordinator was up for the migration, and the golden copy was kept after it.
-    assert events[:2] == [("activate-store", True), "golden copy vault"]
+    assert commands == ["seed", "warm", "adopt-local", "activate-store", "serve-converge"]
+    # The unit's coordinator was up for the migration and convergence, and the golden copy was kept after them.
+    assert events[:3] == [("activate-store", True), ("serve-converge", True), "golden copy vault"]
     assert "store_mode" in made
+    assert made["served_settle"] == {"changed_views": 0}
+
+
+def test_the_measured_server_runs_without_the_periodic_store_sweep():
+    """Fails when a completed watcher sweep can write the store while a measured case is running."""
+    unit = SimpleNamespace(environment=lambda arm_env: dict(arm_env or {}))
+
+    env = run.measurement_env(unit, {"EXOMEM_MODE": "normal"})
+
+    assert env["EXOMEM_MODE"] == "normal"
+    assert env["EXOMEM_DISABLE_FILE_WATCHER"] == "1"
 
 
 def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
