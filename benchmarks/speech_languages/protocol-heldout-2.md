@@ -87,4 +87,6 @@ Run artifacts on hosted runners keep a short retention, as amendment 17 states. 
 
 ## 9. Amendments
 
+Frozen on 2026-12-08 at commit ca84d83f71, which adds `recipes-heldout-2.json`: the commit that adds this sentence freezes the protocol, and every later change is a numbered amendment below.
+
 None.
