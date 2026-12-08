@@ -14,7 +14,6 @@ it as a standalone file under the service's interpreter.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import re
 import stat
@@ -335,8 +334,6 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
     if decided != src_name or not os.path.lexists(src.unit_path):
         print(f"Cannot {direction} this install: no {src_name} service unit is installed.")
         return 1
-    if not moving and os.path.lexists(src.unit_path) is False:
-        pass
     if not moving and os.path.lexists(dst.unit_path):
         print("Cannot undo the move: the old service unit already exists.")
         return 1
@@ -360,6 +357,8 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
             return 1
     locks = []
     if platform == "Linux":
+        import fcntl  # POSIX-only; this module is also imported on Windows for the machine-wide folder
+
         try:
             src.unit_path.parent.mkdir(parents=True, exist_ok=True)
             for name in (OLD, NEW):
@@ -510,7 +509,6 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         return 0
     finally:
         for handle in locks:
-            fcntl.flock(handle, fcntl.LOCK_UN)
             handle.close()
 
 

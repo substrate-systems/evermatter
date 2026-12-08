@@ -1609,12 +1609,21 @@ function New-ExomemDirectoryLink {
 function Get-ExomemServiceParameterValues {
     param([Parameter(Mandatory)][string]$ServiceName)
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
-    $item = Get-ItemProperty -Path $key -ErrorAction Stop
+    $item = Get-Item -Path $key -ErrorAction Stop
     $values = @{}
-    foreach ($property in $item.PSObject.Properties) {
-        if ($property.Name -notmatch '^PS') { $values[$property.Name] = $property.Value }
+    foreach ($name in $item.GetValueNames()) {
+        $values[$name] = @{ Value = $item.GetValue($name, $null, "DoNotExpandEnvironmentNames"); Kind = [string]$item.GetValueKind($name) }
     }
     return $values
+}
+
+function ConvertTo-ExomemMovedValue {
+    param($Value, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    if ($Value -is [string]) {
+        return [regex]::Replace($Value, "(?i)" + [regex]::Escape($From) + '(?=[\\/";]|$)', $To.Replace('$', '$$'))
+    }
+    if ($Value -is [array]) { return ,[string[]]@($Value | ForEach-Object { ConvertTo-ExomemMovedValue -Value $_ -From $From -To $To }) }
+    return $Value
 }
 
 function Set-ExomemServiceParameterValues {
@@ -1622,7 +1631,7 @@ function Set-ExomemServiceParameterValues {
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
     New-Item -Path $key -Force | Out-Null
     foreach ($entry in $Values.GetEnumerator()) {
-        New-ItemProperty -Path $key -Name $entry.Key -Value $entry.Value -Force | Out-Null
+        New-ItemProperty -Path $key -Name $entry.Key -Value $entry.Value.Value -PropertyType $entry.Value.Kind -Force | Out-Null
     }
 }
 
@@ -1651,7 +1660,7 @@ function Invoke-ExomemInstallNameMove {
     }
     if ($Undo) {
         $oldLink = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
-        if ((Test-Path -LiteralPath $dstDir) -and -not $oldLink.LinkType -and (Test-Path -LiteralPath $srcDir)) {
+        if (-not $oldLink -or -not $oldLink.LinkType) {
             Write-Host "This install was not moved from the old names, so there is nothing to undo."
             return 1
         }
@@ -1679,8 +1688,6 @@ function Invoke-ExomemInstallNameMove {
                 [IO.Directory]::Move($srcDir, $dstDir)
                 $actions += @{Kind="move"; Source=$dstDir; Target=$srcDir}
             }
-            New-ExomemDirectoryLink -Path $srcDir -Target $dstDir
-            $actions += @{Kind="newlink"; Path=$srcDir}
         } else {
             $reverse = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
             if ($reverse -and $reverse.LinkType) {
@@ -1699,14 +1706,8 @@ function Invoke-ExomemInstallNameMove {
         if ($LASTEXITCODE -ne 0) { throw "could not register the renamed service" }
         $createdDst = $true
         $values = Get-ExomemServiceParameterValues -ServiceName $src
-        if ($values.Contains("AppEnvironmentExtra")) {
-            $values["AppEnvironmentExtra"] = @($values["AppEnvironmentExtra"]) | ForEach-Object {
-                $entry = [string]$_
-                $eq = $entry.IndexOf('=')
-                if ($eq -gt 0 -and $entry.Substring($eq + 1).StartsWith($srcDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    $entry.Substring(0, $eq + 1) + $dstDir + $entry.Substring($eq + 1 + $srcDir.Length)
-                } else { $entry }
-            }
+        foreach ($name in @($values.Keys)) {
+            $values[$name].Value = ConvertTo-ExomemMovedValue -Value $values[$name].Value -From $srcDir -To $dstDir
         }
         Set-ExomemServiceParameterValues -ServiceName $dst -Values $values
         foreach ($property in @("Start", "Description", "DisplayName")) {
@@ -1721,7 +1722,8 @@ function Invoke-ExomemInstallNameMove {
         if ($wasRunning) {
             & $NssmPath start $dst | Out-Null
             if (-not (Wait-ExomemNssmServiceState -NssmPath $NssmPath -Name $dst -Target "RUNNING")) { throw "the renamed service did not start" }
-            Start-Sleep -Milliseconds ($script:ExomemInstallNameMoveSettleMs ? [int]$script:ExomemInstallNameMoveSettleMs : 2000)
+            $settleMs = if ($script:ExomemInstallNameMoveSettleMs) { [int]$script:ExomemInstallNameMoveSettleMs } else { 2000 }
+            Start-Sleep -Milliseconds $settleMs
             if ([string](& $NssmPath status $dst) -ne "RUNNING") { throw "the renamed service did not stay running" }
         }
         & $NssmPath remove $src confirm | Out-Null

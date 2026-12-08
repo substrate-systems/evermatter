@@ -355,8 +355,12 @@ def test_windows_move_undo_and_rollback(tmp_path: Path) -> None:
 $ErrorActionPreference = "Stop"
 . "{ROOT / 'scripts' / '_service-common.ps1'}"
 function Get-Service {{ param([string]$Name, $ErrorAction) if (Test-Path "{services}/$Name") {{ return [pscustomobject]@{{Name=$Name}} }} }}
-function Get-ExomemServiceParameterValues {{ param([string]$ServiceName) return @{{AppEnvironmentExtra=@("EVERMATTER_LOG_DIR={programdata / 'exomem'}\\logs","OTHER=1")}} }}
-function Set-ExomemServiceParameterValues {{ param([string]$ServiceName, [hashtable]$Values) $Values.AppEnvironmentExtra | Set-Content "{state}/$ServiceName.params" }}
+function Get-ExomemServiceParameterValues {{ param([string]$ServiceName) return @{{
+    AppEnvironmentExtra=@{{Value=[string[]]@("EVERMATTER_LOG_DIR={programdata / 'exomem'}\\logs","OTHER=1"); Kind="MultiString"}}
+    AppStdout=@{{Value="{programdata / 'exomem'}\\logs\\service.log"; Kind="ExpandString"}}
+}} }}
+function Set-ExomemServiceParameterValues {{ param([string]$ServiceName, [hashtable]$Values)
+    @($Values.AppEnvironmentExtra.Value) + @($Values.AppStdout.Value, $Values.AppEnvironmentExtra.Kind) | Set-Content "{state}/$ServiceName.params" }}
 $script:ExomemInstallNameMoveSettleMs = 1
 $code = Invoke-ExomemInstallNameMove -NssmPath "{nssm}" -Root "{programdata}"{ '-Undo' if False else '' }
 exit $code
@@ -370,7 +374,10 @@ exit $code
     assert (programdata / "exomem").is_symlink()
     assert (programdata / "evermatter").is_dir()
     assert (services / "evermatter").is_dir() and not (services / "exomem").exists()
-    assert f"EVERMATTER_LOG_DIR={programdata / 'evermatter'}\\logs" in (state / "evermatter.params").read_text(encoding="utf-8")
+    params = (state / "evermatter.params").read_text(encoding="utf-8")
+    assert f"EVERMATTER_LOG_DIR={programdata / 'evermatter'}\\logs" in params
+    assert f"{programdata / 'evermatter'}\\logs\\service.log" in params
+    assert "MultiString" in params
     assert "D:acl" in (services / "evermatter" / "acl").read_text(encoding="utf-8")
 
     undo_runner = tmp_path / "undo.ps1"
@@ -383,7 +390,8 @@ exit $code
     undone = subprocess.run(["pwsh", "-NoProfile", "-File", str(undo_runner)], text=True, capture_output=True, env=env, check=False)
     assert undone.returncode == 0, undone.stderr + undone.stdout
     assert (services / "exomem").is_dir() and not (services / "evermatter").exists()
-    assert (programdata / "evermatter").is_symlink()
+    assert (programdata / "exomem").is_dir() and not (programdata / "exomem").is_symlink()
+    assert not os.path.lexists(programdata / "evermatter")
 
     failing = tmp_path / "failcase"
     failing.mkdir()
@@ -404,3 +412,13 @@ exit $code
     assert not (fail_state / "services" / "evermatter").exists()
     assert (fail_pd / "exomem").is_dir() and not (fail_pd / "exomem").is_symlink()
     assert (fail_state / "services" / "exomem" / "status").read_text(encoding="utf-8").strip() == "RUNNING"
+    never_moved = tmp_path / "undo-unmoved.ps1"
+    never_moved.write_text(
+        fail_runner.read_text(encoding="utf-8").replace(
+            'Invoke-ExomemInstallNameMove -NssmPath', 'Invoke-ExomemInstallNameMove -Undo -NssmPath'
+        ),
+        encoding="utf-8",
+    )
+    refused = subprocess.run(["pwsh", "-NoProfile", "-File", str(never_moved)], text=True, capture_output=True, env=fail_env, check=False)
+    assert refused.returncode == 1
+    assert (fail_state / "services" / "exomem").is_dir()
