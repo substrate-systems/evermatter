@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-only break-glass rotation of the K3s tokens and etcd snapshot key.
+"""Operator-only rotation of the K3s server token and etcd snapshot upload key.
 
 Never run this in an agent session. The script never prints a secret: command
 output is captured, credentials travel only on a transport's standard input or
@@ -207,7 +207,7 @@ def _load_state(work_dir: Path) -> State | None:
         previous_version=str(raw.get("previous_version", "")),
         server=str(raw.get("server", "")),
         since=str(raw.get("since", "")),
-                completed={str(key): str(value) for key, value in completed.items()},
+        completed={str(key): str(value) for key, value in completed.items()},
         written={str(key): str(value) for key, value in (raw.get("written") or {}).items()},
         options_sha256=str(raw.get("options_sha256", "")),
     )
@@ -374,7 +374,8 @@ def _handoff(
     destinations: list[str],
     source: str,
     input_text: str | None = None,
-    state: State | None = None,
+    state: State,
+    targets: list[Path],
 ) -> None:
     command = [
         sys.executable,
@@ -400,16 +401,11 @@ def _handoff(
     result = _run_quiet(command, input_text=input_text, env=env, timeout=300)
     if result.returncode != 0:
         raise RotationError("failed", f"exit {result.returncode}", 1)
-    if state is not None:
-        stem = secret.removeprefix("k3s_").replace("_", "-")
-        candidates = list((options.repo_root / "infra/secrets").glob(f"*/{stem}.{version}.sops.json"))
-        if secret.startswith("etcd_snapshot"):
-            stem = "etcd-s3-access-key" if secret.endswith("key_id") else "etcd-s3-secret-key"
-            candidates = list((options.repo_root / "infra/secrets/ansible").glob(f"{stem}.{version}.sops.json"))
-        for target in candidates:
-            relative = target.relative_to(options.repo_root)
-            state.written[str(relative)] = hashlib.sha256(target.read_bytes()).hexdigest()
-        _write_state(options.state_dir, state)
+    assert state.written is not None
+    for relative in targets:
+        target = options.repo_root / relative
+        state.written[str(relative)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    _write_state(options.state_dir, state)
 
 
 def _escrow_secret(options: Options, stem: str, version: str, key: str) -> str:
@@ -587,7 +583,8 @@ def _step06(options: Options, state: State) -> str:
 
 def _step07(options: Options, state: State) -> str:
     paths = _target_paths("k3s-server-token", options.version, escrow=True)
-    _require_new_targets(options.repo_root, paths, state)
+    if _require_new_targets(options.repo_root, paths, state):
+        return "2 destinations (already written)"
     token = secrets.token_urlsafe(48)
     _handoff(
         options,
@@ -600,9 +597,9 @@ def _step07(options: Options, state: State) -> str:
         source="stdin",
         input_text=token,
         state=state,
+        targets=paths,
     )
     return "2 destinations"
-
 
 
 def _step09(options: Options, state: State) -> str:
@@ -640,6 +637,11 @@ def _step10(options: Options, state: State) -> str:
 
 def _step11(options: Options, state: State) -> str:
     plan = options.work_dir / "etcd.plan"
+    if not plan.exists():
+        assert state.completed is not None
+        state.completed.pop("10-plan-upload-key", None)
+        _write_state(options.state_dir, state)
+        raise RotationError("refused", "saved plan missing; rerun to plan again", 2)
     try:
         result = _run_quiet(
             [
@@ -673,7 +675,8 @@ def _step12(options: Options, state: State) -> str:
         ),
     ):
         paths = _target_paths(stem, options.version, escrow=False)
-        _require_new_targets(options.repo_root, paths, state)
+        if _require_new_targets(options.repo_root, paths, state):
+            continue
         _handoff(
             options,
             secret=secret,
@@ -681,6 +684,7 @@ def _step12(options: Options, state: State) -> str:
             destinations=[destination],
             source="terraform",
             state=state,
+            targets=paths,
         )
     return "2 destinations; update the B2 key watcher's pinned set (docs/runbooks/cloud-key-custody.md)"
 
@@ -1118,7 +1122,12 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--server", required=True)
     parser.add_argument("--since", required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--state-dir", type=Path, default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "exomem/k3s-credential-rotation")
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+        / "exomem/k3s-credential-rotation",
+    )
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--node-command", default="")
     parser.add_argument("--escrow-source", default="sops")
@@ -1138,7 +1147,12 @@ def _parser() -> argparse.ArgumentParser:
     step.add_argument("step_id", choices=STEPS)
     _common(step)
     status = subparsers.add_parser("status")
-    status.add_argument("--state-dir", type=Path, default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "exomem/k3s-credential-rotation")
+    status.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+        / "exomem/k3s-credential-rotation",
+    )
     return parser
 
 

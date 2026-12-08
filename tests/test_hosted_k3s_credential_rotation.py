@@ -84,6 +84,9 @@ def _make_repo(root: Path) -> Path:
         encoding="utf-8",
     )
     (repo / "infra/ansible/inventory.yml").write_text("all: {}\n", encoding="utf-8")
+    (repo / "infra/secrets/ansible/k3s-agent-token.v1.sops.json").write_text(
+        '{"ciphertext":"ENC[test]"}\n', encoding="utf-8"
+    )
 
     (repo / "infra/scripts/secret_handoff.py").write_text(
         r"""#!/usr/bin/env python3
@@ -106,7 +109,7 @@ parser.add_argument("--sops-bin", default="sops")
 args = parser.parse_args()
 if os.environ.get("TEST_FAIL_HANDOFF"):
     raise SystemExit(7)
-with (args.repository_root / "handoff-env.jsonl").open("a") as handle:
+with (args.repository_root.parent / "handoff-env.jsonl").open("a") as handle:
     handle.write(json.dumps({"secret": args.secret, "recipients": os.environ.get("SOPS_AGE_RECIPIENTS", "")}) + "\n")
 secret = sys.stdin.buffer.read() if args.source == "stdin" else b"terraform-sentinel"
 matrix = json.loads(args.matrix.read_text())
@@ -175,6 +178,7 @@ import json
 import os
 import shlex
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 fixture = Path(sys.argv[1])
@@ -227,7 +231,16 @@ elif "curl" in script and "/v1-k3s/readyz" in script:
 elif "k3s kubectl get etcdsnapshotfiles.k3s.cattle.io -o json" in script:
     print(json.dumps(behavior["snapshots"]))
 elif "exomem-k3s-etcd-snapshot save" in script:
-    pass
+    name = "post-credential-rotation" if "post-credential-rotation" in script else "pre-credential-rotation"
+    items = behavior["snapshots"].setdefault("items", [])
+    if not any((item.get("metadata") or {}).get("name") == name for item in items):
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        items.append({
+            "metadata": {"name": name, "creationTimestamp": now},
+            "spec": {"snapshotName": name, "location": "s3://test-bucket/etcd-snapshot/" + name},
+            "status": {"readyToUse": True},
+        })
+        save()
 elif "/usr/local/sbin/exomem-k3s-resave-bootstrap" in script:
     pass
 elif "systemctl restart k3s" in script:
@@ -265,8 +278,40 @@ raise SystemExit(2)
     aws = root / "aws"
     _write_executable(
         aws,
-        """#!/usr/bin/env python3
-print("{}")
+        r"""#!/usr/bin/env python3
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+def now():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+fixture = Path(__file__).parent / "node-fixture"
+behavior = json.loads((fixture / "behavior.json").read_text()) if fixture.exists() else {"snapshots": {"items": []}}
+items = behavior["snapshots"].setdefault("items", [])
+if "list-object-versions" in sys.argv:
+    scheduled = "etcd-snapshot-scheduled-test"
+    if not any((item.get("metadata") or {}).get("name") == scheduled for item in items):
+        items.append({
+            "metadata": {"name": scheduled, "creationTimestamp": now()},
+            "spec": {"snapshotName": scheduled, "location": "s3://test-bucket/etcd-snapshot/" + scheduled},
+            "status": {"readyToUse": True},
+        })
+        (fixture / "behavior.json").write_text(json.dumps(behavior))
+    versions = [
+        {"Key": (item.get("spec") or {}).get("location", "").split("/", 3)[-1], "LastModified": now(), "Size": 1}
+        for item in items
+    ]
+    print(json.dumps({"Versions": versions, "DeleteMarkers": []}))
+elif "list-objects-v2" in sys.argv:
+    contents = [
+        {"Key": (item.get("spec") or {}).get("location", "").split("/", 3)[-1], "LastModified": now(), "Size": 1}
+        for item in items
+    ]
+    print(json.dumps({"Contents": contents}))
+else:
+    print("{}")
 """,
     )
     return {
@@ -278,7 +323,9 @@ print("{}")
     }
 
 
-def _base_args(repo: Path, workdir: Path, node: Path, escrow: Path | None = None) -> list[str]:
+def _base_args(
+    repo: Path, workdir: Path, node: Path, escrow: Path | None = None, state_dir: Path | None = None
+) -> list[str]:
     node_command = json.dumps([sys.executable, str(node), str(node.parent / "node-fixture")])
     return [
         "--version",
@@ -292,7 +339,7 @@ def _base_args(repo: Path, workdir: Path, node: Path, escrow: Path | None = None
         "--work-dir",
         str(workdir),
         "--state-dir",
-        str(workdir / "state"),
+        str(state_dir or workdir / "state"),
         "--repo-root",
         str(repo),
         "--node-command",
@@ -386,7 +433,7 @@ def test_step07_prints_and_hands_off_exactly_the_age_recipients(
     assert f"recipients: {AGE_RECIPIENT}" in result.stdout
     records = [
         json.loads(line)
-        for line in (repo / "handoff-env.jsonl").read_text(encoding="utf-8").splitlines()
+        for line in (repo.parent / "handoff-env.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert records == [{"secret": "k3s_server_token", "recipients": AGE_RECIPIENT}]
 
@@ -398,7 +445,7 @@ def test_dirty_tree_is_refused_on_a_fresh_run(tmp_path: Path, shm_workdir: Path)
     result = _invoke(["run", *_base_args(repo, shm_workdir, node)], _tool_stubs(tmp_path))
     assert result.returncode == 2
     assert "step 06-pre-snapshot: refused (dirty tree (1 paths))" in result.stdout
-    assert not (shm_workdir / "rotate-k3s-credentials.state.json").exists()
+    assert not (shm_workdir / "state" / "rotate-k3s-credentials.state.json").exists()
 
 
 def test_not_ready_nodes_are_refused_with_counts_only(tmp_path: Path, shm_workdir: Path) -> None:
@@ -480,7 +527,6 @@ def test_step13_pauses_and_commits_only_the_selection_ciphertexts(
     args = _base_args(repo, shm_workdir, node)
     first = _invoke(["step", "06-pre-snapshot", *args], _tool_stubs(tmp_path))
     assert first.returncode == 0, first.stdout + first.stderr
-    state_path = shm_workdir / "rotate-k3s-credentials.state.json"
     names = ["k3s-server-token", "etcd-s3-access-key", "etcd-s3-secret-key"]
     for name in names:
         (repo / "infra/secrets/ansible" / f"{name}.v2.sops.json").write_text(
@@ -520,6 +566,8 @@ def _plain_escrow(root: Path) -> Path:
     escrow.mkdir()
     (escrow / "k3s-server-token.v1").write_text(OLD_TOKEN + "\n", encoding="utf-8")
     (escrow / "k3s-server-token.v2").write_text(NEW_TOKEN + "\n", encoding="utf-8")
+    (escrow / "etcd-snapshot-restore-key-id.v1").write_text("restore-key-id\n", encoding="utf-8")
+    (escrow / "etcd-snapshot-restore-key.v1").write_text("restore-key\n", encoding="utf-8")
     return escrow
 
 
@@ -554,8 +602,8 @@ def test_step14_rotates_the_server_token_and_refuses_a_digest_mismatch(
         assert "docs/runbooks/cloud-dedicated-host.md failure branches" in result.stdout
     output = result.stdout + result.stderr
     state = (
-        (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
-        if (shm_workdir / "rotate-k3s-credentials.state.json").exists()
+        (shm_workdir / "state" / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
+        if (shm_workdir / "state" / "rotate-k3s-credentials.state.json").exists()
         else ""
     )
     for sentinel in SENTINELS:
@@ -578,7 +626,9 @@ def test_step17_requires_old_401_new_200_and_retries_503(tmp_path: Path, shm_wor
     assert behavior["probe_calls"] >= 3
     assert "next: merge the selection pull request now" in result.stdout
     output = result.stdout + result.stderr
-    state = (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
+    state = (shm_workdir / "state" / "rotate-k3s-credentials.state.json").read_text(
+        encoding="utf-8"
+    )
     for sentinel in SENTINELS:
         assert sentinel not in output
         assert sentinel not in state
@@ -612,7 +662,9 @@ def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
     assert "K10" not in transport_stdin
     assert "::server:" not in transport_stdin
     output = result.stdout + result.stderr
-    state = (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
+    state = (shm_workdir / "state" / "rotate-k3s-credentials.state.json").read_text(
+        encoding="utf-8"
+    )
     for token in (*full_tokens.values(), *SENTINELS):
         assert token not in output
         assert token not in state
@@ -631,3 +683,134 @@ def test_step17_fails_unless_the_old_token_is_refused(tmp_path: Path, shm_workdi
     for sentinel in SENTINELS:
         assert sentinel not in result.stdout + result.stderr
         assert sentinel not in _recorded_argv(fixture)
+
+
+def _state_file(state_dir: Path) -> Path:
+    return state_dir / "rotate-k3s-credentials.state.json"
+
+
+def _handoff_lines(repo: Path) -> list[str]:
+    path = repo.parent / "handoff-env.jsonl"
+    if not path.exists():
+        return []
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def test_recorded_step07_targets_complete_without_a_new_handoff(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    args = _base_args(repo, shm_workdir, node)
+    first = _invoke(["step", "07-escrow-server-token", *args], _tool_stubs(tmp_path))
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert len(_handoff_lines(repo)) == 1
+
+    state_path = _state_file(shm_workdir / "state")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    del state["completed"]["07-escrow-server-token"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    rerun = _invoke(["step", "07-escrow-server-token", *args], _tool_stubs(tmp_path))
+    assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+    assert "2 destinations (already written)" in rerun.stdout
+    assert len(_handoff_lines(repo)) == 1
+
+
+def test_unrecorded_existing_step07_target_is_refused(tmp_path: Path, shm_workdir: Path) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    target = repo / "infra/secrets/ansible/k3s-server-token.v2.sops.json"
+    target.write_text('{"ciphertext":"ENC[unrecorded]"}\n', encoding="utf-8")
+    subprocess.run(["git", "add", str(target.relative_to(repo))], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "unrecorded target"], cwd=repo, check=True, capture_output=True
+    )
+
+    result = _invoke(
+        ["step", "07-escrow-server-token", *_base_args(repo, shm_workdir, node)],
+        _tool_stubs(tmp_path),
+    )
+    assert result.returncode == 2
+    assert "target files for the selected version already exist" in result.stdout
+    assert _handoff_lines(repo) == []
+
+
+def test_missing_step11_plan_is_refused_and_the_next_run_replans(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    args = _base_args(repo, shm_workdir, node)
+    env = _tool_stubs(tmp_path)
+    env.update({"TF_CLOUD_ORGANIZATION": "test-org", "TF_TOKEN_app_terraform_io": "test-token"})
+    planned = _invoke(["step", "10-plan-upload-key", *args], env)
+    assert planned.returncode == 0, planned.stdout + planned.stderr
+    (shm_workdir / "etcd.plan").unlink()
+
+    refused = _invoke(["step", "11-apply-upload-key", *args], env)
+    assert refused.returncode == 2
+    assert "saved plan missing; rerun to plan again" in refused.stdout
+    state = json.loads(_state_file(shm_workdir / "state").read_text(encoding="utf-8"))
+    assert "10-plan-upload-key" not in state["completed"]
+
+    state["completed"].update(
+        {
+            "06-pre-snapshot": "2026-01-01T00:00:00Z",
+            "07-escrow-server-token": "2026-01-01T00:00:00Z",
+            "09-wait-upload": "2026-01-01T00:00:00Z",
+        }
+    )
+    _state_file(shm_workdir / "state").write_text(json.dumps(state), encoding="utf-8")
+    env["TEST_FAIL_HANDOFF"] = "1"
+    rerun = _invoke(["run", *args], env)
+    assert rerun.returncode == 1
+    assert "step 10-plan-upload-key: done" in rerun.stdout
+    assert "step 11-apply-upload-key: done" in rerun.stdout
+    assert rerun.stdout.index("step 10-plan-upload-key: done") < rerun.stdout.index(
+        "step 11-apply-upload-key: done"
+    )
+
+
+def test_reboot_resume_uses_persistent_state_without_repeating_handoffs(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    escrow = _plain_escrow(tmp_path)
+    state_dir = tmp_path / "rotation-state-outside-workdir"
+    args = _base_args(repo, shm_workdir, node, escrow, state_dir=state_dir)
+    env = _tool_stubs(tmp_path)
+    env.update({"TF_CLOUD_ORGANIZATION": "test-org", "TF_TOKEN_app_terraform_io": "test-token"})
+
+    first = _invoke(["run", *args], env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "step 13-select-version: done" in first.stdout
+    assert "step 14-rotate-server-token" not in first.stdout
+
+    rotated = _invoke(["step", "14-rotate-server-token", *args], env)
+    assert rotated.returncode == 0, rotated.stdout + rotated.stderr
+
+    ciphertext_paths = [
+        repo / "infra/secrets/ansible/k3s-server-token.v2.sops.json",
+        repo / "infra/secrets/escrow/k3s-server-token.v2.sops.json",
+    ]
+    before = [path.read_bytes() for path in ciphertext_paths]
+    handoffs_before = len(_handoff_lines(repo))
+    assert handoffs_before == 3
+
+    shutil.rmtree(shm_workdir)
+    shm_workdir.mkdir(mode=0o700)
+
+    resumed = _invoke(["run", *args], env)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "step 15-converge: done" in resumed.stdout
+    assert "step 21-scheduled-upload: done" in resumed.stdout
+    assert len(_handoff_lines(repo)) == handoffs_before
+    assert before == [path.read_bytes() for path in ciphertext_paths]
+
+    for path in state_dir.rglob("*"):
+        if path.is_file():
+            contents = path.read_text(encoding="utf-8")
+            for sentinel in SENTINELS:
+                assert sentinel not in contents
