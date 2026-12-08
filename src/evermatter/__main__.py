@@ -1354,9 +1354,9 @@ def _send_upload_session(
                       file=sys.stderr)
                 return 1
             if payload.get("code") == "EVIDENCE_OUTCOME_UNKNOWN":
-                session_id = url.rsplit("/", 1)[-1]
-                print(f"attach: the bytes are held and the outcome is being re-checked; resume session {session_id}",
-                      file=sys.stderr)
+                # The session record stays, so the same command picks up this session and reads its receipt.
+                print("attach: the bytes are held and the Evidence outcome is unknown. Run the same command again "
+                      "to check its receipt", file=sys.stderr)
                 return 1
             # The service holds every byte; the session record stays so the next run retries the commit.
             print(f"attach: the upload is held but not preserved yet ({payload.get('code')}); "

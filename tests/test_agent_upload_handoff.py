@@ -2139,8 +2139,8 @@ def test_attach_reports_an_unknown_evidence_outcome_with_its_session(capsys):
 
     assert code == 1
     error = capsys.readouterr().err
-    assert "the bytes are held and the outcome is being re-checked" in error
-    assert f"resume session {session_id}" in error
+    assert "the bytes are held and the Evidence outcome is unknown" in error
+    assert "Run the same command again to check its receipt" in error
 
 
 def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_stores_with_its_link(
