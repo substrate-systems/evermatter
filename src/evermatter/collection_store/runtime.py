@@ -1895,7 +1895,7 @@ def _may_share_collection(written, read):
 
 # The longest one wait of a reply's snapshot open (a lock or an admission) may last before the reply
 # queues for the store thread; it bounds waiting, not the open's own work. A coordinator status read under
-# it that fails is not queued: the reply is cut (debt, see the change's design).
+# it that fails queues the same way, with its own fallback reason.
 _TERMINAL_SNAPSHOT_OPEN_SECONDS = 0.1
 
 
@@ -2149,9 +2149,12 @@ class StoreServer:
                 raise
             fallback_reason = "snapshot_open_timeout"
         except OpError as error:
-            if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
+            if allowance.opened or error.code not in ("COLLECTION_STORE_BUSY", "WRITER_COORDINATOR_UNAVAILABLE"):
                 raise
-            fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
+            if error.code == "WRITER_COORDINATOR_UNAVAILABLE":
+                fallback_reason = "coordinator_unavailable"
+            else:
+                fallback_reason = getattr(error, "store_admission", None) or "snapshot_busy"
             if self._closed or self._stopping():
                 raise TerminalReadUnavailable("store_closed") from None
         except connection.CollectionStoreError as error:
