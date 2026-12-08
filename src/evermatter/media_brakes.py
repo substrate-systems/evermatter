@@ -216,7 +216,7 @@ def image_reserve_bytes(config: Settings) -> int:
     """
     # The deployed set, not `enabled_engines`: a job narrowing its engines with `only()`
     # must still leave the image headroom free for a read that arrives beside it.
-    if media_engines.IMAGES not in media_engines._deployed_engines():
+    if media_engines.IMAGES not in media_engines._deployed_engines(None):
         return 0
     return config.budget_for(media_engines.IMAGES).anon_bytes
 
