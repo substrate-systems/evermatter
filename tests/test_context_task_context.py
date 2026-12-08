@@ -1691,11 +1691,13 @@ def test_a_declared_method_raises_the_completion_reserve_by_its_own_cost(
             yield
 
     monkeypatch.setattr(context_task.request_budget, "leaving", capture_leaving)
-    budget = request_budget.RequestBudget(seconds=10)
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=10, entry=clock[0])
     token = request_budget.set_current(budget)
     try:
-        _compile_one_cached_lead(monkeypatch, vault, _clock_at(monkeypatch), declared_method=True)
+        block, _remembered = _compile_one_cached_lead(monkeypatch, vault, clock, declared_method=True)
     finally:
         request_budget.reset_current(token)
 
+    assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
     assert reserves[:2] == [pytest.approx(1.1), pytest.approx(0.4)]
