@@ -324,6 +324,7 @@ def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkey
         return objects[kind, name, ns]
 
     monkeypatch.setattr(manifests, "_get", get)
+    monkeypatch.setattr(manifests, "_find", lambda _, kind, name: objects.get((kind, name, None)))
     actual_generation = 2 if problem == "wrong generation" else 3
     monkeypatch.setenv("RESTIC_REPOSITORY", f"s3:https://backup.example.test/backups/cells/{CELL_ID}/repo-{actual_generation}")
     monkeypatch.delenv("RESTIC_REPOSITORY_FILE", raising=False)
@@ -1311,3 +1312,66 @@ echo passed
     restored = int(result.stdout.splitlines()[0].removeprefix("restored="))
     assert 2 * 1024 * 1024 <= restored < 1024 * 1024 * 1024
     assert result.stdout.splitlines()[-1] == "passed"
+
+
+def _namespace_kubectl(answers: dict[str, tuple[int, str, str]]):
+    """A fake kubectl that answers `get namespace <name>` from `answers`: (exit code, stdout, stderr)."""
+
+    def run(command, **_kw):
+        name = command[command.index("namespace") + 1]
+        code, out, err = answers[name]
+        return subprocess.CompletedProcess(command, code, out, err)
+
+    return run
+
+
+@pytest.mark.parametrize("prefix", ["exo-cell-", "evm-cell-"])
+def test_the_restore_finds_the_cell_namespace_under_either_name(monkeypatch, prefix: str) -> None:
+    manifests = _manifests()
+    found = json.dumps({"metadata": {"labels": {"exomem.io/cloud-cell": CELL_ID}}})
+    answers = {f"{name}{CELL_ID}": (0, found if name == prefix else "", "") for name in ("exo-cell-", "evm-cell-")}
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl(answers))
+
+    assert manifests._check_cell_namespace("fixture", CELL_ID) == f"{prefix}{CELL_ID}"
+
+    answers[f"exo-cell-{CELL_ID}"] = answers[f"evm-cell-{CELL_ID}"] = (0, found, "")
+    with pytest.raises(ValueError, match="exactly one of"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+def test_a_failed_namespace_lookup_stops_the_restore_instead_of_reading_as_absent(monkeypatch) -> None:
+    manifests = _manifests()
+    found = json.dumps({"metadata": {"labels": {"exomem.io/cloud-cell": CELL_ID}}})
+    monkeypatch.setattr(manifests.subprocess, "run", _namespace_kubectl({
+        f"exo-cell-{CELL_ID}": (1, "", "Error from server (Forbidden): namespaces is forbidden"),
+        f"evm-cell-{CELL_ID}": (0, found, ""),
+    }))
+
+    with pytest.raises(RuntimeError, match="Forbidden"):
+        manifests._check_cell_namespace("fixture", CELL_ID)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the restore script is bash")
+@pytest.mark.parametrize(("legacy", "new", "code", "message"), [
+    ("absent", "labelled", 0, f"evm-cell-{CELL_ID}"),
+    ("labelled", "absent", 0, f"exo-cell-{CELL_ID}"),
+    ("labelled", "labelled", 1, "exactly one of"),
+    ("forbidden", "labelled", 1, "reading namespace exo-cell-"),
+])
+def test_the_restore_shell_reads_only_notfound_as_an_absent_namespace(
+    tmp_path: Path, legacy: str, new: str, code: int, message: str,
+) -> None:
+    fake = f"""
+admin() {{
+  case "$3:$([ "$3" = exo-cell-{CELL_ID} ] && echo {legacy} || echo {new})" in
+    *:absent) ;;
+    *:labelled) printf '%s {CELL_ID}' "$3" ;;
+    *:forbidden) echo 'Error from server (Forbidden): namespaces is forbidden' >&2; return 1 ;;
+  esac
+}}
+resolve_cell_namespace {CELL_ID}
+"""
+    result = _restore_shell(tmp_path, fake)
+
+    assert result.returncode == code, result.stderr
+    assert message in (result.stdout if code == 0 else result.stderr)

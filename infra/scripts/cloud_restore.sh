@@ -59,13 +59,20 @@ ctl() { admin -n exomem-cloud "$@"; }
 # new name, labelled for its cell. Anything else is an operator stop: the
 # restore must never guess which namespace holds the volume.
 resolve_cell_namespace() {
-  local cell_id=$1 candidate owner existing=() labelled=()
+  local cell_id=$1 candidate found err existing=() labelled=()
+  err=$(mktemp)
   for candidate in "exo-cell-$cell_id" "evm-cell-$cell_id"; do
-    if owner=$(admin get namespace "$candidate" -o jsonpath='{.metadata.labels.exomem\.io/cloud-cell}' 2>/dev/null); then
-      existing+=("$candidate")
-      [ "$owner" = "$cell_id" ] && labelled+=("$candidate")
+    # Only NotFound is absence (empty output); any other failure stops with kubectl's error.
+    if ! found=$(admin get namespace "$candidate" --ignore-not-found \
+        -o jsonpath='{.metadata.name}{" "}{.metadata.labels.exomem\.io/cloud-cell}' 2>"$err"); then
+      found=$(tail -n 1 "$err"); rm -f "$err"
+      die "reading namespace $candidate failed: $found"
     fi
+    [ -n "$found" ] || continue
+    existing+=("$candidate")
+    [ "${found#* }" = "$cell_id" ] && labelled+=("$candidate")
   done
+  rm -f "$err"
   if [ "${#existing[@]}" -ne 1 ] || [ "${#labelled[@]}" -ne 1 ]; then
     die "exactly one of exo-cell-$cell_id or evm-cell-$cell_id must exist and carry exomem.io/cloud-cell=$cell_id; check both namespaces"
   fi

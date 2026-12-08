@@ -135,6 +135,13 @@ def _kubectl(
     return result.stdout
 
 
+def _find(kubeconfig: str, kind: str, name: str) -> dict | None:
+    """The cluster-scoped object, or None only when Kubernetes answers NotFound. Any other failure raises."""
+    out = _kubectl(kubeconfig, "get", kind, name, "--ignore-not-found", "-o", "json",
+                   f"--request-timeout={WORKLOAD_REQUEST_SECONDS}s", timeout=WORKLOAD_COMMAND_SECONDS)
+    return json.loads(out) if out.strip() else None
+
+
 def _get(kubeconfig: str, kind: str, name: str, namespace: str | None = None) -> dict:
     args = (["-n", namespace] if namespace else []) + ["get", kind, name, "-o", "json"]
     return json.loads(_kubectl(kubeconfig, *args, f"--request-timeout={WORKLOAD_REQUEST_SECONDS}s",
@@ -344,10 +351,9 @@ def platform_settings(deployment: dict) -> PlatformSettings:
 def _read_cell_namespace(kubeconfig: str, cell_id: str) -> tuple[str, dict]:
     found: list[tuple[str, dict]] = []
     for source in namespace_names(cell_id):
-        try:
-            metadata = _get(kubeconfig, "namespace", source)["metadata"]
-        except RuntimeError:
+        if (namespace := _find(kubeconfig, "namespace", source)) is None:
             continue
+        metadata = namespace["metadata"]
         if metadata.get("labels", {}).get("exomem.io/cloud-cell") == cell_id:
             found.append((source, metadata))
     if len(found) != 1:
