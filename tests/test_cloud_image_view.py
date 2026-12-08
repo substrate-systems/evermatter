@@ -224,12 +224,10 @@ def test_a_real_child_killed_at_the_deadline_answers_image_timeout(vault, cloud_
     assert fired, "the child never exited inside the read: the test exercises nothing"
 
 
-def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images):
+def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images, monkeypatch):
     """Failure caught: a named spool file surviving a serving process killed mid-decode.
     The decode child is controlled so it reports only after it has read the spool, then stays
     inside the decode; no wall-clock guess decides when the serving process is mid-decode."""
-    from types import SimpleNamespace
-
     from evermatter import private_state
 
     path = _store_photo(vault)
@@ -244,6 +242,7 @@ def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images):
         try:
             os.close(ready_read)
             real_popen = subprocess.Popen
+            real_decode = image_view._decode_in_child
 
             def paused_decode(_args, **kwargs):
                 script = (
@@ -256,9 +255,10 @@ def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images):
                 kwargs["pass_fds"] = tuple(kwargs.get("pass_fds", ())) + (ready_write,)
                 return real_popen([sys.executable, "-c", script, str(ready_write)], **kwargs)
 
-            image_view.subprocess = SimpleNamespace(
-                Popen=paused_decode, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired
-            )
+            def decode_with_paused_child(*args, **kwargs):
+                return real_decode(*args, **kwargs, start_process=paused_decode)
+
+            monkeypatch.setattr(image_view, "_decode_in_child", decode_with_paused_child)
             _read(vault, path=path, max_side=256)
             code = 0
         finally:
