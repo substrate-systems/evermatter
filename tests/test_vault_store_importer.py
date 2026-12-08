@@ -205,6 +205,38 @@ def seed_advice(writer, rel, kind, suggested, term):
     return key
 
 
+def test_an_outside_rename_with_folder_advice_defers_until_the_bytes_settle(
+    stored, writer, projecting, importing, monkeypatch
+):
+    """A rename updates the file's change time, so its advice waits for settled bytes, as a plain import does."""
+    registered = f"{NOTES}/Research Food"
+    variant = f"{NOTES}/Research food"
+    existing = f"{registered}/Existing.md"
+    commit(writer, **put(existing, b"# Existing\n"))
+    assert projecting.run_pass().projected == 1
+    moved = f"{variant}/Beta.md"
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 60)
+    (stored / variant).mkdir(parents=True)
+    (stored / BETA).rename(stored / moved)
+
+    report = importing.import_paths([BETA, moved])
+
+    assert sorted(report.deferred) == sorted([BETA, moved])
+    assert report.moved == {}
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", BETA) != []
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", moved) == []
+    assert meta_advice(stored) == []
+
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    again = importing.import_paths([BETA, moved])
+
+    assert again.moved == {moved: BETA}
+    assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", moved) != []
+    assert any(
+        importer.name_advice.decode(value)["path"] == moved for _key, value in meta_advice(stored)
+    )
+
+
 def test_a_sweep_compacts_resolved_name_advice_and_keeps_unresolved_advice(
     stored, writer, projecting, importing, monkeypatch
 ):

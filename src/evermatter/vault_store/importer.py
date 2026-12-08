@@ -119,6 +119,14 @@ class Verdict(enum.Enum):
     CLEAR = enum.auto()
 
 
+class _RenameOutcome(enum.Enum):
+    """How one rename commit ended: committed, refused by the store, or left for settled bytes."""
+
+    COMMITTED = enum.auto()
+    REFUSED = enum.auto()
+    UNSETTLED = enum.auto()
+
+
 def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
     """Whether the file at a path is a person's change, from the store's facts and one disk read.
 
@@ -277,6 +285,14 @@ def _version(version: held_fs.FileVersion | None) -> str | None:
     if version is None:
         return None
     return json.dumps(asdict(version), sort_keys=True, separators=(",", ":"))
+
+def _still_settling(version: held_fs.FileVersion | None) -> bool:
+    """Whether the file's bytes may still be moving: the ordinary import path's settle rule."""
+    if version is None:
+        return False
+    latest = max(version.mtime_ns, version.change_time_ns)
+    return time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
+
 
 
 class Importer:
@@ -823,8 +839,12 @@ class Importer:
         def settle(writer: CollectionWriter, rename: _Rename) -> None:
             if rename.src in marked:
                 self._settle_marked_rename(writer, filesystem, rename, report)
-            elif self._commit_rename(writer, filesystem, rename):
+                return
+            outcome = self._commit_rename(writer, filesystem, rename)
+            if outcome is _RenameOutcome.COMMITTED:
                 report.moved[rename.dst] = rename.src
+            elif outcome is _RenameOutcome.UNSETTLED:
+                report.deferred.extend((rename.src, rename.dst))
             else:
                 refused.append(rename)
 
@@ -863,14 +883,16 @@ class Importer:
         *, pending: _PendingRename | None = None,
     ) -> None:
         try:
-            accepted = self._commit_rename(writer, filesystem, rename, marked=True, pending=pending)
+            outcome = self._commit_rename(writer, filesystem, rename, marked=True, pending=pending)
         except OpError as refusal:
             if refusal.code != media_capacity.UPLOAD_SPACE_BUSY:
                 raise
             report.unjudged[rename.src] = report.unjudged[rename.dst] = refusal.code
         else:
-            if accepted:
+            if outcome is _RenameOutcome.COMMITTED:
                 report.moved[rename.dst] = rename.src
+            elif outcome is _RenameOutcome.UNSETTLED:
+                report.deferred.extend((rename.src, rename.dst))
             else:
                 # These were paired already. Neither path may take the unmarked
                 # single-file route after pressure or a conflicting observation.
@@ -879,9 +901,9 @@ class Importer:
     def _commit_rename(
         self, writer: CollectionWriter, filesystem: held_fs.HeldFilesystem, rename: _Rename,
         *, marked: bool = False, pending: _PendingRename | None = None,
-    ) -> bool:
+    ) -> _RenameOutcome:
         if not self._same_files(filesystem, rename):
-            return False
+            return _RenameOutcome.REFUSED
         if rename.page:
             stored = read.page_source(writer.connection, self._root, rename.src)
             advice = name_advice.folder_advice(self._root, rename.dst, replacing=rename.src)
@@ -908,7 +930,7 @@ class Importer:
             stored = source.binary
             if (stored is None or stored.revision != rename.revision
                     or source.stored_sha256 != rename.disk.sha256):
-                return False
+                return _RenameOutcome.REFUSED
             destination = projector.read_facts(self._root, rename.dst)
             change = write.StoreChange(
                 write.Origin.OUTSIDE_EDITOR,
@@ -926,7 +948,13 @@ class Importer:
             # move. A fresh watcher will otherwise see just unrelated names.
             pending = self._remember_rename(rename)
             if pending is None or not self._same_files(filesystem, rename):
-                return False
+                return _RenameOutcome.REFUSED
+
+        if rename.page and advice and _still_settling(rename.disk.version):
+            # A rename moves the file's change time, so a just-renamed page with advice
+            # defers until the next event or sweep re-pairs it, as the ordinary path does.
+            # A marked rename's pairing is already persisted above, so the retry retakes it.
+            return _RenameOutcome.UNSETTLED
 
         def validate() -> None:
             if not self._same_files(filesystem, rename):
@@ -935,10 +963,10 @@ class Importer:
         try:
             write.commit(writer, change, before_move_commit=validate)
         except write.StoreConflict:
-            return False
+            return _RenameOutcome.REFUSED
         if pending is not None:
             self._retire_rename(pending)
-        return True
+        return _RenameOutcome.COMMITTED
 
     @staticmethod
     def _same_files(filesystem: held_fs.HeldFilesystem, rename: _Rename) -> bool:
@@ -1072,14 +1100,12 @@ class Importer:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
             return
         advice = name_advice.entries_for_import(self._root, rel, disk.body)
-        if (facts.page is not None or advice) and disk.version is not None:
-            latest = max(disk.version.mtime_ns, disk.version.change_time_ns)
-            if time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000 and (
-                unit_references.has_stored_references(writer.connection, rel) or advice
-            ):
-                # A still-moving file may be rewritten under the advice the import would leave.
-                report.deferred.append(rel)
-                return
+        if (facts.page is not None or advice) and _still_settling(disk.version) and (
+            unit_references.has_stored_references(writer.connection, rel) or advice
+        ):
+            # A still-moving file may be rewritten under the advice the import would leave.
+            report.deferred.append(rel)
+            return
         base = facts.manifest or facts.page
         # One test says whether the store has moved since the file was projected: the commit's own.
         # An orphaned manifest row is no base: the store holds no page there to overwrite.

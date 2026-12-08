@@ -262,6 +262,49 @@ def test_a_superseded_original_that_is_later_superseded_resolves_through_the_cha
     assert resolved["canonicity_resolution"]["original_path"] == final_bin + ".md"
 
 
+def test_a_superseded_copy_resolves_by_the_recorded_path_after_the_original_changes(stored, writer):  # noqa: F811
+    """An edit of the true original changes its hash; the copy still resolves by the recorded path."""
+    from evermatter import commands
+
+    copy_page, true_page = write_pair(writer)
+    edited = bytes(range(64))
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "edit the true original",
+            binaries=(write.BinaryRecord(TRUE_BIN, sha(edited), len(edited)),),
+        ),
+    )
+
+    resolved = commands.op_get(stored, copy_page)
+
+    assert resolved["path"] == true_page
+    assert resolved["canonicity_resolution"]["original_path"] == true_page
+
+
+def test_a_superseded_copy_resolves_to_the_recorded_path_not_a_hash_twin(stored, writer):  # noqa: F811
+    """A second file with the original's bytes sorts first; the copy still names the recorded original."""
+    from evermatter import commands
+
+    copy_page, true_page = write_pair(writer)
+    twin = "Knowledge Base/Notes/aaa-twin.png"
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "a twin of the original's bytes",
+            puts=(write.PagePut(twin + ".md", companion(twin, TRUE_BYTES)),),
+            binaries=(write.BinaryRecord(twin, sha(TRUE_BYTES), len(TRUE_BYTES)),),
+        ),
+    )
+
+    resolved = commands.op_get(stored, copy_page)
+
+    assert resolved["path"] == true_page
+    assert resolved["canonicity_resolution"]["original_path"] == true_page
+
+
 def test_store_open_repairs_rows_an_older_build_left_out_of_step(stored):  # noqa: F811
     from evermatter.collection_store.writer import CollectionWriter
 

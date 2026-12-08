@@ -36,6 +36,7 @@ DDL = (
       format TEXT NOT NULL,
       derivation TEXT NOT NULL CHECK(derivation IN ('original', 'derived')),
       derived_from_sha256 TEXT,
+      derived_from_path TEXT,
       transform TEXT,
       revision INTEGER NOT NULL,
       superseded_revision INTEGER,
@@ -92,10 +93,22 @@ class SupersessionConflict(ValueError):
         self.path, self.reason = path, reason
 
 
+def _has_original_path_column(conn: Connection) -> bool:
+    return any(row[1] == "derived_from_path" for row in conn.execute(f"PRAGMA table_info({TABLE})"))
+
+
+def _ensure_original_path_column(conn: Connection) -> None:
+    """Add the nullable path column a store written before it lacks; no owner-schema revision turns,
+    because there is nothing to derive for old rows and a revision would force a full rederive pass."""
+    if present(conn) and not _has_original_path_column(conn):
+        conn.execute(f"ALTER TABLE {TABLE} ADD COLUMN derived_from_path TEXT")
+
+
 def create_schema(conn: Connection) -> None:
     """Create the owner object; safe to repeat in every owner pass."""
     for statement in DDL:
         conn.execute(statement)
+    _ensure_original_path_column(conn)
 
 
 def ensure_adopted(conn: Connection) -> None:
@@ -240,9 +253,14 @@ def move(conn: Connection, src: str, dst: str, revision: int) -> bool:
     if not present(conn):
         return False
     conn.execute(f"DELETE FROM {TABLE} WHERE path = ?", (dst,))
-    return bool(conn.execute(
+    moved = bool(conn.execute(
         f"UPDATE {TABLE} SET path = ?, revision = ? WHERE path = ?", (dst, revision, src)
     ).rowcount)
+    if _has_original_path_column(conn):
+        conn.execute(
+            f"UPDATE {TABLE} SET derived_from_path = ? WHERE derived_from_path = ?", (dst, src)
+        )
+    return moved
 
 
 def record_page(conn: Connection, rel: str, sha256: str, size: int, revision: int, *, origin: str) -> None:
@@ -294,10 +312,11 @@ def supersede(conn: Connection, change: Supersession, revision: int) -> str:
         raise SupersessionConflict(change.original_path, "the superseding file is not recorded as original")
     if copy[1] != "original":
         raise SupersessionConflict(change.copy_path, "the copy is not recorded as original")
+    _ensure_original_path_column(conn)
     conn.execute(
-        f"UPDATE {TABLE} SET derivation = 'derived', derived_from_sha256 = ?, transform = ?, "
-        "revision = ?, superseded_revision = ? WHERE path = ?",
-        (original[0], change.transform, revision, revision, change.copy_path),
+        f"UPDATE {TABLE} SET derivation = 'derived', derived_from_sha256 = ?, derived_from_path = ?, "
+        "transform = ?, revision = ?, superseded_revision = ? WHERE path = ?",
+        (original[0], change.original_path, change.transform, revision, revision, change.copy_path),
     )
     return str(copy[0])
 
@@ -316,6 +335,7 @@ def true_original(conn: Connection, rel: str) -> Resolution | None:
     ).fetchone()
     binding = originals.binary_binding(_frontmatter(None if page is None else page[0]))
     cited_binary = binding.path if binding is not None else rel
+    has_path = _has_original_path_column(conn)
     row = conn.execute(
         f"SELECT derived_from_sha256, transform, superseded_revision FROM {TABLE} WHERE path = ?",
         (cited_binary,),
@@ -323,19 +343,36 @@ def true_original(conn: Connection, rel: str) -> Resolution | None:
     if row is None or row[2] is None:
         return None
     transform = str(row[1])
+    parent_path = None
+    if has_path:
+        recorded = conn.execute(
+            f"SELECT derived_from_path FROM {TABLE} WHERE path = ?", (cited_binary,)
+        ).fetchone()
+        parent_path = None if recorded is None else recorded[0]
     seen = {cited_binary}
     current = cited_binary
     parent_hash = row[0]
     for _ in range(8):
-        if not isinstance(parent_hash, str) or not parent_hash:
-            return None
-        target = conn.execute(
-            f"SELECT path, derivation, derived_from_sha256, superseded_revision FROM {TABLE} "
-            "WHERE sha256 = ? ORDER BY derivation = 'original' DESC, path LIMIT 1",
-            (parent_hash,),
-        ).fetchone()
-        if target is None:
-            return None
+        if parent_path:
+            target = conn.execute(
+                f"SELECT path, derivation, derived_from_sha256, superseded_revision, derived_from_path "
+                f"FROM {TABLE} WHERE path = ?",
+                (parent_path,),
+            ).fetchone()
+            if target is None:
+                # The recorded original is gone: unknown stays visible rather than a hash guess.
+                return None
+        else:
+            if not isinstance(parent_hash, str) or not parent_hash:
+                return None
+            target = conn.execute(
+                f"SELECT path, derivation, derived_from_sha256, superseded_revision"
+                f"{', derived_from_path' if has_path else ''} FROM {TABLE} "
+                "WHERE sha256 = ? ORDER BY derivation = 'original' DESC, path LIMIT 1",
+                (parent_hash,),
+            ).fetchone()
+            if target is None:
+                return None
         current = str(target[0])
         if current in seen:
             return None
@@ -345,6 +382,7 @@ def true_original(conn: Connection, rel: str) -> Resolution | None:
                 return None
             break
         parent_hash = target[2]
+        parent_path = target[4] if has_path else None
     else:
         return None
     original_path = current
@@ -412,7 +450,11 @@ def rows(conn: Connection) -> list[dict[str, object]]:
         "path", "origin", "sha256", "size", "format", "derivation",
         "derived_from_sha256", "transform", "revision", "superseded_revision",
     )
-    return [
-        dict(zip(columns, row, strict=True))
-        for row in conn.execute(f"SELECT {', '.join(columns)} FROM {TABLE} ORDER BY path")
-    ]
+    has_path = _has_original_path_column(conn)
+    selected = (*columns, "derived_from_path") if has_path else columns
+    exported = []
+    for row in conn.execute(f"SELECT {', '.join(selected)} FROM {TABLE} ORDER BY path"):
+        entry = dict(zip(columns, row[: len(columns)], strict=True))
+        entry["derived_from_path"] = row[len(columns)] if has_path else None
+        exported.append(entry)
+    return exported
