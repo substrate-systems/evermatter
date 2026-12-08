@@ -2,7 +2,7 @@
 
 ### Requirement: Skills are served through the MCP skills extension
 
-To callers from whom egress can withhold nothing, the server SHALL declare the MCP skills extension and list each visible, live skill, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
+To an unrestricted caller, the server SHALL declare the MCP skills extension and list each visible, live skill, 50 per page, with its `skill://<name>/SKILL.md` URI, frontmatter and folder-file manifest, each digest over the bytes served.
 The served `SKILL.md` SHALL be the page followed by a delimited trailer that renders its `skill` block. A restricted caller SHALL get an empty list; an unlisted skill or file SHALL read as not found.
 
 #### Scenario: A client lists an Evermatter skill
@@ -10,7 +10,7 @@ The served `SKILL.md` SHALL be the page followed by a delimited trailer that ren
 - **THEN** the list holds `skill://plan-a-trip/SKILL.md` with the skill's frontmatter and its folder files
 
 #### Scenario: A restricted caller keeps the catalogue route
-- **WHEN** a caller from whom egress could withhold a page sends `skills/list`
+- **WHEN** a caller whose view egress restricts sends `skills/list`
 - **THEN** the list is empty, and `skills/get` and `resources/read` for any skill fail as not found
 
 #### Scenario: A served skill carries its follow text and linked skills
@@ -24,6 +24,20 @@ The served `SKILL.md` SHALL be the page followed by a delimited trailer that ren
 #### Scenario: A new skill is listed without an install
 - **WHEN** an agent writes a new skill page and a client then sends `skills/list`
 - **THEN** the list holds the new skill
+
+### Requirement: The skills extension serves only what reaches full disclosure
+
+A caller is unrestricted when egress does not restrict its view and its connector has no ceiling; any other caller is restricted.
+The skills extension SHALL list a skill only when its `SKILL.md` release reaches full disclosure for the caller, and its manifest SHALL list only files whose release does.
+`resources/read` of a `skill://` URI SHALL take the receipted download decision again and SHALL fail as not found when the release no longer reaches full disclosure.
+
+#### Scenario: A skill page capped below full disclosure is not served
+- **WHEN** a release rule caps the owner's view of the skill page `plan-a-trip` at an excerpt, and the owner's client sends `skills/list`
+- **THEN** the list holds the owner's other skills but not `plan-a-trip`, and `resources/read` of `skill://plan-a-trip/SKILL.md` fails as not found
+
+#### Scenario: A capped file is left out of the manifest and refused at the read
+- **WHEN** a release rule caps the owner's view of `plan-a-trip/scripts/book.py` at an excerpt
+- **THEN** the manifest of `plan-a-trip` holds its other files but not `scripts/book.py`, and a read of that file fails as not found
 
 ### Requirement: A skill name outside the Agent Skills format is an owner finding
 

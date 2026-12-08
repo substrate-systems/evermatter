@@ -11,7 +11,7 @@ Today it is less capable than a client's own skill in two ways:
 
 ## What Changes
 
-- **Skills through the MCP skills extension.** The server serves each visible, live skill through the final MCP skills extension (SEP-2640). Claude Code and claude.ai, which support it in beta, then list Evermatter skills beside their own: the agent uses one when it fits, and the person can call it by name. A caller with a restricted view keeps the catalogue route.
+- **Skills through the MCP skills extension.** The server serves each visible, live skill through the final MCP skills extension (SEP-2640). Claude Code and claude.ai, which support it in beta, then list Evermatter skills beside their own: the agent uses one when it fits, and the person can call it by name. A caller with a restricted view keeps the catalogue route. A skill page or file that a release rule caps below full disclosure is not served, because a read hands over its complete bytes.
 - **Folder files in the skill block.** The skill block lists the files in the skill's folder, so the agent can load a reference or read a script when the skill calls for it.
 - **Owner findings.** Inspection reports a skill that a client cannot list: a name outside the Agent Skills format, a description past 1,024 characters and a folder past the extension's limits.
 - **Use evidence.** The use report counts a skill read through the extension as `extension_reads` until the check on the installed service (task 4.4) shows that a read is a use; then it counts them as `invoked`. It says that the service cannot see a client's own skills.
