@@ -460,6 +460,50 @@ def test_a_running_service_is_stopped_repinned_and_started_around_the_move(
     assert _readers()["state"] == machine.new()["state"]
 
 
+def test_undo_reverses_the_service_pin_and_stops_the_service_in_both_directions(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After the forward move the pin names the new state root: undo rewrites it back and still stops the service."""
+    _install_old_layout(machine)
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    worker_pid = _spawn_worker()
+    (tmp_path / "worker-exomem.pid").write_text(str(worker_pid), encoding="utf-8")
+    shim = _fake_systemctl_units(tmp_path, tmp_path / "systemctl.log")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("systemctl") == str(shim)  # the shim, never the real service manager
+    try:
+        assert cli.main(["move-state"]) == 0
+        capsys.readouterr()
+        forward_calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()
+        assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+
+        assert cli.main(["move-state", "--undo"]) == 0
+        capsys.readouterr()
+        undo_calls = (tmp_path / "systemctl.log").read_text(encoding="utf-8").splitlines()[len(forward_calls):]
+        final_pid = int((tmp_path / "worker-exomem.pid").read_text(encoding="utf-8"))
+    finally:
+        running = int((tmp_path / "worker-exomem.pid").read_text(encoding="utf-8") or 0)
+        for pid in {worker_pid, running} - {0}:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                pass
+
+    for calls in (forward_calls, undo_calls):
+        stop = next(i for i, call in enumerate(calls) if call.split() == ["--user", "stop", "exomem"])
+        start = next(i for i, call in enumerate(calls) if call.split() == ["--user", "start", "exomem"])
+        assert stop < start
+    assert final_pid not in (0, worker_pid)
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n'
+    assert _readers()["state"] == machine.old()["state"]
+
+
 def test_an_unreadable_service_setting_refuses_before_anything_moves(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

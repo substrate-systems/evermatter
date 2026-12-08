@@ -1157,16 +1157,18 @@ def _unfinished_operation(service: Service) -> str | None:
 
 
 def _move_roots(move: Move) -> list[tuple[Path, Path]]:
-    """(old spelling, new spelling) pairs for one location: literal, then through its resolved parent.
+    """(spelling that moves away, spelling it moves to) pairs for one location: literal, then through
+    its resolved parent. `move.undo` is the move's one direction decision, so the pin follows the data
+    backwards in an undo rather than always towards the new product name.
 
     The resolved folder counts as well as the literal one, because the installer writes a pin resolved.
     """
-    old, new = move.old, move.new
+    before, after = (move.new, move.old) if move.undo else (move.old, move.new)
     return list(
         dict.fromkeys(
             (
-                (Path(os.path.normpath(old)), Path(os.path.normpath(new))),
-                (Path(os.path.realpath(old.parent)) / old.name, Path(os.path.realpath(old.parent)) / new.name),
+                (Path(os.path.normpath(before)), Path(os.path.normpath(after))),
+                (Path(os.path.realpath(before.parent)) / before.name, Path(os.path.realpath(after.parent)) / after.name),
             )
         )
     )
