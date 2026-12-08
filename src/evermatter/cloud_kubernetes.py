@@ -56,6 +56,13 @@ async def cell_namespace(api: httpx.AsyncClient, names: tuple[str, ...]) -> tupl
     return found[0]
 
 
+async def require_cell_namespace(api: httpx.AsyncClient, names: tuple[str, ...], namespace: str) -> None:
+    """Refuse unless `namespace` is the cell's one namespace among its names (rename-stored-identifiers-to-evermatter D7)."""
+    found, _ = await cell_namespace(api, names)
+    if found != namespace:
+        raise PermissionRefused("the Pod's namespace is not the cell's namespace")
+
+
 def field(document: object, *path: str) -> object:
     """The value at `path` in nested objects, or None where any step is missing or not an object."""
     for key in path:

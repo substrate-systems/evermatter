@@ -25,7 +25,7 @@ from uuid import UUID
 
 import httpx
 
-from .cloud_kubernetes import field, kubernetes_object
+from .cloud_kubernetes import field, kubernetes_object, require_cell_namespace
 from .cloud_restore_executor import Fence, PermissionRefused, PermissionUnavailable, WorkerNames
 from .cloud_storage_binding import BindingStore, VolumeIdentity, journal_volume, read_cell_volume
 
@@ -60,6 +60,7 @@ class PodExpectation:
 
     cell_id: str
     namespace: str
+    namespaces: tuple[str, ...]
     pod_name: str
     pod_uid: UUID
     container: str
@@ -93,6 +94,7 @@ async def read_live_pod(api: httpx.AsyncClient, namespace: str, pod_name: str, p
 
 async def read_mounted_pod(api: httpx.AsyncClient, expected: PodExpectation) -> MountedPod:
     """The volume under the expected Pod's data mount, once the Pod is running and every link names the next."""
+    await require_cell_namespace(api, expected.namespaces, expected.namespace)
     pod = await read_live_pod(api, expected.namespace, expected.pod_name, expected.pod_uid)
     statuses = [item for item in _items(pod, "status", "containerStatuses") if item.get("name") == expected.container]
     if field(pod, "status", "phase") != "Running" or len(statuses) != 1 or not (
@@ -139,8 +141,8 @@ class MountEvidenceReader:
         bound = await journal_volume(self._store, fence)
         names = await self._names(fence)
         mounted = await read_mounted_pod(self._api, PodExpectation(
-            fence.cell_id, names.namespace, names.pod_name, pod_uid,
-            self._container, self._mount_path, self._read_only,
+            cell_id=fence.cell_id, namespace=names.namespace, namespaces=(names.namespace,), pod_name=names.pod_name,
+            pod_uid=pod_uid, container=self._container, mount_path=self._mount_path, read_only=self._read_only,
         ))
         if mounted.volume != bound:
             raise PermissionRefused("the volume under the worker's data mount is not the one its protected binding names")

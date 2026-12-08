@@ -76,6 +76,7 @@ from .cloud_export_storage import (
     UploadGone,
     object_key,
 )
+from .cloud_kubernetes import require_cell_namespace
 from .cloud_restore_evidence import (
     MountedPod,
     PodExpectation,
@@ -355,11 +356,14 @@ class ProtectedExports:
 
     async def _mount(self, call: _Call, phase: str, path: str) -> MountedPod:
         return await read_mounted_pod(self._api, PodExpectation(
-            call.cell_id, call.pod.namespace, call.pod.pod_name, call.pod_uid, CONTAINERS[phase], path, False,
+            cell_id=call.cell_id, namespace=call.pod.namespace, namespaces=self._cell_namespaces(call.cell_id),
+            pod_name=call.pod.pod_name, pod_uid=call.pod_uid, container=CONTAINERS[phase], mount_path=path,
+            read_only=False,
         ))
 
     async def _live(self, call: _Call) -> None:
         # A Pod's volumes cannot change, so a later call of the same Pod UID needs only the Pod itself.
+        await require_cell_namespace(self._api, self._cell_namespaces(call.cell_id), call.pod.namespace)
         await read_live_pod(self._api, call.pod.namespace, call.pod.pod_name, call.pod_uid)
 
     # -- pause ---------------------------------------------------------------------------------------------------
@@ -546,6 +550,7 @@ class ProtectedExports:
         if binding is None or binding.storage_binding_id != attempt.source_binding_id:
             await self._end(call)
             raise _Stop(Outcome.ENDED)
+        await require_cell_namespace(self._api, self._cell_namespaces(call.cell_id), call.pod.namespace)
         expires_at = self._now() + timedelta(seconds=self._link_seconds)
         link = self._storage.presign_get(call.cell_id, str(call.export_id), version, expires_in=self._link_seconds)
         published = await self._store.publish(
