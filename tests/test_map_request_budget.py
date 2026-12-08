@@ -239,21 +239,23 @@ def test_the_manifest_cut_exception_names_the_stage_in_the_budget_log(vault: Pat
     assert str(cut.value) == "working_set.collection_manifests"
 
 
+@pytest.mark.parametrize("cut_in", ["carry", "material", "refused"])
 def test_a_manifest_cut_inside_named_beside_keeps_the_resolved_material(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, cut_in: str
 ) -> None:
     """The optional beside-carry answers empty for this request, as a `BudgetExhausted` already does,
-    instead of propagating into the whole packet's abstention."""
-    monkeypatch.setattr(
-        working_set,
-        "_carry_groups_by_retrieval",
-        lambda *args, **kwargs: ((("Knowledge Base/Notes/course.md", 2.0),),),
-    )
+    and names the budget gap instead of looking like a complete answer that named nothing."""
 
     def cut(*args, **kwargs):
         raise working_set_index.ManifestReadBudgetExhausted("working_set.collection_manifests")
 
-    monkeypatch.setattr(working_set, "_carried_material", cut)
+    if cut_in == "carry":
+        monkeypatch.setattr(working_set, "_carry_groups_by_retrieval", cut)
+    else:
+        groups = None if cut_in == "refused" else ((("Knowledge Base/Notes/course.md", 2.0),),)
+        monkeypatch.setattr(working_set, "_carry_groups_by_retrieval", lambda *args, **kwargs: groups)
+    if cut_in == "material":
+        monkeypatch.setattr(working_set, "_carried_material", cut)
 
     result = working_set._named_beside(
         vault,
@@ -270,7 +272,7 @@ def test_a_manifest_cut_inside_named_beside_keeps_the_resolved_material(
         lexical_seconds=0.0,
     )
 
-    assert result == ((), (), (), ())
+    assert result == ((), (), (dict(working_set.ANCHORS_BUDGET_GAP),), ())
 
 
 def test_a_slice_state_read_the_budget_cut_is_marked_unread(
@@ -321,36 +323,6 @@ def test_a_slice_state_read_the_budget_cut_is_marked_unread(
 
     assert chosen == [row] and overflow == 0
     assert states[row.entry_id] == {"state": "unavailable", "reason": "budget"}
-
-
-def test_a_busy_governance_store_is_labelled_as_busy_not_as_deadline_work(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The read still refuses as unknown and retryable work, but its budget label says which lock kept it out."""
-    from evermatter.governance import store as governance_store
-
-    _seed_planning(vault)
-    working_set_index.reset_collection_manifests_for_tests()
-    monkeypatch.setattr(working_set_index, "published_collection_manifests", lambda *args, **kwargs: None)
-    monkeypatch.setattr(working_set_index, "bound_writer", lambda _root: None)
-
-    def busy(_root, work):
-        raise governance_store.GovernanceStoreBusy()
-
-    # `store_runtime` is imported inside the function, so patch its module.
-    from evermatter.collection_store import runtime as store_runtime
-
-    monkeypatch.setattr(store_runtime, "read_served", busy)
-    budget = request_budget.RequestBudget(seconds=50)
-    token = request_budget.set_current(budget)
-    try:
-        with pytest.raises(working_set_index.ManifestReadBudgetExhausted):
-            working_set_index.collection_manifests(vault, 1)
-    finally:
-        request_budget.reset_current(token)
-
-    assert "working_set.collection_manifests.governance_store_busy" in budget.truncated
-    assert "working_set.collection_manifests" not in budget.truncated
 
 
 def test_collection_manifest_discovery_binds_the_request_checkpoint_for_a_bound_writer(

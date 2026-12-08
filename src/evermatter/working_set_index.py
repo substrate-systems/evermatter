@@ -2260,14 +2260,9 @@ def _within_request_budget() -> Iterator[None]:
         with request_budget.leaving(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
             with request_budget.checking(request_budget.ReadCheckpoint(request_budget.current())):
                 yield
-    except request_budget.ReadBudgetExhausted as error:
-        from .governance import store as governance_store
-
-        stage = "working_set.collection_manifests"
-        if isinstance(error, governance_store.GovernanceStoreBusy):
-            stage = f"{stage}.governance_store_busy"
-        budget.note_truncated(stage)
-        raise ManifestReadBudgetExhausted(stage) from None
+    except request_budget.ReadBudgetExhausted:
+        budget.note_truncated("working_set.collection_manifests")
+        raise ManifestReadBudgetExhausted("working_set.collection_manifests") from None
 
 
 def collection_manifests(

@@ -6278,6 +6278,7 @@ def _compile_packet(
             status_basis=status_basis,
             query_context=lexical_admission,
         )
+        missing = (*missing, *(gap for gap in beside_missing if gap == ANCHORS_BUDGET_GAP and gap not in missing))
         if beside_anchors:
             items = (*items, *beside_items)
             for beside_anchor in beside_anchors:
@@ -6360,6 +6361,7 @@ def _named_beside(
             if path:
                 exclude.add(str(path))
     contacts = {} if working_set_resolve.possessive_scopes(analysis) else None
+    carry_budget_cut = False
     try:
         groups = _carry_groups_by_retrieval(
             vault_root,
@@ -6375,10 +6377,13 @@ def _named_beside(
         )
     except (BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
         groups = ()  # the carry yielded to the deadline (noted on the budget); the resolved material stands
+        carry_budget_cut = True
     # A carry the budget refused (`None`) names nothing beside what resolved, and the resolved material stands.
+    carry_budget_cut = carry_budget_cut or groups is None
     domains, _contested = named_domains(groups or (), exclude=frozenset(exclude))
     if not domains:
-        return (), (), (), tuple(dict(role) for role in selected_roles)
+        gaps = (dict(ANCHORS_BUDGET_GAP),) if carry_budget_cut else ()
+        return (), (), gaps, tuple(dict(role) for role in selected_roles)
     try:
         carried, items, missing, _state, roles = _carried_material(
             vault_root,
@@ -6397,7 +6402,7 @@ def _named_beside(
             status_basis=status_basis,
         )
     except (BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
-        return (), (), (), tuple(dict(role) for role in selected_roles)
+        return (), (), (dict(ANCHORS_BUDGET_GAP),), tuple(dict(role) for role in selected_roles)
     # Marked so the packet ranks the resolved anchors' material ahead of what
     # was carried beside them, and so a reader can tell "you named this
     # anchor" from "this was carried because you named it".
