@@ -1113,6 +1113,19 @@ def test_a_leftover_config_write_temporary_does_not_block_the_move(
     assert _readers() == machine.new()
 
 
+def test_an_editor_backup_of_the_mode_config_moves_with_it(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An editor's `config.json~` backup beside the config is the config's own, not a vault's tree."""
+    _install_old_layout(machine)
+    (machine.old()["config"].parent / "config.json~").write_text('{"mode": "quiet"}', encoding="utf-8")
+
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+    assert _readers() == machine.new()
+    assert (machine.new()["config"].parent / "config.json~").read_text(encoding="utf-8") == '{"mode": "quiet"}'
+
+
 def test_it_refuses_when_the_mode_config_directory_holds_more_than_the_config_file(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:

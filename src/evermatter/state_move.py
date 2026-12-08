@@ -1417,12 +1417,14 @@ def _check(run: Run, *, scan: bool) -> None:
             # rooted at the home directory keeps its infrastructure tree at that same path —
             # `.exomem` is the shipped schema dir's name — and renaming it would cut the vault off.
             try:
-                # A temporary left by an interrupted config write is the config's own and moves with it.
+                # A temporary left by an interrupted config write is the config's own and moves with it,
+                # as does an editor's `~` backup of the config file.
                 extra = sorted(
                     entry.name
                     for entry in os.scandir(move.old)
                     if entry.name != machine_paths.CONFIG_FILE
                     and not durable_write.is_temporary_name(entry.name, machine_paths.CONFIG_FILE)
+                    and entry.name != machine_paths.CONFIG_FILE + "~"
                 )
             except OSError:
                 extra = []
