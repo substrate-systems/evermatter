@@ -1168,7 +1168,7 @@ _FAILED_CALL_INDEX = "intake_failed_call"
 _SUPERSEDE_LIMIT = 64
 
 
-def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id: str) -> None:
+def record_failed_call(vault_root: Path, command: str, arguments: Mapping[str, Any], intake_id: str) -> None:
     """Record the digest of the call of a queued save that ended failed with no effect.
 
     The same call sent again and applied then clears the row from the notice. A corrected call clears nothing: only
@@ -1189,7 +1189,8 @@ def record_failed_call(vault_root: Path, arguments: Mapping[str, Any], intake_id
                 (digest(arguments), intake_id, write_intake.FAILED),
             )
     except Exception:  # noqa: BLE001 - an unrecorded row stays open for its owner, as it did before
-        log.debug("a failed queued save's call could not be recorded", exc_info=True)
+        log.warning("a failed queued save's call could not be recorded: command %s, intake %s",
+                    command, intake_id, exc_info=True)
 
 
 def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
@@ -1261,10 +1262,14 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     it stays failed and listed, and its entry names the later save. Each lookup is an indexed seek, and only a hit
     takes the write. A miss leaves the row open for the owner.
     """
+    context: dict[str, Any] = {}
     try:
-        _settle_resend(Path(vault_root), command, leaf, result)
+        _settle_resend(Path(vault_root), command, leaf, result, context)
     except Exception:  # noqa: BLE001 - settling never changes the save that committed
-        log.debug("a resent save's kept row could not be settled", exc_info=True)
+        command_name = getattr(command, "name", str(command))
+        intake_ids = ",".join(context.get("intake_ids", ())) or "unknown"
+        log.warning("a resent save's kept row could not be settled: command %s, intake %s",
+                    command_name, intake_ids, exc_info=True)
 
 
 def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: str, scope: str,
@@ -1298,7 +1303,8 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
 
 
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
-                   result: Mapping[str, Any] | None) -> None:
+                   result: Mapping[str, Any] | None,
+                   context: dict[str, Any] | None = None) -> None:
     from . import write_intake, write_intake_access, write_intake_pins, write_intake_target
     from .commands import save_custody
     from .governance import principal as principal_module
@@ -1351,6 +1357,9 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     ):
         # Another login's failure is the caller's to clear only where the caller may read what the notice names.
         failed = [(row, scope) for row, scope in failed if scope == captured.scope]
+    if context is not None:
+        rows = ([found["id"]] if found is not None else []) + [row for row, _scope in failed]
+        context["intake_ids"] = tuple(rows)
     if found is None and not superseding and not failed and not answering:
         return
     pins: tuple[str, ...] = ()

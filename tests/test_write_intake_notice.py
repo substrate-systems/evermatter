@@ -555,7 +555,7 @@ def _failed_in_the_replay(vault: Path, who, call: dict, command: str = "remember
     # `record_failed_call` swallows a busy store, so the fixture repeats it until the call is recorded.
     deadline = time.monotonic() + 10
     while True:
-        kept.record_failed_call(vault, call, intake_id)
+        kept.record_failed_call(vault, command, call, intake_id)
         with sqlite3.connect(write_intake.store_path(vault)) as conn:
             if conn.execute("SELECT resend_digest FROM intake WHERE id = ?", (intake_id,)).fetchone()[0] is not None:
                 return intake_id

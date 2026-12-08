@@ -86,18 +86,29 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 
 ### Requirement: A named failure clears only by its own call, a redeem, a settlement or the person
 
-A queued failure SHALL leave the notice only when its own call is sent again and applies, from any scope of the same client registration whose caller may read stored details, or when the person dismisses it. A later save to the same target SHALL NOT clear it. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL leave only when it is settled or dismissed.
+A queued failure SHALL leave the notice when its own call runs again, applies, and its settlement write completes. It SHALL otherwise leave only when the person dismisses it. The clearing call may come from any scope of the same client registration whose caller may read stored details. A later save to the same target SHALL NOT clear it. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL leave only when it is settled or dismissed.
 
 #### Scenario: The same call sent again clears a queued failure
 
-- **WHEN** a queued observation ends failed and the same call is then sent again and applies
+- **WHEN** a queued observation ends failed and the same call then runs again and applies
 - **THEN** the sender's next notice names no failure
 
 #### Scenario: A later sign-in's identical call clears the earlier login's failure
 
-- **WHEN** one login's queued save fails and a later sign-in of the same client sends the same call and it applies
+- **WHEN** one login's queued save fails and a later sign-in of the same client runs the same call and it applies
 - **THEN** the notice names that failure no longer
 - **AND** a failed save of another call stays named
+
+#### Scenario: A replayed resend does not clear the failure
+
+- **WHEN** the sender sends the same call inside its own idempotency scope before 600 s pass
+- **THEN** the call receives the failed receipt and does not run
+- **AND** the notice still names the failure
+
+#### Scenario: A busy store can delay clearing
+
+- **WHEN** the settlement bookkeeping cannot finish within its write bound
+- **THEN** the failure can stay named after its call landed
 
 #### Scenario: A caller that may not read stored details clears only its own
 
