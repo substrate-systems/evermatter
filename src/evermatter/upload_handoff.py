@@ -1143,19 +1143,19 @@ def prepare_batch(
         if not isinstance(item.get("filename"), str) or type(item.get("size_bytes")) is not int:
             raise ValueError(f"INVALID_MODE: {name} needs `filename` and `size_bytes`; give both for every file")
         size = item["size_bytes"]
-        # The lane's own one-request limit comes first, as in a single call: a Cloud user cannot change the cap.
-        if size > limit and (cloud or max_bytes is not None):
-            if cloud:
-                raise ValueError(
-                    f"TOO_LARGE: {name} is {size:,} bytes and Evermatter Cloud takes a file of at most {limit:,} "
-                    f"bytes in one upload. Send a file of at most {limit:,} bytes; no ticket was issued")
+        # Cloud has no parts route; elsewhere the server's per-file cap wins over a caller's request cap.
+        if size > limit and cloud:
+            raise ValueError(
+                f"TOO_LARGE: {name} is {size:,} bytes and Evermatter Cloud takes a file of at most {limit:,} "
+                f"bytes in one upload. Send a file of at most {limit:,} bytes; no ticket was issued")
+        if size > cap:
+            refusal = upload_sessions.too_large(size, name)
+            raise ValueError(f"{refusal}; no ticket was issued")
+        if size > limit and max_bytes is not None:
             raise ValueError(
                 f"TOO_LARGE: {name} is {size:,} bytes and this handoff holds at most {limit:,} bytes with "
                 "max_bytes set. Send it with its own upload_files call without max_bytes, which sends it in parts; "
                 "no ticket was issued")
-        if size > cap:
-            refusal = upload_sessions.too_large(size, name)
-            raise ValueError(f"{refusal}; no ticket was issued")
     sizes = [item["size_bytes"] for item in items]
     from . import media_store
 

@@ -2535,7 +2535,7 @@ def test_a_batch_sends_an_item_above_one_request_in_parts(upload_env, monkeypatc
     assert [step["step"] for step in large["next"]] == ["attachments", "open", "send", "check", "save"]
 
 
-def test_a_batch_item_above_the_per_file_cap_is_refused_with_no_ticket(upload_env, monkeypatch, tmp_path):
+def test_a_batch_item_above_the_per_file_cap_is_refused_with_no_ticket(upload_env, monkeypatch):
     # Catches the per-file cap disappearing behind the request limit in a batch refusal.
     from evermatter import private_state, upload_handoff, upload_sessions
 
@@ -2545,12 +2545,13 @@ def test_a_batch_item_above_the_per_file_cap_is_refused_with_no_ticket(upload_en
     arguments = _batch_call(_files(1), lane="evidence")
     arguments["uploads"].append({"filename": "large.bin", "size_bytes": size, "expected_sha256": "ab" * 32})
 
-    refused = _upload_files(upload_env, monkeypatch, tmp_path, arguments)
+    with principal.request_scope(upload_env[1]), pytest.raises(ValueError) as refused:
+        upload_handoff.prepare_batch(
+            upload_env[0], arguments["uploads"], lane="evidence", max_bytes=cap // 2)
 
-    assert refused["is_error"]
-    assert f"uploads[1] is {size:,} bytes and this server keeps one file of at most {cap:,} bytes" \
-        in refused["text"]
-    assert "EVERMATTER_UPLOAD_SESSION_MAX_BYTES" in refused["text"]
+    text = str(refused.value)
+    assert f"uploads[1] is {size:,} bytes and this server keeps one file of at most {cap:,} bytes" in text
+    assert "EVERMATTER_UPLOAD_SESSION_MAX_BYTES" in text
     for dirname in (upload_handoff.STORE_DIRNAME, upload_handoff._SOURCE_TICKET_STORE):
         assert not list(private_state.store(upload_env[0], dirname).glob("*.json"))
 
