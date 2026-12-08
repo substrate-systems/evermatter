@@ -525,7 +525,43 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
     mine = _scopes(principal)
     if record is None or mine is None or not set(mine) & set(record["scopes"]):
         raise OpError("NOT_FOUND", "path does not exist")
+    result = record.get("result") or {}
+    queued = result.get("queued_write") or {}
+    if record["state"] == _CLOSED and isinstance(queued, Mapping) and queued.get("ref"):
+        # The job closed behind a queued write: `read_page` follows it to its final state
+        # rather than answering `still_working` forever.
+        settled = _settled_write(vault_root, str(queued["ref"]), principal, result.get("pending") or {})
+        if settled is not None:
+            return _reply_for(record, settled, title=record["request"]["title"])
     return _reply_for(record, None, title=record["request"]["title"])
+
+
+def _settled_write(
+    vault_root: Path, write_ref: str, principal: Any, pending: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """The job's final result once its queued write settled, or None while the write is still open."""
+    from . import write_intake
+
+    try:
+        view = write_intake.read(vault_root, ref=write_ref, principal=principal)["queued_write"]
+    except OpError:
+        return None  # a write the caller cannot read keeps the job's own answer
+    state = view.get("state")
+    if state == write_intake.APPLIED:
+        result = dict(pending)
+        result.pop("queued_write", None)
+        try:
+            result["source"] = _filed(vault_root, view.get("outcome") or {})["source"]
+        except RuntimeError:
+            pass
+        return result
+    if state in (write_intake.FAILED, "kept"):
+        error = view.get("error") or {}
+        return {"outcome": FAILED,
+                "reason": error.get("message") or error.get("reason") or "the queued save was refused",
+                "fix": "fix what the queued-write receipt names and send the link again",
+                "diagnostics": {"queued_write": write_ref}}
+    return None
 
 
 # --------------------------------------------------------------------------- the reply
@@ -672,22 +708,14 @@ class _Job:
 
     def _earlier_save(self, principal: Any) -> dict[str, Any] | None:
         """The call could not finish the earlier-save check; the job waits for it once more before it fetches."""
-        from . import sources_by_url
-        from .governance import principal as principal_module
-
         deadline = time.monotonic() + _JOB_CHECK_WAIT_SECONDS
-        with principal_module.request_scope(principal):
-            found = sources_by_url.lookup(self.vault_root, self.request["canonical"])
-            while found["state"] == "unknown" and time.monotonic() < deadline:
-                time.sleep(_EARLIER_SAVE_POLL_SECONDS)
-                found = sources_by_url.lookup(self.vault_root, self.request["canonical"])
-        if found["state"] == "unknown":
+        holding, link_only, unknown = _earlier_save_check(
+            self.vault_root, self.request["canonical"], deadline=deadline, principal=principal)
+        if unknown:
             self.check_unready = True
             return None  # unready at the budget's end: the job fetches, and the result's diagnostics say so
-        holding = next((s for s in found["sources"] if s["holds_content"]), None)
         if holding is not None:
             return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
-        link_only = next((s for s in found["sources"] if not s["holds_content"]), None)
         if link_only is not None:
             self.request["existing_link_only"] = {"ref": link_only["ref"], "path": link_only["path"]}
         return None
@@ -918,25 +946,36 @@ class _Job:
         outcome = self._capture(principal, arguments)
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
-                    "fix": "read the save again with its queued_write ref"}
+                    "fix": "read the save again with its queued_write ref",
+                    "pending": {"outcome": SAVED, "text": filing["text"]}}
         return {"outcome": SAVED, "text": filing["text"], "source": outcome["source"]}
 
     def _file_link_only(self, principal: Any, reason: str) -> dict[str, Any]:
-        existing = self.request.get("existing_link_only")
+        from . import document_forms
+
+        # The filing-time check, not the call-time one: a moved or deleted Source is not returned,
+        # and content that landed while the job fetched answers `already_saved`.
+        holding, existing, unknown = _earlier_save_check(
+            self.vault_root, self.request["canonical"], deadline=time.monotonic(), principal=principal)
+        if unknown:
+            existing = self.request.get("existing_link_only")
+        if holding is not None:
+            return {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}}
         if existing is not None:
             # A repeat that still gives a link-only result returns the Source that is already here.
             return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": existing}
-        row = policy.host_row(self.address.host) or policy.fallback_row()
+        row = self.row or policy.host_row(self.address.host) or policy.fallback_row()
         note = (self.request.get("why") or "").strip()
         arguments: dict[str, Any] = {
             "title": self.request["title"], "source_kind": self.request["source_kind"] or row.source_kind,
             "content": f"{self.address.canonical}\n\n{note}".strip(), "url": self.address.canonical,
-            "document_form": CITATION_RECORD, **_carried(self.request, None),
+            "document_form": document_forms.CITATION_RECORD, **_carried(self.request, None),
         }
         outcome = self._capture(principal, arguments)
         if outcome.get("queued_write") is not None:
             return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
-                    "fix": "read the save again with its queued_write ref"}
+                    "fix": "read the save again with its queued_write ref",
+                    "pending": {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX}}
         return {"outcome": SAVED_LINK_ONLY, "reason": reason, "fix": _LINK_ONLY_FIX, "source": outcome["source"]}
 
     def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -954,9 +993,6 @@ class _Job:
                 principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
                 idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()), **arguments)
         return _filed(self.vault_root, reply)
-
-
-CITATION_RECORD = "citation-record"
 
 
 def _staging(vault_root: Path) -> Path:
