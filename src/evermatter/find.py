@@ -8050,6 +8050,11 @@ def _find_semantic(
             elif (
                 rel_path in graph_set or rel_path in clip_set or rel_path in frame_attribution
             ) and not literal:
+                # Graph-hop neighbour, CLIP visual match, or frame-collapsed parent:
+                # no all-tokens-present requirement (the reason for surfacing is
+                # connectivity / visual similarity / a child frame's text, not this
+                # page's lexical overlap). Prefer the matched frame's OCR text as the
+                # "why", else the sidecar's leading body.
                 connected_fallback = True
 
             def keyword_excerpt() -> str | None:
@@ -8057,7 +8062,6 @@ def _find_semantic(
                 if stem_corroborated and excerpt is None:
                     return _stem_anchored_excerpt(page, query_norm)
                 if connected_fallback and excerpt is None:
-                    # Prefer the matched frame's OCR text as the "why", else the sidecar's leading body.
                     child_path = bundle.frame_sources.get(rel_path)
                     if child_path is not None:
                         fpage = _page_of(child_path)
