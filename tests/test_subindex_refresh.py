@@ -235,8 +235,97 @@ def test_entities_index_adds_missing_registered_kind_without_rewriting_prose(
     assert "Custom operator prose that must survive refresh." in refreshed
     assert "- Organizations (1)" in refreshed
     assert refreshed.count("- Organizations (1)") == 1
-    assert "- Decisions (0) — lightweight ADRs" in refreshed
-    assert "lightweight ADRs (0)" not in refreshed
+    # The count moves to its own position; a count inside a hand-written
+    # description tail stays untouched (pre-refresh rows read this way too).
+    assert "- Decisions (0) — lightweight ADRs (0)" in refreshed
+
+
+def _seed_plain_entities_index(vault: Path) -> Path:
+    """An Entities index already carrying plain rows, as a hand-edited file.
+
+    `## By type:` and a trailing-space row exercise the refreshers' tolerance;
+    the file is written CRLF to cover Windows-sourced vault pages."""
+    p = vault / "Knowledge Base" / "Entities" / "index.md"
+    p.write_bytes(
+        b"# Entities \xe2\x80\x94 Index\r\n\r\n"
+        b"## By type:\r\n\r\n"
+        b"- People (0)\r\n"
+        b"- Organizations (0)\r\n"
+        b"- Concepts (0)  \r\n"
+        b"- Libraries (0)\r\n"
+        b"- Decisions (0)\r\n"
+    )
+    return p
+
+
+def test_link_refreshes_already_plain_entities_rows(vault: Path) -> None:
+    """Plain rows under `## By type:` update in place, never duplicate, once."""
+    entities_idx = _seed_plain_entities_index(vault)
+
+    link_module.link(
+        vault,
+        entity_type="concept",
+        name="Plain Row Concept",
+        summary="x",
+        today=TODAY,
+    )
+
+    raw = entities_idx.read_bytes().decode("utf-8")
+    text = raw.replace("\r\n", "\n")
+    assert "- Concepts (4)" in text, text
+    assert text.count("- Concepts") == 1, text
+    assert "- People (2)" in text, text
+    assert text.count("- People") == 1, text
+    assert "- Decisions (0)" in text, text
+    # CRLF endings survive the rewrite.
+    assert b"- Concepts (4)\r\n" in entities_idx.read_bytes()
+
+    writes, _ = indexes.compute_subindex_writes(vault, include_unchanged=True)
+    refreshed = {write.path: write.content for write in writes}
+    assert refreshed[entities_idx] == raw
+
+
+def _seed_plain_notes_index(vault: Path) -> Path:
+    """A Notes index already carrying plain rows; `Health` ends in two spaces."""
+    p = vault / "Knowledge Base" / "Notes" / "index.md"
+    p.write_text(
+        "# Notes — Index\n\n"
+        "## By type\n\n"
+        "### Research — project-or-domain-scoped synthesis (0)\n\n"
+        "- Project Alpha (0) — engine stuff\n"
+        "- Health (0)  \n\n"
+        "### Insights — distilled cross-cutting lessons (0)\n\n"
+        "### Failures — documented failure modes (0)\n\n"
+        "### Patterns — reusable patterns (0)\n\n"
+        "### Productions — creative artifacts (0)\n",
+        encoding="utf-8",
+    )
+    return p
+
+
+def test_note_refreshes_already_plain_notes_rows(vault: Path) -> None:
+    """Plain notes rows update in place, including one with trailing spaces."""
+    notes_idx = _seed_plain_notes_index(vault)
+
+    note_module.note(
+        vault,
+        content="# t\n\n## Question\n\nBody.\n",
+        note_type="research-note",
+        title="Plain row refresh probe",
+        project="project-alpha",
+        status="draft",
+        today=TODAY,
+    )
+
+    text = notes_idx.read_text(encoding="utf-8")
+    assert "- Project Alpha (2) — engine stuff" in text, text
+    assert text.count("- Project Alpha") == 1, text
+    assert "- Health (1)" in text, text
+    assert "### Research — project-or-domain-scoped synthesis (5)" in text, text
+
+    writes, _ = indexes.compute_subindex_writes(vault, include_unchanged=True)
+    refreshed = {write.path: write.content for write in writes}
+    assert refreshed[notes_idx] == text
 
 
 def test_count_notes_by_subfolder_helper(vault: Path) -> None:

@@ -17441,7 +17441,7 @@ def _build_commands() -> tuple[Command, ...]:
         desc = leaf.__doc__ or ""
         if name == "note":
             # Keep the registry description (OpenAPI/help) free of the MCP-only
-            # placeholder; the live-hint substitution happens at MCP registration.
+            # placeholder: a fixed hint stands in for the live per-vault one.
             desc = desc.replace(
                 "__PROJECT_KEYS_HINT__", "(any slug; unknown keys auto-register on first use)"
             )

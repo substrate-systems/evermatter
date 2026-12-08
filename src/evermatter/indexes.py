@@ -918,17 +918,21 @@ def _entities_bullet_re(
     )
 
 
+# The row format this module writes: `- <folder> (<count>)` with an optional ` — description` tail.
 _PLAIN_FOLDER_BULLET = re.compile(
-    r"^- (?P<name>[^\[\n].*?)(?: \((?P<count>\d+)\))?(?P<rest>(?:\s+—[^\n]*)?)$"
+    r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$"
 )
-_TRAILING_BULLET_COUNT = re.compile(r"(?P<desc>\s+—.*)\s+\((?P<count>\d+)\)$")
 
 
-def _bullet_count_and_rest(count: str | None, rest: str) -> tuple[str | None, str]:
-    """Read a legacy row whose count followed its description without keeping both positions."""
-    if count is None and rest and (trailing := _TRAILING_BULLET_COUNT.fullmatch(rest)) is not None:
-        return trailing.group("count"), trailing.group("desc")
-    return count, rest
+def _is_by_type_title(title: str) -> bool:
+    """Whether a level-2 heading opens the index's `By type` section.
+
+    Matches `By type` case-insensitively, plus the spellings hand edits produce:
+    a trailing colon (`By type:`) or a qualifier (`By type of entity`). A heading
+    that merely starts with the words (`By typeface`) is not the section.
+    """
+    words = markdown_relations.heading_key(title).split("_")
+    return len(words) >= 2 and words[0] == "by" and words[1].rstrip(":") == "type"
 
 
 def _count_notes_by_subfolder(
@@ -1035,44 +1039,48 @@ def _refresh_notes_subindex_text(
         return f"{prefix}{desc} ({actual})"
 
     legacy_bullet = _notes_subfolder_bullet_re(managed_join(""))
-    current_type_folder: str | None = None
+    # (counts dict key, row name the count is pinned to): a home below a compiled
+    # area counts only the row naming the home itself, never a sibling's row.
+    current_section: tuple[str, str | None] | None = None
 
-    def _type_folder_for_header(line: str) -> str | None:
+    def _section_for_header(line: str) -> tuple[str, str | None] | None:
         match = _NOTES_H3_COUNT.match(line)
         if match is None:
             return None
         owner = _owner_titled(match.group("name"))
         if owner is not None:
-            return owner.parts[0]
+            pinned = owner.parts[-1] if len(owner.parts) > 1 else None
+            return owner.parts[0], pinned
         title = match.group("name")
-        return title if title in counts_by_subfolder else None
+        return (title, None) if title in counts_by_subfolder else None
 
     def _bullet_line(line: str) -> str:
-        nonlocal current_type_folder
+        nonlocal current_section
         if line.startswith("## "):
-            current_type_folder = None
+            current_section = None
             return line
         if line.startswith("### "):
-            current_type_folder = _type_folder_for_header(line)
+            current_section = _section_for_header(line)
             return line
 
         legacy = legacy_bullet.match(line)
         if legacy is not None:
             type_folder = legacy.group("typef")
             sub = legacy.group("sub")
-            count, rest = _bullet_count_and_rest(legacy.group("count"), legacy.group("rest") or "")
+            rest = legacy.group("rest") or ""
             actual = counts_by_subfolder.get(type_folder, {}).get(sub)
-            count = actual if actual is not None else count
+            count = actual if actual is not None else legacy.group("count")
             counted = f" ({count})" if count is not None else ""
             return f"- {sub}{counted}{rest}"
 
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
-        if plain is not None and current_type_folder is not None:
+        if plain is not None and current_section is not None:
+            folder, pinned = current_section
             sub = plain.group("name")
-            actual = counts_by_subfolder.get(current_type_folder, {}).get(sub)
-            if actual is not None:
-                _count, rest = _bullet_count_and_rest(plain.group("count"), plain.group("rest") or "")
-                return f"- {sub} ({actual}){rest}"
+            if pinned is None or sub == pinned:
+                actual = counts_by_subfolder.get(folder, {}).get(pinned or sub)
+                if actual is not None:
+                    return f"- {sub} ({actual}){plain.group('rest') or ''}"
         return line
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
@@ -1140,14 +1148,28 @@ def _refresh_entities_subindex_text(
         tuple(item.folder for item in registry.active_definitions),
     )
 
-    present: set[str] = set()
-    in_by_type = False
+    lines = text.split("\n")
+    headings = list(markdown_relations.iter_headings(lines))
+    section_start = next(
+        (
+            line
+            for line, level, title in headings
+            if level == 2 and _is_by_type_title(title)
+        ),
+        None,
+    )
+    section_end = next(
+        (
+            line
+            for line, level, _title in headings
+            if section_start is not None and line > section_start and level <= 2
+        ),
+        len(lines),
+    )
 
-    def _bullet_line(line: str) -> str:
-        nonlocal in_by_type
-        if line.startswith("## "):
-            in_by_type = line.strip() == "## By type"
-            return line
+    present: set[str] = set()
+
+    def _bullet_line(index: int, line: str) -> str:
         legacy = pattern.match(line)
         if legacy is not None:
             folder = legacy.group("folder")
@@ -1156,9 +1178,9 @@ def _refresh_entities_subindex_text(
                 return line
             present.add(definition.folder.casefold())
             actual = counts_by_type.get(definition.id, 0)
-            _count, rest = _bullet_count_and_rest(legacy.group("count"), legacy.group("rest") or "")
+            rest = legacy.group("rest") or ""
             return f"- {folder} ({actual}){rest}"
-        if not in_by_type:
+        if section_start is None or not (section_start < index < section_end):
             return line
 
         plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
@@ -1167,37 +1189,27 @@ def _refresh_entities_subindex_text(
             if definition is not None:
                 present.add(definition.folder.casefold())
                 actual = counts_by_type.get(definition.id, 0)
-                _count, rest = _bullet_count_and_rest(plain.group("count"), plain.group("rest") or "")
-                return f"- {definition.folder} ({actual}){rest}"
+                return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
         return line
 
-    refreshed = "\n".join(_bullet_line(line) for line in text.split("\n"))
+    refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
     missing = [
         definition
         for definition in registry.active_definitions
         if definition.folder.casefold() not in present
     ]
-    if not missing:
-        return refreshed
+    if not missing or section_start is None:
+        return "\n".join(refreshed_lines)
 
-    header = "## By type"
-    section_start = refreshed.find(header)
-    if section_start == -1:
-        return refreshed
-    section_end = refreshed.find("\n## ", section_start + len(header))
-    if section_end == -1:
-        section_end = len(refreshed)
     rows = [
         f"- {definition.folder} "
         f"({counts_by_type.get(definition.id, 0)})"
         for definition in missing
     ]
-    prefix = refreshed[:section_end].rstrip()
-    suffix = refreshed[section_end:].lstrip("\n")
-    joined = f"{prefix}\n" + "\n".join(rows) + "\n"
-    if suffix:
-        joined += f"\n{suffix}"
-    return joined
+    insert = section_end
+    while insert > section_start + 1 and refreshed_lines[insert - 1].strip() == "":
+        insert -= 1
+    return "\n".join(refreshed_lines[:insert] + rows + refreshed_lines[insert:])
 
 
 def compute_subindex_writes(
