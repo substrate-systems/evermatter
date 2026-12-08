@@ -175,6 +175,12 @@ def settle(
     if outcome != rederive.READY or basis is None:
         return outcome
     with writer.handle.transaction() as tx:
+        # Every batch may change the rows that a page view reads, with no revision of its own (`rederive.SCOPE_ROWS`).
+        tx.execute(
+            "INSERT INTO store_meta(key, value) VALUES (?, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+            (rederive.SCOPE_ROWS,),
+        )
         record = _load(tx)
         if record.epoch != basis.epoch:
             record = _Record(basis.epoch, INHERITING, ("", ""))

@@ -13,7 +13,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import settle_to_the_end
 
-from evermatter import epistemic_graph, find, find_corpus, published_admission
+from evermatter import epistemic_graph, find, find_corpus, lexstore, published_admission
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection
 from evermatter.governance import egress
@@ -181,8 +181,10 @@ def test_released_page_ranks_alone_lose_a_root_path_candidate(stored, writer):  
         resolved, warning = vault_module.normalize_wikilink(
             "Notes/Beacon", stored, resolver=resolver, visible=lambda _path: True,
         )
-        ranked = snapshot.governed().execute(
-            "SELECT w.path FROM wikilink_keys AS w JOIN released_pages AS r ON r.path = w.path "
+        views = snapshot.governed()
+        ranked = views.execute(
+            f"SELECT w.path FROM {lexstore.lexical_source(views, 'wikilink_keys')} AS w "
+            "JOIN released_pages AS r ON r.path = w.path "
             "WHERE w.path_key IN (?, ?) ORDER BY w.path_key != ? LIMIT 1",
             (root_page.removesuffix(".md"), stored_page.removesuffix(".md"), root_page.removesuffix(".md")),
         ).fetchone()

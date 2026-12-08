@@ -148,7 +148,7 @@ from cellctl.manifests import (
     render_export_job,
     render_prepare_job,
 )
-from cellctl.reconcile import ClusterConfig, SecretsConfig, reconcile_once
+from cellctl.reconcile import ClusterConfig, SecretsConfig, _is_refusal, reconcile_once
 from cellctl.state import (
     CANARY_EXPORTING,
     NODE_CORE_CONTROLLED,
@@ -182,9 +182,10 @@ K3S_IMAGE = json.loads(K3S_GATE.read_text(encoding="utf-8"))["k3sImage"]
 STANDIN_REPOSITORY = "cellctl-standin.test/exomem-cell"
 
 
-def _cell_repositories(repository: str) -> str:
-    """The `--set-json` value that admits one cell image repository, built by a stand-in builder."""
-    return "cellctl.cellImageRepositories=" + json.dumps([{"repository": repository, "builder": "example/standin"}])
+def _cell_repositories(repository: str, extra: list[dict[str, str]] | None = None) -> str:
+    """The `--set-json` value that admits the stand-in repository and any extra attested pairs."""
+    repositories = [{"repository": repository, "builder": "example/standin"}, *(extra or [])]
+    return "cellctl.cellImageRepositories=" + json.dumps(repositories)
 NAMESPACE_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 # MinIO's own community images (quay.io/minio/minio, minio/minio) are no
 # longer pullable; Chainguard's digest-pinned build stands in. It runs as
@@ -1250,13 +1251,27 @@ def test_cellctl_against_a_real_k3s_cluster(
     repository, _, digest = good_image.partition("@")
     assert digest
 
+    release_pairs: list[dict[str, str]] = []
+    if verifier_outage:
+        monkeypatch.syspath_prepend(str(REPO_ROOT / "tests"))
+        from test_hosted_k3s_admission import (
+            RELEASE_BUILDER,
+            RELEASE_CLOUD_IMAGE,
+            _cellctl_applies,
+            install_deploy_tier,
+            stop_image_admission,
+        )
+
+        release_pairs = [{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER}]
+    cell_repositories = _cell_repositories(repository, extra=release_pairs)
+
     print("[3.10] rendering cellctl RBAC/ValidatingAdmissionPolicy/StorageClass from the platform chart")
     rendered = _run(
         [
             HELM, "template", "cellctl-k3s-test", str(PLATFORM_CHART),
             "--namespace", "exomem-platform",
             "--values", str(PLATFORM_CHART / "values.validation.yaml"),
-            "--set-json", _cell_repositories(repository),
+            "--set-json", cell_repositories,
             # This cellctl renders job-egress with no except list, so MinIO on
             # the docker network stays reachable; the admission policy pins
             # job-egress to the chart's list, which must match.
@@ -1291,7 +1306,7 @@ def test_cellctl_against_a_real_k3s_cluster(
             HELM, "template", "cellctl-k3s-test", str(PLATFORM_CHART),
             "--namespace", "exomem-platform",
             "--values", str(PLATFORM_CHART / "values.validation.yaml"),
-            "--set-json", _cell_repositories(repository),
+            "--set-json", cell_repositories,
             # This cellctl renders job-egress with no except list, so MinIO on
             # the docker network stays reachable; the admission policy pins
             # job-egress to the chart's list, which must match.
@@ -1565,19 +1580,26 @@ def test_cellctl_against_a_real_k3s_cluster(
     if verifier_outage:
         # Use the same Kyverno installation as the attestations suite. The cell above already serves
         # its current image, as it would when enabling the tier on a cluster with existing cells.
-        monkeypatch.syspath_prepend(str(REPO_ROOT / "tests"))
-        from test_hosted_k3s_admission import (
-            _cellctl_applies,
-            install_deploy_tier,
-            stop_image_admission,
-        )
-
         assert HELM and broken_image
-        tier = install_deploy_tier(k3s.name, HELM, [{"repository": repository, "builder": "example/standin"}])
+        tier = install_deploy_tier(
+            k3s.name,
+            HELM,
+            [{"repository": repository, "builder": "example/standin"}, *release_pairs],
+        )
         _wait_for_policies_to_type_check(k3s.name, "exomem-cell-job-image")
         probe_spec = CellManifestSpec(cell_id=cell_id, image=broken_image, replicas=0, read_only=False)
         probe_job = render_prepare_job(probe_spec, node=node_name, image=broken_image)
         stop_image_admission(tier, lambda: _cellctl_applies(tier, probe_job, dry_run=True), "jobs")
+
+        try:
+            cluster.probe_image_admission(namespace, RELEASE_CLOUD_IMAGE)
+        except ApiException as error:
+            probe_error = error
+        else:
+            raise AssertionError("the image admission probe succeeded while the verifier was down")
+        probe_message = json.loads(probe_error.body or "{}").get("message", "")
+        assert probe_error.status == 500 and "failed calling webhook" in probe_message, probe_error
+        assert not _is_refusal(probe_error)
 
         observe_cells = cluster.observe_cells
         run_job = cluster.run_job
@@ -1666,6 +1688,26 @@ def test_cellctl_against_a_real_k3s_cluster(
     if verifier_outage:
         _wait_for(_converged, timeout=90, interval=2, description="serving readiness after backup with Kyverno down")
         assert asyncio.run(_row())["last_backup_snapshot"] == snapshot_id
+
+        controller = "deployment/kyverno-admission-controller"
+        _kubectl(k3s.name, ["scale", controller, "-n", tier.namespace, "--replicas=1"])
+        _kubectl(k3s.name, ["rollout", "status", controller, "-n", tier.namespace, "--timeout=180s"])
+
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                cluster.probe_image_admission(namespace, RELEASE_CLOUD_IMAGE)
+                break
+            except ApiException as error:
+                if _is_refusal(error):
+                    raise AssertionError(
+                        f"the image admission probe was refused: status={error.status} reason={error.reason}"
+                    ) from error
+                if time.monotonic() >= deadline:
+                    raise AssertionError(
+                        "the attested StatefulSet image probe was not admitted after the verifier returned"
+                    ) from error
+                time.sleep(2)
         return
 
     if verification:
