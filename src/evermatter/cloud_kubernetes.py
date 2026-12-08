@@ -7,6 +7,7 @@ executor then holds nothing to act on; an unreadable or oversized answer leaves 
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 
 import httpx
 
@@ -34,6 +35,25 @@ async def kubernetes_object(api: httpx.AsyncClient, path: str, *, absent: str) -
     if not isinstance(document, dict):
         raise PermissionUnavailable("Kubernetes returned an unreadable object")
     return document
+
+
+async def cell_namespace(api: httpx.AsyncClient, names: tuple[str, ...]) -> tuple[str, dict]:
+    """The one namespace of the cell among its names, and its object (rename-stored-identifiers-to-evermatter D7).
+
+    Only a 404 counts as absent. A cell with a namespace under both names is refused: either may hold its data.
+    """
+    found = []
+    for name in names:
+        try:
+            document = await kubernetes_object(api, f"/api/v1/namespaces/{quote(name, safe='')}", absent="")
+        except PermissionRefused:  # kubernetes_object refuses only on a 404
+            continue
+        found.append((name, document))
+    if len(found) > 1:
+        raise PermissionRefused("the cell has a namespace under both of its names")
+    if not found:
+        raise PermissionRefused("Kubernetes holds no namespace for the cell")
+    return found[0]
 
 
 def field(document: object, *path: str) -> object:

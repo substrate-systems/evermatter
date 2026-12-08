@@ -17,7 +17,7 @@ Every read is bounded and the whole exchange runs under one deadline.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 from urllib.parse import quote
@@ -102,7 +102,7 @@ async def read_mounted_pod(api: httpx.AsyncClient, expected: PodExpectation) -> 
     claim_name = _mounted_claim(
         pod, container=expected.container, mount_path=expected.mount_path, read_only=expected.read_only,
     )
-    volume = await read_cell_volume(api, expected.cell_id, namespace=expected.namespace, claim_name=claim_name)
+    volume = await read_cell_volume(api, expected.cell_id, namespaces=(expected.namespace,), claim_name=claim_name)
     pod_ip = field(pod, "status", "podIP")
     return MountedPod(volume, pod_ip if isinstance(pod_ip, str) and pod_ip else None)
 
@@ -115,7 +115,7 @@ class MountEvidenceReader:
         *,
         kubernetes_api: httpx.AsyncClient,
         store: BindingStore,
-        worker_names: Callable[[Fence], WorkerNames],
+        worker_names: Callable[[Fence], Awaitable[WorkerNames]],
         container: str,
         mount_path: str,
         read_only: bool,
@@ -137,7 +137,7 @@ class MountEvidenceReader:
         if pod_uid is None:
             raise PermissionRefused("the journal holds no worker Pod for this fence")
         bound = await journal_volume(self._store, fence)
-        names = self._names(fence)
+        names = await self._names(fence)
         mounted = await read_mounted_pod(self._api, PodExpectation(
             fence.cell_id, names.namespace, names.pod_name, pod_uid,
             self._container, self._mount_path, self._read_only,

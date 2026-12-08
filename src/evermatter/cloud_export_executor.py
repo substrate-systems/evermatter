@@ -226,7 +226,7 @@ class ProtectedExports:
         *,
         api: httpx.AsyncClient,
         audience: str,
-        cell_namespace: Callable[[str], str],
+        cell_namespaces: Callable[[str], tuple[str, ...]],
         grant_env: Mapping[str, str],
         store: ExportStore,
         storage: ExportStorage,
@@ -237,7 +237,7 @@ class ProtectedExports:
         range_capacity: int = 4,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._api, self._cell_namespace, self._grant_env = api, cell_namespace, grant_env
+        self._api, self._cell_namespaces, self._grant_env = api, cell_namespaces, grant_env
         self._store, self._storage, self._relay = store, storage, relay
         self._link_seconds = min(link_seconds, PRESIGN_MAX_SECONDS)
         self._observe = observe
@@ -306,7 +306,7 @@ class ProtectedExports:
     async def _run(self, step: str, request: Request, pod: ReviewedPod, deadline: float) -> dict | _Ciphertext:
         body = await _json_body(request, step)
         export_id = UUID(body["export_id"])
-        cell_id = cell_of_namespace(pod.namespace, self._cell_namespace)
+        cell_id = cell_of_namespace(pod.namespace, self._cell_namespaces)
         pod_uid = cloud_cell.canonical_app_id(pod.pod_uid)
         if (pod_uid is None or pod.service_account != WORKER_SERVICE_ACCOUNT or not re.fullmatch(
                 re.escape(pod_name_prefix(str(export_id), _PHASE_OF[step])) + _POD_SUFFIX, pod.pod_name)):

@@ -238,6 +238,8 @@ spec:
             {{- end }}
             - name: EXOMEM_EXECUTOR_CELL_NAMESPACE_PREFIX
               value: {{ include "exomem.cellNamespacePrefix" . | quote }}
+            - name: EXOMEM_EXECUTOR_NEW_CELL_NAMESPACE_PREFIX
+              value: {{ include "exomem.newCellNamespacePrefix" . | quote }}
             - name: EXOMEM_EXECUTOR_TLS_DIR
               value: {{ $tlsDir }}
             {{- if .Values.cellOperations.allowProtectedExports }}

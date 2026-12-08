@@ -200,9 +200,9 @@ async def _registration_body(request: Request) -> object:
         raise WorkerNotAuthenticated from None
 
 
-def _serving_cell(pod: ReviewedPod, cell_namespace: Callable[[str], str]) -> tuple[str, UUID]:
+def _serving_cell(pod: ReviewedPod, cell_namespaces: Callable[[str], tuple[str, ...]]) -> tuple[str, UUID]:
     """The cell and Pod UID of the serving Pod that Kubernetes authenticated, or a refusal."""
-    cell_id = cell_of_namespace(pod.namespace, cell_namespace)
+    cell_id = cell_of_namespace(pod.namespace, cell_namespaces)
     pod_uid = cloud_cell.canonical_app_id(pod.pod_uid)
     if pod_uid is None or pod.service_account != SERVING_SERVICE_ACCOUNT or pod.pod_name != SERVING_POD_NAME:
         raise WorkerNotAuthenticated
@@ -213,7 +213,7 @@ def protected_import_registration_route(
     *,
     api: httpx.AsyncClient,
     audience: str,
-    cell_namespace: Callable[[str], str],
+    cell_namespaces: Callable[[str], tuple[str, ...]],
     store: ServingStore,
     concurrency: int,
     observe: Callable[[RegistrationOutcome, float], None],
@@ -270,7 +270,7 @@ def protected_import_registration_route(
         verified = await verify_registration_request(
             api=api, token=token, body=await _registration_body(request), audience=audience, deadline=deadline,
         )
-        cell_id, pod_uid = _serving_cell(verified.pod, cell_namespace)
+        cell_id, pod_uid = _serving_cell(verified.pod, cell_namespaces)
         return await register_key(verified, cell_id, pod_uid)
 
     async def decide(request: Request) -> tuple[RegistrationOutcome, dict | None]:

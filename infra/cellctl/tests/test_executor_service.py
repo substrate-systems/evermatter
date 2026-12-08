@@ -14,6 +14,7 @@ from evermatter import cloud_executor_service as service
 from evermatter.cloud_restore_executor import PermissionRefused, PermissionUnavailable
 from evermatter.cloud_restore_permission import RESTORE_PERMISSION_PATH
 from evermatter.cloud_service_config import ServiceConfigError
+from evermatter.cloud_worker_identity import WorkerNotAuthenticated, cell_of_namespace
 from prometheus_client import CollectorRegistry
 
 KEY = (
@@ -43,8 +44,24 @@ def _env(**changes: str) -> dict[str, str]:
 def test_a_complete_environment_is_accepted() -> None:
     config = service.ExecutorConfig.from_env(_env())
 
-    assert config.cell_namespace(CELL) == f"exo-cell-{CELL}"
+    assert config.cell_namespaces(CELL) == (f"exo-cell-{CELL}",)
     assert config.kubernetes_origin == "https://10.43.0.1:443"
+
+
+def test_a_cell_namespace_under_either_prefix_is_the_cells() -> None:
+    config = service.ExecutorConfig.from_env(_env(**{service.NEW_NAMESPACE_PREFIX_ENV: "evm-cell-"}))
+
+    assert config.cell_namespaces(CELL) == (f"exo-cell-{CELL}", f"evm-cell-{CELL}")
+    for prefix in ("exo-cell-", "evm-cell-"):
+        assert cell_of_namespace(f"{prefix}{CELL}", config.cell_namespaces) == CELL
+    with pytest.raises(WorkerNotAuthenticated):
+        cell_of_namespace(f"other-cell-{CELL}", config.cell_namespaces)
+
+
+@pytest.mark.parametrize("prefix", ["exo-cell-", "Evm-cell-"])
+def test_the_new_prefix_must_be_a_distinct_prefix(prefix: str) -> None:
+    with pytest.raises(ServiceConfigError, match="NEW_CELL_NAMESPACE_PREFIX"):
+        service.ExecutorConfig.from_env(_env(**{service.NEW_NAMESPACE_PREFIX_ENV: prefix}))
 
 
 @pytest.mark.parametrize("name", ["plain http origin", "origin with a path", "short secret", "padded secret",

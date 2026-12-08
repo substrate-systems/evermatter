@@ -83,6 +83,9 @@ def test_the_executor_namespace_is_not_one_that_cellctl_may_write_and_the_chart_
 
     assert not re.fullmatch(writable, EXECUTOR_NAMESPACE)
     assert re.fullmatch(writable, f"{prefix}aaaaaaaaaaaaaaaa")  # the executor names cell namespaces by the pattern's prefix
+    new_prefix = _resolved_env(_find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0])[
+        _chart_name(cloud_executor_service.NEW_NAMESPACE_PREFIX_ENV)]
+    assert new_prefix != prefix and re.fullmatch(writable, f"{new_prefix}aaaaaaaaaaaaaaaa")
     for override in ("exo-cell-aaaaaaaaaaaaaaaa", "exomem-cloud"):
         result = _helm_template_result(*EXECUTOR, "--set-string", f"protectedExecutor.namespace={override}")
         assert result.returncode != 0 and "neither a cell namespace nor cellctl.namespace" in result.stderr, override
