@@ -176,10 +176,12 @@ spec:
       port: {{ $metricsPort }}
       targetPort: metrics
       protocol: TCP
+{{- if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
 ---
 # The executor's Prometheus alerts. Their thresholds come from the observability contract, as the cell and rollout
 # alerts do; the receiver outside the platform decides delivery. The error alert counts only dependency and defect
 # outcomes, never refusals; latency uses the route histograms the process already exports.
+# The rule renders only when the API exists: a missing CRD would fail the whole platform release.
 {{- $alertWindow := $contractAlerts.executor_alert_window_seconds | int64 }}
 {{- $errorRatio := $contractAlerts.executor_route_error_ratio }}
 {{- $latencyP95 := $contractAlerts.executor_route_latency_p95_seconds }}
@@ -222,6 +224,7 @@ spec:
           annotations:
             summary: Protected executor route latency is elevated
             runbook: docs/runbooks/cloud-platform-deploy.md#respond-to-a-protected-executor-alert
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

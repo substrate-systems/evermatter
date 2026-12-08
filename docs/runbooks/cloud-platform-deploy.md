@@ -1110,6 +1110,8 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 
 ### Respond to a protected-executor alert
 
+These alerts exist only on a cluster with the Prometheus operator's `monitoring.coreos.com/v1/PrometheusRule` API and a scrape namespace set in `protectedExecutor.metricsScrapeNamespace`.
+
 | Alert | Meaning | Step |
 |---|---|---|
 | `ExomemExecutorRouteErrors` | More than `alerts.executor_route_error_ratio` of the executor's restore, registration or export answers over `alerts.executor_alert_window_seconds` were `unavailable` or `failed` | Read the executor log (`kubectl -n exomem-protected-executor logs deployment/exomem-protected-executor`). Check the control database, the Kubernetes API and Substrate first; for export-only errors check the staging Secret and bucket as "Enable the protected executor" says. Correct the dependency, then roll the executor |

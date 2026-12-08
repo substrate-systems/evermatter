@@ -228,6 +228,19 @@ def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_thre
         "".join(v["expression"] for v in off["spec"]["variables"]))
 
 
+def test_the_executor_alerts_render_only_where_the_prometheus_rule_api_exists() -> None:
+    """Defect: a platform chart that always renders PrometheusRule cannot install on a cluster without the
+    Prometheus operator, because Helm refuses the unknown monitoring.coreos.com kind before anything starts."""
+    without = _helm_template(*EXECUTOR)
+    assert not [doc for doc in without if doc["kind"] == "PrometheusRule"]
+
+    with_api = _helm_template(*EXECUTOR, "--api-versions", "monitoring.coreos.com/v1/PrometheusRule")
+    rule = _find(with_api, "PrometheusRule", "exomem-protected-executor")
+    assert rule["apiVersion"] == "monitoring.coreos.com/v1"
+    assert {entry["alert"] for group in rule["spec"]["groups"] for entry in group["rules"]} == {
+        "ExomemExecutorRouteErrors", "ExomemExecutorRouteLatency"}
+
+
 def test_a_namespace_enrolled_for_protected_exports_refuses_the_legacy_plaintext_export_job() -> None:
     """Defect: enrolment labels the namespace, but admission still lets cellctl start the plaintext upload there,
     so the controller can read the export it was meant to lose."""
