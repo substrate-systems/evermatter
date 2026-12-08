@@ -33,7 +33,7 @@ from .cloud_worker_identity import (
     authenticate_worker,
 )
 
-SUBSTRATE_PERMISSION_PATH = "/api/exomem/cloud/restore-permissions"
+SUBSTRATE_PERMISSION_PATH = "/api/evermatter/cloud/restore-permissions"
 EXECUTOR_SIGNATURE_HEADER = "x-exomem-executor-signature"
 _SUBSTRATE_TIMEOUT = 1.5
 _RETRY_DELAY = 0.1

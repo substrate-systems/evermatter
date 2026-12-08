@@ -229,9 +229,9 @@ Apply them only through the selected operational packet, with the current releas
 | Node collection | Ansible `access_record_enabled` and optional `access_record_pam_enabled` | Qualified node metadata, bounded buffering and operator alerts |
 | Control plane | `EXOMEM_CLOUD_ACCESS_LOG_ENABLED` | Receipt, tenant isolation and recovery workflow checks |
 | Controller | `CELLCTL_ACCESS_RECORD_ENABLED`; chart `cellctl.accessRecord.enabled` and `readerSecretName` | Exact object-version derivation and placement history |
-| Notification receiver | `POST /api/exomem/access-record/receipts` | Configured bucket and prefix, raw-body signature and durable receipt |
-| Tenant log | `GET /api/exomem/cloud/access-log`; `/exomem/access-log` | Healthy, delayed, unknown and denied browser states |
-| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EXOMEM_DEPLOY_TOKEN`; `/api/exomem/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
+| Notification receiver | `POST /api/evermatter/access-record/receipts` | Configured bucket and prefix, raw-body signature and durable receipt |
+| Tenant log | `GET /api/evermatter/cloud/access-log`; `/exomem/access-log` | Healthy, delayed, unknown and denied browser states |
+| Scoped deployment | Chart `operatorDeploy.enabled`; separate `EXOMEM_DEPLOY_TOKEN`; `/api/evermatter/admin/cloud-release` | Correct signed family accepted; other families and non-image changes denied |
 
 The notification receiver uses `EXOMEM_ACCESS_RECORD_BUCKET_ID`, `EXOMEM_ACCESS_RECORD_PREFIX` and `EXOMEM_ACCESS_RECORD_NOTIFICATION_SECRET`.
 Configure `EXOMEM_ACCESS_LOG_RETENTION_DAYS` and `EXOMEM_ACCESS_RECORD_HEARTBEAT_MAX_AGE_SECONDS` when the profile is enabled.
