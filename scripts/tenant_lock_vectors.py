@@ -260,6 +260,11 @@ def open_wrap(envelope: bytes, wrap_key: bytes, purpose: str, cell_id: str, vers
     return AESGCM(wrap_key).decrypt(nonce, envelope[13:], wrap_aad(purpose, cell_id, version))
 
 
+def validate_prf_output(output: bytes) -> None:
+    if len(output) != 32:
+        raise ValueError("PRF output must be 32 bytes")
+
+
 def validate_argon2_parameters(parameters: dict[str, int]) -> None:
     memory = parameters["memory_cost_kib"]
     iterations = parameters["iterations"]
@@ -268,13 +273,17 @@ def validate_argon2_parameters(parameters: dict[str, int]) -> None:
     salt_length = parameters["salt_length"]
     output_length = parameters["output_length"]
     if not 65536 <= memory <= 262144:
-        raise ValueError("Argon2id memory cost is outside 65536..262144 KiB")
+        raise ValueError("memory_cost_kib must be from 65536 to 262144 KiB")
     if not 3 <= iterations <= 8:
-        raise ValueError("Argon2id iterations are outside 3..8")
+        raise ValueError("iterations must be from 3 to 8")
     if not 4 <= lanes <= 8:
-        raise ValueError("Argon2id lanes are outside 4..8")
-    if version != 0x13 or salt_length != 16 or output_length != 32:
-        raise ValueError("Argon2id version, salt length and output length must be 0x13, 16 and 32")
+        raise ValueError("lanes must be from 4 to 8")
+    if version != 0x13:
+        raise ValueError("version must be 0x13")
+    if salt_length != 16:
+        raise ValueError("salt length must be 16 bytes")
+    if output_length != 32:
+        raise ValueError("output length must be 32 bytes")
 
 
 def derive_password(password: str) -> tuple[bytes, str]:
@@ -341,6 +350,37 @@ def render_vectors() -> dict[str, object]:
     if decode_code(contact_code) != CONTACT_CODE_BYTES:
         raise ValueError("the fixed contact code does not decode to its bytes")
 
+    ungrouped_recovery_code = recovery_code.replace("-", "")
+    accepted_code_cases = [
+        {"name": "hyphen_grouping", "typed": recovery_code},
+        {
+            "name": "space_separator",
+            "typed": ungrouped_recovery_code[:4] + " " + ungrouped_recovery_code[4:],
+        },
+        {
+            "name": "tab_separator",
+            "typed": ungrouped_recovery_code[:4] + "\t" + ungrouped_recovery_code[4:],
+        },
+        {
+            "name": "line_feed_separator",
+            "typed": ungrouped_recovery_code[:4] + "\n" + ungrouped_recovery_code[4:],
+        },
+        {
+            "name": "carriage_return_separator",
+            "typed": ungrouped_recovery_code[:4] + "\r" + ungrouped_recovery_code[4:],
+        },
+        {"name": "ascii_lowercase", "typed": ungrouped_recovery_code.lower()},
+        {
+            "name": "mixed_separators_and_case",
+            "typed": " aaaq\teaye\nauda\rocaj-bifq ydio-b4 ",
+        },
+    ]
+    for case in accepted_code_cases:
+        if decode_code(case["typed"]) != RECOVERY_CODE_BYTES:
+            raise ValueError(f"accepted code case {case['name']} did not decode")
+        case["normalised_characters"] = ungrouped_recovery_code
+        case["decoded_bytes_hex"] = RECOVERY_CODE_BYTES.hex()
+
     signin_vectors = [
         signin_vector(ACCOUNT_ID, 1),
         signin_vector(ACCOUNT_ID, 2),
@@ -355,6 +395,28 @@ def render_vectors() -> dict[str, object]:
     prf_eval_first = PRF_EVAL_LABEL.encode("utf-8") + b"\x00" + PRF_SALT
     if len(prf_eval_first) != 60:
         raise ValueError("PRF eval.first must be 60 bytes")
+    validate_prf_output(PRF_OUTPUT)
+    prf_refused_output_cases = []
+    for name, output in [
+        ("thirty_one_bytes", PRF_OUTPUT[:31]),
+        ("thirty_three_bytes", PRF_OUTPUT + b"\x00"),
+        ("empty", b""),
+    ]:
+        try:
+            validate_prf_output(output)
+        except ValueError as error:
+            reason = str(error)
+        else:
+            raise ValueError(f"PRF output case {name} was accepted")
+        prf_refused_output_cases.append(
+            {
+                "name": name,
+                "output_hex": output.hex(),
+                "length_bytes": len(output),
+                "refuse_before_hkdf": True,
+                "reason": reason,
+            }
+        )
 
     password_composed = "neutral-test-passphrase-é"
     password_decomposed = "neutral-test-passphrase-e\u0301"
@@ -373,6 +435,44 @@ def render_vectors() -> dict[str, object]:
         + b"password_unlock"
     )
     password_signature = ed25519_sign(password_check_seed, password_check_message)
+
+    password_whitespace_specs = [
+        ("leading_space", " " + password_composed),
+        ("trailing_tab", password_composed + "\t"),
+        ("leading_and_trailing_whitespace", "\t" + password_composed + " "),
+    ]
+    password_whitespace_cases = []
+    for name, typed_password in password_whitespace_specs:
+        whitespace_output, whitespace_normalised = derive_password(typed_password)
+        whitespace_wrap_key = derive_cell_key(
+            whitespace_output, "evermatter/lock/v1/wrap/password"
+        )
+        whitespace_check_seed = derive_cell_key(
+            whitespace_output, "evermatter/lock/v1/check/password"
+        )
+        if (
+            whitespace_output == password_output
+            or whitespace_wrap_key == password_wrap_key
+            or whitespace_check_seed == password_check_seed
+        ):
+            raise ValueError(f"password whitespace case {name} matched the trimmed password")
+        password_whitespace_cases.append(
+            {
+                "name": name,
+                "input": typed_password,
+                "trimmed_input": password_composed,
+                "normalised_input": whitespace_normalised,
+                "normalised_utf8_hex": whitespace_normalised.encode("utf-8").hex(),
+                "argon2id_output_hex": whitespace_output.hex(),
+                "wrap_key_hex": whitespace_wrap_key.hex(),
+                "check_seed_hex": whitespace_check_seed.hex(),
+                "check_public_key_hex": ed25519_public_key(whitespace_check_seed).hex(),
+                "trimmed_argon2id_output_hex": password_output.hex(),
+                "trimmed_wrap_key_hex": password_wrap_key.hex(),
+                "trimmed_check_seed_hex": password_check_seed.hex(),
+                "must_differ_from_trimmed": True,
+            }
+        )
 
     prf_wrap_key = derive_cell_key(PRF_OUTPUT, "evermatter/lock/v1/wrap/prf")
     recovery_wrap_key = derive_cell_key(RECOVERY_CODE_BYTES, "evermatter/lock/v1/wrap/code")
@@ -503,27 +603,40 @@ def render_vectors() -> dict[str, object]:
     inner_layer_key = derive_cell_key(ROOT_KEY, "evermatter/lock/v1/content/inner-layer")
     media_bundle_key = derive_cell_key(ROOT_KEY, "evermatter/lock/v1/content/media-bundle")
 
-    refused_parameters = [
-        ("memory_below_floor", 8192, 3, 4, 0x13, "memory_cost_kib below 65536"),
-        ("iterations_below_floor", 65536, 1, 4, 0x13, "iterations below 3"),
-        ("lanes_below_floor", 65536, 3, 1, 0x13, "lanes below 4"),
-        ("obsolete_version", 65536, 3, 4, 0x10, "version is not 0x13"),
-        ("memory_above_cap", 262145, 3, 4, 0x13, "memory_cost_kib above 262144"),
+    memory_reason = "memory_cost_kib must be from 65536 to 262144 KiB"
+    iterations_reason = "iterations must be from 3 to 8"
+    lanes_reason = "lanes must be from 4 to 8"
+    refused_parameter_specs = [
+        ("memory_below_floor", {"memory_cost_kib": 8192}, memory_reason),
+        ("memory_above_cap", {"memory_cost_kib": 262145}, memory_reason),
+        ("iterations_below_floor_t1", {"iterations": 1}, iterations_reason),
+        ("iterations_below_floor_t2", {"iterations": 2}, iterations_reason),
+        ("iterations_above_cap_t9", {"iterations": 9}, iterations_reason),
+        ("lanes_below_floor_p1", {"lanes": 1}, lanes_reason),
+        ("lanes_below_floor_p3", {"lanes": 3}, lanes_reason),
+        ("lanes_above_cap_p9", {"lanes": 9}, lanes_reason),
+        ("obsolete_version", {"version": 0x10}, "version must be 0x13"),
+        ("salt_length_15", {"salt_length": 15}, "salt length must be 16 bytes"),
+        ("salt_length_17", {"salt_length": 17}, "salt length must be 16 bytes"),
+        ("output_length_31", {"output_length": 31}, "output length must be 32 bytes"),
+        ("output_length_33", {"output_length": 33}, "output length must be 32 bytes"),
     ]
     refused_parameter_cases = []
-    for name, memory, iterations, lanes, version, reason in refused_parameters:
+    for name, overrides, reason in refused_parameter_specs:
         parameters = {
-            "memory_cost_kib": memory,
-            "iterations": iterations,
-            "lanes": lanes,
-            "version": version,
+            "memory_cost_kib": 65536,
+            "iterations": 3,
+            "lanes": 4,
+            "version": 0x13,
             "salt_length": 16,
             "output_length": 32,
+            **overrides,
         }
         try:
             validate_argon2_parameters(parameters)
-        except ValueError:
-            pass
+        except ValueError as error:
+            if str(error) != reason:
+                raise ValueError(f"refused-parameter case {name} has the wrong reason") from error
         else:
             raise ValueError(f"refused-parameter case {name} was accepted")
         refused_parameter_cases.append(
@@ -531,7 +644,7 @@ def render_vectors() -> dict[str, object]:
                 "name": name,
                 "parameters": {
                     **parameters,
-                    "version_hex": f"{version:02x}",
+                    "version_hex": f"{parameters['version']:02x}",
                 },
                 "refuse_before_deriving": True,
                 "reason": reason,
@@ -597,6 +710,8 @@ def render_vectors() -> dict[str, object]:
             "eval_first_hex": prf_eval_first.hex(),
             "eval_first_length_bytes": len(prf_eval_first),
             "fixed_prf_output_hex": PRF_OUTPUT.hex(),
+            "output_length_bytes": 32,
+            "refused_output_cases": prf_refused_output_cases,
         },
         "wrap_envelopes": {
             "plaintext_root_hex": ROOT_KEY.hex(),
@@ -631,6 +746,7 @@ def render_vectors() -> dict[str, object]:
                 "message_hex": password_check_message.hex(),
                 "signature_hex": password_signature.hex(),
             },
+            "whitespace_cases": password_whitespace_cases,
             "accepted_parameter_bounds": {
                 "memory_cost_kib": [65536, 262144],
                 "iterations": [3, 8],
@@ -679,13 +795,19 @@ def render_vectors() -> dict[str, object]:
                 "file_text": "\n".join(contact_file_lines) + "\n",
                 "wrap_key_hex": contact_wrap_key.hex(),
             },
+            "accepted_normalisation_cases": accepted_code_cases,
             "refused": [
                 {"name": "nonzero_trailing_bits", "code": "AAAQEAYEAUDAOCAJBIFQYDIOBB"},
+                {"name": "empty", "code": ""},
                 {"name": "too_short", "code": recovery_code.replace("-", "")[:25]},
+                {"name": "too_long", "code": recovery_code.replace("-", "") + "A"},
                 {"name": "zero_character", "code": "0" + recovery_code.replace("-", "")[1:]},
                 {"name": "one_character", "code": "1" + recovery_code.replace("-", "")[1:]},
                 {"name": "eight_character", "code": "8" + recovery_code.replace("-", "")[1:]},
                 {"name": "nine_character", "code": "9" + recovery_code.replace("-", "")[1:]},
+                {"name": "padding_character", "code": "=" + recovery_code.replace("-", "")[1:]},
+                {"name": "vertical_tab", "code": "AAAQ\u000bEAYEAUDAOCAJBIFQYDIOB4"},
+                {"name": "non_ascii_letter", "code": "É" + recovery_code.replace("-", "")[1:]},
                 {"name": "no_break_space", "code": "AAAQ\u00a0EAYEAUDAOCAJBIFQYDIOB4"},
             ],
         },
