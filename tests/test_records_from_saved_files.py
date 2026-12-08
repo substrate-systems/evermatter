@@ -8,6 +8,8 @@ club's member list, a training plan about the same members, and lists of venues 
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +24,7 @@ from evermatter import (
     envelope,
     kbdir,
     prominence,
+    records,
     structured_collections,
     table_calls,
     vault,
@@ -507,6 +510,21 @@ def test_a_preview_that_does_not_ask_for_the_extension_drafts_no_revise(store):
 # --- review follow-ups: the store-bound source guard and the carried-over nested spelling -----------------------------
 
 
+def _set_store_mode(writer, mode):
+    """The rollback's own write, outside the reader's transaction as it is outside its process."""
+    with sqlite3.connect(writer.handle.path) as connection:
+        connection.execute("UPDATE store_mode SET mode = ? WHERE id = 1", (mode,))
+        connection.commit()
+
+
+def _write_store_pages_back(root, writer):
+    """The rollback's file half: every stored page at its own path, with the bytes the store holds."""
+    for relative, body in writer.connection.execute("SELECT path, body FROM store_pages"):
+        target = Path(root) / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(bytes(body))
+
+
 def test_a_source_bound_in_a_store_rollback_window_refuses_as_a_changed_binding(stored_root):
     """Defect: a rollback commits the store's file mode while a held answer still says store; a bound
     caller's source resolution in that window let VAULT_STORE_NOT_ACTIVE escape raw instead of refusing
@@ -525,6 +543,105 @@ def test_a_source_bound_in_a_store_rollback_window_refuses_as_a_changed_binding(
             tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
         with pytest.raises(structured_collections.CollectionError, match="IMPORT_SOURCE_NOT_FOUND"):
             importer.resolve_source(stored_root, released, path)
+
+
+def test_a_bulk_row_s_source_in_a_store_rollback_window_resolves_through_the_current_mode(stored_root):
+    """A real rollback writes the pages back before its records agree; the retried read resolves there."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    with store_mode.read_mode_scope(stored_root):
+        _set_store_mode(writer, "file")
+        _write_store_pages_back(stored_root, writer)
+        resolved = records._resolve_bulk_source(stored_root, evidence["path"], lambda _relative: True, {})
+
+    assert resolved is not None
+    assert resolved.path == evidence["path"]
+    assert resolved.guard.leaf_policy == "content"
+
+
+def test_a_bulk_upsert_whose_store_flip_lands_after_the_source_gate_resolves_the_file(stored_root, monkeypatch):
+    """Defect: the gate resolved the stored source, then the rollback landed before the bulk read; the raw
+    not-active answer escaped and failed the whole upsert instead of the read running once more in file mode."""
+    from test_collection_store_writer import CID, manifest_text
+
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    writer.create_collection("Records/Work/_collection.md", manifest_text(), why="fixture", scaffold=False)
+    real_resolve = records.resolve_preserved_source
+    flipped = False
+
+    def resolve_then_flip(root, reference, released):
+        nonlocal flipped
+        found = real_resolve(root, reference, released)
+        if found is not None and not flipped:
+            flipped = True
+            _set_store_mode(writer, "file")
+            _write_store_pages_back(stored_root, writer)
+        return found
+
+    monkeypatch.setattr(records, "resolve_preserved_source", resolve_then_flip)
+    generation, audit_head = writer.connection.execute(
+        "SELECT generation, audit_head FROM collections WHERE collection_id = ?", (CID,)
+    ).fetchone()
+    expected = tokens.container_hash(CID, generation, audit_head)
+    with store_mode.read_mode_scope(stored_root):
+        result = writer.bulk_upsert_records(
+            CID, rows=[{"item": {"title": "One"}}], why="import",
+            expected_container_hash=expected, source=evidence["path"],
+        )
+
+    assert flipped
+    assert [row["outcome"] for row in result["rows"]] == ["inserted"]
+    assert result["counts"]["rejected"] == 0
+
+
+def test_a_second_not_active_answer_is_the_unsettled_refusal_on_import_and_bulk(stored_root, monkeypatch):
+    """The store can activate again between the first refusal and the retry, then roll back again; both
+    source paths answer the retryable unsettled refusal rather than the store's raw not-active error."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    real_forget = store_mode.forget_read_mode
+    real_snapshot = store_read.snapshot
+
+    def reactivate_after_forgetting(root):
+        real_forget(root)
+        if Path(root) == stored_root:
+            _set_store_mode(writer, "store")
+
+    @contextmanager
+    def rollback_again_before_snapshot(root, *args, **kwargs):
+        if Path(root) == stored_root:
+            _set_store_mode(writer, "file")
+        with real_snapshot(root, *args, **kwargs) as view:
+            yield view
+
+    monkeypatch.setattr(store_mode, "forget_read_mode", reactivate_after_forgetting)
+    monkeypatch.setattr(store_read, "snapshot", rollback_again_before_snapshot)
+    released = SimpleNamespace(allows_file=lambda relative, content_sha256=None: True)
+
+    with store_mode.read_mode_scope(stored_root):
+        _set_store_mode(writer, "file")
+        with pytest.raises(structured_collections.CollectionError) as import_refusal:
+            importer.resolve_source(stored_root, released, evidence["path"])
+    with store_mode.read_mode_scope(stored_root):
+        _set_store_mode(writer, "file")
+        with pytest.raises(structured_collections.CollectionError) as bulk_refusal:
+            records._resolve_bulk_source(stored_root, evidence["path"], lambda _relative: True, {})
+
+    for refusal in (import_refusal.value, bulk_refusal.value):
+        assert refusal.code == "IMPORT_SOURCE_UNSETTLED"
+        assert refusal.reason == "the vault's storage mode changed while the source was being read"
+        assert refusal.details["repair"] == "start the import again shortly; the source does not need saving again"
+        assert refusal.details["retryable"] is True
 
 
 def test_a_store_bound_source_s_recheck_in_a_rollback_window_is_the_binding_s_refusal(stored_root):
@@ -551,18 +668,21 @@ def test_a_store_bound_source_s_recheck_in_a_rollback_window_is_the_binding_s_re
 def test_a_manifest_source_spelled_through_the_nested_wrapper_is_refused_on_a_root_vault(any_layout):
     """Defect: on a root vault a manifest's `source: Knowledge Base/Records/x/Items` — the nested spelling —
     read as a folder beside the manifest, so it resolved to `Records/x/Knowledge Base/...` instead of refusing."""
-    manifest = (
-        "---\ntype: collection\nexomem_id: 0b7e3c52-6d1a-4f0e-9b8c-000000000001\ntitle: Shelves\n"
-        "semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\nstorage:\n"
-        "  strategy: markdown-items\n  source: Knowledge Base/Records/Shelves/Items\n  format_version: 1\n"
-        "item_schema:\n  natural_key: [\"code\"]\n  fields:\n    code: {type: string}\n---\n"
-    )
+    def manifest(wrapper="Knowledge Base"):
+        return (
+            "---\ntype: collection\nexomem_id: 0b7e3c52-6d1a-4f0e-9b8c-000000000001\ntitle: Shelves\n"
+            "semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\nstorage:\n"
+            f"  strategy: markdown-items\n  source: {wrapper}/Records/Shelves/Items\n  format_version: 1\n"
+            "item_schema:\n  natural_key: [\"code\"]\n  fields:\n    code: {type: string}\n---\n"
+        )
+
     path = kbdir.managed_join("Records/Shelves/_collection.md")
     if kbdir.bound().layout is kbdir.Layout.ROOT:
-        with pytest.raises(structured_collections.CollectionError, match="INVALID_COLLECTION_PATH") as refused:
-            any_layout.create_collection(path, manifest, why="fixture", scaffold=False)
-        text = str(refused.value)
-        assert "Knowledge Base/" in text and "Records/Shelves/Items" in text
+        for wrapper in ("Knowledge Base", "knowledge base"):
+            with pytest.raises(structured_collections.CollectionError, match="INVALID_COLLECTION_PATH") as refused:
+                any_layout.create_collection(path, manifest(wrapper), why="fixture", scaffold=False)
+            text = str(refused.value)
+            assert "Knowledge Base/" in text and "Records/Shelves/Items" in text
     else:
-        created = any_layout.create_collection(path, manifest, why="fixture", scaffold=False)
+        created = any_layout.create_collection(path, manifest(), why="fixture", scaffold=False)
         assert created["collection_id"] == "0b7e3c52-6d1a-4f0e-9b8c-000000000001"

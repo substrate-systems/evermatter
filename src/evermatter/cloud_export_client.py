@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 
-from . import mutation_lock, state_paths
+from . import cloud_address, mutation_lock, state_paths
 from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
@@ -123,7 +123,7 @@ def _protected_link(body: dict, export_id: str) -> tuple[str, int, str]:
 
 
 def _identity_path(api_base: str, export_id: str) -> Path:
-    endpoint = hashlib.sha256(api_base.encode()).hexdigest()
+    endpoint = hashlib.sha256(cloud_address.stored_api_origin(api_base).encode()).hexdigest()
     return state_paths.state_store_root() / "cloud-export-keys" / f"{endpoint}-{export_id}.age-key"
 
 
@@ -668,7 +668,7 @@ async def download_export(config: CloudImportClientConfig, out_dir: Path, *, exp
     if api is None:
         api = authorized_api_client(config)
     origin = config.api_base_url.rstrip("/")
-    base = origin + "/api/exomem/cloud/exports"
+    base = origin + "/api/evermatter/cloud/exports"
     managed_identity = request_new or replaces is not None
     endpoint = endpoint or []
     try:
