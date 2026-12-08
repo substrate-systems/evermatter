@@ -114,6 +114,18 @@ def test_hostile_inputs_answer_the_personal_codes(vault, cloud_images):
         _read(vault, path=truncated)
 
 
+def test_a_failed_fork_answers_unavailable_with_a_remedy(vault, cloud_images, monkeypatch):
+    """Failure caught: a fork or temp-file error reaching the agent as a bare IO_REFUSED."""
+    def no_fork(*args, **kwargs):
+        raise OSError(11, "resource temporarily unavailable")
+
+    path = _store_photo(vault)
+    monkeypatch.setattr(subprocess, "Popen", no_fork)
+
+    with pytest.raises(ValueError, match=r"ORIGINAL_UNAVAILABLE: .*retry"):
+        _read(vault, path=path, max_side=256)
+
+
 def test_decode_child_environment_holds_no_credential(vault, cloud_images, monkeypatch):
     """Failure caught: a cell credential reaching the codec process's environment."""
     envs = []

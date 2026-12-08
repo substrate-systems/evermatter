@@ -508,8 +508,9 @@ def _decode_in_child(
         try:
             output = tempfile.TemporaryFile(dir=store)
         except OSError as error:
-            # A full spool filesystem is the same refusal the personal path's read makes.
-            raise reserved_paths.ReservedPathLeafError("IO_REFUSED") from error
+            # A spool filesystem that cannot hold the decode's frame is the refusal the
+            # personal path's failed read answers: the original cannot be shown now.
+            raise artifact_recovery.RecoveryUnavailable from error
         with output:
             try:
                 # The child reads the original as its seekable stdin: there is no path to leak,
@@ -525,8 +526,9 @@ def _decode_in_child(
                     env=_child_environment(store), start_new_session=True,
                 )
             except OSError as error:
-                # A failed fork is the same refusal the personal path's read makes.
-                raise reserved_paths.ReservedPathLeafError("IO_REFUSED") from error
+                # A fork the cell cannot make is the same answer again: the original
+                # cannot be shown now, and a retry shortly may find the headroom.
+                raise artifact_recovery.RecoveryUnavailable from error
             while True:
                 if _request_cancelled():
                     _stop_child(child)
