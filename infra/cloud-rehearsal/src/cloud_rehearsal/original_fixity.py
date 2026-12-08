@@ -75,7 +75,7 @@ SEED = """
 import io, json, os, random, sys
 from pathlib import Path
 from exomem.governance.principal import library_scope
-from exomem.preserve import preserve_stream
+from evermatter.preserve import preserve_stream
 # The largest drawn original: one request's limit, which every release's preserve accepts.
 MAX_ORIGINAL_BYTES = 100 * 1024 * 1024
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
