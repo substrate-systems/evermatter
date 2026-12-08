@@ -535,10 +535,12 @@ def test_step17_sends_only_the_bare_password_from_a_full_k10_token(
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    probe_stdin = [
-        record["stdin"] for record in _recorded_stdin(fixture) if "curl" in record["script"]
-    ]
+    stdin_records = _recorded_stdin(fixture)
+    probe_stdin = [record["stdin"] for record in stdin_records if "curl" in record["script"]]
     assert probe_stdin == [OLD_TOKEN + "\n", NEW_TOKEN + "\n"]
+    transport_stdin = "".join(record["stdin"] for record in stdin_records)
+    assert "K10" not in transport_stdin
+    assert "::server:" not in transport_stdin
     output = result.stdout + result.stderr
     state = (shm_workdir / "rotate-k3s-credentials.state.json").read_text(encoding="utf-8")
     for token in (*full_tokens.values(), *SENTINELS):
