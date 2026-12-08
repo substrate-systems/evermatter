@@ -1181,6 +1181,8 @@ spec:
     - name: backupOrRestore
       expression: >-
         request.resource.resource == 'jobs' && variables.servingContainer.name in {{ include "exomem.celNames" $recoveryRoles }}
+    # A clone restore has an empty RESTIC_REPOSITORY and reads no object store; its closed environment therefore
+    # excludes the bucket key explicitly. Every other restic Job must carry that key.
     - name: cloneRestore
       expression: >-
         variables.servingContainer.name == 'restore' && '--from-clone' in variables.jobCommand
@@ -1254,11 +1256,6 @@ spec:
       expression: >-
         {'EXOMEM_CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
          'EXOMEM_CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}}
-    # A clone restore has an empty RESTIC_REPOSITORY and reads no object store; its closed environment therefore
-    # excludes the bucket key explicitly. Every other restic Job must carry that key.
-    - name: cloneRestore
-      expression: >-
-        variables.servingContainer.env.exists(e, e.name == 'RESTIC_REPOSITORY' && !has(e.valueFrom) && e.value == '')
     # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
     - name: resticEnvironment
       expression: >-
@@ -1727,11 +1724,14 @@ spec:
     - expression: >-
         !variables.checksPodTemplate || request.resource.resource != 'jobs' ||
         !(variables.servingContainer.name in {{ include "exomem.celNames" $resticRoles }}) ||
-        (variables.backupCredentialSecret in variables.backupRepositories &&
+        (variables.cloneRestore ?
           variables.servingContainer.env.all(e,
-            (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
-            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
-              (variables.cloneRestore ? e.?value.orValue('') == '' :
+            !(e.name in ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']) &&
+            (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) && e.?value.orValue('') == ''))) :
+          (variables.backupCredentialSecret in variables.backupRepositories &&
+            variables.servingContainer.env.all(e,
+              (e.name != 'AWS_SECRET_ACCESS_KEY' || e.valueFrom.secretKeyRef.name == variables.backupCredentialSecret) &&
+              (e.name != 'RESTIC_REPOSITORY' || (!has(e.valueFrom) &&
                 e.value == variables.backupRepositories[variables.backupCredentialSecret] + variables.namespaceName.substring(9))))))
       message: A cell backup, restore or verification must pair its own configured repository with the corresponding credentials.
     - expression: >-
