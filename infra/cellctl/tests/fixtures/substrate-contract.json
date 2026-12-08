@@ -6,8 +6,12 @@
   "exports_migration": "migrations/0066_exomem_cloud_home_and_exports.sql",
   "imports_migration": "migrations/0079_exomem_cloud_import_limits.sql",
   "custody_migration": "migrations/0080_exomem_cloud_key_custody.sql",
+  "media_keys_migration": "migrations/0081_exomem_cloud_media_keys.sql",
+  "operation_grants_migration": "migrations/0082_exomem_cloud_operation_grants.sql",
   "access_migration": "migrations/0083_exomem_cloud_access_record.sql",
   "access_grants": "scripts/exomem-cloud-access-grants.sql",
+  "deletion_grants_migration": "migrations/0084_exomem_cloud_deletion_grants.sql",
+  "media_usage_migration": "migrations/0096_exomem_cloud_media_usage.sql",
   "key_expiry_migration": "migrations/0100_exomem_cloud_key_expiry_evidence.sql",
   "artifact_refs": {
     "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",

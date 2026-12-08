@@ -62,45 +62,23 @@ def export_test_sql(fixtures: Path) -> str:
 
 
 def media_key_test_sql(fixtures: Path) -> str:
-    """The media key columns and cellctl's grant on them, run after the pinned grants.
-
-    The pin carries canonical migration 0081 and its guarded grants stanza. This mirror stays because the
-    disposable contract still builds the columns from a fixture instead of reading 0081 as a pinned artifact;
-    the final grants application makes the mirror's grant stanza redundant.
-    """
-    return (fixtures / "exomem_cloud_media_keys.sql").read_text(encoding="utf-8")
+    """Canonical migration 0081's media-key columns, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "media_keys_migration")
 
 
 def media_usage_test_sql(fixtures: Path) -> str:
-    """The media usage columns and cellctl's grant on them, run after the pinned grants.
-
-    The pin carries canonical migration 0096 and its guarded grants stanza. This mirror stays because the
-    disposable contract still builds the columns from a fixture instead of reading 0096 as a pinned artifact;
-    its column checks express the canonical bounds in a different shape, and the final grants application
-    makes the mirror's grant stanza redundant.
-    """
-    return (fixtures / "exomem_cloud_media_usage.sql").read_text(encoding="utf-8")
+    """Canonical migration 0096's media usage columns, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "media_usage_migration")
 
 
 def operation_grant_test_sql(fixtures: Path) -> str:
-    """The grant columns of an export and an import, and Substrate's grants on them, run after the pinned grants.
-
-    The pin carries canonical migration 0082 and its guarded grants stanzas. This mirror stays because the
-    disposable contract still builds the columns from a fixture instead of reading 0082 as a pinned artifact;
-    the final grants application makes the mirror's grant stanzas redundant.
-    """
-    return (fixtures / "exomem_cloud_operation_grants.sql").read_text(encoding="utf-8")
+    """Canonical migration 0082's operation grant columns, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "operation_grants_migration")
 
 
 def deletion_grant_test_sql(fixtures: Path) -> str:
-    """Substrate's deletion grant column (automate-cell-storage-deletion D1), run after the pinned grants.
-
-    The pin carries canonical migration 0084. This mirror is only its `deletion_grant` column: it omits
-    `deletion_stopped_at`, the live-cell constraint and the finality and stop-time triggers. It stays because the
-    disposable contract still builds the column from a fixture instead of reading 0084 as a pinned artifact; the
-    final grants application grants Substrate's write on the column.
-    """
-    return (fixtures / "exomem_cloud_deletion_grants.sql").read_text(encoding="utf-8")
+    """Canonical migration 0084's deletion grant columns and triggers, read from the pinned Substrate contract."""
+    return _committed_sql(fixtures, "deletion_grants_migration")
 
 
 def key_expiry_test_sql(fixtures: Path) -> str:
