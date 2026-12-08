@@ -258,6 +258,49 @@ def build_seed(vault: Path, earlier: Path | None, out: Path) -> dict:
     }
 
 
+def subject_signals(vault: Path) -> dict:
+    """The bounded recurrence signals and entity pages a subject-page build may choose from."""
+    from evermatter import audit, note_types
+    from evermatter.vault import parse_frontmatter
+
+    report = audit.audit(vault, categories=["entity_recurrence"])
+    findings = []
+    for finding in report.findings[:200]:
+        meta = finding.meta or {}
+        pages = meta.get("pages") or []
+        findings.append(
+            {
+                "title": meta.get("candidate") or finding.detail,
+                "target": finding.path,
+                "count": meta.get("page_count") or len(pages),
+            }
+        )
+    basis = note_types.Basis(vault).reading()
+    entities = []
+    for page in sorted(vault.rglob("*.md")):
+        relative = page.relative_to(vault).as_posix()
+        try:
+            frontmatter, _body, _raw = parse_frontmatter(page.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            continue
+        note_type = basis.resolve(frontmatter.get("type")).note_type
+        if note_type is not None and note_type.role == "entity":
+            entities.append({"title": str(frontmatter.get("title") or page.stem), "path": relative})
+    return {"entity_recurrence": findings, "entity_registry": entities}
+
+
+def page_type(vault: Path, key: str) -> dict:
+    """The merged registry's closed role for one note-type key."""
+    from evermatter import note_types
+
+    note_type = note_types.Basis(vault).reading().resolve(key).note_type
+    return {
+        "key": key,
+        "registered": note_type is not None,
+        "role": note_type.role if note_type is not None else None,
+    }
+
+
 def main(argv: list[str]) -> dict:
     command, vault, *rest = argv
     vault_path = Path(vault)
@@ -270,6 +313,10 @@ def main(argv: list[str]) -> dict:
     if command == "build-seed":
         earlier, out = rest
         return build_seed(vault_path, Path(earlier) if earlier else None, Path(out))
+    if command == "subject-signals":
+        return subject_signals(vault_path)
+    if command == "page-type":
+        return page_type(vault_path, rest[0])
     raise SystemExit(f"unknown command {command!r}")
 
 
