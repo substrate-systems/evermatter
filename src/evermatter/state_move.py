@@ -493,8 +493,113 @@ _SETTING_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 def _unit_directory() -> Path:
     """The systemd user unit directory the installer writes to (the `~/.config/systemd/user` tree)."""
+    return _unit_config_home() / "systemd" / "user"
+
+
+def _unit_config_home() -> Path:
     config = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    return (Path(config) if config else Path.home() / ".config") / "systemd" / "user"
+    return Path(config) if config else Path.home() / ".config"
+
+
+def _xdg_path_list(name: str, default: tuple[str, ...]) -> list[Path]:
+    """A colon-separated XDG directory list, ignoring relative entries as the basedir specification does."""
+    raw = os.environ.get(name, "")
+    entries = [Path(part) for part in raw.split(":") if part and os.path.isabs(part)]
+    return entries or [Path(part) for part in default]
+
+
+def _deduplicated_paths(paths: list[Path]) -> list[Path]:
+    return list(dict.fromkeys(paths))
+
+
+def _default_user_unit_search_paths() -> list[Path]:
+    """systemd.unit(5)'s documented user unit load path when `systemd-analyze` cannot answer."""
+    home = Path.home()
+    config_home = _unit_config_home()
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    runtime_path = Path(runtime) if runtime and os.path.isabs(runtime) else None
+    data_home_raw = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_home = Path(data_home_raw) if data_home_raw and os.path.isabs(data_home_raw) else home / ".local" / "share"
+    paths: list[Path] = [config_home / "systemd" / "user.control"]
+    if runtime_path is not None:
+        paths += [
+            runtime_path / "systemd" / "user.control",
+            runtime_path / "systemd" / "transient",
+            runtime_path / "systemd" / "generator.early",
+        ]
+    paths.append(config_home / "systemd" / "user")
+    paths += [directory / "systemd" / "user" for directory in _xdg_path_list("XDG_CONFIG_DIRS", ("/etc/xdg",))]
+    paths.append(Path("/etc/systemd/user"))
+    if runtime_path is not None:
+        paths += [runtime_path / "systemd" / "user"]
+    paths.append(Path("/run/systemd/user"))
+    if runtime_path is not None:
+        paths.append(runtime_path / "systemd" / "generator")
+    paths.append(data_home / "systemd" / "user")
+    paths += [directory / "systemd" / "user" for directory in _xdg_path_list("XDG_DATA_DIRS", ("/usr/local/share", "/usr/share"))]
+    paths += [Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
+    if runtime_path is not None:
+        paths.append(runtime_path / "systemd" / "generator.late")
+    return _deduplicated_paths(paths)
+
+
+def _fallback_user_unit_search_paths() -> list[Path]:
+    """The documented default load path, with `SYSTEMD_UNIT_PATH`'s override and trailing-colon append rule."""
+    default = _default_user_unit_search_paths()
+    configured = os.environ.get("SYSTEMD_UNIT_PATH")
+    if configured is None:
+        return default
+    paths = [Path(part) for part in configured.split(":") if part]
+    if configured.endswith(":"):
+        paths += default
+    return _deduplicated_paths(paths)
+
+
+def _user_unit_search_paths() -> list[Path]:
+    """The user manager's unit load path, asked from systemd first and otherwise built from systemd.unit(5)."""
+    try:
+        out = _call(["systemd-analyze", "--user", "unit-paths"], timeout=30)
+    except ServiceError:
+        return _fallback_user_unit_search_paths()
+    paths = [Path(line.strip()) for line in out.splitlines() if line.strip()]
+    return _deduplicated_paths(paths) or _fallback_user_unit_search_paths()
+
+
+def _systemd_unit_candidates(unit_paths: list[Path]) -> list[Path]:
+    """Every service unit in the load path, deduplicated by name with an earlier path masking a later one."""
+    found: dict[str, Path] = {}
+    for directory in unit_paths:
+        try:
+            units = sorted(directory.glob("*.service"))
+        except OSError:
+            continue
+        for unit in units:
+            found.setdefault(unit.name, unit)
+    return [found[name] for name in sorted(found)]
+
+
+def _unit_drop_in_files(unit_name: str, unit_paths: list[Path]) -> list[Path]:
+    """The unit's `.conf` drop-ins in application order: equal names earlier in the load path win,
+    while different names apply together in name order regardless of which directory holds them."""
+    found: dict[str, Path] = {}
+    for directory in unit_paths:
+        drop_ins = directory / f"{unit_name}.d"
+        try:
+            entries = sorted(drop_ins.glob("*.conf"))
+        except OSError:
+            continue
+        for entry in entries:
+            found.setdefault(entry.name, entry)
+    return [found[name] for name in sorted(found)]
+
+
+def _unit_in_user_config(unit: Path) -> bool:
+    """Whether the unit file sits under this account's XDG config home, the only unit location the user owns."""
+    try:
+        unit.absolute().relative_to(_unit_config_home().absolute())
+    except ValueError:
+        return False
+    return True
 
 
 def _words(value: str) -> list[str]:
@@ -986,7 +1091,8 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
             for path in (Path.home() / "Library" / "LaunchAgents").glob(f"{prefix}*.plist")
         )
     else:
-        candidates = sorted(_unit_directory().glob("*.service"))
+        unit_paths = _user_unit_search_paths()
+        candidates = _systemd_unit_candidates(unit_paths)
     services, left_alone, problems = [], [], []
     for unit in candidates:
         text, env_pin, props = "", "", {}
@@ -1019,7 +1125,7 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 unit_unreadable = True  # keep it only when the name claims it, so the pin read below reports
             # A drop-in is part of the unit: systemd applies each `<unit>.d/*.conf` in name order
             # after the unit file, so a drop-in can repoint ExecStart or a pin the file itself holds.
-            for drop_in in sorted(unit.with_name(unit.name + ".d").glob("*.conf")):
+            for drop_in in _unit_drop_in_files(unit.name, unit_paths):
                 try:
                     text += "\n" + drop_in.read_text(encoding="utf-8")
                 except (OSError, UnicodeError):
@@ -1158,6 +1264,15 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 problems.append(
                     f"Could not read the service unit {unit} or its state root setting ({error}). "
                     "Nothing can prove which store the service uses."
+                )
+                continue
+        if platform == "Linux" and not _unit_in_user_config(unit):
+            pin = binding.existing or env_pin
+            if _pin_target_in_moves(pin, pending) is not None:
+                problems.append(
+                    f"{service_id}: its unit file {unit} is outside the user unit configuration directory, "
+                    f"and its state root setting {pin} moves. The command does not rewrite a system-wide or "
+                    f"vendor unit; move the unit or an overriding drop-in into {_unit_directory()}, then run it again"
                 )
                 continue
         if platform == "Linux" and not binding.existing and _pin_target_in_moves(env_pin, pending) is not None:

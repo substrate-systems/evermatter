@@ -66,7 +66,7 @@ class Machine:
 def _no_real_service_manager(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     # A test that forgets its own stand-in must fail, not stop or restart the developer's live service.
     guard = tmp_path_factory.mktemp("service-manager-guard")
-    for name in ("systemctl", "launchctl", "sc.exe"):
+    for name in ("systemctl", "systemd-analyze", "launchctl", "sc.exe"):
         stub = guard / name
         stub.write_text("#!/bin/sh\necho 'test reached the real service manager' >&2\nexit 97\n")
         stub.chmod(0o755)
@@ -82,6 +82,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     monkeypatch.setenv("XDG_STATE_HOME", str(base))
     # An empty config home: the command finds no service unit, so it never reaches a service manager.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    # Keep discovery inside this test's tree even when the host has vendor user units installed.
+    monkeypatch.setenv("SYSTEMD_UNIT_PATH", str(tmp_path / "xdg-config" / "systemd" / "user"))
     monkeypatch.delenv("EVERMATTER_CONFIG_PATH", raising=False)
     monkeypatch.delenv("EVERMATTER_VAULT_PATH", raising=False)
     monkeypatch.setattr(machine_paths, "system", lambda: "linux")
@@ -662,6 +664,24 @@ def _spawn_worker() -> int:
     )
 
 
+def _fake_systemd_analyze(directory: Path, unit_paths: list[Path]) -> Path:
+    """A `systemd-analyze` that answers only `--user unit-paths` with the given load path."""
+    shim = directory / "systemd-analyze"
+    shim.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        f"paths = {[str(path) for path in unit_paths]!r}\n"
+        "if sys.argv[1:] == ['--user', 'unit-paths']:\n"
+        "    sys.stdout.write('\\n'.join(paths) + '\\n')\n"
+        "    raise SystemExit(0)\n"
+        "print('unsupported systemd-analyze call', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    return shim
+
+
 def _systemctl_cat_only(directory: Path, outputs: dict[str, str]) -> Path:
     """A `systemctl` whose user bus cannot answer, except that `cat` prints the given merged unit text."""
     shim = directory / "systemctl"
@@ -1130,6 +1150,104 @@ def test_the_cat_fallback_parses_the_merged_unit_and_an_environment_reset(
     assert cli.main(["move-state", "--service-stopped"]) == 0
     capsys.readouterr()
     assert _readers() == machine.new()
+
+
+def test_the_user_unit_search_path_falls_back_to_systemds_documented_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When `systemd-analyze` cannot answer, discovery uses systemd.unit(5)'s user load path in order."""
+    home, config, runtime, data = (tmp_path / name for name in ("home", "config", "runtime", "data"))
+    config_extra, data_extra = tmp_path / "config-extra", tmp_path / "data-extra"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setenv("XDG_CONFIG_DIRS", str(config_extra))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(data_extra))
+    monkeypatch.delenv("SYSTEMD_UNIT_PATH", raising=False)
+
+    assert state_move._user_unit_search_paths() == [
+        config / "systemd" / "user.control",
+        runtime / "systemd" / "user.control",
+        runtime / "systemd" / "transient",
+        runtime / "systemd" / "generator.early",
+        config / "systemd" / "user",
+        config_extra / "systemd" / "user",
+        Path("/etc/systemd/user"),
+        runtime / "systemd" / "user",
+        Path("/run/systemd/user"),
+        runtime / "systemd" / "generator",
+        data / "systemd" / "user",
+        data_extra / "systemd" / "user",
+        Path("/usr/local/lib/systemd/user"),
+        Path("/usr/lib/systemd/user"),
+        runtime / "systemd" / "generator.late",
+    ]
+
+
+def test_systemd_unit_path_overrides_the_fallback_and_a_trailing_colon_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`SYSTEMD_UNIT_PATH` follows systemd.unit(5): replace the path, or append the usual path after a trailing colon."""
+    one, two = tmp_path / "one", tmp_path / "two"
+    monkeypatch.setenv("SYSTEMD_UNIT_PATH", f"{one}:{two}")
+
+    assert state_move._fallback_user_unit_search_paths() == [one, two]
+
+    monkeypatch.setenv("SYSTEMD_UNIT_PATH", f"{one}:")
+    assert state_move._fallback_user_unit_search_paths()[0] == one
+    assert len(state_move._fallback_user_unit_search_paths()) > 1
+
+
+def test_units_are_discovered_across_the_user_unit_search_path(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A service unit outside the installer's config directory is still discovered when systemd's path includes it."""
+    _install_old_layout(machine)
+    config_units = tmp_path / "xdg-config" / "systemd" / "user"
+    vendor_units = tmp_path / "vendor" / "systemd" / "user"
+    vendor_units.mkdir(parents=True)
+    outside_pin = tmp_path / "outside-state"
+    env_file = tmp_path / "vendor.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{outside_pin}"\n', encoding="utf-8")
+    unit_text = f"[Service]\nEnvironmentFile={env_file}\nExecStart=/venv/bin/exomem serve\n"
+    (vendor_units / "vendor.service").write_text(unit_text, encoding="utf-8")
+    _systemctl_cat_only(tmp_path, {"vendor": f"# /vendor-units/vendor.service\n{unit_text}"})
+    _fake_systemd_analyze(tmp_path, [config_units, vendor_units])
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "service: vendor is left alone (its state root setting does not move)" in out
+    assert "service: none installed" not in out
+    assert _readers() == machine.old()
+
+
+def test_a_vendor_unit_with_a_moving_pin_refuses_and_names_its_file(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A moving pin discovered in a vendor or system unit refuses there: the command cannot rewrite that unit file."""
+    _install_old_layout(machine)
+    config_units = tmp_path / "xdg-config" / "systemd" / "user"
+    vendor_units = tmp_path / "vendor" / "systemd" / "user"
+    vendor_units.mkdir(parents=True)
+    env_file = tmp_path / "vendor.env"
+    original = f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n'
+    env_file.write_text(original, encoding="utf-8")
+    unit = vendor_units / "vendor.service"
+    unit_text = f"[Service]\nEnvironmentFile={env_file}\nExecStart=/venv/bin/exomem serve\n"
+    unit.write_text(unit_text, encoding="utf-8")
+    _systemctl_cat_only(tmp_path, {"vendor": f"# /vendor-units/vendor.service\n{unit_text}"})
+    _fake_systemd_analyze(tmp_path, [config_units, vendor_units])
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "vendor" in refusal
+    assert str(unit) in refusal
+    assert "outside the user unit configuration directory" in refusal
+    assert env_file.read_text(encoding="utf-8") == original
+    assert _readers() == machine.old()
 
 
 def test_a_continued_environment_line_exposes_the_pin_in_the_cat_fallback(
