@@ -498,7 +498,7 @@ def prepare_upload(
     base_url: str | None = None, max_bytes: int | None = None, import_identity: str | None = None,
     size_bytes: int | None = None, filename: str | None = None, held_only: bool = False,
     destination: Mapping[str, str | None] | None = None, description: str | None = None,
-    others: tuple[int, ...] = (), others_charged: int = 0,
+    others: tuple[int, ...] = (), others_charged: int = 0, batch_hold_limit: int | None = None,
 ) -> dict:
     """Issue one upload handoff; the caller's current session owns its result.
 
@@ -621,7 +621,8 @@ def prepare_upload(
         # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
         await asyncio.to_thread(
             _admit_issue, vault_root, binding, size_bytes, limit, others,
-            held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None)
+            held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None,
+            batch_hold_limit=batch_hold_limit)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
@@ -759,20 +760,34 @@ def prepare_batch(
         raise ValueError(f"INVALID_MODE: `uploads` takes 1 to {held_uploads.UPLOAD_BATCH_MAX} files")
     destination = {"scope": scope, "category": category} if scope is not None and category is not None else None
     limit = ticket_limit(max_bytes)
+    who = replace(principal.effective_principal(), administrative_ingress=False)
+    cloud = cloud_cell.is_cloud_issuer_family(who.issuer_family)
+    cap = upload_sessions.max_bytes_from_env()
     for index, item in enumerate(items):
         name = f"uploads[{index}]"
         if not isinstance(item, Mapping) or set(item) - set(_BATCH_ITEM_FIELDS):
             raise ValueError(f"INVALID_MODE: {name} takes only {', '.join(_BATCH_ITEM_FIELDS)}")
         if not isinstance(item.get("filename"), str) or type(item.get("size_bytes")) is not int:
             raise ValueError(f"INVALID_MODE: {name} needs `filename` and `size_bytes`; give both for every file")
-        if item["size_bytes"] > limit:
+        size = item["size_bytes"]
+        if size > cap:
+            refusal = upload_sessions.too_large(size).replace("this file", name, 1)
+            raise ValueError(f"{refusal}; no ticket was issued")
+        if size > limit and (cloud or max_bytes is not None):
+            if cloud:
+                raise ValueError(
+                    f"TOO_LARGE: {name} is {size:,} bytes and Evermatter Cloud takes a file of at most {limit:,} "
+                    f"bytes in one upload. Send a file of at most {limit:,} bytes; no ticket was issued")
             raise ValueError(
-                f"TOO_LARGE: {name} is {item['size_bytes']:,} bytes and a ticket holds at most {limit:,}. "
-                "Ask for a larger Source with its own upload_files call; no ticket was issued")
+                f"TOO_LARGE: {name} is {size:,} bytes and this handoff holds at most {limit:,} bytes with "
+                "max_bytes set. Send it with its own upload_files call without max_bytes, which sends it in parts; "
+                "no ticket was issued")
     sizes = [item["size_bytes"] for item in items]
     from . import media_store
 
     charged = media_store.allowance_charges(vault_root, lane, [(item["filename"], item["size_bytes"]) for item in items])
+    batch_hold_limit = cap if any(
+        item["size_bytes"] > limit and not cloud and max_bytes is None for item in items) else None
     issued: list[dict] = []
     try:
         for index, item in enumerate(items):
@@ -782,7 +797,7 @@ def prepare_batch(
                 destination=None if destination is None else {**destination, "description": item.get("description")},
                 description=None if destination is not None else item.get("description"),
                 others=tuple(sizes[:index] + sizes[index + 1:]),
-                others_charged=sum(charged) - charged[index]))
+                others_charged=sum(charged) - charged[index], batch_hold_limit=batch_hold_limit))
     except BaseException as error:
         for reply in issued:
             revoke_ticket(vault_root, reply["token"])
@@ -802,29 +817,44 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
+    in_parts = any("resumable" in reply for reply in issued)
     tickets = []
     for reply, steps_of in zip(issued, by_step, strict=True):
-        ticket = {key: value for key, value in reply.items() if key not in _SHARED_REPLY_PARTS}
+        shared = ("outcome", "if_transfer_fails") if in_parts else _SHARED_REPLY_PARTS
+        ticket = {key: value for key, value in reply.items() if key not in shared}
         page = steps_of.get("page")
         tickets.append({**ticket, **({"page": page["url"]} if page is not None else {})})
     sends = [steps_of["send"] for steps_of in by_step]
     count = len(issued)
-    shell = " ; ".join(
-        send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
-        for number, send in enumerate(sends, start=1))
     cli = "evermatter attach " + " ".join(f"<file {number}>" for number in range(1, count + 1)) \
         + " --handoff-file handoff.json --root <dir>"
-    steps = [
-        first["next"][0],
-        {"step": "send",
-         "text": (f"Send the {count} files once each, in the order of `uploads`. In `shell`, replace <token N> with "
-                  f"the `token` of uploads[N-1] and <file N> with that file's path. With the CLI, save this reply as "
-                  f"handoff.json and run `cli` with the files in the same order. Each upload works on its own: "
-                  f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
-                  "fails after its file arrives uses up only that upload."),
-         "shell": shell, "cli": cli},
-        *([by_step[0]["save"]] if "save" in by_step[0] else []),
-    ]
+    if in_parts:
+        steps = [
+            first["next"][0],
+            {"step": "send",
+             "text": (f"Send each file with the steps of its ticket in `tickets`, in the order of `uploads`. "
+                      "A ticket with `resumable` sends its file in parts through its `open`, `send` and `check` "
+                      "lines; any other ticket sends once with its own `send` line. With the CLI, save this reply "
+                      "as handoff.json and run `cli` with the files in the same order. Each upload works on its "
+                      f"own: a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; "
+                      "a send that fails after its file arrives uses up only that upload."),
+             "cli": cli},
+        ]
+    else:
+        shell = " ; ".join(
+            send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
+            for number, send in enumerate(sends, start=1))
+        steps = [
+            first["next"][0],
+            {"step": "send",
+             "text": (f"Send the {count} files once each, in the order of `uploads`. In `shell`, replace <token N> with "
+                      f"the `token` of uploads[N-1] and <file N> with that file's path. With the CLI, save this reply as "
+                      f"handoff.json and run `cli` with the files in the same order. Each upload works on its own: "
+                      f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
+                      "fails after its file arrives uses up only that upload."),
+             "shell": shell, "cli": cli},
+            *([by_step[0]["save"]] if "save" in by_step[0] else []),
+        ]
     saved = "saves_to" in first
     return {
         "outcome": (f"These {count} files are not kept yet; "
@@ -838,13 +868,14 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
 
 def revoke_ticket(vault_root: Path, token: str) -> None:
     """Delete an unsent ticket and its status record; a failed batch takes back the tickets it issued."""
+    resumable = parse_ticket(token, resumable=True) is not None
     nonce = ticket_nonce(token)
     if nonce is None:
         return
     key = hashlib.sha256(nonce.encode("ascii")).hexdigest()
     # An unrevoked ticket was never shown to the caller and expires on its own, so a failed removal is not an error.
     with contextlib.suppress(OSError):
-        store = private_state.store(vault_root, STORE_DIRNAME)
+        store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             private_state.remove(store / f"{key}.json")
         private_state.remove(private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{status_name(key)}.json")
@@ -868,14 +899,15 @@ def ticket_limit(max_bytes: int | None = None) -> int:
 
 def _admit_issue(
     vault_root: Path, binding: str, size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
-    held: bool, session: bool = False, saves_on_arrival: bool = False,
+    held: bool, session: bool = False, saves_on_arrival: bool = False, batch_hold_limit: int | None = None,
 ) -> None:
     """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
 
     The floor applies with or without a declared size; the quota needs the size and only a send that ends as a
     held file meets it. The refusals are the ones the send would meet, so the agent hears them before any byte moves.
     ``limit`` is the ticket's own limit; a held resumable ``session`` holds under the session limit instead, as its
-    commit does. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
+    commit does. A batch that holds a resumable file passes that session limit as ``batch_hold_limit``, because the
+    batch's files are admitted together under the largest lane they use. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
     original stays on the volume. The quota does so only for files that stay held together: a ticket that saves on
     arrival releases its hold with a save that succeeds, so its send meets the quota alone.
     """
@@ -886,7 +918,8 @@ def _admit_issue(
         held_together = () if saves_on_arrival else others
         refusal = held_uploads.quota_refusal(
             vault_root, binding, size_bytes + sum(held_together),
-            held_uploads.hold_limit(session=session, ticket_max_bytes=limit), count=1 + len(held_together))
+            held_uploads.hold_limit(session=session, ticket_max_bytes=batch_hold_limit or limit),
+            count=1 + len(held_together))
         if refusal is not None:
             raise ValueError(f"{refusal.code}: {refusal.reason}")
 

@@ -2340,6 +2340,44 @@ def test_four_files_get_four_tickets_and_one_send_line_in_one_call(upload_env, m
     assert send["cli"].startswith("evermatter attach <file 1> <file 2> <file 3> <file 4> --handoff-file")
 
 
+def test_a_batch_sends_an_item_above_one_request_in_parts(upload_env, monkeypatch, tmp_path):
+    # Catches the batch pre-check refusing a large file against the one-request routing limit.
+    from evermatter import upload_sessions
+
+    monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(64 * 1024))
+    size = 128 * 1024
+    arguments = _batch_call(_files(1), lane="evidence")
+    arguments["uploads"].append({"filename": "large.bin", "size_bytes": size, "expected_sha256": "ab" * 32})
+
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, arguments)
+
+    assert not reply["is_error"], reply["text"]
+    small, large = reply["tickets"]
+    assert "resumable" not in small
+    assert large["size_bytes"] == size and large["resumable"]["max_bytes"] == upload_sessions.max_bytes_from_env()
+    assert [step["step"] for step in large["next"]] == ["attachments", "open", "send", "check", "save"]
+
+
+def test_a_batch_item_above_the_per_file_cap_is_refused_with_no_ticket(upload_env, monkeypatch, tmp_path):
+    # Catches the per-file cap disappearing behind the request limit in a batch refusal.
+    from evermatter import private_state, upload_handoff, upload_sessions
+
+    cap = 4096
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(cap))
+    size = cap + 1
+    arguments = _batch_call(_files(1), lane="evidence")
+    arguments["uploads"].append({"filename": "large.bin", "size_bytes": size, "expected_sha256": "ab" * 32})
+
+    refused = _upload_files(upload_env, monkeypatch, tmp_path, arguments)
+
+    assert refused["is_error"]
+    assert f"uploads[1] is {size:,} bytes and this server keeps one file of at most {cap:,} bytes" \
+        in refused["text"]
+    assert "EVERMATTER_UPLOAD_SESSION_MAX_BYTES" in refused["text"]
+    for dirname in (upload_handoff.STORE_DIRNAME, upload_handoff._SOURCE_TICKET_STORE):
+        assert not list(private_state.store(upload_env[0], dirname).glob("*.json"))
+
+
 def test_a_batch_the_disk_floor_would_stop_is_refused_whole_with_no_ticket(upload_env, monkeypatch, tmp_path):
     # Catches a batch ticketed one file at a time: each file fits alone, the sum does not, and three tickets
     # would be issued before the fourth is refused.
