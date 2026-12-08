@@ -28,7 +28,7 @@ from test_write_intake import (
 )
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
-from test_write_intake_notice import _wait_for_recorded_call
+from test_write_intake_notice import _notice_for, _wait_for_recorded_call
 from test_write_intake_redeem import _kept_record, _prepare_record_intake
 from test_write_intake_settle import _unknown_remember
 from test_write_no_loss import _command, _mcp_call
@@ -37,7 +37,6 @@ from evermatter import (
     commands,
     write_intake,
     write_intake_access,
-    write_intake_notice,
     write_intake_settle,
     writer_lease,
 )
@@ -677,9 +676,9 @@ def test_the_save_notice_carries_the_later_save_step_for_a_marked_failure(
         "must not lose", "must never lose")))
 
     # The resend's own reply, then a later read reply, carry the same notice.
-    reply_notice = write_intake_notice.save_notice(vault, sender)
+    reply_notice = _notice_for(vault, sender)
     write_intake.read(vault)
-    read_notice = write_intake_notice.save_notice(vault, sender)
+    read_notice = _notice_for(vault, sender)
 
     for notice in (reply_notice, read_notice):
         (named,) = [line for line in notice.splitlines() if line.startswith("Not saved")]
