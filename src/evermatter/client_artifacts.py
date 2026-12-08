@@ -350,7 +350,8 @@ def validate_redirect_url(current_url: str, location: str):
     resolved = urljoin(current_url, location)
     parts = urlsplit(resolved)
     if parts.scheme.lower() == "http" and urlsplit(current_url).scheme.lower() == "https":
-        raise SafeFetchError("SAFE_FETCH_FAILED", "the link redirects to a plain http address", cause="downgrade")
+        # `downgrade` names the cause for every caller; the link path's own wording comes from classify.
+        raise SafeFetchError("SAFE_FETCH_FAILED", "download URL must use HTTPS", cause="downgrade")
     return validate_download_url(parts._replace(fragment="").geturl())
 
 
