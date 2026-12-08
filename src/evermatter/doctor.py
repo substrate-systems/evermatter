@@ -4335,11 +4335,13 @@ def _printable(value: object) -> str:
 
 
 def _check_mcp_clients() -> DoctorCheck:
-    """Which protocol revision and extensions each client declared, per tool call, in the last 24 hours.
+    """Which protocol revision, capabilities and extensions each client declared, per tool call, in the last 24 hours.
 
     Reads the live ledger and its archived generations newest first and stops at the first
     row older than the window or at the row bound, so the read does not grow with the ledger.
     When the rows do not reach the window's start, the message says from when it counts.
+    A failed ledger append inside the window starts the count there (the failed-append floor,
+    `call_ledger.last_append_failure()`), so the result then says from when it counts.
     Informational: an unreadable ledger is a warning, never a failure of the install.
     """
     import datetime as dt
