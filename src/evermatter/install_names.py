@@ -25,7 +25,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-NEW, OLD = "evermatter", "exomem"  # the closed pair of names this rename design fixes (D6, task 5.4)
+NEW, OLD = (
+    "evermatter",
+    "exomem",
+)  # the closed pair of names this rename design fixes (D6, task 5.4)
 JOURNAL_FOLDERS = ("local-imports", "cloud-imports")
 LOCAL_IMPORT_JOURNALS = JOURNAL_FOLDERS[0]
 CLOUD_IMPORT_CHECKPOINTS = JOURNAL_FOLDERS[1]
@@ -66,9 +69,9 @@ def links_through(path: Path, waypoint: Path) -> bool:
         seen.add(current)
         target = os.readlink(current)
         if target.startswith("\\\\?\\UNC\\"):
-            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
+            target = "\\\\" + target[len("\\\\?\\UNC\\") :]
         elif target.startswith("\\\\?\\"):
-            target = target[len("\\\\?\\"):]
+            target = target[len("\\\\?\\") :]
         current = Path(os.path.normpath(current.parent / target))
         if current == waypoint:
             return True
@@ -132,6 +135,7 @@ def windows_machine_dir(root: Path) -> Path:
     if os.path.lexists(old):
         return old
     return new
+
 
 # --- explicit move/undo -----------------------------------------------------
 
@@ -218,7 +222,10 @@ def _darwin_running(label: str) -> tuple[bool, str]:
 
 
 def _managed_unit(text: str) -> bool:
-    return re.search(r"(?:^|\s)-m\s+(?:evermatter|exomem)\.service_manager\s+serve(?:\s|$)", text) is not None
+    return (
+        re.search(r"(?:^|\s)-m\s+(?:evermatter|exomem)\.service_manager\s+serve(?:\s|$)", text)
+        is not None
+    )
 
 
 def _interpreter_from_unit(text: str) -> Path | None:
@@ -239,7 +246,9 @@ def _make_link(link: Path, target: Path) -> None:
     os.symlink(os.path.relpath(target, link.parent), link)
 
 
-def _rewrite_pair(path: Path, pairs: list[tuple[Path, Path]], original: dict[Path, tuple[bytes, int]]) -> None:
+def _rewrite_pair(
+    path: Path, pairs: list[tuple[Path, Path]], original: dict[Path, tuple[bytes, int]]
+) -> None:
     if not path.is_file() or path in original:
         return
     data, mode = path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
@@ -250,7 +259,9 @@ def _rewrite_pair(path: Path, pairs: list[tuple[Path, Path]], original: dict[Pat
     _atomic_write(path, text.encode("utf-8"), mode)
 
 
-def _move_linux(src: PosixInstall, dst: PosixInstall, move_service_root: bool, undo: bool, actions: list) -> list[tuple[Path, Path]]:
+def _move_linux(
+    src: PosixInstall, dst: PosixInstall, move_service_root: bool, undo: bool, actions: list
+) -> list[tuple[Path, Path]]:
     moved = _linux_roots(src, dst, move_service_root)
     for source, target in moved:
         if undo:
@@ -274,7 +285,9 @@ def _move_linux(src: PosixInstall, dst: PosixInstall, move_service_root: bool, u
     return moved
 
 
-def _linux_roots(src: PosixInstall, dst: PosixInstall, move_service_root: bool) -> list[tuple[Path, Path]]:
+def _linux_roots(
+    src: PosixInstall, dst: PosixInstall, move_service_root: bool
+) -> list[tuple[Path, Path]]:
     moved = [(src.config_root, dst.config_root)]
     if move_service_root:
         moved.append((src.default_service_root, dst.default_service_root))
@@ -291,15 +304,23 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def _darwin_entries(root: Path) -> list[Path]:
-    return [entry for entry in root.iterdir() if entry.name not in JOURNAL_FOLDERS] if root.is_dir() else []
+    return (
+        [entry for entry in root.iterdir() if entry.name not in JOURNAL_FOLDERS]
+        if root.is_dir()
+        else []
+    )
 
 
-def _move_darwin(src: PosixInstall, dst: PosixInstall, undo: bool, actions: list) -> list[tuple[Path, Path]]:
+def _move_darwin(
+    src: PosixInstall, dst: PosixInstall, undo: bool, actions: list
+) -> list[tuple[Path, Path]]:
     moved = []
     if undo:
         # Undoing, the links sit in the old root (`dst`) and point into the new root (`src`).
         for link in _darwin_entries(dst.config_root):
-            target = Path(os.path.normpath(link.parent / os.readlink(link))) if is_link(link) else None
+            target = (
+                Path(os.path.normpath(link.parent / os.readlink(link))) if is_link(link) else None
+            )
             if target is None or not _inside(target, src.config_root):
                 continue
             target_text = os.readlink(link)
@@ -369,7 +390,9 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         return 1
     unit_text = src.unit_path.read_text(encoding="utf-8")
     if _managed_unit(unit_text):
-        print("Moving a managed (seamless) install is not supported yet; it keeps working under its current names.")
+        print(
+            "Moving a managed (seamless) install is not supported yet; it keeps working under its current names."
+        )
         return 1
     if receipt and os.path.lexists(receipt):
         print("Cannot move this install: a failed install transition is waiting to resume.")
@@ -407,7 +430,11 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         service_root = _service_root_from_unit(unit_text)
         move_service_root = service_root == src.default_service_root
         if platform == "Linux":
-            missing = [source for source, _target in _linux_roots(src, dst, move_service_root) if not os.path.isdir(source)]
+            missing = [
+                source
+                for source, _target in _linux_roots(src, dst, move_service_root)
+                if not os.path.isdir(source)
+            ]
             if missing:
                 print(
                     f"Cannot {direction} this install: {missing[0]} is missing. "
@@ -417,7 +444,9 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         if moving:
             occupied = [dst.config_root] + ([dst.default_service_root] if move_service_root else [])
             if platform == "Darwin":
-                occupied = [dst.config_root / entry.name for entry in _darwin_entries(src.config_root)]
+                occupied = [
+                    dst.config_root / entry.name for entry in _darwin_entries(src.config_root)
+                ]
             else:
                 occupied.append(_dropins(dst))
             occupied = [path for path in occupied if os.path.lexists(path)]
@@ -432,13 +461,13 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
         try:
             if active:
                 if platform == "Linux":
-                    stopped = _run(["systemctl", "--user", "stop", src.service_id]).returncode == 0 and _wait(
-                        lambda: not _linux_active(src.service_id)
-                    )
+                    stopped = _run(
+                        ["systemctl", "--user", "stop", src.service_id]
+                    ).returncode == 0 and _wait(lambda: not _linux_active(src.service_id))
                 else:
-                    stopped = _run(["launchctl", "bootout", f"gui/{os.getuid()}/{src.service_id}"]).returncode == 0 and _wait(
-                        lambda: not _darwin_loaded(src.service_id)
-                    )
+                    stopped = _run(
+                        ["launchctl", "bootout", f"gui/{os.getuid()}/{src.service_id}"]
+                    ).returncode == 0 and _wait(lambda: not _darwin_loaded(src.service_id))
                 if not stopped:
                     if platform == "Linux":
                         _run(["systemctl", "--user", "start", src.service_id])
@@ -477,11 +506,17 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 actions.append(("restore", src.unit_path, (unit_bytes, unit_mode)))
                 reloaded = _run(["systemctl", "--user", "daemon-reload"]).returncode == 0
                 if enable_args is not None:
-                    reloaded = _run(["systemctl", "--user", "enable", dst.service_id, *enable_args]).returncode == 0 and reloaded
+                    reloaded = (
+                        _run(
+                            ["systemctl", "--user", "enable", dst.service_id, *enable_args]
+                        ).returncode
+                        == 0
+                        and reloaded
+                    )
                 if active:
-                    if _run(["systemctl", "--user", "start", dst.service_id]).returncode != 0 or not _wait(
-                        lambda: _linux_active(dst.service_id), 3
-                    ):
+                    if _run(
+                        ["systemctl", "--user", "start", dst.service_id]
+                    ).returncode != 0 or not _wait(lambda: _linux_active(dst.service_id), 3):
                         raise RuntimeError("the renamed service did not start")
                     pid = _linux_pid(dst.service_id)
                     time.sleep(SETTLE_SECONDS)
@@ -493,7 +528,12 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
                 src.unit_path.unlink()
                 actions.append(("restore", src.unit_path, (unit_bytes, unit_mode)))
                 if active:
-                    if _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(dst.unit_path)]).returncode != 0:
+                    if (
+                        _run(
+                            ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(dst.unit_path)]
+                        ).returncode
+                        != 0
+                    ):
                         raise RuntimeError("the renamed service did not bootstrap")
                     running, pid = _darwin_running(dst.service_id)
                     if not running:
@@ -518,9 +558,13 @@ def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
             errors += _rollback(actions)
             errors += _reactivate(platform, src, active, enable_args)
             if errors:
-                print(f"The {direction} failed ({error}) and rollback also failed: {'; '.join(errors)}. The service is stopped.")
+                print(
+                    f"The {direction} failed ({error}) and rollback also failed: {'; '.join(errors)}. The service is stopped."
+                )
                 return 2
-            print(f"The {direction} failed at activation: {error}. Everything was put back, and the install runs under its old names.")
+            print(
+                f"The {direction} failed at activation: {error}. Everything was put back, and the install runs under its old names."
+            )
             return 1
         if moving:
             print("Moved this install to the new names.")
@@ -564,7 +608,9 @@ def _lock_units(src: PosixInstall, dst: PosixInstall) -> list[int] | None:
     try:
         src.unit_path.parent.mkdir(parents=True, exist_ok=True)
         for unit in (src.unit_path, dst.unit_path):
-            descriptor = os.open(f"{unit}.install.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            descriptor = os.open(
+                f"{unit}.install.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+            )
             held.append(descriptor)
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -574,13 +620,19 @@ def _lock_units(src: PosixInstall, dst: PosixInstall) -> list[int] | None:
     return held
 
 
-def _reactivate(platform: str, install: PosixInstall, active: bool, enable_args: list[str] | None) -> list[str]:
+def _reactivate(
+    platform: str, install: PosixInstall, active: bool, enable_args: list[str] | None
+) -> list[str]:
     """Bring the restored unit back as it was; each failure is returned, so the report stays honest."""
     errors = []
     if platform == "Linux":
         if _run(["systemctl", "--user", "daemon-reload"]).returncode != 0:
             errors.append("systemctl --user daemon-reload failed")
-        if enable_args is not None and _run(["systemctl", "--user", "enable", install.service_id, *enable_args]).returncode != 0:
+        if (
+            enable_args is not None
+            and _run(["systemctl", "--user", "enable", install.service_id, *enable_args]).returncode
+            != 0
+        ):
             errors.append(f"could not re-enable {install.service_id}.service")
         if active and (
             _run(["systemctl", "--user", "start", install.service_id]).returncode != 0
@@ -588,7 +640,8 @@ def _reactivate(platform: str, install: PosixInstall, active: bool, enable_args:
         ):
             errors.append(f"{install.service_id}.service did not start again")
     elif active and (
-        _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(install.unit_path)]).returncode != 0
+        _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(install.unit_path)]).returncode
+        != 0
         or not _darwin_running(install.service_id)[0]
     ):
         errors.append(f"{install.service_id} did not start again")
@@ -602,7 +655,10 @@ def _torn_message(platform: str, home: Path) -> str:
     if platform == "Linux":
         data_moved = links_to(old.config_root, new.config_root)
     else:
-        data_moved = any(is_link(entry) and _inside(entry.parent / os.readlink(entry), new.config_root) for entry in _darwin_entries(old.config_root))
+        data_moved = any(
+            is_link(entry) and _inside(entry.parent / os.readlink(entry), new.config_root)
+            for entry in _darwin_entries(old.config_root)
+        )
     keep, drop = (new, old) if data_moved else (old, new)
     if platform == "Linux":
         repair = (
