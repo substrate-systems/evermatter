@@ -119,14 +119,14 @@ def test_note_updates_notes_subindex_subfolder_count(vault: Path) -> None:
         today=TODAY,
     )
     text = notes_idx.read_text(encoding="utf-8")
-    assert "- [[Knowledge Base/Notes/Research/Project Alpha/|Project Alpha]] (2) — engine stuff" in text, text
+    assert "- Project Alpha (2) — engine stuff" in text, text
     # The Research H3 header recounts all research notes from disk (4 fixtures +
     # this new one = 5).
     assert "### Research — project-or-domain-scoped synthesis (5)" in text, text
 
 
 def test_link_updates_entities_subindex_bullet(vault: Path) -> None:
-    """Writing a concept bumps `- [[link|Concepts]] (N)` in Entities/index.md."""
+    """Writing a concept bumps `- Concepts (N)` in Entities/index.md."""
     entities_idx = _seed_entities_index(vault)
 
     link_module.link(
@@ -137,7 +137,7 @@ def test_link_updates_entities_subindex_bullet(vault: Path) -> None:
         today=TODAY,
     )
     text = entities_idx.read_text(encoding="utf-8")
-    assert "- [[Knowledge Base/Entities/Concepts/|Concepts]] (4)" in text, text
+    assert "- Concepts (4)" in text, text
 
 
 def test_subindex_refresh_supports_nested_obsidian_root(vault: Path) -> None:
@@ -164,8 +164,8 @@ def test_subindex_refresh_supports_nested_obsidian_root(vault: Path) -> None:
 
     notes_text = notes_idx.read_text(encoding="utf-8")
     entities_text = entities_idx.read_text(encoding="utf-8")
-    assert "[[Notes/Research/Project Alpha/|Project Alpha]] (2)" in notes_text
-    assert "[[Entities/Concepts/|Concepts]] (4)" in entities_text
+    assert "- Project Alpha (2)" in notes_text
+    assert "- Concepts (4)" in entities_text
     assert "[[Knowledge Base/" not in notes_text + entities_text
 
 
@@ -184,7 +184,7 @@ def test_subindex_preserves_hand_curated_descriptions(vault: Path) -> None:
     )
     text = notes_idx.read_text(encoding="utf-8")
     # Description tail "— engine stuff" must still be there.
-    assert "Project Alpha]] (2) — engine stuff" in text, text
+    assert "Project Alpha (2) — engine stuff" in text, text
 
 
 def test_subindex_skip_when_missing(vault: Path) -> None:
@@ -233,11 +233,10 @@ def test_entities_index_adds_missing_registered_kind_without_rewriting_prose(
 
     refreshed = entities_idx.read_text(encoding="utf-8")
     assert "Custom operator prose that must survive refresh." in refreshed
-    assert (
-        "- [[Knowledge Base/Entities/Organizations/|Organizations]] (1)"
-        in refreshed
-    )
-    assert refreshed.count("Entities/Organizations/") == 1
+    assert "- Organizations (1)" in refreshed
+    assert refreshed.count("- Organizations (1)") == 1
+    assert "- Decisions (0) — lightweight ADRs" in refreshed
+    assert "lightweight ADRs (0)" not in refreshed
 
 
 def test_count_notes_by_subfolder_helper(vault: Path) -> None:

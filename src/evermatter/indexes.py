@@ -886,7 +886,7 @@ _NOTES_H3_COUNT = re.compile(
     re.MULTILINE,
 )
 
-# Subfolder bullet in Notes/index.md:
+# Legacy subfolder bullet in Notes/index.md:
 # `- [[<KB>/Notes/Research/Project Alpha/|Project Alpha]] (2) — desc`
 # Only the `nested` hub has a `Notes/index.md` (`refresh_subindexes` builds it behind `has_notes_hub`), so
 # the `Notes/` in this pattern is that hub's parent folder and a `root` vault never reaches it.
@@ -899,7 +899,7 @@ def _notes_subfolder_bullet_re(kb_prefix_str: str) -> re.Pattern[str]:
         re.MULTILINE,
     )
 
-# Entities/index.md top-level bullet:
+# Legacy Entities/index.md top-level bullet:
 # `- [[<KB>/Entities/People/|People]] (12)` (optional description)
 @cache
 def _entities_bullet_re(
@@ -916,6 +916,19 @@ def _entities_bullet_re(
         r"( \((?P<count>\d+)\))?(?P<rest>(?:\s+—[^\n]*)?)\s*$",
         re.MULTILINE,
     )
+
+
+_PLAIN_FOLDER_BULLET = re.compile(
+    r"^- (?P<name>[^\[\n].*?)(?: \((?P<count>\d+)\))?(?P<rest>(?:\s+—[^\n]*)?)$"
+)
+_TRAILING_BULLET_COUNT = re.compile(r"(?P<desc>\s+—.*)\s+\((?P<count>\d+)\)$")
+
+
+def _bullet_count_and_rest(count: str | None, rest: str) -> tuple[str | None, str]:
+    """Read a legacy row whose count followed its description without keeping both positions."""
+    if count is None and rest and (trailing := _TRAILING_BULLET_COUNT.fullmatch(rest)) is not None:
+        return trailing.group("count"), trailing.group("desc")
+    return count, rest
 
 
 def _count_notes_by_subfolder(
@@ -998,7 +1011,7 @@ def _refresh_notes_subindex_text(
 
     Counts are rewritten in two places:
     - H3 section headers `### Research — desc (43)` → updates `(43)` from `counts_by_type`.
-    - Subfolder bullets `- [[link|Project Alpha]] (2) — desc` → updates `(2)` from `counts_by_subfolder`.
+    - Subfolder bullets `- Project Alpha (2) — desc` → updates `(2)` from `counts_by_subfolder`.
 
     Descriptions and section ordering are left untouched. A home without a section gets one
     at the end of `## By type`. Subfolders that appear on disk but aren't already represented
@@ -1021,22 +1034,50 @@ def _refresh_notes_subindex_text(
         desc = m.group(3) or ""  # ` — description`
         return f"{prefix}{desc} ({actual})"
 
-    def _bullet(m: re.Match[str]) -> str:
-        type_folder = m.group("typef")
-        sub = m.group("sub")
-        rest = m.group("rest") or ""
-        # `Research`-style: sub is the project folder (`Project Alpha`, `Work`).
-        # For flat types where the bullet might not have a sub, we leave alone.
-        per_type = counts_by_subfolder.get(type_folder, {})
-        actual = per_type.get(sub)
-        if actual is None:
-            return m.group(0)
-        return f"{m.group(1)} ({actual}){rest}"
+    legacy_bullet = _notes_subfolder_bullet_re(managed_join(""))
+    current_type_folder: str | None = None
+
+    def _type_folder_for_header(line: str) -> str | None:
+        match = _NOTES_H3_COUNT.match(line)
+        if match is None:
+            return None
+        owner = _owner_titled(match.group("name"))
+        if owner is not None:
+            return owner.parts[0]
+        title = match.group("name")
+        return title if title in counts_by_subfolder else None
+
+    def _bullet_line(line: str) -> str:
+        nonlocal current_type_folder
+        if line.startswith("## "):
+            current_type_folder = None
+            return line
+        if line.startswith("### "):
+            current_type_folder = _type_folder_for_header(line)
+            return line
+
+        legacy = legacy_bullet.match(line)
+        if legacy is not None:
+            type_folder = legacy.group("typef")
+            sub = legacy.group("sub")
+            count, rest = _bullet_count_and_rest(legacy.group("count"), legacy.group("rest") or "")
+            actual = counts_by_subfolder.get(type_folder, {}).get(sub)
+            count = actual if actual is not None else count
+            counted = f" ({count})" if count is not None else ""
+            return f"- {sub}{counted}{rest}"
+
+        plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        if plain is not None and current_type_folder is not None:
+            sub = plain.group("name")
+            actual = counts_by_subfolder.get(current_type_folder, {}).get(sub)
+            if actual is not None:
+                _count, rest = _bullet_count_and_rest(plain.group("count"), plain.group("rest") or "")
+                return f"- {sub} ({actual}){rest}"
+        return line
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
     text = _add_home_sections(text, owners, counts_by_type, _owner_titled)
-    text = _notes_subfolder_bullet_re(managed_join("")).sub(_bullet, text)
-    return text
+    return "\n".join(_bullet_line(line) for line in text.split("\n"))
 
 
 def _add_home_sections(
@@ -1099,17 +1140,38 @@ def _refresh_entities_subindex_text(
         tuple(item.folder for item in registry.active_definitions),
     )
 
-    def _bullet(m: re.Match[str]) -> str:
-        folder = m.group("folder")
-        definition = registry.by_folder.get(folder.casefold())
-        if definition is None:
-            return m.group(0)
-        actual = counts_by_type.get(definition.id, 0)
-        rest = m.group("rest") or ""
-        return f"{m.group(1)} ({actual}){rest}"
+    present: set[str] = set()
+    in_by_type = False
 
-    refreshed = pattern.sub(_bullet, text)
-    present = {match.group("folder").casefold() for match in pattern.finditer(refreshed)}
+    def _bullet_line(line: str) -> str:
+        nonlocal in_by_type
+        if line.startswith("## "):
+            in_by_type = line.strip() == "## By type"
+            return line
+        legacy = pattern.match(line)
+        if legacy is not None:
+            folder = legacy.group("folder")
+            definition = registry.by_folder.get(folder.casefold())
+            if definition is None:
+                return line
+            present.add(definition.folder.casefold())
+            actual = counts_by_type.get(definition.id, 0)
+            _count, rest = _bullet_count_and_rest(legacy.group("count"), legacy.group("rest") or "")
+            return f"- {folder} ({actual}){rest}"
+        if not in_by_type:
+            return line
+
+        plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        if plain is not None:
+            definition = registry.by_folder.get(plain.group("name").casefold())
+            if definition is not None:
+                present.add(definition.folder.casefold())
+                actual = counts_by_type.get(definition.id, 0)
+                _count, rest = _bullet_count_and_rest(plain.group("count"), plain.group("rest") or "")
+                return f"- {definition.folder} ({actual}){rest}"
+        return line
+
+    refreshed = "\n".join(_bullet_line(line) for line in text.split("\n"))
     missing = [
         definition
         for definition in registry.active_definitions
@@ -1126,7 +1188,7 @@ def _refresh_entities_subindex_text(
     if section_end == -1:
         section_end = len(refreshed)
     rows = [
-        f"- [[{managed_join(f'Entities/{definition.folder}/')}|{definition.folder}]] "
+        f"- {definition.folder} "
         f"({counts_by_type.get(definition.id, 0)})"
         for definition in missing
     ]

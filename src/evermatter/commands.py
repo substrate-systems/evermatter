@@ -6050,7 +6050,7 @@ def op_note(
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
 
-    Six note types (the folders sit under `Notes/` in a `nested` vault):
+    Six note types (the `Notes/` parent and partition subfolders exist only in a `nested` vault):
     - `research-note`: project-scoped findings. `project` REQUIRED.
       → `Research/<Project>/<slug>.md`
     - `insight`: cross-cutting claim. Optional `projects` (plural).
@@ -16352,11 +16352,6 @@ def op_query_dataset(
     )
 
 
-def remember_description(project_keys_hint: str) -> str:
-    """The `create_note` MCP description with the live project-key hint substituted."""
-    return (op_remember.__doc__ or "").replace("__PROJECT_KEYS_HINT__", project_keys_hint)
-
-
 def op_inspect_captured_sources(
     vault_root: Path,
     system: str,
@@ -16560,16 +16555,6 @@ def op_govern_memory(
         operation=operation,
         **{name: value for name, value in values.items() if value is not None},
     )
-
-
-def note_description(project_keys_hint: str) -> str:
-    """The `note` MCP description with the live project-key hint substituted in.
-
-    `note` is a hand-registered MCP exception precisely because its description is
-    per-vault: the build injects the current project-key list/contract here so the
-    tool schema advertises live keys instead of a frozen list.
-    """
-    return (op_note.__doc__ or "").replace("__PROJECT_KEYS_HINT__", project_keys_hint)
 
 
 # --------------------------------------------------------------------------- #
