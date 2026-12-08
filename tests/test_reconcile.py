@@ -1420,6 +1420,26 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
     assert index_sync.deferred_work_status(vault)["semantic_upserts"]["count"] == 1
 
 
+def test_a_reconcile_preview_counts_drifted_embeddings_without_encoding(vault: Path, monkeypatch) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    rels = []
+    for number in range(3):
+        rel = f"Knowledge Base/Notes/reconcile-preview-{number}.md"
+        (vault / rel).write_text(f"# reconcile preview {number}\n", encoding="utf-8", newline="\n")
+        rels.append(rel)
+    encoded: list[list[Path]] = []
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write_status", lambda root, paths: encoded.append(paths))
+    monkeypatch.setattr(
+        audit_module, "_check_embedding_drift", lambda root: [SimpleNamespace(path=rel) for rel in rels]
+    )
+    monkeypatch.setattr(audit_module, "audit", lambda root, categories: SimpleNamespace(findings=[]))
+
+    rep = reconcile_module.reconcile(vault, dry_run=True)
+
+    assert (rep.embeddings_status, rep.embeddings_refreshed) == ("refreshed", len(rels))
+    assert encoded == []
+
+
 def test_reconcile_counts_published_pages_when_one_embedding_refresh_fails(vault: Path, monkeypatch) -> None:
     """A page that fails does not end the phase, and the report counts only published pages."""
     monkeypatch.setenv("EVERMATTER_MODE", "normal")

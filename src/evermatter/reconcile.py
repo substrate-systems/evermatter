@@ -1130,7 +1130,8 @@ def _reconcile(vault_root: Path, *, dry_run: bool, rebuild_graph: bool, plan_id:
             )
             _unheld_steps("embeddings", list(drifted), refresh_drifted)
         else:
-            published = 0
+            # A preview counts the drifted pages a run would refresh; a run with nothing to do counts none.
+            published = len(drifted)
             deferred = False
         report.embeddings_refreshed = published
         if deferred:
