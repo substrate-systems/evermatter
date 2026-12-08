@@ -884,6 +884,46 @@ def test_a_committed_save_releases_its_reply_beside_a_store_unit_that_keeps_the_
     assert rows == [(reply["path"],)]
 
 
+def test_a_committed_save_releases_its_reply_when_its_leaf_returns_inside_the_delivery_reserve(
+    stored, monkeypatch
+):
+    """A leaf that returns inside the delivery reserve leaves the reply's acceptance deadline passed;
+    the open keeps at least the allowance it had before the deadline rolled, so the reply still releases."""
+    from test_collection_store_s1_gate import _until
+
+    from evermatter import call_spans, request_budget, semantic_contract
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
+    spans = []
+    slug = "delivery-reserve-reply"
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+        terminal = server.read_write_terminal
+
+        def after_leaf(work):
+            budget = request_budget.set_current(request_budget.RequestBudget(seconds=4.0))
+            trace = call_spans.MCP_CALL_TOKEN.set(slug)
+            try:
+                return terminal(work)
+            finally:
+                spans.extend(call_spans.pop_call_spans(slug))
+                call_spans.MCP_CALL_TOKEN.reset(trace)
+                request_budget.reset_current(budget)
+
+        with monkeypatch.context() as reserve:
+            reserve.setattr(server, "read_write_terminal", after_leaf)
+            reply = call(stored, "remember", **{**QUOKKA, "slug": slug})
+
+    assert "withheld" not in reply and "sync" not in reply, reply
+    assert reply["path"].endswith(f"/{slug}.md")
+    assert [span for span in spans if span["name"] == "store.terminal_fallback"] == []
+    rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
+    assert rows == [(reply["path"],)]
+
+
 def test_a_committed_save_queues_its_reply_when_the_coordinator_status_read_outlasts_the_open(
     stored, monkeypatch
 ):

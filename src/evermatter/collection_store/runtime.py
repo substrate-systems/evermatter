@@ -2132,7 +2132,10 @@ class StoreServer:
 
         # The open's own work runs to the reply's acceptance deadline; a wait that outlasts the allowance,
         # or an open that reaches that deadline, queues the work as before.
-        until = self._deadlines(time.monotonic(), None)[2]
+        now = time.monotonic()
+        # The open keeps at least the allowance it had before the deadline rolled: a leaf that returns
+        # inside the delivery reserve leaves the acceptance deadline already passed.
+        until = max(self._deadlines(now, None)[2], now + _TERMINAL_SNAPSHOT_OPEN_SECONDS)
         allowance = _TerminalSnapshotOpen(until)
 
         def release():
