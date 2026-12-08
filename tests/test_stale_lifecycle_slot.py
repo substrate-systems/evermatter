@@ -9,7 +9,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
 from test_relocation_lifecycle import _edit, _note, _slot_state
 
 from evermatter import edit as edit_module

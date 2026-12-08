@@ -22,7 +22,7 @@ When the compact line of an observation parses with tags or a context that its c
 
 ### Requirement: A stale prepared slot on a live page is replaced
 
-When a page's prepared lifecycle slot matches neither the page's current bytes nor its own before or after side, and no trash proof binds it, the next edit or observation lifecycle transition on that live page SHALL replace the slot under the prepared guard and log one line that names the page and the slot. It SHALL NOT refuse every edit with `LIFECYCLE_TRANSITION_STALE`. A relocation of a live page with such a slot SHALL still refuse it with `LIFECYCLE_TRANSITION_STALE` and ask for reconcile. A slot with a trash proof, and any slot of a page in the trash, SHALL keep its refusal.
+When a live page's prepared lifecycle slot matches neither its bytes nor either side of the slot, and no trash proof binds it, the next edit or observation SHALL replace the slot under the prepared guard and log one line naming page and slot. It SHALL NOT refuse every edit with `LIFECYCLE_TRANSITION_STALE`. A relocation still refuses with that code and asks for reconcile. A slot with a trash proof, and any slot of a page in the trash, SHALL keep its refusal.
 
 #### Scenario: An edit replaces a stale slot
 
