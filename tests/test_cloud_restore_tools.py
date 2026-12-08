@@ -318,7 +318,12 @@ def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkey
             },
         },
     }
-    monkeypatch.setattr(manifests, "_get", lambda _, kind, name, ns=None: objects[kind, name, ns])
+    def get(_, kind, name, ns=None):
+        if (kind, name, ns) not in objects:
+            raise RuntimeError("NotFound")
+        return objects[kind, name, ns]
+
+    monkeypatch.setattr(manifests, "_get", get)
     actual_generation = 2 if problem == "wrong generation" else 3
     monkeypatch.setenv("RESTIC_REPOSITORY", f"s3:https://backup.example.test/backups/cells/{CELL_ID}/repo-{actual_generation}")
     monkeypatch.delenv("RESTIC_REPOSITORY_FILE", raising=False)
@@ -676,6 +681,7 @@ def test_verifier_statefulset_lookup_has_both_request_and_subprocess_deadlines(m
     pod = {"metadata": {"name": "fixture-pod", "labels": {manifests.JOB_KIND_LABEL: manifests.JOB_KIND_RESTIC_VERIFY}},
            "status": {"phase": "Running"}}
     monkeypatch.setattr(manifests, "_list_workloads", lambda *_args: [pod])
+    monkeypatch.setattr(manifests, "_check_cell_namespace", lambda _kubeconfig, cell_id: f"exo-cell-{cell_id}")
 
     def timed_out(command, *, timeout, **_kw):
         assert command[-6:] == ["get", "statefulset", "cell", "-o", "json", "--request-timeout=10s"]

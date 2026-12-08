@@ -1279,14 +1279,6 @@ class ClusterClient:
                     ended.append(terminated)
         return next((terminated for terminated in ended if terminated.message), ended[0] if ended else None)
 
-    def _get_namespace(self, name: str):
-        try:
-            return self._core.read_namespace(name)
-        except ApiException as error:
-            if _not_found(error):
-                return None
-            raise
-
     def _get_job(self, namespace: str, name: str):
         try:
             return self._batch.read_namespaced_job(name, namespace)
@@ -1296,11 +1288,6 @@ class ClusterClient:
             raise
 
     # -- absence checks (D10) --
-
-    def cell_namespaces_absent(self, cell_id: str) -> bool:
-        """True when neither of the cell's namespace names exists."""
-
-        return all(self._get_namespace(name) is None for name in namespace_names(cell_id))
 
     def cell_volumes_absent(self, cell_id: str) -> bool:
         """True when no PersistentVolume's `claimRef` points at either of the

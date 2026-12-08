@@ -94,6 +94,8 @@ No user sees these names, and several hold state or enforce isolation. So each f
 
 Each moving family gets a runbook and a production grant.
 
+A cell namespace is `exo-cell-<cell id>` or `evm-cell-<cell id>`; the two prefixes are a closed pair. A cell's name is fixed at creation and never changes: cellctl compares the cell's creation time with an operator-set cutover instant, in one function, and a cell created at or after it takes `evm-cell-`. Creation time, not cluster observation, decides, because a namespace can be absent for a while in a cell's life (deletion, a restore, a lost node) and must come back under the same name. The cutover is unset by default, so every cell keeps `exo-cell-`, until a release that carries every reader has rolled out (release boundary): cellctl's observation, deletion proofs and access receipts, the key custodian, the protected executor, the chart's admission, break-glass, operator-access and network policies, and the restore and node tooling. Readers that hold only a namespace take the cell id from either prefix; readers that hold only a cell id look for both names and fail closed when both exist.
+
 ## Risks / Trade-offs
 
 - **Users' own queries.** Obsidian queries, templates and plugins that a user wrote against `exomem_id` stop matching after the rewrite. The preview lists the notes that contain them, and the release notes say so.

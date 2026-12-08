@@ -796,7 +796,6 @@ class ClusterGateway:
     def retain_volume(self, name: str) -> None: ...  # pragma: no cover
     def delete_claim(self, namespace: str) -> None: ...  # pragma: no cover
     def run_job(self, manifest: dict) -> None: ...  # pragma: no cover
-    def cell_namespaces_absent(self, cell_id: str) -> bool: ...  # pragma: no cover
     def cell_volumes_absent(self, cell_id: str) -> bool: ...  # pragma: no cover
     def source_logical_volume(self, local: LocalStorage, volume_id: str, node: str | None) -> dict: ...  # pragma: no cover
     def logical_volume(self, local: LocalStorage, name: str) -> dict: ...  # pragma: no cover
@@ -904,7 +903,8 @@ def _augment_deletion_observation(
     instead of) the existing Hetzner-volume-by-id check.
     """
 
-    namespace_absent_confirmed = cluster.cell_namespaces_absent(row.cell_id)
+    # D7: neither of the cell's namespace names may remain.
+    namespace_absent_confirmed = not observation.namespace_exists and not observation.namespace_twin_exists
     # Probe in deletion order: an unavailable later service must not block
     # an earlier cleanup action. Unreached proofs stay false (fail closed).
     if storage.local is not None:

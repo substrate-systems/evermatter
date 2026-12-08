@@ -165,10 +165,6 @@ class FakeClusterGateway:
     def run_job(self, manifest: dict) -> None:
         self.jobs.append(manifest)
 
-    def cell_namespaces_absent(self, cell_id: str) -> bool:
-        present = getattr(self, "present_namespaces", set())
-        return all(name not in present for name in (f"exo-cell-{cell_id}", f"evm-cell-{cell_id}"))
-
     def cell_volumes_absent(self, cell_id: str) -> bool:
         return all(name not in self.pv_claims for name in (f"exo-cell-{cell_id}", f"evm-cell-{cell_id}"))
 
@@ -712,13 +708,13 @@ def test_namespace_absence_requires_both_cell_namespace_names() -> None:
     cluster = FakeClusterGateway()
     row = _row(volume_id=None)
 
-    for remaining in (f"exo-cell-{row.cell_id}", f"evm-cell-{row.cell_id}"):
-        cluster.present_namespaces = {remaining}
-        observation = _augment_deletion_observation(
-            ClusterObservation(), row, cluster, FakeHetznerVolumeProvider()
-        )
+    for remaining in (ClusterObservation(namespace_exists=True), ClusterObservation(namespace_twin_exists=True)):
+        observation = _augment_deletion_observation(remaining, row, cluster, FakeHetznerVolumeProvider())
         assert observation.namespace_absent_confirmed is False, remaining
         assert observation.pv_absent_confirmed is False, remaining
+    assert _augment_deletion_observation(
+        ClusterObservation(), row, cluster, FakeHetznerVolumeProvider()
+    ).namespace_absent_confirmed is True
 
 
 def test_a_twin_namespace_is_an_identity_conflict() -> None:
