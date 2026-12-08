@@ -5,12 +5,15 @@ OpenSpec name-every-failed-save. The case names the failure only it catches.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from test_relocation_lifecycle import _edit, _note, _slot_state
 
 from evermatter import edit as edit_module
-from evermatter import relation_review
+from evermatter import relation_review, semantic_contract
 from evermatter.vault import content_hash
 
 
@@ -35,3 +38,39 @@ def test_an_edit_of_a_live_page_replaces_a_slot_that_matches_neither_side(vault:
     assert "Bound retries" in text
     assert _slot_state(vault, identity, rel) == "committed"
     assert relation_review.load_lifecycle_prepared(vault, identity).after_source_hash == content_hash(text)
+
+
+def test_a_trashed_page_whose_slot_matches_neither_side_still_refuses_stale(vault: Path) -> None:
+    """A trashed page keeps the stale refusal: reconcile owns its trash proof, so no transition replaces the slot."""
+    rel, identity = _note(
+        vault, "Trashed stale slot", "Retries stay bounded under load.",
+        relation_disposition="reviewed_none", relation_review_reason="Nothing in the vault fits",
+    )
+    _edit(vault, rel, "Keep retries", "Hold retries")
+    existing = relation_review.load_lifecycle_prepared(vault, identity)
+    assert existing is not None
+    trash_rel = "Knowledge Base/_trash/2026-07-15/trashed-stale-slot.md"
+    text = "# Trashed stale slot\n\nBytes neither side holds.\n"
+    target = vault / trash_rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    current = relation_review.LifecyclePrimaryBinding(
+        trash_rel, content_hash(text), semantic_contract.review_content_fingerprint(identity, text),
+    )
+    assert relation_review.lifecycle_prepared_state(existing, current) == "stale"
+    transition = replace(
+        existing,
+        transition_id="00000000-0000-4000-8000-000000000999",
+        before_path=trash_rel,
+        before_source_hash=current.source_hash,
+        after_path=trash_rel,
+        after_source_hash="1" * 64,
+        after_fingerprint="2" * 64,
+        decision_reference=None,
+        decision_bytes_hash=None,
+    )
+
+    with pytest.raises(relation_review.RelationReviewError) as refused:
+        relation_review.plan_lifecycle_transition(vault, decision=None, prepared=transition, current=current)
+
+    assert refused.value.code == "LIFECYCLE_TRANSITION_STALE"
