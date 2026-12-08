@@ -366,7 +366,7 @@ def _links_through(path: Path, waypoint: Path) -> bool:
         seen.add(path)
         target = os.readlink(path)
         if target.startswith("\\\\?\\UNC\\"):
-            target = "\\" + target[len("\\\\?\\UNC\\"):]
+            target = "\\\\" + target[len("\\\\?\\UNC\\"):]
         elif target.startswith("\\\\?\\"):
             target = target[len("\\\\?\\"):]
         path = Path(os.path.normpath(path.parent / target))

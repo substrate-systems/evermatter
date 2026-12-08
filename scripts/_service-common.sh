@@ -25,8 +25,14 @@ _exomem_unit_file_for_name() {
 
 _exomem_config_root_for_name() {
     local name="$1"
+    local capitalized
+    case "$name" in
+        exomem) capitalized="Exomem" ;;
+        evermatter) capitalized="Evermatter" ;;
+        *) return 1 ;;
+    esac
     case "$(uname -s)" in
-        Darwin) printf '%s/Library/Application Support/%s\n' "$HOME" "${name^}" ;;
+        Darwin) printf '%s/Library/Application Support/%s\n' "$HOME" "$capitalized" ;;
         Linux)  printf '%s/%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$name" ;;
         *)      return 1 ;;
     esac
