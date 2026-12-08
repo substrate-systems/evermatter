@@ -347,8 +347,23 @@ def test_entities_refresh_rewrites_handwritten_row_with_count_after_description(
 
     once = _refresh_entities_rows(text)
 
-    assert "- Decisions (7) — lightweight ADRs\n" in once, once
+    assert "- Decisions (7) — lightweight ADRs (9)\n" in once, once
     assert once.count("- Decisions") == 1, once
+    assert _refresh_entities_rows(once) == once
+
+
+def test_entities_refresh_keeps_trailing_numbers_in_handwritten_descriptions() -> None:
+    text = _entities_index_with({
+        "Decisions": "- Decisions — architecture choices since (2024)",
+        "Libraries": "- Libraries — see RFC (42)",
+    })
+
+    once = _refresh_entities_rows(text)
+
+    assert "- Decisions (7) — architecture choices since (2024)\n" in once, once
+    assert "- Libraries (1) — see RFC (42)\n" in once, once
+    assert once.count("- Decisions") == 1, once
+    assert once.count("- Libraries") == 1, once
     assert _refresh_entities_rows(once) == once
 
 
