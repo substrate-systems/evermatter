@@ -214,7 +214,7 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
         return {**record, **fields}
 
     _change_status(vault_root, status_name(ticket_key), merged,
-                   terminal=fields.get("state") in {"saved", "held", "failed", "refused", "unknown"})
+                   terminal=fields.get("state") in {"saved", "kept", "held", "failed", "refused", "unknown"})
 
 
 def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
@@ -646,7 +646,7 @@ def prepare_upload(
             # later call names keeps it waiting: imports.file, or a save that takes fields this ticket does not carry.
             arrival = ""
             if saved_to is not None:
-                last = "is the saved file: its stored_path, hash and `cite` wikilink"
+                last = "carries the save's receipt; the `status` step says which ending it reached"
                 arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
                            "`saved`, with the stored file's hash. A `waiting` status means every byte arrived and the "
                            "save waits: `reason` says why, and `retry` says what retries it. " + _STATUS_ENDINGS)

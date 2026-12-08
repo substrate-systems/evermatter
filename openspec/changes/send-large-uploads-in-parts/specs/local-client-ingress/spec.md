@@ -70,7 +70,7 @@ When a destination ticket's session holds every byte and its hold or save fails 
 
 ### Requirement: Terminal destination status writes always land
 
-A terminal destination status write — `saved`, `held`, `failed`, `refused` or `unknown` — SHALL wait for the status lock until it lands. A non-terminal write MAY still skip when the lock or store is busy.
+A terminal destination status write — `saved`, `kept`, `held`, `failed`, `refused` or `unknown` — SHALL wait for the status lock until it lands. A non-terminal write MAY still skip when the lock or store is busy.
 
 #### Scenario: A terminal write behind a busy lock
 

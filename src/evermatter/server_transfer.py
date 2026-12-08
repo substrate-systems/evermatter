@@ -1213,17 +1213,19 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
         status, body, headers = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
+        # A terminal status write waits for its lock until it lands, so it runs off the event loop.
         if "destination" in ticket:
-            upload_handoff.update_status(
-                vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(),
+            await run_in_threadpool(
+                upload_handoff.update_status, vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(),
                 state="unknown", code="UPLOAD_SEND_FAILED")
         raise
     # The refusal that says the login is gone keeps the ticket spent: the ticket's own principal can no longer send.
-    restored = status != 201 and body["code"] != "UPLOAD_HANDOFF_UNAVAILABLE" and upload_handoff.restore_ticket(
-        vault_root, ticket)
+    restored = status != 201 and body["code"] != "UPLOAD_HANDOFF_UNAVAILABLE" and await run_in_threadpool(
+        upload_handoff.restore_ticket, vault_root, ticket)
     if "destination" in ticket:
-        _record_send_outcome(
-            vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(), status, body, restored=restored)
+        await run_in_threadpool(
+            _record_send_outcome, vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(), status,
+            body, restored=restored)
     if status != 201:
         body = {**body, "reason": upload_handoff.say_ticket(body["reason"], usable=restored)}
     return JSONResponse(body, status_code=status, headers=headers)
