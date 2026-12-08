@@ -713,22 +713,37 @@ def _service_state(service_id: str, platform: str) -> tuple[bool | None, int]:
 
 
 def _env_file_path(value: str) -> Path:
-    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off, and
-    `\\xNN` escapes decode the way the unit file means them."""
-    return Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-")))
+    """An `EnvironmentFile=` value's path: the optional `-` (ignore-missing) prefix comes off,
+    `\\xNN` escapes decode the way the unit file means them, and systemd's `%h` specifier — the home
+    of the user the unit's manager runs for — expands (`%%` is a literal percent)."""
+    decoded = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), value.strip().lstrip("-"))
+    return Path(re.sub(r"%(h|%)", lambda m: str(Path.home()) if m.group(1) == "h" else "%", decoded))
 
 
-def _environment_files(props: dict[str, list[str]]) -> list[str]:
-    """The env-file paths the merged unit loads, from `systemctl show`'s `EnvironmentFiles` property.
+def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path, bool]]:
+    """Every `EnvironmentFile=` entry the unit loads, as (path, ignore-errors) pairs in the order
+    systemd applies them — the unit file's, then each drop-in's.
 
-    Each entry prints as `<path> (ignore_errors=<yes|no>)`; the ` (ignore_errors=` marker, never a
-    bare space, ends an entry, so a path with spaces stays whole."""
-    found = []
-    for value in props.get("EnvironmentFiles", []):
-        for raw in re.findall(r"(.*?)\s*\(ignore_errors=[^)]*\)", value) or [value]:
-            path = raw.strip().lstrip("-")
-            if path:
-                found.append(path)
+    `systemctl show` reports that merged list, marking each `-` prefix as `(ignore_errors=yes)`; the
+    ` (ignore_errors=` marker, never a bare space, ends an entry, so a path with spaces stays whole.
+    When the merged view cannot be read, the unit's own files are the record: the same list in the
+    same order, where an empty `EnvironmentFile=` clears the entries before it.
+    """
+    found: list[tuple[Path, bool]] = []
+    if "EnvironmentFiles" in props:
+        for value in props["EnvironmentFiles"]:
+            for raw, flag in re.findall(r"(.*?)\s*\(ignore_errors=(yes|no)\)", value) or [(value, "no")]:
+                if raw.strip():
+                    found.append((_env_file_path(raw), flag == "yes" or raw.strip().startswith("-")))
+        return found
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if not sep or key.strip() != "EnvironmentFile":
+            continue
+        if value.strip():
+            found.append((_env_file_path(value), value.strip().startswith("-")))
+        else:
+            found.clear()  # an empty `EnvironmentFile=` resets the list, as systemd applies it
     return found
 
 
@@ -736,14 +751,15 @@ def _foreign_mentions(
     text: str,
     props: dict[str, list[str]] | None,
     env_words: list[str],
-    env_files: list[str],
+    env_files: list[tuple[Path, bool]],
     pending: list[Move],
 ) -> tuple[bool, list[str]]:
     """Whether a unit that is not the product provably uses the moved state — and what could not be
     read in finding out. Only readable settings count: a state-root setting it carries, or a setting
     that names a moving path. What cannot be read proves nothing and never blocks the move, but is
-    named so the report can say the unit was left alone on partial evidence."""
-    mentioned, unreadable = False, []
+    named so the report can say the unit was left alone on partial evidence — with an EnvironmentFile
+    entry's own `-` prefix honoured, an absent file reported as skipped rather than unreadable."""
+    mentioned, notes = False, []
     if any(word.partition("=")[0].strip() in service_state_binding.NAMES for word in env_words):
         mentioned = True
     words = [*_execstart_words(props or {})]
@@ -760,23 +776,18 @@ def _foreign_mentions(
             word.partition("=")[0].strip() in service_state_binding.NAMES for word in _words(value)
         ):
             mentioned = True
-    paths = list(env_files)
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == "EnvironmentFile":
-            paths.append(value)
-    for raw in dict.fromkeys(paths):
-        env_path = _env_file_path(raw)
+    for env_path, ignore_errors in dict.fromkeys(env_files):
         try:
             lines = env_path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError):
-            unreadable.append(str(env_path))
+            # `-` marks ignore-errors: systemd skips the file, absent or unreadable, and so does the report.
+            notes.append(f"{env_path} is absent and skipped" if ignore_errors else f"could not read {env_path}")
             continue
         if any(line.partition("=")[0].strip() in service_state_binding.NAMES for line in lines):
             mentioned = True
         if _env_moving_args(lines, pending):
             mentioned = True
-    return mentioned, unreadable
+    return mentioned, notes
 
 
 def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[list[Service], list[str]]:
@@ -862,19 +873,16 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 # `EnvironmentFile=` wins over `Environment=`; a drop-in setting shows here all the same.
                 if key.strip() in service_state_binding.NAMES:
                     env_pin = value.strip().strip('"').strip("'")
-            env_files = _environment_files(props or {})
-            has_env_file = bool(env_files) or any(
-                line.partition("=")[0].strip() == "EnvironmentFile" for line in text.splitlines() if "=" in line
-            )
+            env_entries = _env_file_entries(props or {}, text)
+            has_env_file = bool(env_entries)
             runs = any(_runs_product(vector) for vector in vectors) or _runs_product(_execstart_words(props or {}))
             if not runs and service_id not in MANAGED_SERVICE_NAMES and not unit.name.startswith(UNIT_NAME_PREFIXES):
                 # A unit that is not the product's blocks only on proof: a readable state-root
                 # setting, or a moving path its settings name. What cannot be read proves nothing —
                 # a failed `systemctl --user show` or an unreadable env file leaves the unit alone,
                 # and the report says so.
-                mentioned, unreadable = _foreign_mentions(text, props, env_words, env_files, pending)
+                mentioned, notes = _foreign_mentions(text, props, env_words, env_entries, pending)
                 if not mentioned:
-                    notes = [f"could not read {path}" for path in unreadable]
                     if unit_unreadable:
                         notes.append(f"could not read {unit}")
                     if show_failed:
@@ -915,8 +923,8 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 problems.append(f"{service_id}: {word} names a path that moves; set it yourself")
         try:
             # A setting that cannot be read never counts as no setting: the service could start on an empty store.
-            if platform == "Linux" and env_files:
-                binding = service_state_binding.read_env_file(_env_file_path(env_files[-1]), platform)
+            if platform == "Linux" and env_entries:
+                binding = service_state_binding.read_env_file(env_entries[-1][0], platform)
             elif platform == "Linux" and not has_env_file and (
                 env_pin or service_id not in MANAGED_SERVICE_NAMES
             ):

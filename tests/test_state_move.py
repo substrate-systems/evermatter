@@ -1497,6 +1497,49 @@ def test_an_unrelated_unit_with_an_unreadable_env_file_is_left_alone(
     assert _readers() == machine.new()
 
 
+def test_a_dash_prefixed_missing_environment_file_is_reported_as_skipped(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`-` marks ignore-errors: systemd skips an absent EnvironmentFile, and the report says that."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    absent = tmp_path / "absent.env"
+    (unit_dir / "syncthing.service").write_text(
+        f"[Service]\nEnvironmentFile=-{absent}\nExecStart=/usr/bin/syncthing serve\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(state_move, "_unit_show", lambda service_id: {})  # the merged view adds nothing
+
+    assert cli.main(["move-state"]) == 0
+    out = capsys.readouterr().out
+    assert "service: syncthing is left alone" in out
+    assert f"{absent} is absent and skipped" in out
+    assert "could not read" not in out
+    assert _readers() == machine.new()
+
+
+def test_an_environment_file_path_expands_the_home_specifier(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """systemd expands `%h` in an EnvironmentFile path to the unit owner's home: the pin there counts."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_file = machine.home / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    (unit_dir / "exomem.service").write_text(
+        "[Service]\nEnvironmentFile=%h/service.env\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8"
+    )
+    shim = tmp_path / "systemctl"
+    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 0
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert _readers() == machine.new()
+
+
 def test_the_product_names_come_from_the_installed_distribution(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
