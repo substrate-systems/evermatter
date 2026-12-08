@@ -1125,8 +1125,8 @@ take:
 12. Let the run finish steps 18 to 21: a post-rotation snapshot, the bucket
     check, the tamper check and the next scheduled upload. Step 21 waits for
     the next scheduled snapshot, up to 30 minutes.
-13. Lift the freeze and run the governed gate twice. Expect the second pass to
-    report no change.
+13. Run the governed gate twice. The freeze ended with the merge in step 11.
+    Expect the second pass to report no change.
 14. Ask the operator for an explicit go to delete the pre-rotation snapshots.
     This cannot be undone.
 15. With that go, delete the pre-rotation snapshot objects in the B2 console.
