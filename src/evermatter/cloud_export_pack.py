@@ -20,7 +20,8 @@ from typing import BinaryIO
 
 from . import cloud_cell, cloud_containment, cloud_grant
 from . import cloud_export_steps as steps
-from .cloud_export import EXPORT_FAILED, VERIFY_BLOCK_BYTES, ExportRefused, verify_planned_export
+from .cloud_export import EXPORT_FAILED, ExportRefused, verify_planned_export
+from .cloud_export_protocol import VERIFY_BLOCK_BYTES
 
 # The fixed pack helper limits each JSON frame before decoding a range body.
 _FRAME_BYTES = 4096

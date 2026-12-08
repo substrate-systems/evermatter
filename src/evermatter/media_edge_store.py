@@ -17,7 +17,7 @@ from typing import BinaryIO
 
 import httpx
 
-from . import originals
+from . import originals, wire_headers
 from .media_edge_protocol import (
     ABSENT_CODE,
     ADMIT_ACTION,
@@ -187,15 +187,21 @@ class EdgeStore:
             raise _unavailable("the media edge did not confirm the missing version")
         if response.status_code != 200:
             raise _refusal(response)
-        status = response.headers.get(STATUS_HEADER)
+        # Each accepts the `x-evermatter-` spelling too; writers flip in a later release.
+        status = wire_headers.read(response.headers.get, STATUS_HEADER)
         # An answer without a known status could hide a condemned version, which must never stand for the bytes.
         if status not in {STATUS_CURRENT, STATUS_CONDEMNED}:
             raise _unavailable("the media edge answered without a version status")
-        try:
-            return ObjectHead(int(response.headers[SIZE_HEADER]), response.headers[SHA256_HEADER],
-                              condemned=status == STATUS_CONDEMNED)
-        except (KeyError, ValueError) as error:
-            raise _unavailable("the media edge answered without a size and digest") from error
+        size = wire_headers.read(response.headers.get, SIZE_HEADER) or ""
+        sha256 = wire_headers.read(response.headers.get, SHA256_HEADER) or ""
+        # A missing, malformed or conflicting digest is an outage, like a missing
+        # header always was — never a damage finding on stored data.
+        if not originals.is_sha256(sha256):
+            raise _unavailable("the media edge answered without a size and digest")
+        # int() also accepts '-1', '+16' and '1_6'; a malformed size is an outage, not damage.
+        if not (size.isascii() and size.isdigit()):
+            raise _unavailable("the media edge answered without a size and digest")
+        return ObjectHead(int(size), sha256, condemned=status == STATUS_CONDEMNED)
 
     @contextmanager
     def open(self, name: str, version: str, *, deadline: float | None = None):

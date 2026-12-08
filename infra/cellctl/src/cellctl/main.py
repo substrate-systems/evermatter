@@ -104,11 +104,16 @@ def build_reconcile_config() -> ReconcileConfig:
     if concurrency_raw is not None:
         kwargs["backup_concurrency"] = int(concurrency_raw)
     for field, variable in (("export_pause_copy_floor_mib", "CELLCTL_EXPORT_PAUSE_COPY_FLOOR_MIB"),
+                            ("export_readback_floor_mib", "CELLCTL_EXPORT_READBACK_FLOOR_MIB"),
                             ("export_concurrency_per_node", "CELLCTL_EXPORT_CONCURRENCY_PER_NODE")):
-        if variable in os.environ:
-            kwargs[field] = int(os.environ[variable])
-            if kwargs[field] <= 0:
-                raise ValueError(f"{variable} must be positive")
+        raw = os.environ.get(variable)
+        if raw is None:
+            continue
+        # Digits only, as `_positive_integer_env`: Helm prints a large number from JSON as 1.073741824e+09,
+        # which must not pass as a guess.
+        if not (raw.isascii() and raw.isdecimal()) or int(raw) <= 0:
+            raise ValueError(f"{variable} must be a positive whole number, not {raw!r}")
+        kwargs[field] = int(raw)
     for field, variable, unit in (
         ("import_deadline", "CELLCTL_IMPORT_DEADLINE_MINUTES", "minutes"),
         ("import_growth_deadline", "CELLCTL_IMPORT_GROWTH_DEADLINE_MINUTES", "minutes"),
@@ -441,6 +446,7 @@ def build_cluster_config() -> ClusterConfig:
         enforce_pod_templates=os.environ.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
         require_qualified_images=os.environ.get("CELLCTL_REQUIRE_QUALIFIED_IMAGES") == "true",
         import_registration_url=os.environ.get("CELLCTL_IMPORT_REGISTRATION_URL", ""),
+        export_executor_url=os.environ.get("CELLCTL_EXPORT_EXECUTOR_URL", ""),
         protected_executor_namespace=os.environ.get("CELLCTL_PROTECTED_EXECUTOR_NAMESPACE", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),

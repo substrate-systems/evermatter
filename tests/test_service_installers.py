@@ -223,8 +223,12 @@ def _fake_python(path: Path) -> None:
             raise SystemExit(0)
 
         if sys.argv[1:3] == ["-m", "exomem"] and "doctor" in sys.argv:
+            if "--help" in sys.argv:
+                print("  --canary-observes-another-service")
+                raise SystemExit(0)
             profile = sys.argv[sys.argv.index("--profile") + 1]
-            log(f"doctor {profile}")
+            another = " canary-observes-another-service" if "--canary-observes-another-service" in sys.argv else ""
+            log(f"doctor {profile}{another}")
             if os.environ.get("FAKE_DOCTOR_FAIL_PROFILE") == profile:
                 raise SystemExit(1)
             raise SystemExit(0)
@@ -519,7 +523,7 @@ def test_linux_release_install_renders_env_gates_then_verifies(tmp_path: Path) -
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
     service_env_text = service_env.read_text(encoding="utf-8")
     assert "GITHUB_CLIENT_SECRET=" in service_env_text
-    expected_state_root = Path(env["HOME"]) / ".local" / "state" / "exomem" / "state"
+    expected_state_root = Path(env["HOME"]) / ".local" / "state" / "evermatter" / "state"
     assert f'EVERMATTER_STATE_ROOT="{expected_state_root}"' in service_env_text
     assert stat.S_IMODE(service_env.stat().st_mode) == 0o600
     assert "-> 401 (healthy, OAuth enforced)" in result.stdout
@@ -555,7 +559,7 @@ def test_linux_fresh_install_persists_the_state_root_before_target_install(
     tmp_path: Path,
 ) -> None:
     env, service_root, env_file = _fixture(tmp_path)
-    expected_state_root = tmp_path / "home" / ".local" / "state" / "exomem" / "state"
+    expected_state_root = tmp_path / "home" / ".local" / "state" / "evermatter" / "state"
     env["FAKE_EXPECT_STATE_ROOT"] = str(expected_state_root)
 
     result = _invoke(env, service_root, env_file, "--profile", "lean")
@@ -1246,7 +1250,7 @@ def test_existing_install_stops_binds_then_rolls_forward(tmp_path: Path) -> None
     assert stop < prove < bind < install < migrate < doctor < start
 
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
-    original_state_root = Path(env["HOME"]) / ".local" / "state" / "exomem" / "state"
+    original_state_root = Path(env["HOME"]) / ".local" / "state" / "evermatter" / "state"
     assert f'EVERMATTER_STATE_ROOT="{original_state_root}"' in service_env.read_text(
         encoding="utf-8"
     )
@@ -1739,6 +1743,37 @@ def test_an_unmanaged_upgrade_moves_the_recall_canary_after_the_new_release_serv
     trace = trace_path.read_text(encoding="utf-8")
     assert trace.index("curl -fsS --max-time 5 http://127.0.0.1:8765/health") < trace.index("canary upgrade")
     assert "upgrade: the recall canary was not moved to 9.9.9; retry with: cd " in result.stderr
+    # The canary observes the default service, so its doctor judges the canary in full.
+    assert "doctor lean\n" in trace
+
+
+def test_an_unmanaged_upgrade_of_a_second_unit_tells_doctor_the_canary_observes_another_service(
+    tmp_path: Path,
+) -> None:
+    """A second unit's preflight doctor once failed on the default service's canary."""
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    installed = _invoke(env, service_root, env_file, "--profile", "lean")
+    assert installed.returncode == 0, installed.stderr
+    unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    (unit_dir / "exomem-recall-canary.service").touch()
+    second = unit_dir / "exomem-second.service"
+    second.write_text((unit_dir / "exomem.service").read_text(encoding="utf-8"), encoding="utf-8")
+    trace_path = Path(env["TRACE_FILE"])
+    trace_path.write_text("", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never",
+         "--unit-file", str(second)],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "doctor lean canary-observes-another-service\n" in trace_path.read_text(encoding="utf-8")
 
 
 def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) -> None:
@@ -1855,7 +1890,7 @@ def test_stopped_existing_install_requires_the_exact_failed_transition_receipt(
         Path(env["HOME"])
         / ".local"
         / "state"
-        / "exomem"
+        / "evermatter"
         / "transitions"
         / "exomem.json"
     )

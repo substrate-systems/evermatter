@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+
+from . import cloud_cell
 
 _TOKEN_REVIEW_PATH = "/apis/authentication.k8s.io/v1/tokenreviews"
 TOKEN_MAX_BYTES = 16 * 1024
 _REVIEW_BYTES = 64 * 1024
 # Kubernetes defines the prefix of a service account's username.
 _ACCOUNT_PREFIX = "system:serviceaccount:"
+# A cell's namespace ends in its cell ID, which `cloud_cell` defines by shape.
+_NAMESPACE_CELL = re.compile(rf"({cloud_cell.CELL_ID_PATTERN})\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,3 +110,11 @@ async def authenticate_worker(
         expected.namespace, expected.service_account, expected.service_account_uid, expected.pod_name, expected.pod_uid,
     ):
         raise WorkerNotAuthenticated
+
+
+def cell_of_namespace(namespace: str, cell_namespace: Callable[[str], str]) -> str:
+    """The cell whose own namespace this is, or a refusal. The platform's naming rule decides which namespaces count."""
+    found = _NAMESPACE_CELL.search(namespace)
+    if found is None or cell_namespace(found[1]) != namespace:
+        raise WorkerNotAuthenticated
+    return found[1]

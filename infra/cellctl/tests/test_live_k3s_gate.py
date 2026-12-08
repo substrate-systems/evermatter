@@ -52,6 +52,15 @@ LIVE_PATHS = {
     "src/evermatter/cloud_service_config.py",
     # The export Jobs run this step module, which the real export test drives.
     "src/evermatter/cloud_export_steps.py",
+    # The protected export publication: the executor's routes and stores, and the tests that only CI runs.
+    "src/evermatter/cloud_export_executor.py",
+    "src/evermatter/cloud_export_attempts.py",
+    "src/evermatter/cloud_export_storage.py",
+    "src/evermatter/cloud_worker_identity.py",
+    "infra/cellctl/tests/test_executor_export_storage.py",
+    "infra/cellctl/tests/test_protected_export_publication.py",
+    # The Substrate contract that those tests and the executor's database role are built from.
+    "infra/cellctl/tests/fixtures/substrate-contract.json",
     ".github/actions/free-runner-disk/action.yml",
 }
 

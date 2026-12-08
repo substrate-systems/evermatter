@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from . import local_ingress
+from . import local_ingress, wire_headers
 from .cloud_cell import cloud_mode_enabled
 from .command_surface import canonical_request_id
 from .log_events import log_event
@@ -100,10 +100,21 @@ class AccessLogMiddleware:
             return
 
         headers = list(scope.get("headers") or [])
-        request_id = canonical_request_id(_header_value(headers, _REQUEST_ID_HEADER))
+        # The request id is accepted under the `x-evermatter-` spelling too;
+        # writers flip in a later release.
+        request_id = canonical_request_id(
+            wire_headers.raw_value(headers, _REQUEST_ID_HEADER)
+        )
         if request_id is None:
             request_id = str(uuid.uuid4())
-            headers = [*headers, (_REQUEST_ID_HEADER, request_id.encode("latin-1"))]
+            spellings = {
+                spelling.encode("latin-1")
+                for spelling in wire_headers.spellings(_REQUEST_ID_HEADER.decode("latin-1"))
+            }
+            headers = [
+                *[pair for pair in headers if pair[0].lower() not in spellings],
+                (_REQUEST_ID_HEADER, request_id.encode("latin-1")),
+            ]
             scope = {**scope, "headers": headers}
         scope[ACCESS_REQUEST_ID_SCOPE_KEY] = request_id
 

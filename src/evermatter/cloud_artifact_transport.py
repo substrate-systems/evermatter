@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import jwt
 
 from . import client_artifacts as artifacts
+from . import wire_headers
 
 FETCH_PATH = "/internal/artifacts/fetch/v1"
 BROKER_PORT = 8767
@@ -169,7 +170,8 @@ def _request_grant(file: Mapping[str, object], *, cell: str, operation: str, ind
 
     if not _is_this_cell(cell):
         raise _failure()
-    grant = dependencies.get_http_headers().get(GRANT_HEADER)
+    # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
+    grant = wire_headers.read(dependencies.get_http_headers().get, GRANT_HEADER)
     if not isinstance(grant, str) or not grant or len(grant) > MAX_GRANT_CHARS:
         raise _failure()
     try:
@@ -293,14 +295,17 @@ def stage_cloud_artifact(
             raise _failure()
         size = int(length)
         budget.validate_content_length(size)
-        expected = response.getheader("X-Exomem-Artifact-SHA256")
+        # Each accepts the `x-evermatter-` spelling too; writers flip in a later release.
+        expected = wire_headers.read(response.getheader, "X-Exomem-Artifact-SHA256")
         if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
             raise _failure()
         declared_mime = response.getheader("Content-Type")
         if not isinstance(declared_mime, str) or not declared_mime:
             raise _failure()
         mime = transport_content_type(declared_mime)
-        filename = decode_filename(response.getheader("X-Exomem-Artifact-Filename"))
+        filename = decode_filename(
+            wire_headers.read(response.getheader, "X-Exomem-Artifact-Filename")
+        )
         fd, raw_path = tempfile.mkstemp(prefix="exomem-artifact-")
         destination = Path(raw_path)
         with os.fdopen(fd, "wb") as output:
@@ -345,7 +350,7 @@ def acquire_grant(url: str) -> str | None:
     cell = os.environ.get("EVERMATTER_CLOUD_CELL_ID", "")
     if not _is_this_cell(cell):
         return None
-    grant = dependencies.get_http_headers().get(GRANT_HEADER)
+    grant = wire_headers.read(dependencies.get_http_headers().get, GRANT_HEADER)
     if not isinstance(grant, str) or not grant:
         return None
     try:

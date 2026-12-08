@@ -10,6 +10,10 @@ A serving Pod sends its projected token, its reply key and a proof of the key. T
 `cloud_import_registration`, authenticates the Pod, reads its storage and records the key. Both routes share one
 listener and each keeps its own capacity, so a fleet's renewals cannot take a restore worker's slots.
 
+A protected export's pause, upload and pack Pods call the routes of `cloud_export_executor`, which publish the export
+through `cloud_export_attempts` and clean up through `cloud_export_sweeper`. They run only when the staging settings
+below are set, so an executor without the `executor_staging` key serves the other two routes unchanged.
+
 A malformed setting stops the process at start: a wrong trust anchor is a wrong state, not a transient one.
 """
 
@@ -40,6 +44,12 @@ from starlette.routing import Route
 from . import cloud_cell, cloud_grant, cloud_origin
 from .cloud_binding_store import StorageBindingJournal
 from .cloud_executor_db import executor_pool
+from .cloud_export_attempts import ExportAttempts
+from .cloud_export_executor import Outcome as ExportOutcome
+from .cloud_export_executor import ProtectedExports
+from .cloud_export_protocol import EXPORT_PATH, PRESIGN_MAX_SECONDS
+from .cloud_export_storage import ExportStorage, staging_client
+from .cloud_export_sweeper import ExportSweeper, SweepResult
 from .cloud_import_registration import (
     REGISTRATION_PATH,
     RegistrationOutcome,
@@ -73,6 +83,13 @@ SUBSTRATE_ORIGIN_ENV = "EVERMATTER_EXECUTOR_SUBSTRATE_ORIGIN"
 SECRET_ENV = "EVERMATTER_CLOUD_RESTORE_EXECUTOR_SECRET"
 NAMESPACE_PREFIX_ENV = "EVERMATTER_EXECUTOR_CELL_NAMESPACE_PREFIX"
 TLS_DIR_ENV = "EVERMATTER_EXECUTOR_TLS_DIR"
+# The owner exports' staging bucket and the `executor_staging` key, which only this executor holds.
+STAGING_ENDPOINT_ENV = "EVERMATTER_EXECUTOR_STAGING_ENDPOINT"
+STAGING_BUCKET_ENV = "EVERMATTER_EXECUTOR_STAGING_BUCKET"
+STAGING_KEY_ID_ENV = "EVERMATTER_EXECUTOR_STAGING_KEY_ID"
+STAGING_KEY_ENV = "EVERMATTER_EXECUTOR_STAGING_APPLICATION_KEY"
+# The chart's one `cellctl.exportTtlHours` value reaches the executor under the name that cellctl reads it by.
+EXPORT_TTL_ENV = "EVERMATTER_EXPORT_TTL_HOURS"
 
 LISTEN_PORT = 8770
 METRICS_PORT = 9090
@@ -84,6 +101,9 @@ CERTIFICATE, KEY, CA = "tls.crt", "tls.key", "ca.crt"
 # Each route's capacity and the listener's, which is larger than both together so that a route can answer "busy" itself.
 _ROUTE_CAPACITY = 16
 _REGISTRATION_CAPACITY = 16
+# Each export step lane: JSON steps like the other routes, and ranges at four so that their 8 MiB buffers stay at 32 MiB.
+_EXPORT_JSON_CAPACITY = 16
+_EXPORT_RANGE_CAPACITY = 4
 _LISTENER_CONCURRENCY = 64
 _REQUEST_BYTES = 1024
 _TOKEN_REREAD_SECONDS = 60.0
@@ -91,6 +111,8 @@ _CLIENT_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 # Shape checks of fields whose format Kubernetes or the shared secret's definition fixes, not word lists.
 # The secret is printable ASCII without whitespace and at least 32 characters; Substrate checks the same shape.
 _SECRET_SHAPE = re.compile(r"[\x21-\x7e]{32,}")
+# S3 fixes the shape of a bucket name: 3 to 63 lowercase letters, digits, dots and hyphens.
+_BUCKET_SHAPE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 # A cell namespace is the prefix and a 16-character cell ID, inside the 63-character limit of a name.
 _NAMESPACE_PREFIX_SHAPE = re.compile(r"(?=.{1,47}$)[a-z0-9][-a-z0-9]*-")
 
@@ -118,6 +140,31 @@ def _grant_key(value: str, name: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class StagingConfig:
+    endpoint: str
+    bucket: str
+    key_id: str
+    key_secret: str
+    export_ttl_hours: int
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> StagingConfig | None:
+        """The export staging settings, or None when none is set. A partial set stops the process."""
+        names = (STAGING_ENDPOINT_ENV, STAGING_BUCKET_ENV, STAGING_KEY_ID_ENV, STAGING_KEY_ENV)
+        if not any(env.get(name) for name in names):
+            return None
+        endpoint = _https_origin(setting(env, STAGING_ENDPOINT_ENV), STAGING_ENDPOINT_ENV)
+        bucket = setting(env, STAGING_BUCKET_ENV)
+        if not _BUCKET_SHAPE.fullmatch(bucket):
+            raise ServiceConfigError(f"{STAGING_BUCKET_ENV} is not a bucket name")
+        hours = setting(env, EXPORT_TTL_ENV)
+        # The provider's presign maximum is seven days; the chart's guard states the same bound.
+        if not (hours.isascii() and hours.isdecimal() and 1 <= int(hours) <= PRESIGN_MAX_SECONDS // 3600):
+            raise ServiceConfigError(f"{EXPORT_TTL_ENV} must be a whole number of hours within the presign maximum")
+        return cls(endpoint, bucket, setting(env, STAGING_KEY_ID_ENV), setting(env, STAGING_KEY_ENV), int(hours))
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutorConfig:
     url: str
     database_dsn: str
@@ -128,6 +175,7 @@ class ExecutorConfig:
     namespace_prefix: str
     tls_dir: Path
     kubernetes_origin: str
+    staging: StagingConfig | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> ExecutorConfig:
@@ -153,6 +201,7 @@ class ExecutorConfig:
             namespace_prefix=namespace_prefix,
             tls_dir=Path(setting(env, TLS_DIR_ENV)),
             kubernetes_origin=f"https://{f'[{host}]' if ':' in host else host}:{kube_port}",
+            staging=StagingConfig.from_env(env),
         )
 
     def cell_namespace(self, cell_id: str) -> str:
@@ -230,6 +279,44 @@ class _RegistrationMetrics:
         # It is content-free: the outcome names no cell, Pod or key.
         if outcome not in (RegistrationOutcome.INSTALLED, RegistrationOutcome.RENEWED):
             logger.info("import registration %s", outcome.value)
+
+
+class _ExportMetrics:
+    def __init__(self, registry: prometheus_client.CollectorRegistry) -> None:
+        # The buckets end at the seal's 30 s completion deadline; a JSON step's own budget is 3 s.
+        self.latency = prometheus_client.Histogram(
+            "exomem_executor_export_seconds", "Time to answer a protected export step.", ["step"],
+            buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 30.0), registry=registry,
+        )
+        self.outcomes = prometheus_client.Counter(
+            "exomem_executor_export_total", "Protected export steps by outcome.", ["step", "outcome"],
+            registry=registry,
+        )
+        self.relayed = prometheus_client.Counter(
+            "exomem_executor_export_relay_bytes_total", "Ciphertext bytes relayed for a pack's readback.",
+            registry=registry,
+        )
+        self.overdue = prometheus_client.Gauge(
+            "exomem_executor_export_cleanup_overdue", "Export cleanup that is overdue, by what is waiting.", ["kind"],
+            registry=registry,
+        )
+        self.swept = prometheus_client.Counter(
+            "exomem_executor_export_sweep_total", "Sweeper work by action.", ["action"], registry=registry,
+        )
+
+    def observe(self, step: str, outcome: ExportOutcome, seconds: float, relayed: int) -> None:
+        self.latency.labels(step=step).observe(seconds)
+        self.outcomes.labels(step=step, outcome=outcome.value).inc()
+        self.relayed.inc(relayed)
+        # Part and range calls are the bulk; the log keeps the answers that someone must act on. It is content-free.
+        if outcome not in (ExportOutcome.OK, ExportOutcome.BUSY, ExportOutcome.SEAL_PENDING):
+            logger.info("protected export %s %s", step, outcome.value)
+
+    def swept_pass(self, result: SweepResult) -> None:
+        self.overdue.labels(kind="attempts").set(result.overdue_attempts)
+        self.overdue.labels(kind="cells").set(result.pending_cells)
+        for action, count in (("ended", result.ended), ("removed", result.removed), ("purged", result.purged)):
+            self.swept.labels(action=action).inc(count)
 
 
 async def _body(request: Request) -> bytes | None:
@@ -313,6 +400,27 @@ def build_registration_route(
     )
 
 
+def build_export_routes(
+    config: ExecutorConfig, staging: StagingConfig, *, attempts: ExportAttempts, kubernetes_api: httpx.AsyncClient,
+    relay: httpx.AsyncClient, registry: prometheus_client.CollectorRegistry,
+) -> tuple[list[Route], ExportSweeper]:
+    storage = ExportStorage(
+        staging_client(staging.endpoint, staging.key_id, staging.key_secret), staging.bucket,
+        key_id=staging.key_id, key_secret=staging.key_secret, endpoint=staging.endpoint,
+    )
+    metrics = _ExportMetrics(registry)
+    exports = ProtectedExports(
+        api=kubernetes_api, audience=config.url + EXPORT_PATH, cell_namespace=config.cell_namespace,
+        grant_env={
+            cloud_grant.GRANT_PUBLIC_KEY_ENV: config.grant_public_key,
+            cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV: config.grant_next_public_key,
+        },
+        store=attempts, storage=storage, relay=relay, link_seconds=staging.export_ttl_hours * 3600,
+        observe=metrics.observe, json_capacity=_EXPORT_JSON_CAPACITY, range_capacity=_EXPORT_RANGE_CAPACITY,
+    )
+    return exports.routes(), ExportSweeper(attempts, storage, report=metrics.swept_pass)
+
+
 def build_issuer(
     config: ExecutorConfig, *, pool: asyncpg.Pool, kubernetes_api: httpx.AsyncClient, substrate: httpx.AsyncClient,
 ) -> RestorePermissionIssuer:
@@ -345,6 +453,10 @@ async def serve(config: ExecutorConfig) -> None:
     substrate = httpx.AsyncClient(
         verify=ssl.create_default_context(), timeout=httpx.Timeout(1.5), trust_env=False,
     )
+    # Ranges are 8 MiB reads from the provider; a read may take the route's own 20 s.
+    relay = httpx.AsyncClient(
+        verify=ssl.create_default_context(), timeout=httpx.Timeout(20.0, connect=2.0), trust_env=False,
+    )
     pool = await executor_pool(config.database_dsn)
     background: list[asyncio.Task] = []
     try:
@@ -352,16 +464,24 @@ async def serve(config: ExecutorConfig) -> None:
         registration = build_registration_route(
             config, pool=pool, kubernetes_api=kubernetes_api, registry=prometheus_client.REGISTRY,
         )
-        app = executor_app(restore_route(issuer, prometheus_client.REGISTRY), registration)
-        prometheus_client.start_http_server(METRICS_PORT, registry=prometheus_client.REGISTRY)
+        routes = [restore_route(issuer, prometheus_client.REGISTRY), registration]
         # The listener loads its certificate again when cert-manager rewrites the files.
         background = [asyncio.create_task(reload_when_rewritten(own, lambda: listener_context.load_cert_chain(*own)))]
+        if config.staging is not None:
+            export_routes, sweeper = build_export_routes(
+                config, config.staging, attempts=ExportAttempts(pool), kubernetes_api=kubernetes_api, relay=relay,
+                registry=prometheus_client.REGISTRY,
+            )
+            routes += export_routes
+            background.append(asyncio.create_task(sweeper.run()))
+        app = executor_app(*routes)
+        prometheus_client.start_http_server(METRICS_PORT, registry=prometheus_client.REGISTRY)
         await server(app, listener_context, port=LISTEN_PORT, concurrency=_LISTENER_CONCURRENCY).serve()
     finally:
         for task in background:
             task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
-        await asyncio.gather(kubernetes_api.aclose(), substrate.aclose(), pool.close())
+        await asyncio.gather(kubernetes_api.aclose(), substrate.aclose(), relay.aclose(), pool.close())
 
 
 def main() -> None:

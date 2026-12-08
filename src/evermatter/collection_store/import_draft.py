@@ -17,7 +17,7 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .. import automatic_collection, lifecycle_statuses, vault
@@ -568,11 +568,15 @@ def _key_choice(table: _Table, natural_key: Any) -> tuple[_Column | None, list[_
 def _original_name(root: Path, source: importer.Source) -> str | None:
     """The name the saved file had when it was handed over, from the page that describes it, or None.
 
-    A save keeps a Source's file under a dated slug and records the name it came with as `original_filename`, on the page
-    beside the file or, for a file that adoption filed, on the page that fences it.
+    A save keeps a Source's file under a dated slug and records the name it came with as `original_filename` on the page
+    beside the file. Adoption files a data file as a page that fences it and records the path it came from as
+    `imported_from`, whose last part is the name.
     """
     try:
-        if source.ref.endswith(".md"):
+        if isinstance(source.guard, importer._FencedGuard):
+            # This source reads as the original that the page fences, so the page's own front matter is read here.
+            header = vault.read_guarded_bytes(root, root / source.ref)[0]
+        elif source.ref.endswith(".md"):
             with importer._open_source(source) as stream:
                 header = vault.read_frontmatter_header(stream, 64 * 1024)
         else:
@@ -581,6 +585,9 @@ def _original_name(root: Path, source: importer.Source) -> str | None:
     except (OSError, UnicodeDecodeError, ValueError, vault.FrontmatterError):
         return None  # no page, or one that does not read: the draft is titled from the stored name instead
     name = front.get("original_filename")
+    if not (isinstance(name, str) and name.strip()):
+        imported = front.get("imported_from")
+        name = PurePosixPath(imported).name if isinstance(imported, str) else None
     return name.strip() if isinstance(name, str) and name.strip() else None
 
 

@@ -1306,6 +1306,10 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
         # Inventory and composite review need the writer for every collection they select; an import preview without a
         # collection needs it to search every collection for the file's ids and to draft the one to create.
         server = None if proof.marker is None else _server(root)
+        if server is not None and command == "record_memory" and arguments.get("action") == "import":
+            # Only the store imports, so while it opens an import waits for it as a collection's call does, and then
+            # refuses with the reason it is not open: in process it would hear that no store serves this vault.
+            return Routed(server, proof)
         return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
     elif selector is None or (
         proof.selected(root, selector) is None and not _creating(root, selector) and not from_row
