@@ -130,7 +130,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line.
 # `upload` on `save_source` and `save_evidence`, keeping a disk file in one call plus the served send
 # line, added 1,042 B (keep-a-sandbox-file-in-one-step).
-TOTAL_BUDGET = 37_920
+# `upload` on `save_source` and `save_evidence` grew the merged wire.
+TOTAL_BUDGET = 38_020
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
