@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from . import call_spans, homes, kbdir, markdown_relations, note_types
 from .entity_types import EntityTypeRegistry, core_registry, load_entity_types
@@ -237,6 +238,7 @@ def _stored_index_folders(
     on_error: Callable[[OSError], None] | None = None,
     vault_root: Path | None = None,
     only: Mapping[Path, tuple[str, ...]] | None = None,
+    keep: Callable[[str], bool] | None = None,
 ) -> dict[Path, dict[str, int]] | None:
     """Direct page counts by folder, combining store rows with the loose disk entries.
 
@@ -246,6 +248,8 @@ def _stored_index_folders(
 
     ``only`` narrows a directory to those folders of it (names relative to it). A caller whose directory
     is the managed root of a `root` vault, which holds every area, asks for its own.
+
+    With ``keep``, only the vault-relative paths it admits count, and a folder that holds none of them is absent.
     """
     from .vault_store import mode, read
 
@@ -269,10 +273,14 @@ def _stored_index_folders(
             prefix = base + (name + "/" if name else "")
             slices.append((directory, name, slice_dir))
             folders, pages = _loose_index_entries(slice_dir, prefix, on_error)
+            if keep is not None:
+                pages = {page for page in pages if keep(prefix + page)}
+                # A folder shows only through a page that the caller may read; its ancestors are added below.
+                folders = {page.rpartition("/")[0] for page in pages} - {""}
             head = name + "/" if name else ""
             direct = counts[directory]
             direct.update(dict.fromkeys((head + folder for folder in folders), 0))
-            if name and slice_dir.is_dir():
+            if name and slice_dir.is_dir() and (keep is None or pages):
                 # The scan reports what the folder holds, not the folder: an existing folder is a folder.
                 direct[name] = 0
             loose_pages[directory].update(base + head + page for page in pages)
@@ -282,7 +290,7 @@ def _stored_index_folders(
     )
     with read.snapshot(root) as view:
         by_prefix = {path + "/": (directory, name) for path, (directory, name, _) in zip(area_paths, slices, strict=True)}
-        for prefix, parent, count in view.index_folder_counts(area_paths):
+        for prefix, parent, count in view.index_folder_counts(area_paths, keep):
             directory, name = by_prefix[prefix]
             relative = parent[len(prefix):].removesuffix("/")
             counts[directory][f"{name}/{relative}".strip("/") if name else relative] = count
@@ -572,8 +580,8 @@ def _update_sources_index(
 
 
 #: Descriptions for the folders that existed before the source taxonomy became
-#: an open vocabulary, kept verbatim so upgrading never rewrites an existing
-#: index row. Everything beyond these is described by the taxonomy registry, so
+#: an open vocabulary, kept verbatim so upgrading keeps each existing row's
+#: description. Everything beyond these is described by the taxonomy registry, so
 #: a kind Evermatter never shipped still gets a real description — this table is no
 #: longer a vocabulary, and nothing should be added to it.
 _LEGACY_FOLDER_DESCRIPTIONS: dict[str, str] = {
@@ -617,7 +625,8 @@ def _replace_by_type_section(
 
     for name in sorted(counts.keys()):
         desc = known_descriptions.get(name, "captured material")
-        rows.append(f"- [[{managed_join(f'Sources/{name}/')}|{name}]] — {desc} ({counts[name]})")
+        # A folder has no page, so a `[[Sources/<name>/]]` link resolves to nothing: the row names the folder.
+        rows.append(f"- {name} — {desc} ({counts[name]})")
 
     new_block = SOURCES_BY_TYPE_HEADER + "\n\n" + "\n".join(rows) + "\n"
     return _replace_section(text, SOURCES_BY_TYPE_HEADER, new_block, next_h2_or_end=True)
@@ -885,7 +894,7 @@ _NOTES_H3_COUNT = re.compile(
     re.MULTILINE,
 )
 
-# Subfolder bullet in Notes/index.md:
+# Legacy subfolder bullet in Notes/index.md:
 # `- [[<KB>/Notes/Research/Project Alpha/|Project Alpha]] (2) — desc`
 # Only the `nested` hub has a `Notes/index.md` (`refresh_subindexes` builds it behind `has_notes_hub`), so
 # the `Notes/` in this pattern is that hub's parent folder and a `root` vault never reaches it.
@@ -898,7 +907,7 @@ def _notes_subfolder_bullet_re(kb_prefix_str: str) -> re.Pattern[str]:
         re.MULTILINE,
     )
 
-# Entities/index.md top-level bullet:
+# Legacy Entities/index.md top-level bullet:
 # `- [[<KB>/Entities/People/|People]] (12)` (optional description)
 @cache
 def _entities_bullet_re(
@@ -915,6 +924,23 @@ def _entities_bullet_re(
         r"( \((?P<count>\d+)\))?(?P<rest>(?:\s+—[^\n]*)?)\s*$",
         re.MULTILINE,
     )
+
+
+# The row format this module writes: `- <folder> (<count>)` with an optional ` — description` tail.
+_PLAIN_FOLDER_BULLET = re.compile(
+    r"^- (?P<name>[^\[\n]*?) \((?P<count>\d+)\)(?P<rest>(?: —[^\n]*)?)[ \t]*\r?$"
+)
+
+
+def _is_by_type_title(title: str) -> bool:
+    """Whether a level-2 heading opens the index's `By type` section.
+
+    Matches `By type` case-insensitively, plus the spellings hand edits produce:
+    a trailing colon (`By type:`) or a qualifier (`By type of entity`). A heading
+    that merely starts with the words (`By typeface`) is not the section.
+    """
+    words = markdown_relations.heading_key(title).split("_")
+    return len(words) >= 2 and words[0] == "by" and words[1].rstrip(":") == "type"
 
 
 def _count_notes_by_subfolder(
@@ -992,12 +1018,15 @@ def _refresh_notes_subindex_text(
     counts_by_type: dict[str, int],
     counts_by_subfolder: dict[str, dict[str, int]],
     owners: tuple[_NotesOwner, ...] | None = None,
+    shown_rows: frozenset[tuple[str, str]] | None = None,
 ) -> str:
     """Rewrite count numbers in `Notes/index.md` without touching descriptions.
 
+    With ``shown_rows``, a plain subfolder bullet is kept only when its (counts dict key, row key) is in it.
+
     Counts are rewritten in two places:
     - H3 section headers `### Research — desc (43)` → updates `(43)` from `counts_by_type`.
-    - Subfolder bullets `- [[link|Project Alpha]] (2) — desc` → updates `(2)` from `counts_by_subfolder`.
+    - Subfolder bullets `- Project Alpha (2) — desc` → updates `(2)` from `counts_by_subfolder`.
 
     Descriptions and section ordering are left untouched. A home without a section gets one
     at the end of `## By type`. Subfolders that appear on disk but aren't already represented
@@ -1020,22 +1049,62 @@ def _refresh_notes_subindex_text(
         desc = m.group(3) or ""  # ` — description`
         return f"{prefix}{desc} ({actual})"
 
-    def _bullet(m: re.Match[str]) -> str:
-        type_folder = m.group("typef")
-        sub = m.group("sub")
-        rest = m.group("rest") or ""
-        # `Research`-style: sub is the project folder (`Project Alpha`, `Work`).
-        # For flat types where the bullet might not have a sub, we leave alone.
-        per_type = counts_by_subfolder.get(type_folder, {})
-        actual = per_type.get(sub)
-        if actual is None:
-            return m.group(0)
-        return f"{m.group(1)} ({actual}){rest}"
+    legacy_bullet = _notes_subfolder_bullet_re(managed_join(""))
+    # (counts dict key, row name the count is pinned to): a home below a compiled
+    # area counts only the row naming the home itself, never a sibling's row.
+    current_section: tuple[str, str | None] | None = None
+
+    def _section_for_header(line: str) -> tuple[str, str | None] | None:
+        match = _NOTES_H3_COUNT.match(line)
+        if match is None:
+            return None
+        owner = _owner_titled(match.group("name"))
+        if owner is not None:
+            pinned = owner.parts[-1] if len(owner.parts) > 1 else None
+            return owner.parts[0], pinned
+        title = match.group("name")
+        return (title, None) if title in counts_by_subfolder else None
+
+    def _bullet_line(line: str) -> str | None:
+        nonlocal current_section
+        if line.startswith("## "):
+            current_section = None
+            return line
+        if line.startswith("### "):
+            current_section = _section_for_header(line)
+            return line
+
+        legacy = legacy_bullet.match(line)
+        if legacy is not None:
+            type_folder = legacy.group("typef")
+            sub = legacy.group("sub")
+            rest = legacy.group("rest") or ""
+            actual = counts_by_subfolder.get(type_folder, {}).get(sub)
+            count = actual if actual is not None else legacy.group("count")
+            counted = f" ({count})" if count is not None else ""
+            return f"- {sub}{counted}{rest}"
+
+        plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        if plain is not None and shown_rows is not None:
+            # A restricted view keeps a count row only when a released page backs the folder it names.
+            if current_section is None:
+                return None
+            folder, pinned = current_section
+            sub = plain.group("name")
+            if (pinned is not None and sub != pinned) or (folder, pinned or sub) not in shown_rows:
+                return None
+        if plain is not None and current_section is not None:
+            folder, pinned = current_section
+            sub = plain.group("name")
+            if pinned is None or sub == pinned:
+                actual = counts_by_subfolder.get(folder, {}).get(pinned or sub)
+                if actual is not None:
+                    return f"- {sub} ({actual}){plain.group('rest') or ''}"
+        return line
 
     text = _NOTES_H3_COUNT.sub(_h3, text)
     text = _add_home_sections(text, owners, counts_by_type, _owner_titled)
-    text = _notes_subfolder_bullet_re(managed_join("")).sub(_bullet, text)
-    return text
+    return "\n".join(kept for line in text.split("\n") if (kept := _bullet_line(line)) is not None)
 
 
 def _add_home_sections(
@@ -1088,8 +1157,11 @@ def _refresh_entities_subindex_text(
     *,
     counts_by_type: dict[str, int],
     registry: EntityTypeRegistry | None = None,
+    shown_types: frozenset[str] | None = None,
 ) -> str:
-    """Refresh registered entity rows while preserving hand-authored prose."""
+    """Refresh registered entity rows while preserving hand-authored prose.
+
+    With ``shown_types``, a plain row of any other entity type is left out, and no other type is added as missing."""
     registry = registry or core_registry()
     pattern = _entities_bullet_re(
         managed_join(""),
@@ -1098,43 +1170,74 @@ def _refresh_entities_subindex_text(
         tuple(item.folder for item in registry.active_definitions),
     )
 
-    def _bullet(m: re.Match[str]) -> str:
-        folder = m.group("folder")
-        definition = registry.by_folder.get(folder.casefold())
-        if definition is None:
-            return m.group(0)
-        actual = counts_by_type.get(definition.id, 0)
-        rest = m.group("rest") or ""
-        return f"{m.group(1)} ({actual}){rest}"
+    lines = text.split("\n")
+    headings = list(markdown_relations.iter_headings(lines))
+    section_start = next(
+        (
+            line
+            for line, level, title in headings
+            if level == 2 and _is_by_type_title(title)
+        ),
+        None,
+    )
+    section_end = next(
+        (
+            line
+            for line, level, _title in headings
+            if section_start is not None and line > section_start and level <= 2
+        ),
+        len(lines),
+    )
 
-    refreshed = pattern.sub(_bullet, text)
-    present = {match.group("folder").casefold() for match in pattern.finditer(refreshed)}
+    present: set[str] = set()
+
+    def _bullet_line(index: int, line: str) -> str | None:
+        legacy = pattern.match(line)
+        if legacy is not None:
+            folder = legacy.group("folder")
+            definition = registry.by_folder.get(folder.casefold())
+            if definition is None:
+                return line
+            present.add(definition.folder.casefold())
+            actual = counts_by_type.get(definition.id, 0)
+            rest = legacy.group("rest") or ""
+            return f"- {folder} ({actual}){rest}"
+        if section_start is None or not (section_start < index < section_end):
+            return line
+
+        plain = _PLAIN_FOLDER_BULLET.fullmatch(line)
+        if plain is not None:
+            definition = registry.by_folder.get(plain.group("name").casefold())
+            if definition is None and shown_types is not None:
+                return None
+            if definition is not None:
+                present.add(definition.folder.casefold())
+                if shown_types is not None and definition.id not in shown_types:
+                    return None
+                actual = counts_by_type.get(definition.id, 0)
+                return f"- {definition.folder} ({actual}){plain.group('rest') or ''}"
+        return line
+
+    # A left-out row stays as None until the end, so that section_end still indexes the lines.
+    refreshed_lines = [_bullet_line(i, line) for i, line in enumerate(lines)]
     missing = [
         definition
         for definition in registry.active_definitions
         if definition.folder.casefold() not in present
+        and (shown_types is None or definition.id in shown_types)
     ]
-    if not missing:
-        return refreshed
+    if not missing or section_start is None:
+        return "\n".join(line for line in refreshed_lines if line is not None)
 
-    header = "## By type"
-    section_start = refreshed.find(header)
-    if section_start == -1:
-        return refreshed
-    section_end = refreshed.find("\n## ", section_start + len(header))
-    if section_end == -1:
-        section_end = len(refreshed)
     rows = [
-        f"- [[{managed_join(f'Entities/{definition.folder}/')}|{definition.folder}]] "
+        f"- {definition.folder} "
         f"({counts_by_type.get(definition.id, 0)})"
         for definition in missing
     ]
-    prefix = refreshed[:section_end].rstrip()
-    suffix = refreshed[section_end:].lstrip("\n")
-    joined = f"{prefix}\n" + "\n".join(rows) + "\n"
-    if suffix:
-        joined += f"\n{suffix}"
-    return joined
+    insert = section_end
+    while insert > section_start + 1 and (refreshed_lines[insert - 1] or "").strip() == "":
+        insert -= 1
+    return "\n".join(line for line in refreshed_lines[:insert] + rows + refreshed_lines[insert:] if line is not None)
 
 
 def compute_subindex_writes(
@@ -1180,49 +1283,30 @@ def compute_subindex_writes(
     from .vault_store import read as store_read
 
     admitted = connector_boundary.effect_admission(vault_root)
-    kb = kb_root(vault_root)
     writes: list[PlannedWrite] = []
     planned_bases = {
         page_relative_path(path, vault_root): write for path, write in (base_writes or {}).items()
     }
 
-    sources_dir = kb / "Sources"
     compiled_parent = note_types.compiled_parent()
-    notes_dir = kb.joinpath(*compiled_parent)
-    # The Notes hub (`Notes/index.md` and its per-folder sections) exists only below the `Notes/` parent of a
-    # `nested` vault. In `root` the compiled areas sit at the managed root, beside the top index.
-    has_notes_hub = bool(compiled_parent)
-    entities_dir = kb / "Entities"
     entity_registry = load_entity_types(vault_root)
     home_set = homes.load(vault_root)
     notes_owners = _notes_owners(home_set, vault_root)
+    areas = _listing_areas(vault_root, notes_owners)
+    sources_dir, notes_dir, entities_dir, has_notes_hub = areas.sources, areas.notes, areas.entities, areas.has_notes_hub
     count_dirs: tuple[Path, ...] = (notes_dir, entities_dir)
     if sources_counts is None:
         count_dirs = (sources_dir, *count_dirs)
-    only = _compiled_areas_only(notes_owners)
     with call_spans.span("indexes.stored_folder_counts"):
-        stored_folders = _stored_index_folders(
-            *count_dirs, vault_root=vault_root, only=None if only is None else {notes_dir: only}
-        ) or {}
+        stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
-    if sources_counts is None:
-        with call_spans.span("indexes.source_census"):
-            sources_counts = _count_sources(
-                sources_dir, stored_folders=stored_folders.get(sources_dir), vault_root=vault_root
-            )
-    else:
-        sources_counts = dict(sources_counts)
-    notes_folders = stored_folders.get(notes_dir)
-    notes_counts = _count_notes(
-        notes_dir, home_set=home_set, stored_folders=notes_folders, vault_root=vault_root
-    )
-    entities_counts = _count_entities(
-        entities_dir, registry=entity_registry,
-        stored_folders=stored_folders.get(entities_dir), vault_root=vault_root,
-    )
-    notes_by_subfolder = (
-        _count_notes_by_subfolder(notes_dir, stored_folders=notes_folders) if has_notes_hub else {}
-    )
+    with call_spans.span("indexes.source_census"):
+        counts = _listing_counts(
+            vault_root, areas, stored_folders, home_set=home_set, registry=entity_registry,
+            sources_counts=sources_counts,
+        )
+    sources_counts, notes_counts = counts.sources, counts.notes
+    entities_counts, notes_by_subfolder = counts.entities, counts.notes_by_subfolder
 
     # Virtually count each pending path so the index shows post-write state.
     for raw_path in pending_paths or []:
@@ -1257,10 +1341,8 @@ def compute_subindex_writes(
     if top_index_text is not None:
         new_top_text = _rewritten_in_place(
             top_index_text,
-            lambda logical: _rewrite_top_index_notes_and_entities_counts(
-                _rewrite_sources_count(logical, counts=sources_counts),
-                notes_counts=notes_counts,
-                entities_counts=entities_counts,
+            lambda logical: _render_listing(
+                "top", logical, counts, vault_root=vault_root, owners=notes_owners, registry=entity_registry
             ),
         )
         new_top_text = render_wikilinks_for_vault(new_top_text, vault_root)
@@ -1280,12 +1362,9 @@ def compute_subindex_writes(
             with call_spans.span("indexes.sources_render"):
                 new = _rewritten_in_place(
                     base,
-                    lambda logical: _replace_by_type_section(
-                        logical,
-                        folder_title="Articles",
-                        folder_description=_LEGACY_FOLDER_DESCRIPTIONS["Articles"],
-                        counts=sources_counts,
-                        vault_root=vault_root,
+                    lambda logical: _render_listing(
+                        "sources", logical, counts, vault_root=vault_root, owners=notes_owners,
+                        registry=entity_registry,
                     ),
                 )
                 new = render_wikilinks_for_vault(new, vault_root)
@@ -1312,11 +1391,8 @@ def compute_subindex_writes(
             base = base_write.content if base_write is not None else current
             new = _rewritten_in_place(
                 base,
-                lambda logical: _refresh_notes_subindex_text(
-                    logical,
-                    counts_by_type=notes_counts,
-                    counts_by_subfolder=notes_by_subfolder,
-                    owners=notes_owners,
+                lambda logical: _render_listing(
+                    "notes", logical, counts, vault_root=vault_root, owners=notes_owners, registry=entity_registry
                 ),
             )
             new = render_wikilinks_for_vault(new, vault_root)
@@ -1339,9 +1415,8 @@ def compute_subindex_writes(
             base = base_write.content if base_write is not None else current
             new = _rewritten_in_place(
                 base,
-                lambda logical: _refresh_entities_subindex_text(
-                    logical,
-                    counts_by_type=entities_counts,
+                lambda logical: _render_listing(
+                    "entities", logical, counts, vault_root=vault_root, owners=notes_owners,
                     registry=entity_registry,
                 ),
             )
@@ -1354,6 +1429,108 @@ def compute_subindex_writes(
                 ))
 
     return writes, new_top_text
+
+
+@dataclass(frozen=True)
+class _ListingAreas:
+    """The folders that the generated listings count, as the owner refresh and a restricted read both take them."""
+
+    sources: Path
+    notes: Path
+    entities: Path
+    # The Notes hub (`Notes/index.md` and its per-folder sections) exists only below the `Notes/` parent of a
+    # `nested` vault. In `root` the compiled areas sit at the managed root, beside the top index.
+    has_notes_hub: bool
+    # In `root` the Notes area is the managed root, narrowed to the compiled areas.
+    only: Mapping[Path, tuple[str, ...]] | None
+
+
+def _listing_areas(vault_root: Path, notes_owners: tuple[_NotesOwner, ...]) -> _ListingAreas:
+    kb = kb_root(vault_root)
+    compiled_parent = note_types.compiled_parent()
+    notes_dir = kb.joinpath(*compiled_parent)
+    only = _compiled_areas_only(notes_owners)
+    return _ListingAreas(
+        sources=kb / "Sources", notes=notes_dir, entities=kb / "Entities", has_notes_hub=bool(compiled_parent),
+        only=None if only is None else {notes_dir: only},
+    )
+
+
+@dataclass
+class _ListingCounts:
+    """The counts that the generated listings show: by Sources folder, Notes owner, entity type and Notes folder."""
+
+    sources: dict[str, int]
+    notes: dict[str, int]
+    entities: dict[str, int]
+    notes_by_subfolder: dict[str, dict[str, int]]
+    # A restricted view keeps only the rows that a released page backs: a plain row links no folder for the page
+    # filter to decide, and a row that no counted folder answers (a renamed or hand-typed one) must not stay either.
+    # None is the owner's view, which keeps every row. The keys are (type folder, row key) and the entity type id.
+    shown_notes_rows: frozenset[tuple[str, str]] | None = None
+    shown_entity_types: frozenset[str] | None = None
+
+
+def _listing_counts(
+    vault_root: Path,
+    areas: _ListingAreas,
+    stored_folders: Mapping[Path, Mapping[str, int]],
+    *,
+    home_set: homes.HomeSet,
+    registry: EntityTypeRegistry,
+    sources_counts: Mapping[str, int] | None = None,
+) -> _ListingCounts:
+    """The listings' counts over ``stored_folders`` (`_stored_index_folders`), or over disk for an area it lacks."""
+    sources = (
+        _count_sources(areas.sources, stored_folders=stored_folders.get(areas.sources), vault_root=vault_root)
+        if sources_counts is None else dict(sources_counts)
+    )
+    notes_folders = stored_folders.get(areas.notes)
+    return _ListingCounts(
+        sources=sources,
+        notes=_count_notes(areas.notes, home_set=home_set, stored_folders=notes_folders, vault_root=vault_root),
+        entities=_count_entities(
+            areas.entities, registry=registry, stored_folders=stored_folders.get(areas.entities),
+            vault_root=vault_root,
+        ),
+        notes_by_subfolder=(
+            _count_notes_by_subfolder(areas.notes, stored_folders=notes_folders) if areas.has_notes_hub else {}
+        ),
+    )
+
+
+def _render_listing(
+    kind: str,
+    logical: str,
+    counts: _ListingCounts,
+    *,
+    vault_root: Path,
+    owners: tuple[_NotesOwner, ...],
+    registry: EntityTypeRegistry,
+) -> str:
+    """A generated index's text (`top`, `sources`, `notes` or `entities`) with ``counts`` written into it."""
+    if kind == "top":
+        return _rewrite_top_index_notes_and_entities_counts(
+            _rewrite_sources_count(logical, counts=counts.sources),
+            notes_counts=counts.notes,
+            entities_counts=counts.entities,
+        )
+    if kind == "sources":
+        return _replace_by_type_section(
+            logical,
+            folder_title="Articles",
+            folder_description=_LEGACY_FOLDER_DESCRIPTIONS["Articles"],
+            counts=counts.sources,
+            vault_root=vault_root,
+        )
+    if kind == "notes":
+        return _refresh_notes_subindex_text(
+            logical, counts_by_type=counts.notes, counts_by_subfolder=counts.notes_by_subfolder, owners=owners,
+            shown_rows=counts.shown_notes_rows,
+        )
+    return _refresh_entities_subindex_text(
+        logical, counts_by_type=counts.entities, registry=registry, shown_types=counts.shown_entity_types,
+    )
 
 
 def _update_log(
@@ -1393,3 +1570,212 @@ def _replace_section(
     else:
         end = len(text)
     return text[:start] + new_block.rstrip() + "\n\n" + text[end:].lstrip("\n")
+
+
+# ---------------- a restricted reader's view of the generated listings ----------------
+
+
+def generated_listing_kind(vault_root: Path, rel_path: str) -> str | None:
+    """Which generated listing ``rel_path`` is (`log`, `top`, `sources`, `notes`, `entities`), or None.
+
+    The Notes hub exists only below a compiled parent (`nested`); in `root` the compiled areas sit at the managed root.
+    """
+    compiled_parent = note_types.compiled_parent()
+    kinds = {
+        managed_join("log.md"): "log",
+        managed_join("index.md"): "top",
+        managed_join("Sources/index.md"): "sources",
+        managed_join("Entities/index.md"): "entities",
+    }
+    if compiled_parent:
+        kinds[managed_join("/".join((*compiled_parent, "index.md")))] = "notes"
+    return kinds.get(rel_path)
+
+
+def released_listing(
+    vault_root: Path,
+    rel_path: str,
+    text: str,
+    *,
+    keep: Callable[[str], bool],
+    withholds: Callable[[str], bool],
+    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+) -> str | None:
+    """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one.
+
+    The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
+    An entry is a ``log.md`` section or a list item of an index. Each entry that ``withholds`` refuses is omitted, and
+    so is each entry with a page name that ``undecided`` finds withheld or answered by no page (a page that moved or
+    went, or inline code that names no page), and each item that links a folder holding no page that ``keep`` admits.
+    An entry's names are its wikilinks, its inline-code spans and a log entry's heading path; a link to a folder that
+    holds a released page names no page. ``undecided`` takes each name as written and under the managed root. Each count is taken again over only the pages that
+    ``keep`` admits, with the rewriters that keep the stored counts; a count row of a type with no such page reads 0.
+    ``keep`` decides vault-relative paths.
+    In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
+    """
+    from .vault_store import mode
+
+    kind = generated_listing_kind(vault_root, rel_path)
+    if kind is None or not mode.store_mode_for_reads(vault_root):
+        return None
+    if kind == "log":
+        return _rewritten_in_place(
+            text, lambda logical: _released_log(logical, withholds=withholds, undecided=undecided)
+        )
+
+    home_set = homes.load(vault_root)
+    owners = _notes_owners(home_set, vault_root)
+    areas = _listing_areas(vault_root, owners)
+    counted = (areas.sources, areas.notes, areas.entities)
+    released = _stored_index_folders(*counted, vault_root=vault_root, only=areas.only, keep=keep)
+    every = _stored_index_folders(*counted, vault_root=vault_root, only=areas.only)
+    if released is None or every is None:
+        # Without the folder counts nothing here can be decided, so a filtering caller reads no entry and no count.
+        return ""
+    shown_folders = _folders_holding_pages(vault_root, released)
+    hidden_folders = _folders_holding_pages(vault_root, every) - shown_folders
+    registry = load_entity_types(vault_root)
+    owned = _listing_counts(vault_root, areas, released, home_set=home_set, registry=registry)
+    # The refresh's counts, over released pages only: a row of a type or folder that holds none reads 0.
+    counts = _ListingCounts(
+        sources=_ReleasedCounts(owned.sources),
+        notes=_ReleasedCounts(owned.notes),
+        entities=_ReleasedCounts(owned.entities),
+        notes_by_subfolder=_ReleasedCounts(
+            {folder: _ReleasedCounts(inner) for folder, inner in owned.notes_by_subfolder.items()},
+            missing=_ReleasedCounts({}),
+        ),
+        shown_notes_rows=frozenset(
+            (folder, row) for folder, inner in owned.notes_by_subfolder.items() for row, count in inner.items()
+            if row and count
+        ),
+        shown_entity_types=frozenset(entity_type for entity_type, count in owned.entities.items() if count),
+    )
+
+    def _rewrite(logical: str) -> str:
+        logical = _released_items(
+            logical, vault_root, withholds=withholds, undecided=undecided,
+            hidden_folders=hidden_folders, shown_folders=shown_folders,
+        )
+        if kind == "notes":
+            titled = {title.casefold() for owner in owners for title in owner.titles}
+            # A heading of no registered folder keeps its stored count in the refresh; here it reads 0.
+            logical = _NOTES_H3_COUNT.sub(
+                lambda m: m.group(0) if m.group("name").strip().casefold() in titled
+                else f"{m.group(1)}{m.group(3) or ''} (0)",
+                logical,
+            )
+        return _render_listing(kind, logical, counts, vault_root=vault_root, owners=owners, registry=registry)
+
+    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
+
+
+class _ReleasedCounts(dict):
+    """Counts over a restricted caller's released pages. A row of a type or folder that holds none reads 0.
+
+    The count rewriters leave a stored row alone when its key is absent, which keeps the owner's count of a type whose
+    pages are all withheld; here an absent key answers `missing` whatever default the rewriter passes.
+    """
+
+    def __init__(self, counts: Mapping[str, Any], *, missing: Any = 0) -> None:
+        super().__init__(counts)
+        self.missing = missing
+
+    def get(self, key: str, default: Any = None) -> Any:  # noqa: ARG002 - the rewriter's default is the leak
+        return super().get(key, self.missing)
+
+
+def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str, int]]) -> set[str]:
+    """The vault-relative folders, without a trailing slash, that hold a counted page at any depth."""
+    holding: set[str] = set()
+    for directory, direct in folders.items():
+        area = directory.relative_to(vault_root).as_posix()
+        # A `root` vault's Notes area is the vault root itself, whose folders carry no prefix.
+        head = () if area == "." else (area,)
+        for folder, count in direct.items():
+            if not count:
+                continue
+            parts = folder.split("/") if folder else []
+            for depth in range(len(parts) + 1):
+                if path := "/".join((*head, *parts[:depth])):
+                    holding.add(path)
+    return holding
+
+
+def _released_items(
+    text: str,
+    vault_root: Path,
+    *,
+    withholds: Callable[[str], bool],
+    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    hidden_folders: set[str],
+    shown_folders: set[str],
+) -> str:
+    """``text`` without the list items that ``withholds`` refuses, that name a page ``undecided`` finds withheld or
+    missing, or that link a folder in ``hidden_folders``. A link to a folder in ``shown_folders`` names no page."""
+    from .vault import find_body_wikilinks
+
+    def _folder(target: str) -> str:
+        target = target.strip().rstrip("/")
+        return target if target.startswith(managed_join("")) else managed_join(target)
+
+    kept = []
+    # `adopt` wrote imported folders as plain text before it put them in backticks; such an entry names a hidden
+    # folder by its path, written as under the managed root or below it, with a trailing slash.
+    hidden_paths = {
+        spelling + "/"
+        for folder in hidden_folders
+        for spelling in {folder, folder.removeprefix(managed_join(""))}
+    }
+    for line in text.split("\n"):
+        # An index's entries are its generated list items; headings, prose and counts rows stay. A writer names an
+        # entry's page as a wikilink or as inline code (`add`, `note` and `preserve` write its path in backticks).
+        if line.lstrip().startswith("- "):
+            targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
+            targets += _code_spans(line)
+            if (
+                any(path in line for path in hidden_paths)
+                or withholds(line)
+                or any(_folder(target) in hidden_folders for target in targets)
+                or undecided(_spellings(target) for target in targets if _folder(target) not in shown_folders)
+            ):
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _code_spans(text: str) -> list[str]:
+    """The inline-code spans of ``text``, line by line: the odd pieces between backticks."""
+    return [piece.strip() for line in text.split("\n") for piece in line.split("`")[1::2] if piece.strip()]
+
+
+def _spellings(name: str) -> tuple[str, ...]:
+    """A listing's page name as written and under the managed root, which a vault opened at that root leaves off."""
+    rooted = managed_join(name)
+    return (name,) if name == rooted or name.startswith(managed_join("")) else (name, rooted)
+
+
+def _released_log(
+    text: str, *, withholds: Callable[[str], bool], undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+) -> str:
+    """``log.md`` without the entries that name a page the caller may not read or that no page answers.
+
+    An entry is a ``## [<stamp>] <op> | <title>`` section, as ``vault.prepend_log_entry`` writes it. Its title is the
+    page's path, and its body's wikilinks are escaped as inline code (``escape_wikilinks_for_log``).
+    """
+    sep = text.find(LOG_SEPARATOR)
+    start = 0 if sep == -1 else sep + len(LOG_SEPARATOR)
+    head, rest = text[:start], text[start:]
+    sections = re.split(r"(?m)^(?=## )", rest)  # The log's own entry heading, which `prepend_log_entry` writes.
+    kept = [sections[0]]
+    for section in sections[1:]:
+        heading, _, body = section.partition("\n")
+        title = heading.partition(" | ")[2].strip()
+        # The heading names the entry's page, and its body's escaped wikilinks are inline code
+        # (`escape_wikilinks_for_log`). Each name must answer as a page the caller may read: a span that names no
+        # page, such as other code, withholds the entry too, which only thins a restricted caller's log.
+        names = ([title] if title else []) + _code_spans(body)
+        if withholds(section) or undecided(_spellings(name) for name in names):
+            continue
+        kept.append(section)
+    return head + "".join(kept)

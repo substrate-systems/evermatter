@@ -83,6 +83,10 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # is authored work waiting on its author, so it is in the default union; a vault with
     # no store collection never sees it.
     "collection_view_corrections",
+    # Held files that a store-mode vault's import of a file collection did not take. The
+    # files stay on disk, and only the owner's acknowledgement closes the item; a vault whose
+    # imports took every file never sees it.
+    "collection_import_gaps",
     # A stored original that fixity found missing or damaged, or restored. Its bytes
     # are what every note citing it rests on, so the owner sees it unasked; a vault
     # whose originals all verify never sees it.

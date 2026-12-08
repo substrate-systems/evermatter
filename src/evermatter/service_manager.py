@@ -1684,9 +1684,10 @@ def remove_stale_socket(path: Path) -> None:
 def _collections_migration_pending(vault: Path) -> bool:
     """Whether the live store carries a published migration that a handoff's collections step finishes.
 
-    A store that cannot be read requests nothing: the replacement meets it as any release would.
+    A store that cannot be read requests nothing: the replacement meets it as any release would. A served
+    import's migration is the store thread's to finish, so it requests no rerun either.
     """
-    from .collection_store import authority, connection
+    from .collection_store import authority, connection, served_import
 
     store = connection.store_path(vault)
     if not store.exists():
@@ -1696,7 +1697,7 @@ def _collections_migration_pending(vault: Path) -> bool:
             intent = authority.pending_create(reader)
     except Exception:  # noqa: BLE001 - see the docstring
         return False
-    return intent is not None and intent["kind"] == authority.MIGRATE
+    return intent is not None and intent["kind"] == authority.MIGRATE and not served_import.is_served(intent)
 
 
 def vault_state_verdict(vault: Path | str) -> dict[str, str]:

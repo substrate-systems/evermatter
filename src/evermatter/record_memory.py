@@ -1282,7 +1282,16 @@ def value_refusal(
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Prove a held id's shape, or collection spelling for a plain append, after its earlier argument checks."""
+    """What a save's spelling alone condemns: an edited row's id, a held id, or a plain append's collection.
+
+    The commit resolves the collection first, so a call that also names a collection it refuses
+    is refused here for its id, and for its collection once the id is right.
+    """
+    # A well-formed row id returns no refusal, and the held id below must still be checked.
+    if arguments.get("item_id") is not None and (
+        refusal := collection_refs.unbindable_row_refusal(arguments["item_id"], profile="records")
+    ) is not None:
+        return refusal
     if (held := arguments.get("held")) is not None:
         # The leaf's own check of the id, so a busy save refuses a short id now and not at its replay.
         try:

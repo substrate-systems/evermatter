@@ -32,8 +32,8 @@ env:
   # The earlier release that full runs qualify as the rollback application on a migrated store,
   # with its published wheel's SHA-256: any published release that reads the current store schema. A store schema bump empties both, because no earlier
   # release reads the new schema; the next release that ships that schema sets them again.
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: "0.227.0"
-  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: "8a57122b1ef77d6f8a6ca3ca113611a791f0563a01a6bb2d291129ef43d32371"
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_VERSION: "0.228.0"
+  EXOMEM_TEST_COMPATIBLE_APPLICATION_SHA256: "e24ad1afa499c509219ebd277a5123f92a8d7bbceea729e07fbb7742462c754a"
   # The dedicated TUI job owns this subtree; its optional conftest must not shadow lean-tier helpers.
   EXOMEM_TUI_TEST_DIRECTORY: tests/tui
 
@@ -540,6 +540,7 @@ jobs:
           uv run --frozen --python 3.13 python -m pytest -q
           tests/test_held_fs_contract.py
           tests/test_held_fs_windows.py
+          tests/test_state_move_windows.py
           tests/test_cloud_import.py::test_success_is_flushed_to_disk_before_it_is_reported
           tests/test_reserved_admin_paths.py
           tests/test_mutation_concurrency.py
@@ -704,7 +705,7 @@ jobs:
         run: >-
           uv run --frozen --extra frame-codecs python -m pytest -q -n 4 --dist worksteal
           -o faulthandler_timeout=100
-          tests/test_cloud_video_frames.py tests/test_image_view.py tests/test_media_previews.py tests/test_camera_raw.py
+          tests/test_cloud_video_frames.py tests/test_cloud_image_view.py tests/test_image_view.py tests/test_media_previews.py tests/test_camera_raw.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
           tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py

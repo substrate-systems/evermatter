@@ -2357,22 +2357,29 @@ def reach_precedents(
 def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
     """The catalogue entries the caller may be offered as task context, in catalogue order.
 
-    The release filter decides each admitted page. The pages are announced first, so the store decides its pages
-    on one request instead of one request per page. Raises `BudgetExhausted` when the request budget runs out.
+    The caller's `released_pages` cut decides each page that the store holds (D9), and the release filter any other
+    admitted page. Those other pages are announced first, so the store decides them on one request instead of one
+    request per page. Raises `BudgetExhausted` when the request budget runs out.
     """
     from . import context_views
     from .governance import egress
 
-    page_visible = egress.release_walk_filter(vault_root, purpose=caller.purpose)
+    keep = egress.release_walk_filter(vault_root, purpose=caller.purpose)
+    cut = None if keep is None else egress.request_caller_cut(vault_root, keep, caller.purpose)
+    page_visible = keep if cut is None else egress.CutRelease(cut, keep)
+    visible = caller.visible
+    seen = None if visible is None else egress.request_caller_cut(vault_root, visible, caller.purpose)
+    sees = visible if seen is None else egress.CutRelease(seen, visible)
     indexable = _store_indexable(vault_root)
     admitted = []
     for position, entry in enumerate(catalogue.task_entries()):
         if position and not position % request_budget.CHECKPOINT_EVERY:
             budget_checkpoint("working_set.task_context_entries")
-        if entry.path and context_views._admits(entry, caller.visible):
+        if entry.path and context_views._admits(entry, sees):
             admitted.append(entry)
     entries = []
-    with published_admission.deciding(entry.path for entry in admitted) if page_visible is not None else nullcontext():
+    undecided = (entry.path for entry in admitted if cut is None or not cut.decides(entry.path))
+    with published_admission.deciding(undecided) if page_visible is not None else nullcontext():
         for position, entry in enumerate(admitted):
             if position and not position % request_budget.CHECKPOINT_EVERY:
                 budget_checkpoint("working_set.task_context_entries")
@@ -4541,12 +4548,13 @@ def _carried_packet(
         # still name, until nothing more drops.
         room = max(0, working_set_resolve.MAX_ANCHORS - len(carried_anchors))
         pages = [anchor.path for anchor in carried_anchors]
-        listed = _carried_links(index, pages, packet["units"], visible=visible)[:room]
+        sees = _anchor_sees(vault_root, purpose, visible)
+        listed = _carried_links(index, pages, packet["units"], visible=sees)[:room]
         while listed:
             rebuilt = build(listed)
             named = {
                 anchor.anchor_id
-                for anchor in _carried_links(index, pages, rebuilt["units"], visible=visible)
+                for anchor in _carried_links(index, pages, rebuilt["units"], visible=sees)
             }
             still = tuple(anchor for anchor in listed if anchor.anchor_id in named)
             if len(still) == len(listed):
@@ -4692,7 +4700,8 @@ def _carried_material(
     page_roles: dict[str, tuple[str, tuple[dict[str, str], ...]]] = {}
     candidates: dict[str, dict[str, str]] = {}
     admit = _carry_admission(vault_root, paths, analysis, index=index,
-        contacts=contacts, visible=visible) if evidence == ("retrieval",) else None
+        contacts=contacts, visible=_anchor_sees(vault_root, purpose, visible),
+    ) if evidence == ("retrieval",) else None
     for path in paths:
         if visible is not None and not visible(path):
             continue
@@ -5104,6 +5113,26 @@ def _follow_up_packet(
     )
 
 
+def _anchor_cut(root: Path, purpose: str | None, visible: Callable[[str], bool]):
+    """The filtering caller's `released_pages` cut for its anchors (D9), or
+    None when `visible` is not provably the request caller's own view, or the
+    caller's view decides each anchor (no store request, or admission rows
+    behind) or nothing is withheld from it (`egress.request_caller_cut`)."""
+    from .governance import egress
+
+    return egress.request_caller_cut(root, visible, purpose)
+
+
+def _anchor_sees(
+    root: Path, purpose: str | None, visible: Callable[[str], bool] | None
+) -> Callable[[str], bool] | None:
+    """`visible` as it decides an index row: by the caller's page cut where it has one."""
+    cut = _anchor_cut(root, purpose, visible) if visible is not None else None
+    from .governance import egress
+
+    return visible if cut is None else egress.CutRelease(cut, visible)
+
+
 def _reader_view(root: Path, purpose: str | None):
     """The caller's view of pages and units (`egress.ReaderView`), or `None`
     for the owner.
@@ -5327,6 +5356,16 @@ def _compile_packet(
     visible = reader if reader is not None else _reader_view(root, purpose)
     if visible is not None:
         heat = working_set_heat.released_view(heat, visible)
+    # A filtering caller's anchors are decided by its page cut (OpenSpec
+    # join-page-visibility-in-the-store, D9): an anchor on a page that the
+    # store holds is in the `released_pages` cut or withheld, a set lookup,
+    # and only an anchor outside the store's pages takes the view's own
+    # decision. Its neighbourhoods lose the cut's withheld pages the same way,
+    # before any cap, count or ranking reads them.
+    from .governance import egress
+
+    anchor_cut = _anchor_cut(root, purpose, visible) if visible is not None else None
+    sees = visible if anchor_cut is None else egress.CutRelease(anchor_cut, visible)
     # "Missing or stale profiles SHALL report their state": `current` (live
     # watcher, complete delta), `partial` (no watcher: governed activity only),
     # `seeded`, `behind` (a reconcile is pending) or `empty`. The session start
@@ -5430,10 +5469,12 @@ def _compile_packet(
             )
 
         if anchor and not task_refresh:
-            if visible is not None:
+            if sees is not None:
                 rows = tuple(
-                    row for row in rows if working_set_resolve.anchor_visible(row, visible)
+                    row for row in rows if working_set_resolve.anchor_visible(row, sees)
                 )
+            if anchor_cut is not None:
+                rows = working_set_resolve.without_pages(rows, anchor_cut.withheld)
             chosen = working_set_resolve.override_candidates(rows, anchor)
             # A ref that names no anchor is not a packet with nothing in it: the
             # caller asked about a sense that does not exist here. It abstains,
@@ -5456,17 +5497,19 @@ def _compile_packet(
                     segments.union(analysis) if segments is not None else analysis,
                     rows,
                     term_counts,
-                    visible if visible is not None else lambda _path: True,
+                    sees if sees is not None else lambda _path: True,
                     dependency_analysis=analysis if task_refresh else None,
                     admitted_dependencies=human_dependencies if task_refresh else None,
                 )
                 # Non-worded evidence can reach any catalogue row. Decide its
                 # canonical page before hot-tier selection and candidate caps;
                 # filtering a capped batch leaves hidden rows behind the cap.
-                if visible is not None:
+                if sees is not None:
                     rows = tuple(
-                        row for row in rows if working_set_resolve.anchor_visible(row, visible)
+                        row for row in rows if working_set_resolve.anchor_visible(row, sees)
                     )
+            if anchor_cut is not None:
+                rows = working_set_resolve.without_pages(rows, anchor_cut.withheld)
             routing_targets = _routing_targets(
                 root, index_token[1], index_token=index_token, visible=visible
             )
@@ -6441,6 +6484,8 @@ def _routing_targets_or_none(
         manifests = working_set_index.records_manifests(
             vault_root, index_generation, token=index_token
         )
+    except working_set_index.ManifestReadBudgetExhausted:
+        raise  # a read the budget cut is unknown, not "no targets": the caller's own gate decides
     except Exception:  # noqa: BLE001 - a caller decides whether a failed read differs from no targets
         log.debug("activation: routing targets unavailable", exc_info=True)
         return None

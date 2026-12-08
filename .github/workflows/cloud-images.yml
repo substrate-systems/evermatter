@@ -30,6 +30,7 @@ on:
       - "scripts/ci-install-trivy.sh"
       - "scripts/image-licences/**"
       - "scripts/check-media-samples.py"
+      - "scripts/check-speech-cache.py"
       - "tests/fixtures/media-samples/**"
       - ".github/workflows/cloud-images.yml"
   push:
@@ -57,6 +58,7 @@ on:
       - "scripts/ci-install-trivy.sh"
       - "scripts/image-licences/**"
       - "scripts/check-media-samples.py"
+      - "scripts/check-speech-cache.py"
       - "tests/fixtures/media-samples/**"
       - ".github/workflows/cloud-images.yml"
   workflow_dispatch:
@@ -107,6 +109,9 @@ jobs:
         run: docker run --rm --network=none --read-only --entrypoint restic exomem:cloud-smoke version
       - name: The Evermatter CLI identifies itself in Cloud mode
         run: docker run --rm --network=none --read-only -e EXOMEM_CLOUD_CELL=1 exomem:cloud-smoke --version
+      # The export Jobs load the executor client only when a protected export runs, so a broken import shows nowhere else.
+      - name: The protected export client imports in the Cloud cell image
+        run: docker run --rm --network=none --read-only --entrypoint python exomem:cloud-smoke -c "import evermatter.cloud_export_worker_client"
       # Cell init, then create_note and search_memory over MCP HTTP with the cell
       # bearer, under a read-only root, UID 10001 and no capabilities. The test
       # skips itself without its opt-in, and a skip must fail this step.
@@ -175,11 +180,11 @@ jobs:
         run: |
           docker build --target protected-executor --tag exomem-protected-executor:smoke .
           test "$(docker image inspect --format '{{.Architecture}}' exomem-protected-executor:smoke)" = "${{ matrix.arch }}"
-      # asyncpg and cryptography are the compiled extensions the executor loads.
+      # asyncpg and cryptography are the compiled extensions the executor loads; botocore signs its staging calls.
       - name: The service and its compiled dependencies import in the protected executor image
         run: |
           docker run --rm --network=none --read-only --entrypoint python exomem-protected-executor:smoke \
-            -c "import asyncpg, prometheus_client, cryptography.hazmat.bindings._rust, evermatter.cloud_executor_service"
+            -c "import asyncpg, botocore.session, prometheus_client, cryptography.hazmat.bindings._rust, evermatter.cloud_executor_service, evermatter.cloud_export_executor, evermatter.cloud_export_sweeper"
       - name: The cell runtime's ML stack is absent from the protected executor image
         run: |
           docker run --rm --network=none --read-only --entrypoint python exomem-protected-executor:smoke \

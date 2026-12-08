@@ -64,6 +64,38 @@ def test_apply_uses_the_cellctl_field_manager_for_server_side_apply() -> None:
     )
 
 
+def test_probe_image_admission_dry_runs_only_the_statefulset_image_change() -> None:
+    resource = Mock()
+    client = ClusterClient.__new__(ClusterClient)
+    client._dynamic = NS(resources=NS(get=Mock(return_value=resource)))
+
+    client.probe_image_admission(NAMESPACE, VERIFIER_IMAGE)
+
+    probe = {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "cell", "namespace": NAMESPACE},
+        "spec": {
+            "template": {
+                "spec": {
+                    "initContainers": [{"name": "cell-init", "image": VERIFIER_IMAGE}],
+                    "containers": [{"name": "exomem", "image": VERIFIER_IMAGE}],
+                },
+            },
+        },
+    }
+    client._dynamic.resources.get.assert_called_once_with(api_version="apps/v1", kind="StatefulSet")
+    resource.server_side_apply.assert_called_once_with(
+        body=probe,
+        name="cell",
+        namespace=NAMESPACE,
+        field_manager="cellctl-admission-probe",
+        content_type="application/apply-patch+yaml",
+        force_conflicts=True,
+        dry_run="All",
+    )
+
+
 def test_a_stale_statefulset_uid_cannot_patch_the_replacement() -> None:
     live = {"uid": "original-uid", "annotations": {HOLD_ANNOTATION: "backup"}}
     observed_uid = live["uid"]
@@ -771,6 +803,82 @@ class _CoreWithoutVolumes:
 
     def list_persistent_volume(self):
         return NS(items=[])
+
+
+def test_node_memory_counts_only_live_pods_against_allocatable() -> None:
+    """The image-view fit check reads free memory wrong if terminal pods count, and it must page."""
+    client = ClusterClient.__new__(ClusterClient)
+
+    def pod(name, node, memory, phase, namespace="ns", labels=None):
+        return NS(
+            metadata=NS(name=name, namespace=namespace, labels=labels or {}),
+            spec=NS(node_name=node, containers=[NS(name="c", resources=NS(requests={"memory": memory}))],
+                    init_containers=[], resources=None, overhead=None),
+            status=NS(phase=phase, conditions=[], container_statuses=[], init_container_statuses=[]),
+        )
+
+    pages = [
+        NS(items=[
+            pod("live", "node-a", "512Mi", "Running"),
+            pod("done", "node-a", "1Gi", "Succeeded"),  # terminal: the scheduler no longer counts it
+        ], metadata=NS(_continue="page-2")),
+        NS(items=[
+            pod("cell", "node-a", "256Mi", "Running", namespace="exo-cell-aaaaaaaaaaaaaaaa"),
+            pod("job", "node-a", "128Mi", "Running", namespace="exo-cell-aaaaaaaaaaaaaaaa",
+                labels={"exomem.io/cell-job": "backup"}),  # a Job: reserved, never the cell's own request
+        ], metadata=NS(_continue=None)),
+    ]
+    calls = []
+
+    def list_pods(field_selector, limit, _continue, _request_timeout):
+        calls.append((field_selector, limit, _continue, _request_timeout))
+        assert field_selector == "status.phase!=Succeeded,status.phase!=Failed"
+        return pages[0] if _continue is None else pages[1]
+
+    client._core = NS(
+        list_node=lambda _request_timeout: NS(items=[
+            NS(metadata=NS(name="node-a"), status=NS(allocatable={"memory": "4Gi"})),
+            NS(metadata=NS(name="node-b"), status=NS(allocatable={"memory": "8Gi"})),
+        ]),
+        list_pod_for_all_namespaces=list_pods,
+    )
+
+    fleet = client.node_memory()
+    allocatable, reserved, cells = fleet["node-a"]
+
+    assert allocatable == 4 * 1024**3
+    assert reserved == (512 + 256 + 128) * 1024**2
+    # The Job pod holds the node's memory but never reads as the cell's own request.
+    assert cells == {"aaaaaaaaaaaaaaaa": 256 * 1024**2}
+    assert fleet["node-b"] == (8 * 1024**3, 0, {})
+    # Both pages were read, with a timeout on every request.
+    assert len(calls) == 2
+    assert all(call[3] for call in calls)
+
+
+def test_node_memory_costs_the_same_reads_for_one_node_as_for_many() -> None:
+    """Failure caught: the fit check's read growing with the fleet — one list per kind, fleet-wide."""
+    client = ClusterClient.__new__(ClusterClient)
+    list_calls = []
+
+    def list_pods(field_selector, limit, _continue, _request_timeout):
+        list_calls.append("pods")
+        return NS(items=[], metadata=NS(_continue=None))
+
+    def list_nodes(_request_timeout):
+        list_calls.append("nodes")
+        return NS(items=[
+            NS(metadata=NS(name=f"node-{letter}"), status=NS(allocatable={"memory": "4Gi"}))
+            for letter in "abcdef"
+        ])
+
+    client._core = NS(list_node=list_nodes, list_pod_for_all_namespaces=list_pods)
+
+    fleet = client.node_memory()
+
+    assert len(fleet) == 6
+    # One node list and one page of pods: a six-node fleet costs what a one-node fleet costs.
+    assert list_calls == ["nodes", "pods"]
 
 
 def test_capacity_inputs_read_a_csinode_whose_drivers_are_null() -> None:

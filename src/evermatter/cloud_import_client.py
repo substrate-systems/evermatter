@@ -20,9 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 from fastmcp.client.auth import OAuth
-from platformdirs import user_state_dir
 
-from . import cloud_address, cloud_import_envelope, import_selection, import_stage
+from . import cloud_address, cloud_import_envelope, import_selection, import_stage, machine_paths
 from .cell_init import _ensure_private_directory
 from .cli_progress import Progress, human_bytes
 from .cloud_import import ARCHIVE_TOO_LARGE, DEFAULT_MAX_MEMBERS, DEFAULT_RESERVE_BYTES
@@ -31,9 +30,9 @@ from .cloud_import_job import _private_json
 # The production Cloud endpoints for `exomem cloud import` and `exomem cloud export`. The Cloud owner
 # confirmed both. The MCP URL is defined in `cloud_address`, and it is the resource of the Cloud plugin
 # definition, which a test compares. The API base is Substrate's public origin, where the Cloud routes
-# under /api/exomem are served.
+# under /api/evermatter are served.
 PRODUCTION_MCP_URL = cloud_address.MCP_URL
-PRODUCTION_API_BASE_URL = "https://substratesystems.io"
+PRODUCTION_API_BASE_URL = cloud_address.PRODUCTION_API_ORIGIN
 
 # Where a run is when it fails; the failure report names it.
 PREFLIGHT = "preflight"
@@ -133,13 +132,15 @@ def authorized_api_client(config: CloudImportClientConfig, oauth: OAuth | None =
     return httpx2.AsyncClient(auth=oauth or cloud_oauth(config), timeout=60)
 
 
-def add_endpoint_arguments(command: argparse.ArgumentParser) -> None:
+def add_endpoint_arguments(command: argparse.ArgumentParser) -> list[argparse.Action]:
     """The Cloud endpoint options that every `exomem cloud` command shares."""
-    command.add_argument("--mcp-url", default=os.environ.get("EVERMATTER_CLOUD_MCP_URL") or PRODUCTION_MCP_URL,
-                         help="Cloud MCP URL (default: Evermatter Cloud, or EVERMATTER_CLOUD_MCP_URL)")
-    command.add_argument("--api-base-url", default=os.environ.get("EVERMATTER_CLOUD_API_BASE_URL") or PRODUCTION_API_BASE_URL,
-                         help="Cloud API origin (default: Evermatter Cloud, or EVERMATTER_CLOUD_API_BASE_URL)")
-    command.add_argument("--oauth-client-id", default="exomem-cloud-cli")
+    return [
+        command.add_argument("--mcp-url", default=os.environ.get("EVERMATTER_CLOUD_MCP_URL") or PRODUCTION_MCP_URL,
+                             help="Cloud MCP URL (default: Evermatter Cloud, or EVERMATTER_CLOUD_MCP_URL)"),
+        command.add_argument("--api-base-url", default=os.environ.get("EVERMATTER_CLOUD_API_BASE_URL") or PRODUCTION_API_BASE_URL,
+                             help="Cloud API origin (default: Evermatter Cloud, or EVERMATTER_CLOUD_API_BASE_URL)"),
+        command.add_argument("--oauth-client-id", default="exomem-cloud-cli"),
+    ]
 
 
 @dataclass
@@ -461,6 +462,16 @@ def lands_declared(checkpoint: Path) -> bool:
     return bool(state.get("completed")) or (checkpoint / CIPHERTEXT).exists()
 
 
+def _stored_config(raw) -> dict:
+    """``raw`` config record, with its API origin folded to the stored spelling."""
+    if not isinstance(raw, dict):
+        return {}
+    stored = dict(raw)
+    if "api_base_url" in stored:
+        stored["api_base_url"] = cloud_address.stored_api_origin(stored["api_base_url"])
+    return stored
+
+
 async def import_source(source: Path, config: CloudImportClientConfig, checkpoint: Path, *,
                         scope: str | None = None, category: str | None = None,
                         include_hidden: bool = False, use_gitignore: bool = True,
@@ -509,7 +520,7 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
     if uploads is None:
         # Presigned storage URLs never receive the API's OAuth bearer.
         uploads = httpx2.AsyncClient(timeout=120)
-    base = config.api_base_url.rstrip("/") + "/api/exomem/cloud/imports"
+    base = config.api_base_url.rstrip("/") + "/api/evermatter/cloud/imports"
     try:
         response = await api.request("GET", base)
         response.raise_for_status()
@@ -524,7 +535,7 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
         plan: _Plan | None = None
         if record.exists():
             state = json.loads(record.read_text(encoding="utf-8"))
-            if state["source"] != str(source) or state["config"] != asdict(config):
+            if state["source"] != str(source) or _stored_config(state["config"]) != _stored_config(asdict(config)):
                 raise CloudImportError(PREFLIGHT, "CHECKPOINT_MISMATCH", "the checkpoint belongs to another source or Cloud endpoint")
             if state.get("selection", options) != options:
                 raise CloudImportError(PREFLIGHT, "CHECKPOINT_OPTIONS_CHANGED",
@@ -546,7 +557,7 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
                     _inventory(source, envelope, include_hidden=include_hidden, use_gitignore=use_gitignore,
                                progress=progress, max_members=max_members))
             _check_resources(plan, checkpoint, progress, free_bytes, reserve_bytes)
-            state = {"source": str(source), "config": asdict(config), "import_id": (window.import_id if window else None) or str(uuid.uuid4()),
+            state = {"source": str(source), "config": _stored_config(asdict(config)), "import_id": (window.import_id if window else None) or str(uuid.uuid4()),
                      "kind": plan.kind, "declared_files": plan.files, "declared_bytes": plan.bytes, "parts": {},
                      "envelope": envelope.model_dump() if envelope else None, "selection": options}
             if choices is not None:
@@ -775,8 +786,9 @@ def main(argv=None) -> int:
             config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
         except ValueError:
             raise CloudImportError(PREFLIGHT, "ENDPOINT_NOT_HTTPS", "the Cloud URLs must use HTTPS") from None
-        key = hashlib.sha256((str(args.source.resolve()) + config.api_base_url).encode()).hexdigest()
-        checkpoint = args.checkpoint or Path(user_state_dir("exomem")) / "cloud-imports" / key
+        key = hashlib.sha256((str(args.source.resolve()) + cloud_address.stored_api_origin(config.api_base_url)).encode()).hexdigest()
+        folder = machine_paths.resolved_journal_folder(machine_paths.CLOUD_IMPORT_CHECKPOINTS)
+        checkpoint = args.checkpoint or folder / key
         result = asyncio.run(_run(args, config, checkpoint, progress))
     except CloudImportError as error:
         held = _report_failure(error, checkpoint, progress) if checkpoint is not None else None

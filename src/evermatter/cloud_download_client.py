@@ -13,6 +13,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx2
 
+from . import wire_headers
 from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
@@ -122,8 +123,9 @@ async def download_original(
                     raise CloudDownloadError("DOWNLOAD_REDIRECTED", "the Cloud service redirected; refusing to follow it")
                 if response.status_code != 200:
                     raise _refusal(response, await _read_refusal(response))
-                sha256 = _digest(response.headers.get("x-exomem-sha256"))
-                size = _count(response.headers.get("x-exomem-size"), "SIZE_UNAVAILABLE")
+                # Each accepts the `x-evermatter-` spelling too; writers flip in a later release.
+                sha256 = _digest(wire_headers.read(response.headers.get, "x-exomem-sha256"))
+                size = _count(wire_headers.read(response.headers.get, "x-exomem-size"), "SIZE_UNAVAILABLE")
                 if _count(response.headers.get("content-length"), "SIZE_UNAVAILABLE") != size:
                     raise CloudDownloadError("SIZE_MISMATCH", "the download length differs from the original's recorded size")
                 name = _file_name(response.headers.get("content-disposition", ""), path)

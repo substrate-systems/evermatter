@@ -995,7 +995,7 @@ class TestStoppedGate:
             str(system_local),
         )
         flat = _flat(result)
-        expected = operator_local / "exomem" / "state"
+        expected = operator_local / "evermatter" / "state"  # a machine with no state home yet takes the new name
         assert result.returncode == 0, flat
         assert f"BOUND={expected}" in flat, flat
         dotenv = (app / ".env").read_text(encoding="utf-8")

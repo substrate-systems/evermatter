@@ -35,6 +35,7 @@ from . import (
     runtime_resources,
     semantic_authoring,
     upload_tokens,
+    wire_headers,
 )
 from . import commands as commands_module
 from .command_surface import canonical_request_id, compact_input_schema
@@ -445,8 +446,13 @@ def register_rest_facade(
                     "authorization session is unavailable",
                     400,
                 )
+            # Accepted under the `x-evermatter-` spelling too; writers flip in a
+            # later release.
             request_id = (
-                canonical_request_id(request.headers.get("x-exomem-request-id")) or "unknown"
+                canonical_request_id(
+                    wire_headers.read(request.headers.get, "x-exomem-request-id")
+                )
+                or "unknown"
             )
             t0 = time.perf_counter()
             outcome = "error"
@@ -553,8 +559,12 @@ def register_rest_facade(
                                 *injected,
                                 idempotency_key=request.headers.get("idempotency-key"),
                                 idempotency_principal_scope=principal_scope,
+                                # Accepted under the `x-evermatter-` spelling too;
+                                # writers flip in a later release.
                                 mutation_request_id=canonical_request_id(
-                                    request.headers.get("x-exomem-request-id")
+                                    wire_headers.read(
+                                        request.headers.get, "x-exomem-request-id"
+                                    )
                                 ),
                                 **arguments,
                             )

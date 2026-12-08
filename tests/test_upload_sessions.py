@@ -536,6 +536,19 @@ def test_a_missing_or_wrong_secret_answers_as_an_unknown_session(vault, monkeypa
     assert held.status_code == 200 and held.headers["upload-offset"] == "40"
 
 
+def test_the_renamed_secret_spelling_opens_a_session_and_a_conflict_refuses(vault, monkeypatch) -> None:
+    """While writers flip, the resend secret reads under either spelling; a conflict answers as a wrong secret."""
+    client = _client(vault, monkeypatch)
+    data = b"0123456789" * 10
+    location, secret = _create(client, data)
+    renamed = {**TUS, "Evermatter-Upload-Secret": secret}
+    assert client.request("HEAD", location, headers=renamed).status_code == 200
+    equal = {**TUS, "Exomem-Upload-Secret": secret, "Evermatter-Upload-Secret": secret}
+    assert client.request("HEAD", location, headers=equal).status_code == 200
+    conflict = {**TUS, "Exomem-Upload-Secret": secret, "Evermatter-Upload-Secret": "A" * 43}
+    assert client.request("HEAD", location, headers=conflict).status_code == 404
+
+
 def test_cancel_and_expiry_delete_the_bytes(vault, monkeypatch) -> None:
     client = _client(vault, monkeypatch)
     data = b"device_days" * 20

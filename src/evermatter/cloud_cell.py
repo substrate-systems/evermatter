@@ -44,10 +44,17 @@ GATEWAY_CONTEXT_HEADER = "x-exomem-client-context"
 #: Trusted on the same terms as `GATEWAY_CLIENT_HEADER`, never from clientInfo.
 #: This content-free, owner-private actor metadata grants no authority.
 GATEWAY_APP_ID_HEADER = "x-exomem-app-id"
+#: The gateway names the person-facing origin of the request's client application here, such
+#: as `https://app.example.com`, so a reply can carry a link the person opens on the host where
+#: sign-in serves. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the gateway sets it
+#: itself and forwards only allowlisted caller headers (`mcp-param-*`), so a caller's copy of
+#: either spelling never reaches the cell.
+GATEWAY_APP_ORIGIN_HEADER = "x-exomem-app-origin"
 #: The gateway passes the operator's current maintenance or incident notice here, as
 #: base64url-encoded UTF-8 JSON. Trusted on the same terms as `GATEWAY_CLIENT_HEADER`: the
-#: gateway refuses every caller header that starts with `x-exomem-`. The cell relays the notice
-#: in its MCP results and never reads it outside cloud mode.
+#: gateway forwards only allowlisted caller headers (`mcp-param-*`), so a caller's copy of
+#: either spelling never reaches the cell. The cell relays the notice in its MCP results
+#: and never reads it outside cloud mode.
 GATEWAY_SERVICE_NOTICE_HEADER = "x-exomem-service-notice"
 SERVICE_NOTICE_VERSION = 1
 SERVICE_NOTICE_MAX_HEADER_BYTES = 1024

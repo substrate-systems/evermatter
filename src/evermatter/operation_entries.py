@@ -1064,7 +1064,7 @@ _REMAINING = {
         # Protocol steps: every reply names the caller's next step, so none may queue behind a busy
         # boundary. Cancel releases session-private bytes, so the lease classifies it as a read.
         _row("upload", "upload_memory", ("lane", "expected_sha256", "hold", "import_identity",
-                                         "size_bytes", "filename", "scope", "category", "description"),
+                                         "size_bytes", "filename", "scope", "category", "description", "batch"),
              verb="updated", queues_when_busy=False),
         _row("download", "read_upload", ("artifact", "artifacts", "expected_sha256"),
              queues_when_busy=False),
@@ -1191,6 +1191,10 @@ def _schema_rows():
         _row("save-relations", "change_schema", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint"), ("proposal", "why"), constraints=(_literal("subject", "relations"),), destructive=True, verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("save-entity-types", "change_schema", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint"), ("proposal", "why"), destructive=True, verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("census", "read_schema", ("subject", "detail", "date_from", "date_to"), constraints=(_literal("subject", "relations"),)),
+        # Binding a repository or a working folder to a project edits one list of an existing registry entry.
+        _row("bind-project", "change_schema", ("project", "target"), ("project", "target"), idempotent=True, verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("unbind-project", "change_schema", ("target",), ("target",), destructive=True, idempotent=True, verb="discarded"),
+        _row("preview-binding", "read_schema", ("project", "target"), ("target",)),
     ))
     return "operation", tuple(rows)
 
@@ -1250,8 +1254,6 @@ def _maintenance_rows():
     from .curation import CURATION_ACTIONS, READ_ONLY_ACTIONS
 
     rows = [_row("audit", "check_memory", ("categories", "detail", "legacy_sample_limit")),
-            # The store preflight is read-only and checks the whole vault; cursor pages its inventory.
-            _row("collections-store", "check_memory", ("cursor",)),
             # The cutover previews here and takes no argument; the owner applies its plan_id with the CLI.
             _row("collections-cutover", "check_memory", ())]
     # The last element is what only the preview of recovery also takes: it names the arguments the write applies.
@@ -1271,6 +1273,15 @@ def _maintenance_rows():
                              fields if read else (field, *write_extra, "plan_id", "why"),
                              constraints=(_literal(field, value, value is default),), destructive=not read,
                              verb=None if read else "updated"))
+    for value in (True, False, None):
+        # The store preflight previews and checks the whole vault; cursor pages its inventory. Its write is a
+        # job that imports the previewed plan, or with acknowledge_skipped and a collection acknowledges
+        # that collection's import gaps.
+        read = value is not False
+        rows.append(_row("collections-store", "check_memory" if read else "repair_memory",
+                         ("cursor", "dry_run") if read else ("dry_run", "acknowledge_skipped", "collection", "plan_id", "why"),
+                         constraints=(_literal("dry_run", value, value is True),), destructive=not read,
+                         verb=None if read else "updated"))
     for value in (True, False, None):
         # A merge of folder splits is a job kind that takes no audit fields: its preview, or its apply.
         read = value is not False

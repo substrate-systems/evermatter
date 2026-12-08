@@ -726,7 +726,10 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
             "client token, or use --handoff-file from an MCP session, and print the returned handle."
         ),
     )
-    parser.add_argument("file", help="file whose bytes to send")
+    parser.add_argument(
+        "file", nargs="+",
+        help="file whose bytes to send; with a batch --handoff-file, one file per ticket in the order of its tickets",
+    )
     parser.add_argument("--scope", default="", help="evidence scope, e.g. a project")
     parser.add_argument("--category", default="", help="evidence category within the scope")
     parser.add_argument("--description", default="", help="optional description")
@@ -775,10 +778,14 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
     if args.handoff_file:
         if (args.scope or args.category or args.description or args.raw_protection or args.diarize is not None
                 or args.archive or args.resumable or args.token_file or args.port):
-            parser.error("--handoff-file accepts a file, --root, --filename and its bound --lane")
-        return _attach_handoff(args, transport=transport)
+            parser.error("--handoff-file accepts files, --root, --filename and its bound --lane")
+        return _attach_files(args, transport=transport)
     if args.root:
         parser.error("--root requires --handoff-file")
+    if len(args.file) > 1:
+        parser.error("several files need the handoff of an upload_files call with `uploads`: add --handoff-file, "
+                     "or send one file per command")
+    args.file = args.file[0]
     args.lane = args.lane or "evidence"
 
     from .local_transfer_client import LocalListenerUnset, local_listener
@@ -882,26 +889,74 @@ def _print_receipt(receipt: dict) -> None:
     print(json.dumps(receipt, ensure_ascii=False))
 
 
-def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
+def _read_handoff(path: str) -> object:
+    """The JSON of a handoff file, bounded; a malformed or oversized file raises `ValueError` or `OSError`."""
+    with Path(path).expanduser().open("rb") as descriptor_file:
+        serialized = descriptor_file.read(16 * 1024 + 1)
+    if len(serialized) > 16 * 1024:
+        raise ValueError("handoff descriptor is too large")
+    return json.loads(serialized)
+
+
+def _attach_files(args, *, transport=None) -> int:
+    """Send each file to its own ticket: the tickets of a batch handoff in order, or the one ticket of a single handoff.
+
+    A file that fails leaves the others to send; the exit code is the first failure's.
+    """
+    from types import SimpleNamespace
+
+    try:
+        descriptor = _read_handoff(args.handoff_file)
+    except (OSError, ValueError):
+        print("attach: invalid handoff or file; use a regular file within --root with the expected SHA-256", file=sys.stderr)
+        return 2
+    tickets = descriptor.get("tickets") if isinstance(descriptor, dict) else None
+    if tickets is None:
+        if len(args.file) != 1:
+            print(f"attach: this handoff holds one upload; give one file, not {len(args.file)}", file=sys.stderr)
+            return 2
+        return _attach_handoff(SimpleNamespace(**{**vars(args), "file": args.file[0]}),
+                               transport=transport, descriptor=descriptor)
+    if not isinstance(tickets, list) or len(tickets) != len(args.file):
+        count = len(tickets) if isinstance(tickets, list) else 0
+        print(f"attach: this handoff holds {count} files; give {count} files in the order of its tickets, "
+              f"not {len(args.file)}", file=sys.stderr)
+        return 2
+    shared = {key: value for key, value in descriptor.items() if key != "tickets"}
+    status = 0
+    for number, (ticket, file) in enumerate(zip(tickets, args.file, strict=True), start=1):
+        code = _attach_handoff(SimpleNamespace(**{**vars(args), "file": file}), transport=transport,
+                               descriptor={**shared, **ticket} if isinstance(ticket, dict) else None)
+        if code:
+            print(f"attach: file {number} of {len(args.file)} ({file}) was not sent", file=sys.stderr)
+            status = status or code
+    return status
+
+
+def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descriptor=None) -> int:
     """Read local bytes through retained handles and spend one MCP upload ticket.
 
     The receipt goes to `on_receipt`, which prints it for `attach`; `evermatter save` passes its own to take the held handle.
+    ``descriptor`` is the ticket already read from the handoff file, when the caller read it.
     """
     import hashlib
     import mimetypes
 
     import httpx
 
-    from . import held_fs, held_uploads, upload_handoff, upload_sessions, upload_tokens
+    from . import (
+        held_fs,
+        held_uploads,
+        upload_handoff,
+        upload_sessions,
+        upload_tokens,
+        wire_headers,
+    )
     from .source_capture import validate_sha256
 
     try:
-        descriptor_path = Path(args.handoff_file).expanduser()
-        with descriptor_path.open("rb") as descriptor_file:
-            serialized = descriptor_file.read(16 * 1024 + 1)
-        if len(serialized) > 16 * 1024:
-            raise ValueError("handoff descriptor is too large")
-        descriptor = json.loads(serialized)
+        if descriptor is None:
+            descriptor = _read_handoff(args.handoff_file)
         # These are the fields of the upload handoff protocol, not caller-defined vocabulary.
         # Only they are read: after an earlier write, the result also carries `graph_sync`.
         fields = {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
@@ -930,7 +985,9 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
             if (descriptor["lane"] != "source" or type(size) is not int or size != descriptor["max_bytes"]
                     or transfer["create_url"] != base + upload_sessions.SESSIONS_PATH
                     or transfer["protocol"] != f"tus {upload_sessions.TUS_VERSION}"
-                    or transfer["resend_header"] != upload_sessions.SECRET_HEADER
+                    # A descriptor may name either spelling while writers flip.
+                    or str(transfer["resend_header"]).lower()
+                    not in {spelling.lower() for spelling in wire_headers.spellings(upload_sessions.SECRET_HEADER)}
                     or not isinstance(transfer["metadata"], list)
                     or sorted(transfer["metadata"]) != sorted(upload_sessions.required_metadata("source"))
                     or type(transfer["max_part_bytes"]) is not int
@@ -1036,13 +1093,17 @@ def _attach_refused(response, payload: object, *, retained_source: bool = False)
               "Check Source custody before starting another upload", file=sys.stderr)
         return 1
     code = payload.get("code") or payload.get("error") if isinstance(payload, dict) else None
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    # A refusal's reason already says whether the upload still works; without one, a spent handoff says to ask again.
     next_step = ". Request a new handoff before trying again" if (
-        isinstance(payload, dict) and payload.get("handoff_spent") is True
+        isinstance(payload, dict) and payload.get("handoff_spent") is True and not reason
     ) else ""
     print(
         f"attach: upload refused (HTTP {response.status_code}{f', {code}' if code else ''}){next_step}",
         file=sys.stderr,
     )
+    if isinstance(reason, str) and reason:
+        print(f"attach: {reason}", file=sys.stderr)
     return 1
 
 
@@ -1101,7 +1162,7 @@ def _send_upload_session(
 
     import httpx
 
-    from . import private_state, upload_sessions
+    from . import private_state, upload_sessions, wire_headers
     from .state_paths import state_store_root
 
     part_bytes = max(1, (max_part_bytes or upload_sessions.MAX_PATCH_BYTES) // 2)
@@ -1140,7 +1201,7 @@ def _send_upload_session(
     except (OSError, ValueError, KeyError, TypeError):
         session = None
     if session is not None:
-        held = client.head(url, headers={**tus, "Exomem-Upload-Secret": secret})
+        held = client.head(url, headers={**tus, upload_sessions.SECRET_HEADER: secret})
         if delegated and held.status_code == 410:
             # HEAD also returns 410 for a retained failed record. GET can still give its exact failure.
             offset = size
@@ -1181,7 +1242,8 @@ def _send_upload_session(
             except ValueError:
                 payload = None
             return _attach_refused(created, payload)
-        secret = created.headers.get(upload_sessions.SECRET_HEADER, "")
+        # Accepted under the `evermatter-` spelling too; writers flip in a later release.
+        secret = wire_headers.read(created.headers.get, upload_sessions.SECRET_HEADER) or ""
         try:
             url = checked_location(created.headers.get("location", ""), secret)
         except ValueError:
@@ -1702,8 +1764,8 @@ def _mode_main(argv: list[str]) -> int:
     """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
-    ~/.exomem/config.json, which the running server picks up live within ~10s and CLI
-    ops read on their next run.
+    the per-machine config file (`mode.config_path()`), which the running server picks up live within ~10s
+    and CLI ops read on their next run.
     """
     from . import mode as mode_mod
 
@@ -1712,7 +1774,8 @@ def _mode_main(argv: list[str]) -> int:
         description="Show or set the compute mode: quiet (CPU, low footprint) | normal "
         "(default, CPU steady-state) | performance (use the GPU; aliases gpu/turbo). "
         "Low-resource aliases resource-saver/low-resource map to quiet. Persisted to "
-        "~/.exomem/config.json, read by BOTH the server and CLI ops.",
+        "the per-machine config file (~/.evermatter/config.json; ~/.exomem/config.json on a machine set up "
+        "before the rename, until `evermatter move-state`), read by BOTH the server and CLI ops.",
     )
     parser.add_argument(
         "mode",
@@ -1785,6 +1848,13 @@ def _mode_main(argv: list[str]) -> int:
     print("A running Evermatter server applies it live within ~10s (or restart to apply now).")
     print("CLI ops (evermatter index / warm) use it on their next run.")
     return 0
+
+
+def _move_state_main(argv: list[str]) -> int:
+    """`evermatter move-state` — rename the machine-local state to the new product name (see `state_move`)."""
+    from . import state_move
+
+    return state_move.main(argv)
 
 
 def _dreamer_main(argv: list[str]) -> int:
@@ -2183,6 +2253,29 @@ def _relations_main(argv: list[str]) -> int:
     return 0
 
 
+def _warm_ocr_second_reader() -> bool:
+    """Fetch the served artifact that the second OCR reader's enabled scripts need; False when that fails.
+
+    It runs on a lexical-only install too, because the reader does not use the search models.
+    Only the served artifact downloads; RapidOCR's own models ship in the extra's wheel.
+    """
+    from . import ocr_second_reader
+
+    if not ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
+        return True
+    t0 = time.perf_counter()
+    try:
+        runnable = ocr_second_reader.fetch_models()
+    except Exception as e:  # noqa: BLE001 — warm reports the failure and exits non-zero
+        print(f"  second OCR reader models: FAILED ({e})", file=sys.stderr)
+        return False
+    if runnable is None:
+        print("  second OCR reader models: skipped (a Cloud cell does not run the second reader)")
+    else:
+        print(f"  second OCR reader models: ready ({time.perf_counter() - t0:.1f}s)")
+    return True
+
+
 def _warm_main(argv: list[str]) -> int:
     """`exomem warm` — pre-download/load the search models on the user's terms.
 
@@ -2214,10 +2307,10 @@ def _warm_main(argv: list[str]) -> int:
     if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
         print(
             "warm: EVERMATTER_DISABLE_EMBEDDINGS is set — this install runs lexical-only, "
-            "so there are no models to warm. Unset it (and `uv sync --extra embeddings`) "
+            "so there are no search models to warm. Unset it (and `uv sync --extra embeddings`) "
             "for hybrid search."
         )
-        return 0
+        return 0 if _warm_ocr_second_reader() else 1
 
     from . import embedding_backend, embeddings
 
@@ -2283,11 +2376,8 @@ def _warm_main(argv: list[str]) -> int:
     else:
         print("  CLIP: skipped (EVERMATTER_DISABLE_CLIP)")
 
-    from . import ocr_second_reader
-
-    # Only the served Cyrillic artifact downloads; RapidOCR's own models ship in the extra's wheel.
-    if ocr_second_reader.configured_setting(ocr_second_reader.load_entry()).names:
-        _step("second OCR reader models", ocr_second_reader.fetch_models)
+    if not _warm_ocr_second_reader():
+        failed = True
 
     if vault_root is not None:
         from . import warmup
@@ -4358,7 +4448,14 @@ def _activate_main(argv: list[str]) -> int:
         "--session", default=None, help="opaque conversation id, recorded only as a hash"
     )
     parser.add_argument(
-        "--workspace", default=None, help="opaque project key, recorded only as a hash"
+        "--workspace",
+        default=None,
+        help="opaque project key, recorded only as a hash; a registered project's key also serves its profiles",
+    )
+    parser.add_argument(
+        "--repository",
+        default=None,
+        help="key of your repository's origin remote, matched with the repositories that a project lists",
     )
     parser.add_argument(
         "--focus",
@@ -4414,6 +4511,8 @@ def _activate_main(argv: list[str]) -> int:
         core += ["--session", args.session]
     if args.workspace:
         core += ["--workspace", args.workspace]
+    if args.repository:
+        core += ["--repository", args.repository]
     conversation: dict[str, object] = {}
     if args.focus:
         conversation["focus"] = args.focus
@@ -5748,6 +5847,58 @@ def _demo_main(argv: list[str]) -> int:
     return demo_main(argv)
 
 
+def _project_main(argv: list[str]) -> int:
+    """Bind the repository or the folder in the current directory to a registered project, or remove its binding."""
+    parser = argparse.ArgumentParser(
+        prog="evermatter project",
+        description=(
+            "List the repository you are in under a project of the project registry, so that a session in any clone "
+            "of it is served that project's goals and preferences. Outside a git repository, or in one with no "
+            "`origin` remote, it lists the folder instead, which holds on this machine alone. Run it in that "
+            "directory. A store-mode vault is bound through the service: see the error it prints."
+        ),
+    )
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--vault", help="Vault root (default: $EXOMEM_VAULT_PATH). The command runs in the repository.")
+    common.add_argument("--dry-run", action="store_true", help="Report the change and write nothing.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    bind = actions.add_parser("bind", parents=[common], help="list this repository's origin remote, or this folder, on a project")
+    bind.add_argument("project", help="a project key that the registry already holds")
+    actions.add_parser("unbind", parents=[common], help="remove this repository's origin remote, or this folder, from every project")
+    args = parser.parse_args(argv)
+
+    from . import project_binding, repository_identity
+    from .vault import PathGuardError
+    from .vault_store import cli_fence
+
+    vault_path = args.vault or os.environ.get("EXOMEM_VAULT_PATH")
+    if not vault_path:
+        # The current directory is the repository, never the vault, so there is no default to fall back on.
+        print("Error [VAULT_NOT_FOUND]: pass `--vault <path>` or set EXOMEM_VAULT_PATH to your vault.", file=sys.stderr)
+        return 1
+    vault = Path(vault_path).expanduser()
+    cli_fence.require(f"project {args.action}", vault)
+    # A repository with a network `origin` binds by its remote, so every clone is served; anything else binds by folder.
+    remote = repository_identity.origin_remote(os.getcwd())
+    target = project_binding.parse_target(remote) if remote else project_binding.folder_target(os.getcwd())
+    try:
+        plan = (
+            project_binding.plan_bind(vault, args.project, target)
+            if args.action == "bind"
+            else project_binding.plan_unbind(vault, target)
+        )
+        if not args.dry_run:
+            project_binding.apply(vault, plan)
+    except project_binding.ProjectBindingError as refused:
+        print(f"Error [{refused.code}]: {refused.message}", file=sys.stderr)
+        return 1
+    except (OSError, PathGuardError) as error:
+        print(f"Error [PROJECT_REGISTRY_WRITE]: the registry was not changed ({error}).", file=sys.stderr)
+        return 1
+    print(project_binding.outcome(args.action, plan, project=getattr(args, "project", None), applied=not args.dry_run)["outcome"])
+    return 0
+
+
 def _import_main(argv: list[str]) -> int:
     from .local_import import main as local_import_main
 
@@ -5919,6 +6070,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "status": _status_main,
     "warm": _warm_main,
     "mode": _mode_main,
+    "move-state": _move_state_main,
     "dreamer": _dreamer_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
@@ -5935,6 +6087,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "collections": _collections_main,
     "store-mode": _store_mode_main,
     "import": _import_main,
+    "project": _project_main,
     "backup": _backup_main,
     "cloud": _cloud_main,
     "cell-import": _cell_import_main,
@@ -5973,6 +6126,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "activate",
         # The process holds a browser login while it runs, so it writes no log file.
         "save",
+        # The CLI log sits inside the state directory that this command renames.
+        "move-state",
     }
 )
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`

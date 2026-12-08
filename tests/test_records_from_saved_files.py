@@ -8,19 +8,36 @@ club's member list, a training plan about the same members, and lists of venues 
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_derived import DERIVED
 from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
+from test_root_store import stored_root as stored_root  # noqa: F401 - the fixture, by name
 
-from evermatter import commands, envelope, prominence, table_calls
+from evermatter import (
+    commands,
+    envelope,
+    kbdir,
+    prominence,
+    records,
+    structured_collections,
+    table_calls,
+    vault,
+)
 from evermatter.collection_store import importer, tokens, typed_storage
+from evermatter.collection_store import preview as collection_preview
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.operation_entries import unspell_call
+from evermatter.vault_store import mode as store_mode
+from evermatter.vault_store import read as store_read
 from evermatter.writer_lease import invoke_command
+from tests.conftest import bind_root_vault
 
 OWNER = owner_principal(surface="mcp")
 
@@ -55,7 +72,7 @@ def preview(store, source_ref, **request):
 
 def save(store, name, content):
     """A saved export: its bytes under Evidence, where the importer reads a preserved file."""
-    path = f"Knowledge Base/Evidence/club/{name}"
+    path = kbdir.managed_join(f"Evidence/club/{name}")
     target = Path(store.root) / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
@@ -152,6 +169,34 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
     assert rows[101]["fee"] == 15 and rows[101]["note"] == "brings the whistle"
     assert (rows[101]["kind"], rows[101]["hours"]) == ("gym", 1)
     assert rows[102]["name"] == "Member 1"  # the plan's own `name` never overwrote the members' one
+
+
+@pytest.fixture(params=["nested", "root"])
+def any_layout(request, tmp_path, monkeypatch):
+    """A collection store on a vault of each layout; `root` is the one a new vault gets."""
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
+
+    root = tmp_path / "vault"
+    if request.param == "root":
+        root.mkdir()
+        bind_root_vault(root, monkeypatch)
+    else:
+        (root / "Knowledge Base").mkdir(parents=True)
+    with connection.open_writer(tmp_path / "collections.sqlite", lease_check=lambda: True) as handle, library_scope():
+        yield CollectionWriter(root, handle)
+
+
+def test_a_saved_table_becomes_records_through_the_drafted_calls_in_either_vault_layout(any_layout):
+    """Defect: on a root vault the drafted manifest's `source: Items` read as the vault's top folder, so the preview
+    drafted no create: "the drafted manifest is not valid: storage.source must stay under Records"."""
+    draft = preview(any_layout, save(any_layout, "loans.csv", "loan_id,title\nL1,Atlas\nL2,Herbal\nL3,Rain\n"))["draft"]
+
+    created = send(any_layout, draft["create"])
+    assert run_import(any_layout, draft["start"])["state"] == "complete"
+    rows = dict(typed_storage.collection_values(any_layout.connection, created["collection_id"])).values()
+    assert sorted(values["loan_id"] for values in rows) == ["L1", "L2", "L3"]
 
 
 # --- task 2.1: the preview without a collection ---------------------------------------------------------------------
@@ -460,3 +505,184 @@ def test_a_preview_that_does_not_ask_for_the_extension_drafts_no_revise(store):
         "mode": "preview", "source_ref": newer, "mapping": {"fields": {"id": {"from": "id", "type": "integer"},
                                                                        "title": "title"}}}}})
     assert "draft" not in checked
+
+
+# --- review follow-ups: the store-bound source guard and the carried-over nested spelling -----------------------------
+
+
+def _set_store_mode(writer, mode):
+    """The rollback's own write, outside the reader's transaction as it is outside its process."""
+    with sqlite3.connect(writer.handle.path) as connection:
+        connection.execute("UPDATE store_mode SET mode = ? WHERE id = 1", (mode,))
+        connection.commit()
+
+
+def _write_store_pages_back(root, writer):
+    """The rollback's file half: every stored page at its own path, with the bytes the store holds."""
+    for relative, body in writer.connection.execute("SELECT path, body FROM store_pages"):
+        target = Path(root) / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(bytes(body))
+
+
+def test_a_source_bound_in_a_store_rollback_window_refuses_as_a_changed_binding(stored_root):
+    """Defect: a rollback commits the store's file mode while a held answer still says store; a bound
+    caller's source resolution in that window let VAULT_STORE_NOT_ACTIVE escape raw instead of refusing
+    like a lost binding."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n| L2 | Herbal |\n",
+    )
+    path = evidence["path"]
+    assert store_read.serves(stored_root, path)  # the answer a rollback's committed flip makes stale
+    writer = collection_preview._BOUND.get()[1]
+    released = SimpleNamespace(allows_file=lambda relative, content_sha256=None: True)
+
+    with store_mode.read_mode_scope(stored_root):  # a request that already holds store mode, as a bound job's does
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
+        with pytest.raises(structured_collections.CollectionError, match="IMPORT_SOURCE_NOT_FOUND"):
+            importer.resolve_source(stored_root, released, path)
+
+
+def test_a_bulk_row_s_source_in_a_store_rollback_window_resolves_through_the_current_mode(stored_root):
+    """A real rollback writes the pages back before its records agree; the retried read resolves there."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    with store_mode.read_mode_scope(stored_root):
+        _set_store_mode(writer, "file")
+        _write_store_pages_back(stored_root, writer)
+        resolved = records._resolve_bulk_source(stored_root, evidence["path"], lambda _relative: True, {})
+
+    assert resolved is not None
+    assert resolved.path == evidence["path"]
+    assert resolved.guard.leaf_policy == "content"
+
+
+def test_a_bulk_upsert_whose_store_flip_lands_after_the_source_gate_resolves_the_file(stored_root, monkeypatch):
+    """Defect: the gate resolved the stored source, then the rollback landed before the bulk read; the raw
+    not-active answer escaped and failed the whole upsert instead of the read running once more in file mode."""
+    from test_collection_store_writer import CID, manifest_text
+
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    writer.create_collection("Records/Work/_collection.md", manifest_text(), why="fixture", scaffold=False)
+    real_resolve = records.resolve_preserved_source
+    flipped = False
+
+    def resolve_then_flip(root, reference, released):
+        nonlocal flipped
+        found = real_resolve(root, reference, released)
+        if found is not None and not flipped:
+            flipped = True
+            _set_store_mode(writer, "file")
+            _write_store_pages_back(stored_root, writer)
+        return found
+
+    monkeypatch.setattr(records, "resolve_preserved_source", resolve_then_flip)
+    generation, audit_head = writer.connection.execute(
+        "SELECT generation, audit_head FROM collections WHERE collection_id = ?", (CID,)
+    ).fetchone()
+    expected = tokens.container_hash(CID, generation, audit_head)
+    with store_mode.read_mode_scope(stored_root):
+        result = writer.bulk_upsert_records(
+            CID, rows=[{"item": {"title": "One"}}], why="import",
+            expected_container_hash=expected, source=evidence["path"],
+        )
+
+    assert flipped
+    assert [row["outcome"] for row in result["rows"]] == ["inserted"]
+    assert result["counts"]["rejected"] == 0
+
+
+def test_a_second_not_active_answer_is_the_unsettled_refusal_on_import_and_bulk(stored_root, monkeypatch):
+    """The store can activate again between the first refusal and the retry, then roll back again; both
+    source paths answer the retryable unsettled refusal rather than the store's raw not-active error."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n",
+    )
+    writer = collection_preview._BOUND.get()[1]
+    real_forget = store_mode.forget_read_mode
+    real_snapshot = store_read.snapshot
+
+    def reactivate_after_forgetting(root):
+        real_forget(root)
+        if Path(root) == stored_root:
+            _set_store_mode(writer, "store")
+
+    @contextmanager
+    def rollback_again_before_snapshot(root, *args, **kwargs):
+        if Path(root) == stored_root:
+            _set_store_mode(writer, "file")
+        with real_snapshot(root, *args, **kwargs) as view:
+            yield view
+
+    monkeypatch.setattr(store_mode, "forget_read_mode", reactivate_after_forgetting)
+    monkeypatch.setattr(store_read, "snapshot", rollback_again_before_snapshot)
+    released = SimpleNamespace(allows_file=lambda relative, content_sha256=None: True)
+
+    with store_mode.read_mode_scope(stored_root):
+        _set_store_mode(writer, "file")
+        with pytest.raises(structured_collections.CollectionError) as import_refusal:
+            importer.resolve_source(stored_root, released, evidence["path"])
+    with store_mode.read_mode_scope(stored_root):
+        _set_store_mode(writer, "file")
+        with pytest.raises(structured_collections.CollectionError) as bulk_refusal:
+            records._resolve_bulk_source(stored_root, evidence["path"], lambda _relative: True, {})
+
+    for refusal in (import_refusal.value, bulk_refusal.value):
+        assert refusal.code == "IMPORT_SOURCE_UNSETTLED"
+        assert refusal.reason == "the vault's storage mode changed while the source was being read"
+        assert refusal.details["repair"] == "start the import again shortly; the source does not need saving again"
+        assert refusal.details["retryable"] is True
+
+
+def test_a_store_bound_source_s_recheck_in_a_rollback_window_is_the_binding_s_refusal(stored_root):
+    """Defect: the importer's own store binding duplicated the vault's guard and let VAULT_STORE_NOT_ACTIVE
+    escape raw when a bound source was re-proved after the rollback's committed flip."""
+    evidence = commands.op_preserve_evidence(
+        stored_root, scope="Club", category="Exports", filename="loans.md",
+        content="| loan_id | title |\n| --- | --- |\n| L1 | Atlas |\n| L2 | Herbal |\n",
+    )
+    path = evidence["path"]
+    assert store_read.serves(stored_root, path)
+    released = SimpleNamespace(allows_file=lambda relative, content_sha256=None: True)
+    source, _digest, _size = importer.resolve_source(stored_root, released, path)
+
+    writer = collection_preview._BOUND.get()[1]
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE store_mode SET mode = 'file' WHERE id = 1")
+
+    # A batch's authority recheck binds through the vault's guard: the refusal is the binding's, not a store error.
+    with pytest.raises(vault.PathGuardError):
+        source.guard.recheck(stored_root)
+
+
+def test_a_manifest_source_spelled_through_the_nested_wrapper_is_refused_on_a_root_vault(any_layout):
+    """Defect: on a root vault a manifest's `source: Knowledge Base/Records/x/Items` — the nested spelling —
+    read as a folder beside the manifest, so it resolved to `Records/x/Knowledge Base/...` instead of refusing."""
+    def manifest(wrapper="Knowledge Base"):
+        return (
+            "---\ntype: collection\nexomem_id: 0b7e3c52-6d1a-4f0e-9b8c-000000000001\ntitle: Shelves\n"
+            "semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\nstorage:\n"
+            f"  strategy: markdown-items\n  source: {wrapper}/Records/Shelves/Items\n  format_version: 1\n"
+            "item_schema:\n  natural_key: [\"code\"]\n  fields:\n    code: {type: string}\n---\n"
+        )
+
+    path = kbdir.managed_join("Records/Shelves/_collection.md")
+    if kbdir.bound().layout is kbdir.Layout.ROOT:
+        for wrapper in ("Knowledge Base", "knowledge base"):
+            with pytest.raises(structured_collections.CollectionError, match="INVALID_COLLECTION_PATH") as refused:
+                any_layout.create_collection(path, manifest(wrapper), why="fixture", scaffold=False)
+            text = str(refused.value)
+            assert "Knowledge Base/" in text and "Records/Shelves/Items" in text
+    else:
+        created = any_layout.create_collection(path, manifest(), why="fixture", scaffold=False)
+        assert created["collection_id"] == "0b7e3c52-6d1a-4f0e-9b8c-000000000001"
