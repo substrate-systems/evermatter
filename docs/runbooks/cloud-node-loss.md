@@ -47,22 +47,32 @@ The server uploads an etcd snapshot every 30 minutes to the etcd snapshot bucket
 
 Never list snapshots through K3s, `k3s etcd-snapshot ls --s3` included. K3s lists with the prefix `etcd-snapshot` without the slash. Both keys allow only `etcd-snapshot/`, so B2 answers "not entitled". A read of one exact object name works.
 
-1. On the operator machine, list the snapshots with an S3 client, the restore key and the prefix `etcd-snapshot/`:
+1. On the operator machine, list the snapshots with an S3 client, the restore key and the prefix `etcd-snapshot/`. The endpoint and region come from `infra/ansible/group_vars/hosted_nodes.yml`, the bucket from the durability Terraform output, and the folder is `etcd-snapshot` (the same values `config.yaml.j2` renders). The keys reach `aws` only through the command's environment; never put them in argv, echo them or write them to a regular file:
 
    ```bash
-   AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$KEY" aws s3api list-objects-v2 --endpoint-url "$ENDPOINT" --bucket "$BUCKET" --prefix etcd-snapshot/ --query 'Contents[].[Key,LastModified]' --output text
+   ENDPOINT="$(sed -n 's/^k3s_etcd_s3_endpoint: *//p' infra/ansible/group_vars/hosted_nodes.yml)"
+   REGION="$(sed -n 's/^k3s_etcd_s3_region: *//p' infra/ansible/group_vars/hosted_nodes.yml)"
+   BUCKET="$(terraform -chdir=infra/terraform/durability output -raw etcd_snapshot_bucket_name)"
+   KEY_ID="$(sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json)"
+   KEY="$(sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json)"
+   AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$KEY" AWS_DEFAULT_REGION="$REGION" aws s3api list-objects-v2 --endpoint-url "https://$ENDPOINT" --bucket "$BUCKET" --prefix etcd-snapshot/ --query 'Contents[].[Key,LastModified]' --output text
+   unset KEY_ID KEY
    ```
 
    Expect one line per snapshot, each key starting with `etcd-snapshot/`.
 2. Choose the newest snapshot taken before the fault. Set `SNAPSHOT` to its key without the `etcd-snapshot/` prefix.
 3. On the server, stop K3s: `systemctl stop k3s`.
-4. Restore that exact snapshot with the restore key. The endpoint, bucket and folder come from `/etc/rancher/k3s/config.yaml`:
+4. Restore that exact snapshot with the restore key. The endpoint, bucket and folder still come from `/etc/rancher/k3s/config.yaml`; that file no longer holds keys, so K3s takes the keys from the environment. Pipe both keys over SSH standard input so neither appears in local or remote argv:
 
    ```bash
-   k3s server --cluster-reset --etcd-s3 --etcd-s3-access-key="$KEY_ID" --etcd-s3-secret-key="$KEY" --cluster-reset-restore-path="$SNAPSHOT"
+   remote=$(printf '%s' 'read -r AWS_ACCESS_KEY_ID; read -r AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; exec k3s server --cluster-reset --etcd-s3 --cluster-reset-restore-path="$SNAPSHOT"')
+   { sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json; sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json; } | ssh exomem-admin@<server> "sudo env SNAPSHOT=$(printf '%q' "$SNAPSHOT") sh -c $(printf '%q' "$remote")"
+   unset remote
    ```
 
    Expect K3s to report the reset complete and exit.
+
+   A snapshot taken before the last server-token rotation needs that snapshot's server token: the validate guard compares the selected token with what the server runs. Select that token version in `infra/contracts/active-ansible-selection-v1.json`, converge once, then rotate forward with `infra/scripts/rotate_k3s_credentials.py`. This path is unrehearsed. The restore key stays in SOPS escrow.
 
 Step 5 starts the server on the CAs that the snapshot holds. Warning: if the
 snapshot is older than the last completed
@@ -86,6 +96,8 @@ Then rotate the client CA again.
    ```
 
    Until then, the identity check and the empty-vault guard keep cells off empty volumes.
+
+Once the API answers, converge after the restore: the operator runs the governed gate or `site.yml` so the token files, environment file and configuration match the selection. Expect the server-token guard to pass.
 
 Then reconcile the volumes, below.
 

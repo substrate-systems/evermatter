@@ -108,3 +108,69 @@ def test_a_vxlan_capture_must_show_the_response_in_clear() -> None:
     packets = {VXLAN: 40, WIREGUARD: 0, "host network": 12, "other": 0}
     assert capture_findings(packets, marker_seen=True, backend=VXLAN) == []
     assert capture_findings(packets, marker_seen=False, backend=VXLAN)
+
+
+def test_server_and_agent_configs_reference_token_files_without_values(tmp_path: Path) -> None:
+    # The 4.1 checks prove the pinned K3s accepts these files; this pure test
+    # catches the rehearsal writing a value back into either rendered config.
+    import yaml
+
+    from cloud_rehearsal.k3s_link import Link, Node, write_agent_config, write_server_config
+
+    link = object.__new__(Link)
+    link.role = {
+        "server_token_file": "/etc/rancher/k3s/server-token",
+        "agent_token_file": "/etc/rancher/k3s/agent-token",
+        "join_token_file": "/etc/rancher/k3s/join-token",
+    }
+    link.server_token = "server-sentinel-token-for-rehearsal-000"
+    link.agent_tokens = {"A": "agent-sentinel-token-for-rehearsal-0000"}
+    link.agent_token = "A"
+    link.ca_hash = "a" * 64
+    server = Node("server", "192.0.2.10", "server-container", tmp_path / "server-config.yaml", {}, tmp_path / "flannel.json")
+    server.server_token_file = tmp_path / "server-token"
+    server.agent_token_file = tmp_path / "agent-token"
+    agent = Node("agent", "192.0.2.11", "agent-container", tmp_path / "agent-config.yaml", {}, tmp_path / "agent-flannel.json")
+    agent.join_token_file = tmp_path / "join-token"
+    link.server, link.agent = server, agent
+
+    write_server_config(link, "A")
+    write_agent_config(link, "A")
+
+    server_config = yaml.safe_load(server.config.read_text(encoding="utf-8"))
+    agent_config = yaml.safe_load(agent.config.read_text(encoding="utf-8"))
+    assert server_config == {"token-file": "/etc/rancher/k3s/server-token",
+                             "agent-token-file": "/etc/rancher/k3s/agent-token"}
+    assert agent_config == {"server": "https://172.29.84.10:6443", "token-file": "/etc/rancher/k3s/join-token"}
+    assert server.server_token_file.read_text(encoding="utf-8") == link.server_token + "\n"
+    assert server.agent_token_file.read_text(encoding="utf-8") == link.agent_tokens["A"] + "\n"
+    assert agent.join_token_file.read_text(encoding="utf-8").endswith("::node:" + link.agent_tokens["A"] + "\n")
+    for path in (server.server_token_file, server.agent_token_file, agent.join_token_file):
+        assert path.stat().st_mode & 0o777 == 0o600
+    rendered = server.config.read_text(encoding="utf-8") + agent.config.read_text(encoding="utf-8")
+    assert link.server_token not in rendered
+    assert link.agent_tokens["A"] not in rendered
+
+
+def test_node_mounts_bind_each_token_file_at_the_role_path(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from cloud_rehearsal.k3s_link import Link, Node, node_mounts
+
+    link = object.__new__(Link)
+    link.role = {
+        "conf_path": "/etc/rancher/k3s/flannel-net-conf.json",
+        "server_token_file": "/etc/rancher/k3s/server-token",
+        "agent_token_file": "/etc/rancher/k3s/agent-token",
+        "join_token_file": "/etc/rancher/k3s/join-token",
+    }
+    link.stack = SimpleNamespace(workdir=tmp_path, adaptations=[])
+    node = Node("server", "192.0.2.10", "container", tmp_path / "config.yaml", {}, tmp_path / "flannel.json")
+    node.server_token_file = tmp_path / "server-token"
+    node.agent_token_file = tmp_path / "agent-token"
+    node.join_token_file = tmp_path / "join-token"
+
+    mounts = " ".join(node_mounts(link, node))
+    assert f"source={node.server_token_file},target=/etc/rancher/k3s/server-token" in mounts
+    assert f"source={node.agent_token_file},target=/etc/rancher/k3s/agent-token" in mounts
+    assert f"source={node.join_token_file},target=/etc/rancher/k3s/join-token" in mounts

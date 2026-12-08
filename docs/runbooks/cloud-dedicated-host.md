@@ -1208,7 +1208,7 @@ Steps:
    )
    ```
 
-2. Take an etcd snapshot now, and record the name it prints: `ssh exomem-admin@<server> 'sudo k3s etcd-snapshot save --name pre-client-ca-rotation'`.
+2. Take an etcd snapshot now, and record the name it prints: `ssh exomem-admin@<server> 'sudo /usr/local/sbin/exomem-k3s-etcd-snapshot save --name pre-client-ca-rotation'`. Use the helper rather than `k3s etcd-snapshot` directly: the shell command sends its own S3 credentials, and the helper loads the root-only environment file first.
 3. Load a new client CA on the server, and record the directory it prints: `ssh exomem-admin@<server> 'sudo /usr/local/sbin/exomem-k3s-rotate-client-ca'`.
 
 After step 3 succeeds, continue to step 4; to back out, undo after step 7.

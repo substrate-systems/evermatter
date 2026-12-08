@@ -1,0 +1,27 @@
+## 1. K3s role
+
+- [x] 1.1 Render token-file and agent-token-file references and remove tokens and etcd keys from the server configuration.
+- [x] 1.2 Render the agent join token as a token-file reference.
+- [x] 1.3 Install root-only token files, the etcd environment file and the snapshot helper.
+- [x] 1.4 Refuse a selected server token other than the token the server runs.
+- [x] 1.5 Remove the join-token file with a removed agent.
+
+## 2. Rotation procedure
+
+- [x] 2.1 Add the operator-only rotation script and its resumable state machine.
+- [x] 2.2 Cover its refusals, rotation, token probes and output hygiene with fake-transport tests.
+
+## 3. Documentation
+
+- [x] 3.1 Document operator-only identities, production Ansible and credential custody.
+- [x] 3.2 Update the etcd restore and on-demand snapshot procedures for the environment file and helper.
+
+## 4. Rehearsal
+
+- [x] 4.1 Extend the K3s-link rehearsal with token-file configuration, guard, rotation, re-save and refusal checks.
+- [ ] 4.2 Confirm the K3s-link rehearsal passes in CI.
+
+## 5. Rollout
+
+- [ ] 5.1 The operator converges the server with the hardened role.
+- [ ] 5.2 The operator performs the next credential rotation through the rotation script.

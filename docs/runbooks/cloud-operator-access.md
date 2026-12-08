@@ -41,6 +41,12 @@ Use the least identity that does the job.
   certificate lasts an hour, and the reaper restarts the pods of a namespace once
   its last binding has lapsed.
 
+## Who may hold which identity
+
+The routine reader is the only identity an agent session holds. Root SSH to a node, `exomem-admin` with sudo and the admin kubeconfig are operator break-glass, used outside any agent session. Production Ansible runs — `site.yml`, the convergence gate and the host steps of `cloud-dedicated-host.md` — log in as `exomem-admin` with become, so they run as root and are operator-only.
+
+The K3s server token, agent token and etcd snapshot keys live only in root-only `0600` files on the nodes: `/etc/rancher/k3s/server-token`, `/etc/rancher/k3s/agent-token`, `/etc/rancher/k3s/join-token` and `/etc/rancher/k3s/etcd-s3.env`, and in SOPS. `config.yaml` holds none of them. Rotate them only with `infra/scripts/rotate_k3s_credentials.py`, run by the operator.
+
 The metrics API grant is read-only (`get`/`list` for `metrics.k8s.io` nodes and
 pods). Use its observations with declared reservations for capacity checks;
 one sample reports current usage, not a warmed-workload or lifetime peak.

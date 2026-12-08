@@ -14,6 +14,13 @@ k3s_binaries:
 k3s_memory_qos_enabled: false
 k3s_private_interface: ""
 k3s_server_token: ""
+# Root-only files hold the credentials; the rendered configuration names them,
+# so neither token nor snapshot key appears in config.yaml.
+k3s_server_token_file: /etc/rancher/k3s/server-token
+k3s_agent_token_file: /etc/rancher/k3s/agent-token
+k3s_etcd_s3_env_file: /etc/rancher/k3s/etcd-s3.env
+# The password file K3s itself writes; the rotation guard hashes the same value.
+k3s_server_token_state_file: /var/lib/rancher/k3s/server/token
 k3s_etcd_s3_endpoint: ""
 k3s_etcd_s3_region: ""
 k3s_etcd_s3_bucket: ""
@@ -112,6 +119,9 @@ k3s_service_name: "{{ 'k3s-agent' if k3s_node_role == 'agent' else 'k3s' }}"
 # the passphrase for the cluster's bootstrap data. Mandatory once any agent
 # is inventoried; see tasks/validate.yml.
 k3s_agent_token: ""
+# The agent side's CA-pinned K10 token, which differs from the server's bare
+# agent-token value.
+k3s_join_token_file: /etc/rancher/k3s/join-token
 k3s_agent_node_label: exomem.io/node-pool=agent
 k3s_agent_dedicated_cell: ""
 k3s_agent_shared_profile: ""
