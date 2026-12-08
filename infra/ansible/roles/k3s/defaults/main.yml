@@ -21,6 +21,9 @@ k3s_agent_token_file: /etc/rancher/k3s/agent-token
 k3s_etcd_s3_env_file: /etc/rancher/k3s/etcd-s3.env
 # The password file K3s itself writes; the rotation guard hashes the same value.
 k3s_server_token_state_file: /var/lib/rancher/k3s/server/token
+# One-shot operator input for the converge immediately after a cluster-reset restore.
+k3s_etcd_restore: false
+k3s_etcd_reset_flag_file: /var/lib/rancher/k3s/server/db/reset-flag
 k3s_etcd_s3_endpoint: ""
 k3s_etcd_s3_region: ""
 k3s_etcd_s3_bucket: ""

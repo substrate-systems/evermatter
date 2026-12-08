@@ -1469,18 +1469,20 @@ def copy_server_token_state(link: Link, target: Path) -> Path:
     return target
 
 
-def run_server_token_guard(link: Link, state_file: Path, selected_token: str, workdir: Path) -> subprocess.CompletedProcess[str]:
-    """The validate.yml guard's three tasks, taken by name and run by the pinned ansible-core."""
+def run_server_token_guard(link: Link, state_file: Path, selected_token: str, workdir: Path,
+                           reset_flag_file: Path | None = None, restore: bool = False) -> subprocess.CompletedProcess[str]:
+    """The validate.yml guard's tasks, taken by name and run by the pinned ansible-core."""
 
     validate = yaml.safe_load((ROLE / "tasks/validate.yml").read_text(encoding="utf-8"))
     names = {
         "Read the digest of the server token K3s runs on",
+        "Check for a pending cluster-reset restore",
         "Hash the selected server token",
         "Refuse a server token change outside a rotation",
     }
     tasks = [task for task in validate if task.get("name") in names]
-    if len(tasks) != 3:
-        raise RuntimeError("validate.yml no longer carries the three server-token guard tasks")
+    if len(tasks) != 4:
+        raise RuntimeError("validate.yml no longer carries the four server-token guard tasks")
     play = workdir / "server-token-guard.yml"
     play.write_text(yaml.safe_dump([{
         "hosts": "localhost", "gather_facts": False,
@@ -1488,6 +1490,8 @@ def run_server_token_guard(link: Link, state_file: Path, selected_token: str, wo
             "ansible_python_interpreter": "{{ ansible_playbook_python }}",
             "k3s_server_token": selected_token,
             "k3s_server_token_state_file": str(state_file),
+            "k3s_etcd_reset_flag_file": str(reset_flag_file or workdir / "reset-flag"),
+            "k3s_etcd_restore": restore,
         },
         "vars_files": [str(ROLE / "defaults/main.yml")],
         "tasks": tasks,
@@ -1661,6 +1665,27 @@ async def check_guard_refuses_stale_server_token(link: Link, record: StepRecord)
     if record.evidence["tokens_in_guard_output"]:
         raise StepFailure("the guard printed a token")
 
+async def check_guard_accepts_restore_only_with_pending_reset(link: Link, record: StepRecord) -> None:
+    """The restore input accepts a snapshot token only while the reset flag exists."""
+
+    workdir = rotation_workdir(link)
+    state = copy_server_token_state(link, workdir / "server-token-state.restore-guard")
+    old = rotation_escrow(link).joinpath("k3s-server-token.v1").read_text(encoding="utf-8").strip()
+    flag = workdir / "reset-flag"
+    flag.write_text("pending\n", encoding="utf-8")
+    pending = run_server_token_guard(link, state, old, workdir, reset_flag_file=flag, restore=True)
+    flag.unlink()
+    without_flag = run_server_token_guard(link, state, old, workdir, reset_flag_file=flag, restore=True)
+    output = pending.stdout + pending.stderr + without_flag.stdout + without_flag.stderr
+    record.evidence["restore_pending_exit"] = pending.returncode
+    record.evidence["restore_without_flag_exit"] = without_flag.returncode
+    record.evidence["tokens_in_restore_guard_output"] = old in output or link.rotated_server_token in output
+    if pending.returncode != 0 or without_flag.returncode == 0:
+        raise StepFailure("the restore input did not require the pending reset flag")
+    if record.evidence["tokens_in_restore_guard_output"]:
+        raise StepFailure("the restore guard printed a token")
+
+
 CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("6.5", "the agent's link carries 1400 bytes and drops 1450", check_link),
     ("6.5", "flannel.1 and FLANNEL_MTU at the role's pod MTU on both nodes", check_flannel_devices),
@@ -1688,6 +1713,7 @@ CHECKS: list[tuple[str, str, Callable[[Link, StepRecord], Awaitable[None]]]] = [
     ("4.1", "a second start after the re-save works", check_resave_after_server_token_rotation),
     ("4.1", "the old server token is refused, the new one admitted", check_server_token_probe),
     ("4.1", "the role's guard refuses the stale selection", check_guard_refuses_stale_server_token),
+    ("4.1", "the restore input applies only with a pending reset", check_guard_accepts_restore_only_with_pending_reset),
 ]
 
 

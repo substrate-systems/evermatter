@@ -174,3 +174,33 @@ def test_node_mounts_bind_each_token_file_at_the_role_path(tmp_path: Path) -> No
     assert f"source={node.server_token_file},target=/etc/rancher/k3s/server-token" in mounts
     assert f"source={node.agent_token_file},target=/etc/rancher/k3s/agent-token" in mounts
     assert f"source={node.join_token_file},target=/etc/rancher/k3s/join-token" in mounts
+
+
+def test_server_token_guard_carries_the_reset_input(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    import yaml
+    from cloud_rehearsal import k3s_link
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(k3s_link, "run", fake_run)
+    state = tmp_path / "server-token-state"
+    state.write_text("state-token\n", encoding="utf-8")
+    flag = tmp_path / "reset-flag"
+    flag.write_text("pending\n", encoding="utf-8")
+
+    result = k3s_link.run_server_token_guard(None, state, "selected-token", tmp_path,
+                                             reset_flag_file=flag, restore=True)
+
+    assert result.returncode == 0
+    play = yaml.safe_load((tmp_path / "server-token-guard.yml").read_text(encoding="utf-8"))[0]
+    names = {task["name"] for task in play["tasks"]}
+    assert "Check for a pending cluster-reset restore" in names
+    assert play["vars"]["k3s_etcd_reset_flag_file"] == str(flag)
+    assert play["vars"]["k3s_etcd_restore"] is True
+    assert calls and "ansible-playbook" in calls[0]

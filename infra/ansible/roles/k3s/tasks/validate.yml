@@ -55,8 +55,9 @@
 # Prevents: a stale selection changing the server token in the configuration;
 # the server would then fail to decrypt its bootstrap data at its next start.
 # Fires wrongly: never for the token the server runs. A first install has no
-# state file and passes. There is no override: a rotation rotates the running
-# token before the converge, and a restore selects the snapshot's version.
+# state file and passes. The one restore input is not a general override: it
+# accepts a mismatch only while K3s's reset flag says a cluster-reset restore
+# is waiting for the server's first start.
 - name: Read the digest of the server token K3s runs on
   ansible.builtin.shell: |
     set -euo pipefail
@@ -76,6 +77,16 @@
   check_mode: false
   when: k3s_node_role == 'server'
 
+- name: Check for a pending cluster-reset restore
+  ansible.builtin.stat:
+    path: "{{ k3s_etcd_reset_flag_file }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: k3s_etcd_reset_flag
+  check_mode: false
+  when: k3s_node_role == 'server'
+
 - name: Hash the selected server token
   ansible.builtin.set_fact:
     k3s_selected_server_token_digest: "{{ (k3s_server_token.split('::server:') | last) | hash('sha256') }}"
@@ -87,12 +98,16 @@
     that:
       - >-
         k3s_running_server_token_digest.stdout == 'absent' or
-        k3s_running_server_token_digest.stdout == k3s_selected_server_token_digest
+        k3s_running_server_token_digest.stdout == k3s_selected_server_token_digest or
+        (k3s_etcd_restore | bool and k3s_etcd_reset_flag.stat.exists)
     fail_msg: >-
       The selected k3s_server_token is not the token the server runs; applying
       it would stop the server at its next start. Select the version the server
       runs in infra/contracts/active-ansible-selection-v1.json, or rotate first
-      with infra/scripts/rotate_k3s_credentials.py.
+      with infra/scripts/rotate_k3s_credentials.py. After a cluster-reset
+      restore, pass -e k3s_etcd_restore=true on the converge that follows the
+      reset, as docs/runbooks/cloud-node-loss.md describes. The input has effect
+      only until the server's first start after the reset.
   when: k3s_node_role == 'server'
 
 - name: Validate K3s agent join inputs

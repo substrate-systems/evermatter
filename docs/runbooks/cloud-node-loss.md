@@ -43,63 +43,37 @@ Then destroy the server, or reinstall it before it joins again.
 
 ## Restore etcd from an older snapshot
 
-The server uploads an etcd snapshot every 30 minutes to the etcd snapshot bucket, under `etcd-snapshot/`. Restore with the escrowed restore key: `etcd_snapshot_restore_key_id` and `etcd_snapshot_restore_key`, in `infra/secrets/escrow/`. The server's own key cannot read snapshots.
+This path is unrehearsed on a real restore. The k3s-link rehearsal proves the validation guard part.
 
-Never list snapshots through K3s, `k3s etcd-snapshot ls --s3` included. K3s lists with the prefix `etcd-snapshot` without the slash. Both keys allow only `etcd-snapshot/`, so B2 answers "not entitled". A read of one exact object name works.
+The server uploads an etcd snapshot every 30 minutes to the etcd snapshot bucket, under `etcd-snapshot/`. Restore with the escrowed restore key. Keys and tokens cross only through the environment or SSH standard input. Never put either in argv, echo it or write it to a regular file.
 
-1. On the operator machine, list the snapshots with an S3 client, the restore key and the prefix `etcd-snapshot/`. The endpoint and region come from `infra/ansible/group_vars/hosted_nodes.yml`, the bucket from the durability Terraform output, and the folder is `etcd-snapshot` (the same values `config.yaml.j2` renders). The keys reach `aws` only through the command's environment; never put them in argv, echo them or write them to a regular file:
+1. On the operator machine, list the snapshots with an S3 client, the restore key and the prefix `etcd-snapshot/`, using the command already shown by the durability outputs and the escrowed `etcd-snapshot-restore-key*.v1.sops.json` files. Expect one line per snapshot, each key starting with `etcd-snapshot/`.
+2. Choose the newest snapshot taken before the fault. Set `SNAPSHOT` to its key without the `etcd-snapshot/` prefix.
+3. Find the snapshot's server-token version `V`, the version the server ran when the snapshot was taken. Use the `14-rotate-server-token` timestamp in the rotation state file under the operator's rotation state directory: a snapshot before that time needs the previous version; one after it needs the new version.
+4. If the state file is gone, inspect the history of `ansible.hosted-node.k3s-server-token.active` in `infra/contracts/active-ansible-selection-v1.json` on main:
 
    ```bash
-   ENDPOINT="$(sed -n 's/^k3s_etcd_s3_endpoint: *//p' infra/ansible/group_vars/hosted_nodes.yml)"
-   REGION="$(sed -n 's/^k3s_etcd_s3_region: *//p' infra/ansible/group_vars/hosted_nodes.yml)"
-   BUCKET="$(terraform -chdir=infra/terraform/durability output -raw etcd_snapshot_bucket_name)"
-   KEY_ID="$(sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json)"
-   KEY="$(sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json)"
-   AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$KEY" AWS_DEFAULT_REGION="$REGION" aws s3api list-objects-v2 --endpoint-url "https://$ENDPOINT" --bucket "$BUCKET" --prefix etcd-snapshot/ --query 'Contents[].[Key,LastModified]' --output text
-   unset KEY_ID KEY
+   git log -G'k3s-server-token' --format='%H %cI' -- infra/contracts/active-ansible-selection-v1.json
+   git show <commit>:infra/contracts/active-ansible-selection-v1.json | jq '.["ansible.hosted-node.k3s-server-token.active"]'
    ```
 
-   Expect one line per snapshot, each key starting with `etcd-snapshot/`.
-2. Choose the newest snapshot taken before the fault. Set `SNAPSHOT` to its key without the `etcd-snapshot/` prefix.
-3. On the server, stop K3s: `systemctl stop k3s`.
-4. Restore that exact snapshot with the restore key. The endpoint, bucket and folder still come from `/etc/rancher/k3s/config.yaml`; that file no longer holds keys, so K3s takes the keys from the environment. Pipe both keys over SSH standard input so neither appears in local or remote argv:
+5. Treat a snapshot between a rotation's step 14 and that rotation's merge as needing the newer version.
+6. Stop K3s on the server: `ssh -T exomem-admin@<server> sudo systemctl stop k3s`.
+7. Restore the snapshot with the restore key and the token from `infra/secrets/escrow/k3s-server-token.$V.sops.json`. Pipe exactly three lines — key ID, key, token — into SSH. The remote `read` consumes only the key lines and leaves the token for K3s:
 
    ```bash
-   remote=$(printf '%s' 'read -r AWS_ACCESS_KEY_ID; read -r AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; exec k3s server --cluster-reset --etcd-s3 --cluster-reset-restore-path="$SNAPSHOT"')
-   { sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json; sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json; } | ssh exomem-admin@<server> "sudo env SNAPSHOT=$(printf '%q' "$SNAPSHOT") sh -c $(printf '%q' "$remote")"
+   remote='read -r AWS_ACCESS_KEY_ID; read -r AWS_SECRET_ACCESS_KEY; export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; exec k3s server --cluster-reset --etcd-s3 --cluster-reset-restore-path="$SNAPSHOT" --token-file=/dev/stdin'
+   { sops decrypt --extract '["application_key_id"]' infra/secrets/escrow/etcd-snapshot-restore-key-id.v1.sops.json; sops decrypt --extract '["application_key"]' infra/secrets/escrow/etcd-snapshot-restore-key.v1.sops.json; sops decrypt --extract '["token"]' "infra/secrets/escrow/k3s-server-token.$V.sops.json"; } | ssh -T exomem-admin@<server> "sudo env SNAPSHOT=$(printf '%q' "$SNAPSHOT") sh -c $(printf '%q' "$remote")"
    unset remote
    ```
 
-   Expect K3s to report the reset complete and exit.
+8. Expect the reset to complete and exit, and `ssh -T exomem-admin@<server> sudo test -e /var/lib/rancher/k3s/server/db/reset-flag && echo pending` to print `pending`.
+9. If `V` differs from the current selection, commit the selection of `V` for `ansible.hosted-node.k3s-server-token.active` on the operator's restore branch.
+10. Converge with the governed gate or `site.yml` command this runbook names after the restore, adding `-e k3s_etcd_restore=true`. Expect validation to pass, the converge to write `V`'s token file, K3s to start, `/readyz` to answer and the reset flag to disappear.
+11. In a second terminal, as soon as the API answers during that converge, pause cellctl: `kubectl -n exomem-cloud scale deployment cellctl --replicas=0`.
+12. If the snapshot's client CAs are older than the last completed client-CA rotation, expect existing clients to lose access when their short-lived certificates expire. Complete the restore first, then follow the client-CA recovery and rotation procedure before reissuing access.
+13. If `V` is older than the newest escrowed version, rotate forward to the next unused version with the rotation procedure in `cloud-dedicated-host.md`, then merge that rotation.
 
-   A snapshot taken before the last server-token rotation needs that snapshot's server token: the validate guard compares the selected token with what the server runs. Select that token version in `infra/contracts/active-ansible-selection-v1.json`, converge once, then rotate forward with `infra/scripts/rotate_k3s_credentials.py`. This path is unrehearsed. The restore key stays in SOPS escrow.
-
-Step 5 starts the server on the CAs that the snapshot holds. Warning: if the
-snapshot is older than the last completed
-[client-CA rotation](cloud-dedicated-host.md#rotate-the-client-ca), the server
-runs on the old client CA again. Every agent holds certificates from the new
-one, so the agents get 401 and stay NotReady until they restart. In that case,
-after step 6, restart K3s on every agent at once, so that they return on the
-snapshot's client CA:
-
-```bash
-cd infra/ansible && ansible k3s_agents --forks 20 -m ansible.builtin.systemd_service -a 'name=k3s-agent state=restarted'
-```
-
-Then rotate the client CA again.
-
-5. Start K3s: `systemctl start k3s`. Expect the agents to rejoin within a few minutes.
-6. As soon as the API answers, pause cellctl. It restarts with the snapshot's state:
-
-   ```bash
-   kubectl -n exomem-cloud scale deployment cellctl --replicas=0
-   ```
-
-   Until then, the identity check and the empty-vault guard keep cells off empty volumes.
-
-Once the API answers, converge after the restore: the operator runs the governed gate or `site.yml` so the token files, environment file and configuration match the selection. Expect the server-token guard to pass.
-
-Then reconcile the volumes, below.
 
 ## After restoring etcd from an older snapshot
 
