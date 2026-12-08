@@ -31,12 +31,16 @@ RENAMED_BARE_PREFIX = "evermatter-"
 
 
 def alias(name: str) -> str | None:
-    """The renamed spelling of an internal header name, else None."""
+    """The other spelling of an internal header name, else None."""
     lowered = name.lower()
     if lowered.startswith(LEGACY_PREFIX):
         return RENAMED_PREFIX + lowered[len(LEGACY_PREFIX):]
+    if lowered.startswith(RENAMED_PREFIX):
+        return LEGACY_PREFIX + lowered[len(RENAMED_PREFIX):]
     if lowered.startswith(LEGACY_BARE_PREFIX):
         return RENAMED_BARE_PREFIX + lowered[len(LEGACY_BARE_PREFIX):]
+    if lowered.startswith(RENAMED_BARE_PREFIX):
+        return LEGACY_BARE_PREFIX + lowered[len(RENAMED_BARE_PREFIX):]
     return None
 
 
