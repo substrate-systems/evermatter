@@ -65,7 +65,10 @@ def test_published_signin_vector_is_reproduced() -> None:
     signin = vectors()["hkdf"]["signin_code"]
     first = signin["vectors"][0]
     assert first["seed_hex"] == "9d5d495692b88275a8a049cb29753a5b1a17448fc7259db70713a056c9f4a659"
-    assert first["public_key_hex"] == "3d32fae6018856b82e6ab795664037c710b50495d765ce328a13e3e532b2c739"
+    assert (
+        first["public_key_hex"]
+        == "3d32fae6018856b82e6ab795664037c710b50495d765ce328a13e3e532b2c739"
+    )
     assert signin["challenge"]["signature_hex"] == (
         "697ae5a047d2352904ba3e1bd62970b07f79ab13bca98c2948c5fcdb20c072628b"
         "be6d0f048805b887a8877eb2aa8ad3a600afb9212c655deb2240d3123bd809"

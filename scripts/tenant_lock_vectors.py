@@ -83,7 +83,6 @@ PUBLISHED_SIGNIN_SIGNATURE = (
 )
 
 
-
 def assert_fixed_inputs() -> None:
     if not re.fullmatch(r"[a-z2-7]{16}", CELL_ID):
         raise ValueError("the vector cell ID does not match [a-z2-7]{16}")
@@ -128,9 +127,13 @@ def signin_info(account_id: str, version: int) -> bytes:
 
 
 def ed25519_public_key(seed: bytes) -> bytes:
-    return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(
-        encoding=Encoding.Raw,
-        format=PublicFormat.Raw,
+    return (
+        Ed25519PrivateKey.from_private_bytes(seed)
+        .public_key()
+        .public_bytes(
+            encoding=Encoding.Raw,
+            format=PublicFormat.Raw,
+        )
     )
 
 
@@ -194,9 +197,11 @@ def bech32_polymod(values: list[int]) -> int:
 
 
 def bech32_hrp_expand(hrp: str) -> list[int]:
-    return [ord(character) >> 5 for character in hrp] + [0] + [
-        ord(character) & 31 for character in hrp
-    ]
+    return (
+        [ord(character) >> 5 for character in hrp]
+        + [0]
+        + [ord(character) & 31 for character in hrp]
+    )
 
 
 def convert_bits(data: bytes, from_bits: int, to_bits: int) -> list[int]:
@@ -535,7 +540,9 @@ def render_vectors() -> dict[str, object]:
 
     created = "2026-01-02 (UTC)"
     account = "owner@example.invalid"
-    disclosure = "Anyone with a code and access to your email can sign in as you and read your memory."
+    disclosure = (
+        "Anyone with a code and access to your email can sign in as you and read your memory."
+    )
     recovery_file_lines = [
         "Evermatter recovery code",
         f"Account: {account}",
