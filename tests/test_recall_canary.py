@@ -1318,3 +1318,53 @@ def test_cli_atomically_keeps_an_owner_only_latest_report(tmp_path, monkeypatch,
     assert json.loads(path.read_text()) == json.loads(output.out)
     assert not list(tmp_path.glob(".canary-*"))
     assert "private-token" not in path.read_text() + output.out + output.err
+
+
+def test_a_failed_report_write_turns_a_pass_into_one_failed_event(tmp_path, monkeypatch, capsys):
+    """A pass whose report file cannot be written is a failed run: the CLI logs exactly
+    one verdict event, and it names the report write as what failed."""
+    import fastmcp
+
+    server = fastmcp.FastMCP("test")
+
+    @server.tool
+    def search_memory(query: str) -> dict:
+        return {"ok": True, "hits": [{"ref": "private-reference", "text": query}]}
+
+    real_client = fastmcp.Client
+    monkeypatch.setattr(fastmcp, "Client", lambda transport, **kwargs: real_client(server))
+    monkeypatch.setenv("TEST_CANARY_TOKEN", "private-token")
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps([_canary_case()]))
+    report_file = tmp_path / "latest.json"
+
+    def fail_write(path, report):
+        raise OSError("private-write-error")
+
+    monkeypatch.setattr(gate, "_write_report", fail_write)
+    status = gate.main(
+        [
+            "--mcp-url",
+            "https://private-target.invalid/mcp",
+            "--cases",
+            str(cases),
+            "--token-env",
+            "TEST_CANARY_TOKEN",
+            "--package-mode",
+            "source",
+            "--check",
+            "availability",
+            "--report-file",
+            str(report_file),
+        ]
+    )
+    output = capsys.readouterr()
+    assert status == 1
+    [event] = [json.loads(line) for line in output.err.splitlines()]
+    assert event["event"] == "recall_canary_failed"
+    assert event["fields"]["failure"] == "report-write-failed"
+    report = json.loads(output.out)
+    assert report["verdict"] == report["check_verdict"] == "failed"
+    assert report["failure"] == "report-write-failed"
+    assert not report_file.exists()
+    assert "private-write-error" not in output.out + output.err

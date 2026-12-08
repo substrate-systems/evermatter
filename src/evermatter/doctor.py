@@ -4903,6 +4903,13 @@ def _check_recall_canary(*, observes_another_service: bool = False) -> DoctorChe
             "so its failure does not fail this run."
         )
         remedy = f"{remedy} Run doctor for the default service to judge it."
+    elif level == "fail":
+        # The host's one observer watches the default service; doctor cannot tell from here which
+        # service a run checks, so a person checking a second service by hand gets the flag named.
+        remedy = (
+            f"{remedy} If this run checks a service other than the default one, run doctor again "
+            "with --canary-observes-another-service."
+        )
     return _check("recall.canary", level, message, remedy, details=observed)
 
 
