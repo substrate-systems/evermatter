@@ -58,8 +58,14 @@ def test_a_cell_namespace_under_either_prefix_is_the_cells() -> None:
         cell_of_namespace(f"other-cell-{CELL}", config.cell_namespaces)
 
 
-@pytest.mark.parametrize("prefix", ["exo-cell-", "Evm-cell-"])
-def test_the_new_prefix_must_be_a_distinct_prefix(prefix: str) -> None:
+@pytest.mark.parametrize("prefix", ["evm-cell-", "other-cell-"])
+def test_the_legacy_prefix_must_be_the_charts_closed_value(prefix: str) -> None:
+    with pytest.raises(ServiceConfigError, match="CELL_NAMESPACE_PREFIX"):
+        service.ExecutorConfig.from_env(_env(**{service.NAMESPACE_PREFIX_ENV: prefix}))
+
+
+@pytest.mark.parametrize("prefix", ["exo-cell-", "Evm-cell-", "other-cell-"])
+def test_the_new_prefix_must_be_the_charts_closed_value(prefix: str) -> None:
     with pytest.raises(ServiceConfigError, match="NEW_CELL_NAMESPACE_PREFIX"):
         service.ExecutorConfig.from_env(_env(**{service.NEW_NAMESPACE_PREFIX_ENV: prefix}))
 

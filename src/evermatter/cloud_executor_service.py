@@ -116,8 +116,8 @@ _CLIENT_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 _SECRET_SHAPE = re.compile(r"[\x21-\x7e]{32,}")
 # S3 fixes the shape of a bucket name: 3 to 63 lowercase letters, digits, dots and hyphens.
 _BUCKET_SHAPE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
-# A cell namespace is the prefix and a 16-character cell ID, inside the 63-character limit of a name.
-_NAMESPACE_PREFIX_SHAPE = re.compile(r"(?=.{1,47}$)[a-z0-9][-a-z0-9]*-")
+# The chart's closed pair (_cell-namespace.tpl); any other value would widen what counts as a cell namespace.
+CELL_NAMESPACE_PREFIXES = ("exo-cell-", "evm-cell-")
 
 logger = logging.getLogger(__name__)
 
@@ -186,13 +186,12 @@ class ExecutorConfig:
         if not _SECRET_SHAPE.fullmatch(env.get(SECRET_ENV, "")):
             raise ServiceConfigError(f"{SECRET_ENV} must be 32 or more printable ASCII characters without whitespace")
         namespace_prefixes = (setting(env, NAMESPACE_PREFIX_ENV),)
+        if namespace_prefixes[0] != CELL_NAMESPACE_PREFIXES[0]:
+            raise ServiceConfigError(f"{NAMESPACE_PREFIX_ENV} must be {CELL_NAMESPACE_PREFIXES[0]!r}")
         if new_prefix := env.get(NEW_NAMESPACE_PREFIX_ENV, ""):
+            if new_prefix != CELL_NAMESPACE_PREFIXES[1]:
+                raise ServiceConfigError(f"{NEW_NAMESPACE_PREFIX_ENV} must be {CELL_NAMESPACE_PREFIXES[1]!r}")
             namespace_prefixes = (*namespace_prefixes, new_prefix)
-        for name, prefix in zip((NAMESPACE_PREFIX_ENV, NEW_NAMESPACE_PREFIX_ENV), namespace_prefixes, strict=False):
-            if not _NAMESPACE_PREFIX_SHAPE.fullmatch(prefix):
-                raise ServiceConfigError(f"{name} is not a cell namespace prefix")
-        if len(set(namespace_prefixes)) != len(namespace_prefixes):
-            raise ServiceConfigError(f"{NEW_NAMESPACE_PREFIX_ENV} must differ from {NAMESPACE_PREFIX_ENV}")
         host, kube_port = env.get("KUBERNETES_SERVICE_HOST", ""), env.get("KUBERNETES_SERVICE_PORT", "")
         if not host or not (kube_port.isascii() and kube_port.isdecimal()):
             raise ServiceConfigError("the Pod has no in-cluster Kubernetes address")
