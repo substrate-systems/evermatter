@@ -1937,11 +1937,12 @@ def test_the_supported_user_manager_specifiers_expand_with_their_xdg_meanings(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    monkeypatch.setenv("USER", "unit-owner")
+    monkeypatch.setenv("USER", "not-the-account")
 
     expanded = state_move._expand_unit_specifiers("%h|%S|%E|%C|%L|%t|%u|%U|%%", unit="example")
 
-    assert expanded == f"{home}|{state}|{config}|{cache}|{state / 'log'}|{runtime}|unit-owner|{os.getuid()}|%"
+    account = pwd.getpwuid(os.getuid()).pw_name
+    assert expanded == f"{home}|{state}|{config}|{cache}|{state / 'log'}|{runtime}|{account}|{os.getuid()}|%"
 
 
 def test_the_xdg_specifiers_fall_back_to_their_default_locations(

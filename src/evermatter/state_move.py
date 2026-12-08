@@ -930,11 +930,9 @@ def _user_manager_specifier(code: str, description: str) -> str:
             f"systemd specifier %t in {description} has no value because XDG_RUNTIME_DIR is not an absolute path"
         )
     if code == "u":
-        user = os.environ.get("USER", "")
-        if user:
-            return user
         import pwd  # Linux-only caller; importing here keeps the module importable on Windows
 
+        # systemd deliberately does not honour USER here: the account behind the manager's uid decides.
         return pwd.getpwuid(os.getuid()).pw_name
     if code == "U":
         return str(os.getuid())
