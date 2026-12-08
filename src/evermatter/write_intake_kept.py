@@ -95,8 +95,8 @@ _COLUMNS = (
     # `_failed_by_call` reads it on queued failures, and `keep` writes it on every kept row so the target
     # supersession can tell a resend of the row's own call from a different save of its target even after a
     # cap dropped the input (`_settle_resend`). It is not `argument_digest`, which marks a row that holds its
-    # input for a redeem. A store that predates it adds the column with the first failure that records one
-    # (`_add_resend_digest`), so no recount of the kept rows is needed.
+    # input for a redeem. A store that predates it takes the column without a recount of the kept rows
+    # (`_add_resend_digest`).
     ("resend_digest", "TEXT"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
@@ -351,7 +351,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
     current = ready(conn)
     if current and write_intake_capacity.formula_current(conn):
-        # Added after the kept formula: an idempotent install upgrades a current store, where a rebuild would recount.
+        # Added after the kept formula: idempotent installs upgrade a current store, where a rebuild would recount.
+        _add_resend_digest(conn)
         _install_later_save(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
@@ -598,6 +599,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
     from . import write_intake, write_intake_pins
 
     with _transaction(vault_root, deadline, prepare=True) as conn:
+        _add_resend_digest(conn)
         now = time.time()
         if attempt.claim_key is not None:
             # A claim has one row: a sweep cut short after its write resumes here and writes no
@@ -1353,6 +1355,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
         return
     pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
+        _add_resend_digest(conn)
         now = time.time()
         if found is not None:
             settled = write_intake._json({"settled_by_resend": True})  # noqa: SLF001
@@ -1373,8 +1376,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
                 "updated_at = ?, "
                 "outcome = json_set(COALESCE(outcome, '{}'), '$.settled_by_resend', json('true')) "
-                f"WHERE {same_target} AND (resend_digest = ? OR argument_digest = ?)",
-                (now, KEPT, now, *target_values, argument_digest, argument_digest),
+                f"WHERE {same_target} AND command = ? AND (resend_digest = ? OR argument_digest = ?)",
+                (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
             )
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
