@@ -567,10 +567,12 @@ def test_five_saves_from_one_vault_hold_at_most_the_lane_bound_at_the_broker(
 
     monkeypatch.setattr(cloud_artifact_transport, "stage_cloud_acquisition", counted)
     monkeypatch.setattr(cloud_artifact_transport, "acquire_grant", gateway.grant)  # each job signs its own grant
-    # The write boundary's parked-writer bounds are a separate cap; raise them so the lane bound is
-    # the one this test measures.
+    # The write boundary's parked-writer bounds and answer-budget wait are separate caps; raise them
+    # so the lane bound is the one this test measures.
     monkeypatch.setenv("EVERMATTER_SAVE_ABSORB_PER_LOGIN", "8")
     monkeypatch.setenv("EVERMATTER_SYNC_WORKERS", "16")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "15000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "30000")
     origin.hold = threading.Event()
     urls = []
     for number in range(5):
