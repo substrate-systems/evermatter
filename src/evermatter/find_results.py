@@ -6,7 +6,7 @@ import functools
 import re
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,12 +109,10 @@ def query_excerpt(
     *,
     limit: int = EXCERPT_MAX_LEN,
     lowered: str | None = None,
-    rarity: Mapping[str, float] | None = None,
 ) -> str | None:
     """The part of `text`, about `limit` characters, that holds the most of the query; None when no query word occurs.
 
-    Each distinct query word weighs its corpus rarity when the caller already holds that in memory, and
-    otherwise one over the number of places it holds in this text. Windows anchored at each place rank by
+    Each distinct query word weighs one over the number of places it holds in this text. Windows anchored at each place rank by
     greatest summed weight of distinct words, then the smallest span covering those words from the anchor,
     then match density, then the earliest anchor. The excerpt opens no further back than the covering span
     permits, at the nearest line start inside that slack when one exists, and never cuts an ASCII word.
@@ -128,8 +126,9 @@ def query_excerpt(
         found: dict[int, int] = {}
         for form in forms:
             _places(lowered, form, found, surface=surface, stem=stem)
-        textual = 1.0 / len(found) if found else 0.0
-        weights.append(textual if rarity is None else float(rarity.get(stem, textual)))
+        # Not corpus rarity: the excerpt path holds no corpus statistics in memory, and a lookup per
+        # hit would break the find latency budget.
+        weights.append(1.0 / len(found) if found else 0.0)
         places.extend((start, end, term) for start, end in found.items())
     if not places:
         return None
@@ -297,9 +296,7 @@ def _query_stems_for_anchor(query_norm: str) -> set[str]:
     return stems
 
 
-def stem_anchored_excerpt(
-    page: ParsedPage, query_norm: str, *, rarity: Mapping[str, float] | None = None
-) -> str:
+def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
     """Snippet anchored on the first body word whose stem matches the query."""
     from . import bm25 as bm25_module
 
@@ -307,7 +304,7 @@ def stem_anchored_excerpt(
     if not body:
         return ""
     if (
-        window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None), rarity=rarity)
+        window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None))
     ) is not None:
         return window
     anchor_idx = -1
@@ -359,12 +356,11 @@ def semantic_excerpt(
     query_norm: str,
     best_chunk: str | None,
     keyword_excerpt: str | Callable[[], str | None] | None,
-    rarity: Mapping[str, float] | None = None,
 ) -> str:
     """Prefer the matching chunk text, then fall back to the keyword excerpt."""
     if page.search_body != page.body:
         # A stored chunk may start inside a carrier, without its opening marker.
-        return make_excerpt(page, query_norm, rarity=rarity) or stem_anchored_excerpt(page, query_norm, rarity=rarity)
+        return make_excerpt(page, query_norm) or stem_anchored_excerpt(page, query_norm)
     if best_chunk:
         body = best_chunk
         title_prefix = (page.title or "").strip()
@@ -375,7 +371,7 @@ def semantic_excerpt(
             if fallback:
                 return fallback
         body = body.strip()
-        if (window := query_excerpt(body, query_norm, rarity=rarity)) is not None:
+        if (window := query_excerpt(body, query_norm)) is not None:
             return window
         snippet = body[:EXCERPT_MAX_LEN].strip()
         if len(body) > EXCERPT_MAX_LEN:
@@ -431,9 +427,7 @@ def wikilink_references(body: str) -> tuple[WikilinkReference, ...]:
     return tuple(references)
 
 
-def make_excerpt(
-    page: ParsedPage, query_norm: str, *, rarity: Mapping[str, float] | None = None
-) -> str | None:
+def make_excerpt(page: ParsedPage, query_norm: str) -> str | None:
     """Return a short snippet anchored to the query, or None when no token matches."""
     body = page.body_stripped
     if not query_norm:
@@ -446,7 +440,7 @@ def make_excerpt(
         return collapse(snippet)
     if not literal_tokens_present(page, query_norm):
         return None
-    if (window := query_excerpt(body, query_norm, lowered=body_norm, rarity=rarity)) is not None:
+    if (window := query_excerpt(body, query_norm, lowered=body_norm)) is not None:
         return window
     anchor_idx = -1
     anchor_len = 0

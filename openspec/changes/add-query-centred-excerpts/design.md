@@ -1,13 +1,13 @@
 # Design
 
-## Decision: weigh query words by their rarity in the hit's own text
+## Decision: weigh query words by how often they occur in the hit's own text
 
 The ranking already chose the page and, for a semantic hit, the chunk. What is missing is where inside that
 text the answer sits. Three inputs were available: matched semantic units, passage scores and lexical
 matches. Matched units exist only for unit filters, so most hits have none. The passage ranking chose the
-chunk but scores no position inside it. A corpus document frequency for each query word would rank words
-well, but the keyword lane reads it only under a term budget and does not hand it on, so using it would add a
-catalogue query to every search.
+chunk but scores no position inside it. A corpus document frequency for each query word would rank
+words well, but no corpus statistics are held in memory on the excerpt path, and a lookup per hit would
+break the find latency budget.
 
 The selector therefore works on the text the hit already holds. Each distinct query word, and its stem, is
 looked for at the start of a word. A stem counts only where the whole text word at that place stems back to
