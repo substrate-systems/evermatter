@@ -1484,6 +1484,34 @@ exit 0
     assert _readers() == machine.new()  # the move itself landed; only the restart failed
 
 
+def test_an_environment_file_wildcard_reads_each_match_in_order(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """systemd expands an EnvironmentFile wildcard: its matches apply sorted, so the later pin is the service's."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_dir = tmp_path / "service.env.d"
+    env_dir.mkdir()
+    elsewhere = tmp_path / "elsewhere" / "state"
+    early = env_dir / "10.env"
+    later = env_dir / "20.env"
+    early.write_text(f"EVERMATTER_STATE_ROOT={elsewhere}\n", encoding="utf-8")
+    later.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    (unit_dir / "exomem.service").write_text(
+        f"[Service]\nEnvironmentFile={env_dir}/*.env\nExecStart=/bin/true\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(state_move, "_unit_show", lambda service_id: {})
+    monkeypatch.setattr(state_move, "_service_state", lambda service_id, platform: (False, 0))
+
+    assert cli.main(["move-state", "--service-stopped"]) == 0
+    capsys.readouterr()
+
+    assert early.read_text(encoding="utf-8") == f"EVERMATTER_STATE_ROOT={elsewhere}\n"
+    assert later.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert _readers() == machine.new()
+
+
 def test_the_env_file_pin_wins_over_a_different_environment_pin(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

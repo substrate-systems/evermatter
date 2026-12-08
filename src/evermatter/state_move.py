@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import errno
 import functools
+import glob
 import importlib.metadata
 import os
 import plistlib
@@ -722,6 +723,14 @@ def _env_file_path(value: str) -> Path:
     return Path(re.sub(r"%(h|%)", lambda m: str(Path.home()) if m.group(1) == "h" else "%", decoded))
 
 
+def _environment_file_matches(path: Path, ignore_errors: bool) -> list[tuple[Path, bool]]:
+    """The files one `EnvironmentFile=` entry reads. systemd accepts a wildcard expression there;
+    its matches are read sorted at the entry's own place in the directive order, and no match reads nothing."""
+    if not glob.has_magic(str(path)):
+        return [(path, ignore_errors)]
+    return [(Path(match), ignore_errors) for match in sorted(glob.glob(str(path)))]
+
+
 def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path, bool]]:
     """Every `EnvironmentFile=` entry the unit loads, as (path, ignore-errors) pairs in the order
     systemd applies them — the unit file's, then each drop-in's.
@@ -736,14 +745,14 @@ def _env_file_entries(props: dict[str, list[str]], text: str) -> list[tuple[Path
         for value in props["EnvironmentFiles"]:
             for raw, flag in re.findall(r"(.*?)\s*\(ignore_errors=(yes|no)\)", value) or [(value, "no")]:
                 if raw.strip():
-                    found.append((_env_file_path(raw), flag == "yes" or raw.strip().startswith("-")))
+                    found.extend(_environment_file_matches(_env_file_path(raw), flag == "yes" or raw.strip().startswith("-")))
         return found
     for line in text.splitlines():
         key, sep, value = line.strip().partition("=")
         if not sep or key.strip() != "EnvironmentFile":
             continue
         if value.strip():
-            found.append((_env_file_path(value), value.strip().startswith("-")))
+            found.extend(_environment_file_matches(_env_file_path(value), value.strip().startswith("-")))
         else:
             found.clear()  # an empty `EnvironmentFile=` resets the list, as systemd applies it
     return found
