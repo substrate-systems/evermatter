@@ -110,7 +110,7 @@ The downtime is one backup plus one restore, measured per size class in task 1.4
 #### Batch A implementation decisions
 
 The additive C1 contract stores the wrapped root and its platform master version together.
-`cellctl` locks the row while it creates the root and rewraps the existing restic password.
+`cellctl` locks the row while it creates the root and rewraps the existing restic password, a transitional step that ends when the cell-held password of `contain-cloud-controller-compromise` D5 replaces it.
 It rechecks deletion under that lock and refuses partial key state.
 Root presence selects the content wrapping protocol; legacy reads exist only before conversion.
 HKDF derives the volume child with the cell, purpose and protocol version bound in its context.
