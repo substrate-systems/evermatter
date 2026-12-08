@@ -43,7 +43,7 @@ from evermatter import (
 )
 from evermatter import structured_collections as collections
 from evermatter import write_intake_kept as kept
-from evermatter.cli_ops import OpError
+from evermatter.cli_ops import OpError, public_refusal
 from evermatter.collection_store.preview import preview_store
 from evermatter.commands import op_remember
 from evermatter.governance.principal import local_owner_principal, request_scope
@@ -342,6 +342,107 @@ def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
     assert applied["state"] == "applied"
     assert applied["status"] == "committed"
     assert "arguments" not in applied
+
+
+def test_the_same_arguments_under_another_command_read_as_a_different_save(vault: Path) -> None:
+    """Defect: a target row under another command took the own-call mark on arguments alone, so its owner
+    read a different save as the one that had just landed."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 95)
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        assert captured is not None
+        keeping = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    assert keeping.intake_id is not None
+    other_id = f"{keeping.intake_id}-other-command"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM intake WHERE id = ?", (keeping.intake_id,)).fetchone()
+        values = {key: row[key] for key in row.keys() if key != "seq"}
+        values.update(id=other_id, command="observe_memory", claim_key=None, write_attempt=None)
+        columns = ", ".join(values)
+        conn.execute(
+            f"INSERT INTO intake ({columns}) VALUES ({', '.join('?' for _key in values)})",
+            tuple(values.values()),
+        )
+
+    _send(command, vault, sent, scope=None)
+
+    reviewed = write_intake.read(vault, write_intake.ref_for(other_id))
+    assert reviewed["user_summary"] == (
+        "Not saved: a later save to the same target replaced this one. Its input is still kept, "
+        "and the call below redeems it."
+    )
+
+
+def _drop_resend_digest_as_the_current_release(vault: Path) -> None:
+    """Hold the store as the current release wrote it: kept formula current, without the call-digest column."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute(
+            "SELECT version FROM intake_kept_totals WHERE scope = '*'"
+        ).fetchone() == (kept.FORMULA_VERSION,)
+        assert any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
+        conn.execute("ALTER TABLE intake DROP COLUMN resend_digest")
+        assert not any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
+
+
+def _new_store_as_the_current_release_without_resend_digest(vault: Path) -> None:
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - the store the upgrade opens
+        pass
+    _drop_resend_digest_as_the_current_release(vault)
+
+
+def test_a_refused_save_on_an_upgraded_store_still_says_the_input_is_kept(vault: Path) -> None:
+    """Defect: an upgraded store answered `kept: unavailable`, because the keep write named a column
+    that only a failed queued save's later bookkeeping added."""
+    _new_store_as_the_current_release_without_resend_digest(vault)
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 93)
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("UNKNOWN_NOTE_TYPE", "the note type is unavailable", details={"committed": False})
+
+    with pytest.raises(OpError) as refused:
+        _send(replace(command, leaf=refuse), vault, sent, scope=None)
+
+    reply = public_refusal(refused.value)
+    assert reply is not None
+    assert reply["kept"]["ref"]
+    assert reply["fate"].startswith("Your input is kept as ")
+    assert reply["kept_diagnostics"]["kept_state"] == kept.KEPT
+
+
+def test_a_resend_on_an_upgraded_store_closes_the_kept_save_it_repeats(vault: Path) -> None:
+    """Defect: the resend landed, but settling its kept row rolled back on the missing column,
+    so the row stayed open in every later unsettled block."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 94)
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        assert captured is not None
+        keeping = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    assert keeping.intake_id is not None
+    ref = write_intake.ref_for(keeping.intake_id)
+    _drop_resend_digest_as_the_current_release(vault)
+
+    saved = _send(command, vault, sent, scope=None)
+
+    assert saved["user_summary"].startswith("Saved")
+    reviewed = write_intake.read(vault, ref)["queued_write"]
+    assert reviewed["state"] == "applied"
+    assert reviewed["status"] == "committed"
+    assert "arguments" not in reviewed
+
+
+def test_an_upgraded_store_is_ready_for_a_resend_after_its_first_open(vault: Path) -> None:
+    """Defect: a current store opened as ready took no schema step, so it stayed unable to settle
+    a resend until an unrelated failed save happened to add the column."""
+    _new_store_as_the_current_release_without_resend_digest(vault)
+
+    kept.upgrade_at_start(vault)
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert any(row[1] == "resend_digest" for row in conn.execute("PRAGMA table_info(intake)"))
 
 
 def _as_previous_release(vault: Path) -> None:
