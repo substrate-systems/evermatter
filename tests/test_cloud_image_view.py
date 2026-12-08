@@ -238,25 +238,31 @@ def test_a_killed_serving_process_leaves_no_spool_file(vault, cloud_images):
         warnings.simplefilter("ignore", DeprecationWarning)
         server_pid = os.fork()
     if server_pid == 0:
-        os.close(ready_read)
-        real_popen = subprocess.Popen
+        # The fork must never return into pytest: a failed read here would run the rest of the
+        # session as a second runner. Whatever happens, this process ends through os._exit.
+        code = 1
+        try:
+            os.close(ready_read)
+            real_popen = subprocess.Popen
 
-        def paused_decode(_args, **kwargs):
-            script = (
-                "import os,sys,time; "
-                "fd=int(sys.argv[1]); "
-                "os.read(0,1); "
-                "os.write(fd,str(os.getpid()).encode()+b'\\n'); "
-                "time.sleep(30)"
+            def paused_decode(_args, **kwargs):
+                script = (
+                    "import os,sys,time; "
+                    "fd=int(sys.argv[1]); "
+                    "os.read(0,1); "
+                    "os.write(fd,str(os.getpid()).encode()+b'\\n'); "
+                    "time.sleep(30)"
+                )
+                kwargs["pass_fds"] = tuple(kwargs.get("pass_fds", ())) + (ready_write,)
+                return real_popen([sys.executable, "-c", script, str(ready_write)], **kwargs)
+
+            image_view.subprocess = SimpleNamespace(
+                Popen=paused_decode, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired
             )
-            kwargs["pass_fds"] = tuple(kwargs.get("pass_fds", ())) + (ready_write,)
-            return real_popen([sys.executable, "-c", script, str(ready_write)], **kwargs)
-
-        image_view.subprocess = SimpleNamespace(
-            Popen=paused_decode, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired
-        )
-        _read(vault, path=path, max_side=256)
-        os._exit(0)
+            _read(vault, path=path, max_side=256)
+            code = 0
+        finally:
+            os._exit(code)
 
     os.close(ready_write)
     decode_pid = None
