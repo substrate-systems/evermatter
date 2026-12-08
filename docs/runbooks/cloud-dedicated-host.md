@@ -594,21 +594,21 @@ email follows within a few minutes of that pass.
 
 ## Break-glass overdue
 
-cellctl emails `operator-only access-overdue` while a operator-only access binding stays more than
+cellctl emails `break-glass-overdue` while a break-glass binding stays more than
 `breakGlass.overdueAfterMinutes` (5 by default) past its TTL. A working reaper
 deletes each binding within one of its periods (`breakGlass.reaperPeriodSeconds`),
 so the alert means that the reaper has stopped, crashes or is refused. Until it
 runs again, every session that the opening started in that namespace stays open.
 The email names no binding, and cellctl logs the overdue list only when it changes,
 so a log read can show nothing while the alert stands. Step 1 lists them through the API.
-[cloud-operator-access.md](cloud-operator-access.md#operator-only access-mint-a-one-hour-identity)
+[cloud-operator-access.md](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)
 says how an opening ends. Run this procedure on the node with its admin kubeconfig.
 
-1. List the deployed operator-only access bindings with their creation times and TTLs.
+1. List the deployed break-glass bindings with their creation times and TTLs.
 
    ```bash
    admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
-   settings=$(admin -n exomem-platform get configmap exomem-operator-only access -o json) &&
+   settings=$(admin -n exomem-platform get configmap exomem-break-glass -o json) &&
    ttl_label=$(jq -er '.data.ttlLabel | select(length > 0)' <<< "$settings") &&
    role=$(jq -er '.data.role | select(length > 0)' <<< "$settings") &&
    max_ttl=$(jq -er '.data.maxTtlSeconds | tonumber' <<< "$settings") &&
@@ -622,9 +622,9 @@ says how an opening ends. Run this procedure on the node with its admin kubeconf
 
    A binding expires at its creation time plus the lower of its TTL and the printed maximum.
    It is overdue after `breakGlass.overdueAfterMinutes` more minutes.
-2. Check the reaper: `admin -n exomem-cloud get deployment exomem-operator-only access-reaper`.
-3. Read why it does not end them: `admin -n exomem-cloud logs deployment/exomem-operator-only access-reaper --since=1h`.
-4. If the Deployment shows no ready pod, fix the reason that `admin -n exomem-cloud describe deployment exomem-operator-only access-reaper` shows.
+2. Check the reaper: `admin -n exomem-cloud get deployment exomem-break-glass-reaper`.
+3. Read why it does not end them: `admin -n exomem-cloud logs deployment/exomem-break-glass-reaper --since=1h`.
+4. If the Deployment shows no ready pod, fix the reason that `admin -n exomem-cloud describe deployment exomem-break-glass-reaper` shows.
 5. If the reaper runs and logs `was not fully ended`, fix the API error that the line names.
 6. If the reaper cannot run soon, agree a restart window with the recovery operator for each affected namespace.
    Finish or pause recovery safely. Keep new openings paused in that namespace until steps 7 and 8 are done.
@@ -637,7 +637,7 @@ says how an opening ends. Run this procedure on the node with its admin kubeconf
    Use the `notAfter` time printed by the mint for each opening. If the time is unavailable, wait 61 minutes from that binding's creation time. The mint checks the certificate's maximum lifetime before creating its bindings.
 
 Expected result: the reaper logs `deleted <n> binding(s)`, step 1 lists no overdue binding,
-and a `RESOLVED: operator-only access-overdue` email follows within a few minutes.
+and a `RESOLVED: break-glass-overdue` email follows within a few minutes.
 
 ## Move a cell to a new claim
 
@@ -1163,7 +1163,7 @@ ServiceAccount tokens and the CA that pods trust stay the same. These change:
   cell because its node is NotReady.
 - K3s rewrites the admin kubeconfig, `/etc/rancher/k3s/k3s.yaml`, when the
   server restarts. A copy taken before the rotation is refused.
-- Every client certificate, operator-only access included, is refused from step 4.
+- Every client certificate, break-glass included, is refused from step 4.
   The routine reader's token is not a certificate and keeps working.
 - An etcd snapshot taken before the rotation holds the old client CA. A
   restore from one brings the old client CA back: follow the warning in
@@ -1275,5 +1275,3 @@ lost disk's among them:
 ```bash
 ssh exomem-admin@<server> 'sudo /usr/local/sbin/exomem-k3s-rotate-client-ca --restore <directory>'
 ```
-
-This static operator-only access is not time-bounded or audited by this change.

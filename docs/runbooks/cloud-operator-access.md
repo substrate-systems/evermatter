@@ -7,7 +7,7 @@ K3s cluster of the cellctl live suite (`infra/cellctl/tests/test_k3s_integration
 which runs their marked blocks as written. The log-canary blocks carry the same
 markers but need a real cell with search, recall and review, so they run only
 on the Cloud node. On 2026-09-28 the retired operator certificate, its
-checks, a operator-only access mint, exec and audit trail, and the log canary with its
+checks, a break-glass mint, exec and audit trail, and the log canary with its
 negative control all ran on the Cloud node as written. The routine reader's
 issue, check and revoke blocks have run only on the disposable cluster so far.
 
@@ -28,11 +28,11 @@ Use the least identity that does the job.
 - **Chart administration (the K3s admin kubeconfig, `/etc/rancher/k3s/k3s.yaml`).** Root
   only. Use it for scripted Helm and apply procedures, and for approving the
   CSRs below. Those procedures name it explicitly; nothing uses it by default.
-- **Break-glass (`exomem-operator-only access:<cell ID>:<opening ID>`).** Open it for one
+- **Break-glass (`exomem-break-glass:<cell ID>:<opening ID>`).** Open it for one
   task in one cell, for the exec that the admin kubeconfig must not make: cell
-  admission admits connect subresources only for its group, `exomem:operator-only access`.
+  admission admits connect subresources only for its group, `exomem:break-glass`.
   No binding gives that group a role. Each opening binds only its own user, in the
-  namespaces it names, to the role `exomem-operator-only access-cell`. That role allows exec
+  namespaces it names, to the role `exomem-break-glass-cell`. That role allows exec
   and the read of a pod that exec makes first, and nothing else. It reads no Secret,
   because a cell's Secret holds keys that outlive the opening. Run every other
   command of the task, every read, write and log included, as the admin kubeconfig
@@ -43,7 +43,7 @@ Use the least identity that does the job.
 
 ## Who may hold which identity
 
-The routine reader is the only identity an agent session holds. Root SSH to a node, `exomem-admin` with sudo and the admin kubeconfig are operator operator-only access, used outside any agent session. Production Ansible runs — `site.yml`, the convergence gate and the host steps of `cloud-dedicated-host.md` — log in as `exomem-admin` with become, so they run as root and are operator-only.
+The routine reader is the only identity an agent session holds. Root SSH to a node, `exomem-admin` with sudo and the admin kubeconfig are operator break-glass, used outside any agent session. Production Ansible runs — `site.yml`, the convergence gate and the host steps of `cloud-dedicated-host.md` — log in as `exomem-admin` with become, so they run as root and are operator-only.
 
 The K3s server token, agent token and etcd snapshot keys live only in root-only `0600` files on the nodes: `/etc/rancher/k3s/server-token`, `/etc/rancher/k3s/agent-token`, `/etc/rancher/k3s/join-token` and `/etc/rancher/k3s/etcd-s3.env`, and in SOPS. `config.yaml` holds none of them. Rotate them only with `infra/scripts/rotate_k3s_credentials.py`, run by the operator.
 
@@ -51,7 +51,7 @@ The metrics API grant is read-only (`get`/`list` for `metrics.k8s.io` nodes and
 pods). Use its observations with declared reservations for capacity checks;
 one sample reports current usage, not a warmed-workload or lifetime peak.
 
-The marked issue, revoke, operator-only access and canary procedures run on the node as root with shell tracing off.
+The marked issue, revoke, break-glass and canary procedures run on the node as root with shell tracing off.
 They use `k3s kubectl`, because `kubectl` is not on that node's PATH.
 Routine checks use the operator machine's `kubectl` with the reader, without a node login.
 The admin kubeconfig stays on the node; nothing below prints a private key.
@@ -329,7 +329,7 @@ Keep full chart upgrades outside the scoped deploy identity.
 
 ## Break-glass: mint a one-hour identity
 
-Use operator-only access only for a shell or another exec in a cell or scratch pod. First
+Use break-glass only for a shell or another exec in a cell or scratch pod. First
 record the reason and the cell in the operator channel. One opening reaches one
 cell. Name only the namespaces the task needs: the cell's own namespace, or a
 scratch namespace of that cell when the task reads only a scratch copy. An opening
@@ -339,7 +339,7 @@ when the task ends. Nothing standing is written.
 
 Run the mint on the node as root, from the release checkout. Set `CELL_ID` first.
 The script reads the group, the role, the TTL label, the name prefix and the TTL
-bound from the platform chart's ConfigMap `exomem-operator-only access` in
+bound from the platform chart's ConfigMap `exomem-break-glass` in
 `exomem-platform`. It asks for a one-hour certificate and checks that the signer
 gave no more. It then binds the one-cell role to the new user in each namespace
 you name. Each binding lapses once the bound (`breakGlass.maxTtlMinutes`, 55
@@ -349,7 +349,7 @@ the cell's own namespace. For a task that needs only a scratch namespace,
 create that namespace first and name it in the script's `mint` call instead, as
 the export runbook does.
 
-<!-- rehearsed: mint-operator-only access -->
+<!-- rehearsed: mint-break-glass -->
 ```bash
 : "${CELL_ID:?set CELL_ID to the cell ID}"
 BREAK_GLASS_DIR=$(bash infra/scripts/cloud_break_glass.sh mint "$CELL_ID" "exo-cell-$CELL_ID") || BREAK_GLASS_DIR=""
@@ -359,7 +359,7 @@ if [ -n "$BREAK_GLASS_DIR" ] && [ -s "$BREAK_GLASS_KUBECONFIG" ]; then
   BREAK_GLASS_USER=$(sed -n 's/^user=//p' "$BREAK_GLASS_DIR/opening")
   echo "opening=$BREAK_GLASS_USER csr=$BREAK_GLASS_CSR kubeconfig=$BREAK_GLASS_KUBECONFIG"
 else
-  echo 'operator-only access mint failed; nothing was kept' >&2
+  echo 'break-glass mint failed; nothing was kept' >&2
 fi
 ```
 
@@ -373,7 +373,7 @@ k3s kubectl --kubeconfig "$BREAK_GLASS_KUBECONFIG" -n "exo-cell-$CELL_ID" exec -
 Run everything else as the admin kubeconfig. When the task creates a scratch
 namespace, set `SCRATCH` to its name and bind the opening to it once it exists:
 
-<!-- rehearsed: bind-operator-only access -->
+<!-- rehearsed: bind-break-glass -->
 ```bash
 bash infra/scripts/cloud_break_glass.sh bind "$BREAK_GLASS_DIR" "$SCRATCH"
 ```
@@ -392,12 +392,12 @@ therefore sees one restart of the cell after the opening. To end an opening
 sooner, set the TTL label of each of its bindings to the present. The reaper does the
 rest on its next pass:
 
-<!-- rehearsed: end-operator-only access-early -->
+<!-- rehearsed: end-break-glass-early -->
 ```bash
 : "${BREAK_GLASS_USER:?set BREAK_GLASS_USER to the opening= value that the mint block printed}"
 admin() { k3s kubectl --kubeconfig "${ADMIN_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}" "$@"; }
-binding="operator-only access-${BREAK_GLASS_USER##*:}"
-label=$(admin -n exomem-platform get configmap exomem-operator-only access -o jsonpath='{.data.ttlLabel}')
+binding="break-glass-${BREAK_GLASS_USER##*:}"
+label=$(admin -n exomem-platform get configmap exomem-break-glass -o jsonpath='{.data.ttlLabel}')
 for namespace in $(admin get rolebinding --all-namespaces --field-selector "metadata.name=$binding" \
     -o jsonpath='{.items[*].metadata.namespace}'); do
   admin -n "$namespace" label rolebinding "$binding" "$label=0s" --overwrite
@@ -407,13 +407,13 @@ done
 End the task by removing the directory. The certificate stays valid until it
 expires, and the binding until its TTL, so do not copy the certificate anywhere:
 
-<!-- rehearsed: end-operator-only access -->
+<!-- rehearsed: end-break-glass -->
 ```bash
 rm -rf -- "$BREAK_GLASS_DIR"
 unset BREAK_GLASS_KUBECONFIG
 ```
 
-## Find operator-only access use in the audit log
+## Find break-glass use in the audit log
 
 The node's audit policy logs every request at Metadata level: user, groups,
 verb, resource, subresource, namespace, name and time. It records bodies only
@@ -423,25 +423,25 @@ none of those holds vault content. Logs stay on the node for 7 days (`audit.log`
 tamper-proof evidence. Record in the operator channel the CSR name and the
 lines below:
 
-<!-- rehearsed: audit-operator-only access -->
+<!-- rehearsed: audit-break-glass -->
 ```bash
 (
 set -euo pipefail
 AUDIT_LOG="${AUDIT_LOG:-/var/lib/rancher/k3s/server/logs/audit.log}"
-: "${BREAK_GLASS_CSR:?the operator-only access CSR name the mint step printed}"
-: "${BREAK_GLASS_USER:?the operator-only access user the mint step printed}"
+: "${BREAK_GLASS_CSR:?the break-glass CSR name the mint step printed}"
+: "${BREAK_GLASS_USER:?the break-glass user the mint step printed}"
 # The CSR's creation and its approval.
 grep -F '"resource":"certificatesigningrequests"' "$AUDIT_LOG" | grep -F "\"name\":\"$BREAK_GLASS_CSR\"" \
   | grep -F '"verb":"create"'
 grep -F '"resource":"certificatesigningrequests"' "$AUDIT_LOG" | grep -F "\"name\":\"$BREAK_GLASS_CSR\"" \
   | grep -F '"subresource":"approval"'
 # The opening's binding in each namespace it names.
-grep -F '"resource":"rolebindings"' "$AUDIT_LOG" | grep -F "\"name\":\"operator-only access-${BREAK_GLASS_USER##*:}\"" \
+grep -F '"resource":"rolebindings"' "$AUDIT_LOG" | grep -F "\"name\":\"break-glass-${BREAK_GLASS_USER##*:}\"" \
   | grep -F '"verb":"create"'
-# Every request made as operator-only access, exec sessions included: by any opening's
+# Every request made as break-glass, exec sessions included: by any opening's
 # identity, by anyone carrying the group, or by an admin impersonating either
 # (impersonatedUser).
-grep -F -e '"username":"exomem-operator-only access:' -e '"exomem:operator-only access"' "$AUDIT_LOG"
+grep -F -e '"username":"exomem-break-glass:' -e '"exomem:break-glass"' "$AUDIT_LOG"
 )
 ```
 
@@ -940,5 +940,3 @@ An image without shared storage refuses such a cell at startup; record that refu
 To recover the cell, roll forward to its creating release or a later one.
 To move its data to an older image instead, make a compatibility export, as "Downgrade to a release without shared storage" in `docs/deployment.md` describes.
 A cell created before that release keeps ordinary storage through every upgrade, because only its owner's conversion changes it.
-
-This static operator-only access is not time-bounded or audited by this change.

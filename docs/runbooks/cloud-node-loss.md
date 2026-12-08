@@ -6,7 +6,7 @@
 
 This applies to cells on local storage (the `exomem-cloud-local` class, TopoLVM). A cell on a Hetzner Cloud Volume never needs it: its volume survives its node. To restore such a cell from one of its backups, use [cloud operator restore](cloud-operator-restore.md).
 
-Run the `kubectl` steps as the node's admin kubeconfig, set up as the [import runbook's step 5](cloud-operator-import.md#5-stop-the-cell) does, and the host steps as root on the agent. Break-glass ([cloud operator access](cloud-operator-access.md#operator-only access-mint-a-one-hour-identity)) serves only the `opening` exec steps into a cell.
+Run the `kubectl` steps as the node's admin kubeconfig, set up as the [import runbook's step 5](cloud-operator-import.md#5-stop-the-cell) does, and the host steps as root on the agent. Break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) serves only the `opening` exec steps into a cell.
 
 ## Relocate the cells of a lost agent
 
@@ -343,5 +343,3 @@ volumes. The 300-page rebuild took about 50 s and ended at 300 chunks. Doctor
 raised the cell's memory from 265 MiB to 728 MiB at most. No real cell has
 moved between architectures yet, and the `kubectl` commands above have not run
 against a cluster.
-
-This static operator-only access is not time-bounded or audited by this change.

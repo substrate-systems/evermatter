@@ -1,6 +1,6 @@
 ---
 # Administration arrives over the company NetBird (wt0). List a CIDR only for
-# a temporary operator-only access run; the next run without it retires the rule.
+# a temporary break-glass run; the next run without it retires the rule.
 base_admin_ssh_cidrs: []
 base_administrator_authorized_keys:
   - ssh-ed25519 replace-with-operator-public-key

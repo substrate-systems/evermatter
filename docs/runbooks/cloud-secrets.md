@@ -433,7 +433,7 @@ The offline age identity may decrypt only the specific SOPS artifact needed for
 recovery. Work on a tmpfs, keep tracing disabled, use `sops exec-file`, and
 destroy the recovery environment when the operation ends. Do not copy the age
 identity onto the K3s node, into Vercel, or into Terraform state. Every
-operator-only access use must record operator, reason, ciphertext path/version, start/end
+break-glass use must record operator, reason, ciphertext path/version, start/end
 time, and the content-free verification result.
 
 ## Verify
@@ -449,5 +449,3 @@ The retired Hosted receipt collector does not authorize Cloud rotation or deploy
 
 Removing a matrix entry does not revoke a provider credential or delete a Secret.
 Use [Hosted retirement disposal](cloud-hosted-retirement.md) for the pending inventory.
-
-This static operator-only access is not time-bounded or audited by this change.
