@@ -1808,6 +1808,74 @@ def test_a_dash_prefixed_missing_environment_file_is_reported_as_skipped(
     assert _readers() == machine.new()
 
 
+def test_the_supported_user_manager_specifiers_expand_with_their_xdg_meanings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The closed specifier set follows systemd.unit(5): XDG paths, runtime, user name, uid, home and `%`."""
+    home = tmp_path / "home"
+    state, config, cache, runtime = tmp_path / "state", tmp_path / "config", tmp_path / "cache", tmp_path / "runtime"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("USER", "unit-owner")
+
+    expanded = state_move._expand_unit_specifiers("%h|%S|%E|%C|%L|%t|%u|%U|%%", unit="example")
+
+    assert expanded == f"{home}|{state}|{config}|{cache}|{state / 'log'}|{runtime}|unit-owner|{os.getuid()}|%"
+
+
+def test_the_xdg_specifiers_fall_back_to_their_default_locations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without XDG variables, `%S`, `%E`, `%C` and `%L` use the user's default basedir locations."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+
+    expanded = state_move._expand_unit_specifiers("%S|%E|%C|%L")
+
+    state = home / ".local" / "state"
+    assert expanded == f"{state}|{home / '.config'}|{home / '.cache'}|{state / 'log'}"
+
+
+def test_the_runtime_directory_specifier_refuses_when_it_has_no_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`%t` has no fallback in a user manager, so an unset runtime directory is a loud refusal."""
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+
+    with pytest.raises(service_state_binding.BindingError, match="systemd specifier %t.*unit helper"):
+        state_move._expand_unit_specifiers("%t/state", unit="helper")
+
+
+def test_the_state_home_specifier_expands_before_the_pin_is_compared(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`%S` in `Environment=` expands to the user state home before the pin is compared with the move."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    pin = machine.old()["state"]
+    cat_output = (
+        "# /user-units/exomem.service\n"
+        "[Service]\n"
+        "Environment=EVERMATTER_STATE_ROOT=%S/exomem/state\n"
+        "ExecStart=/venv/bin/exomem serve\n"
+    )
+    _systemctl_cat_only(tmp_path, {"exomem": cat_output})
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 2
+    refusal = capsys.readouterr().err
+    assert "environment pins the state root" in refusal
+    assert str(pin) in refusal
+    assert _readers() == machine.old()
+
+
 def test_systemctl_show_environment_file_paths_keep_a_literal_percent(tmp_path: Path) -> None:
     """systemd has already expanded specifiers in the `show` view: `%h` there is a filename, not a specifier."""
     literal = tmp_path / "literal%h.env"

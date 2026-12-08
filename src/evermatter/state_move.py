@@ -786,24 +786,68 @@ def _unit_value_description(context: str, value: str, unit: str) -> str:
     return f"{description} of unit {unit}" if unit else description
 
 
+def _absolute_environment_path(name: str) -> str:
+    """An XDG or HOME path only when the variable is set and absolute, as the XDG basedir rules require."""
+    value = os.environ.get(name, "")
+    return value if value and os.path.isabs(value) else ""
+
+
+def _unit_owner_home() -> str:
+    home = _absolute_environment_path("HOME")
+    if home:
+        return home
+    import pwd  # Linux-only caller; importing here keeps the module importable on Windows
+
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _user_manager_specifier(code: str, description: str) -> str:
+    """One user-manager specifier systemd.unit(5) defines for values that can carry a state path."""
+    home = _unit_owner_home()
+    state_home = _absolute_environment_path("XDG_STATE_HOME") or str(Path(home) / ".local" / "state")
+    if code == "%":
+        return "%"
+    if code == "h":
+        return home
+    if code == "S":
+        return state_home
+    if code == "E":
+        return _absolute_environment_path("XDG_CONFIG_HOME") or str(Path(home) / ".config")
+    if code == "C":
+        return _absolute_environment_path("XDG_CACHE_HOME") or str(Path(home) / ".cache")
+    if code == "L":
+        return str(Path(state_home) / "log")
+    if code == "t":
+        runtime = _absolute_environment_path("XDG_RUNTIME_DIR")
+        if runtime:
+            return runtime
+        raise service_state_binding.BindingError(
+            f"systemd specifier %t in {description} has no value because XDG_RUNTIME_DIR is not an absolute path"
+        )
+    if code == "u":
+        user = os.environ.get("USER", "")
+        if user:
+            return user
+        import pwd  # Linux-only caller; importing here keeps the module importable on Windows
+
+        return pwd.getpwuid(os.getuid()).pw_name
+    if code == "U":
+        return str(os.getuid())
+    thing = "path" if "path" in description else "value"
+    raise service_state_binding.BindingError(
+        f"unsupported systemd specifier %{code} in {description}; write the {thing} without it"
+    )
+
+
 def _expand_unit_specifiers(value: str, *, context: str = "the unit value", unit: str = "") -> str:
-    """The specifiers this command can resolve in unit-file text. Any other specifier refuses: passing it
-    through unchanged would silently read a different file or argument from the one systemd uses."""
+    """The user-manager specifiers that plausibly carry a state path; unit, instance and process
+    specifiers stay unsupported because guessing them would compare the wrong path."""
     parts, tail = [], 0
     for match in _SPECIFIER.finditer(value):
         description = _unit_value_description(context, value, unit)
         if "%" in value[tail:match.start()]:
             raise service_state_binding.BindingError(f"a bare % in {description} is not valid systemd")
-        code = match.group(0)[1]
-        if code == "%":
-            replacement = "%"
-        elif code == "h":
-            replacement = str(Path.home())
-        else:
-            thing = "path" if "path" in context else "value"
-            raise service_state_binding.BindingError(
-                f"unsupported systemd specifier %{code} in {description}; write the {thing} without it"
-            )
+        replacement = _user_manager_specifier(match.group(0)[1], description)
         parts.extend((value[tail:match.start()], replacement))
         tail = match.end()
     if "%" in value[tail:]:
