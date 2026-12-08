@@ -2011,6 +2011,11 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
      "COMPACT_METADATA_REQUIRES_RICH_KIND"),
     ("observe_memory", {"path": "_Governance/control.md", "operation": "update"}, "RESERVED_PATH"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "   "}, "INVALID_OBSERVE_INPUT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step\nsmall"}, "INVALID_COMPACT_CONTENT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step\u2028small"}, "INVALID_SEMANTIC_UNIT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep\u2028- [note] small"},
+     "AMBIGUOUS_SEMANTIC_UNIT_CONTENT"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -2023,6 +2028,8 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
     "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
+    "observation-of-blank-text", "observation-across-two-lines", "observation-split-by-a-line-separator",
+    "observation-split-into-a-second-unit",
     "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
     "record-collection-outside-the-vault-with-full-detail",
@@ -2279,12 +2286,14 @@ def test_an_evidence_save_waits_for_a_sensitivity_class_declared_before_replay(v
                   "duration": "2 weeks", "sensitivity": ["identity"]}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "tags": ["rollout"], "context": "from the review"}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "Sources/Citation standards"}),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep step #3 small"}),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": _A_RECORD_UUID,
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}),
     ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
                            "sensitivity": ["identity"]}),
 ], ids=["note-with-its-experiment-fields", "observation", "observation-of-a-title-in-a-sources-folder",
-        "record-with-a-uuid-key", "evidence-with-a-known-class"])
+        "observation-with-a-hash-inside-its-text", "record-with-a-uuid-key",
+        "evidence-with-a-known-class"])
 def test_a_valid_save_behind_the_queue_is_still_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
 ) -> None:
@@ -2408,6 +2417,57 @@ def test_a_row_update_whose_row_selector_its_command_refuses_behind_the_queue_is
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+
+@pytest.mark.parametrize(("command", "row_id"), [
+    ("record_memory", "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"),
+    ("record_memory", "flag-rollout"),
+    ("record_memory", "exomem://memory/11111111-2222-4333-8444-555555555555"),
+    ("record_memory", "exomem://queued-write/3f2a9c1e5b7d4a60"),
+    ("record_memory", '{"name": "flag-rollout"}'),
+    ("plan_memory", "flag-rollout"),
+    ("record_memory", None),
+], ids=["page-path", "plain-word", "memory-reference", "queued-write-reference", "object-of-the-wrong-keys",
+        "plan-item-plain-word", "the-rows-own-id"])
+def test_an_edit_by_an_id_that_no_row_can_carry_is_refused_behind_the_queue_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, row_id: str | None,
+) -> None:
+    """Defect: an edit that named its row by a page path, a reference or a word came back queued and failed only at
+    its replay with ITEM_NOT_FOUND. The binder finds a row by the head of its id, so such an id names no row whatever
+    the collection holds, and no earlier queued save can add one. A row's own id still queues: only its rows judge it."""
+    _writer, holder = managers
+    record = _command("record_memory")
+    if command == "plan_memory":
+        collection, changes = _planning_collection(vault), {"status": "active"}
+    else:
+        setup_ledger_collection(vault)
+        collection, changes = LEDGER_COLLECTION_PATH, {"word_count": 43}
+    real = row_id is None
+    if real:
+        _send(record, vault, {"action": "append", "collection": collection, "item": ledger_item(),
+                              "why": "record an entry"})
+        row_id = _send(record, vault, {"action": "query", "collection": collection})["rows"][0]["id"]
+    call = {"action": "update", "collection": collection, "item_id": row_id, "changes": changes,
+            "why": "correct the entry"}
+    if not real:
+        with pytest.raises(OpError) as committed:
+            _send(_command(command), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        if real:
+            queued = _send(_command(command), vault, call, scope="principal:session-b")
+            assert queued["state"] == "queued"
+        else:
+            with pytest.raises(OpError) as refused:
+                _send(_command(command), vault, call, scope="principal:session-b")
+            assert _code_and_message(refused.value) == _code_and_message(committed.value)
+            assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    if real:
+        _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
 
 
 def test_a_record_call_its_arguments_refuse_is_still_refused_when_the_egress_filter_faults(
