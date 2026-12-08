@@ -10901,7 +10901,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
             lines.append(
                 f"Open this link while signed in to Evermatter to download "
                 f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
-                "If it asks you to sign in, sign in, then open the link again.")
+                "If it asks you to sign in, sign in; if the download does not start, open the link again.")
             continue
         if h.get("next_step"):
             how = "downloads with the Evermatter command-line client on a computer with network"
