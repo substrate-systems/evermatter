@@ -829,7 +829,7 @@ class ClusterGateway:
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
     ) -> CapacityObservation: ...  # pragma: no cover
-    def node_memory(self, node: str) -> tuple[int, int, dict[str, int]]: ...  # pragma: no cover
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]: ...  # pragma: no cover
     def local_capacity_inputs(self, local: LocalStorage) -> LocalCapacityObservation: ...  # pragma: no cover
     def list_break_glass_bindings(self, role: str, ttl_label: str) -> list[OpeningBinding]: ...  # pragma: no cover
     def read_secret_value(self, namespace: str, name: str, key: str) -> str: ...  # pragma: no cover
@@ -2098,36 +2098,47 @@ async def _refuse_unfittable_image_cells(
 
     denials: dict[str, frozenset[str]] = {}
     mib = 1024 * 1024
-    for node in sorted(by_node):
-        try:
-            allocatable, reserved, cell_requests = await asyncio.to_thread(cluster.node_memory, node)
-        except Exception as error:  # noqa: BLE001 - a failed read must not undo an admitted decision
-            waiting = [cell_id for cell_id in by_node[node] if not renders_images(cell_id)]
-            logger.warning(
-                "cellctl: cannot read node %s memory; cells already rendering the image-view engine keep it, "
-                "a new selection waits for a successful read: %s",
-                node, _describe_error(error),
-            )
-            for cell_id in waiting:
-                denials[cell_id] = frozenset({"images"})
-            continue
-        free = allocatable - reserved
-        # Cells already rendering first, then by cell id: the same cells win every pass.
-        ordered = sorted(by_node[node], key=lambda cell: (not renders_images(cell), cell))
-        for cell_id in ordered:
-            base, _placement = cluster_config.base_workload_for_cell(cell_id)
-            raised = (memory_mib(base.memory_request) + IMAGE_VIEW_RAISE_MIB) * mib
-            current = cell_requests.get(cell_id, 0)
-            needed = max(0, raised - current)
-            if free >= needed:
-                free -= needed
-                continue
+
+    def hold_new_selections(node: str, reason: str) -> None:
+        """A node that cannot be assessed: rendering cells keep the engine, new selections wait."""
+        waiting = [cell_id for cell_id in by_node[node] if not renders_images(cell_id)]
+        for cell_id in waiting:
             denials[cell_id] = frozenset({"images"})
-            logger.warning(
-                "cellctl: cell %s cannot run the image-view engine: node %s has %d MiB free of %d MiB "
-                "allocatable, under the %d MiB the cell's raised request still needs",
-                cell_id, node, free // mib, allocatable // mib, needed // mib,
-            )
+        logger.warning(
+            "cellctl: cannot read node %s memory (%s); cells already rendering the image-view engine keep it, "
+            "a new selection waits for a successful read",
+            node, reason,
+        )
+
+    try:
+        fleet = await asyncio.to_thread(cluster.node_memory)
+    except Exception as error:  # noqa: BLE001 - a failed read must not undo an admitted decision
+        for node in sorted(by_node):
+            hold_new_selections(node, _describe_error(error))
+    else:
+        for node in sorted(by_node):
+            reading = fleet.get(node)
+            if reading is None:
+                hold_new_selections(node, "the node is absent from the fleet read")
+                continue
+            allocatable, reserved, cell_requests = reading
+            free = allocatable - reserved
+            # Cells already rendering first, then by cell id: the same cells win every pass.
+            ordered = sorted(by_node[node], key=lambda cell: (not renders_images(cell), cell))
+            for cell_id in ordered:
+                base, _placement = cluster_config.base_workload_for_cell(cell_id)
+                raised = (memory_mib(base.memory_request) + IMAGE_VIEW_RAISE_MIB) * mib
+                current = cell_requests.get(cell_id, 0)
+                needed = max(0, raised - current)
+                if free >= needed:
+                    free -= needed
+                    continue
+                denials[cell_id] = frozenset({"images"})
+                logger.warning(
+                    "cellctl: cell %s cannot run the image-view engine: node %s has %d MiB free of %d MiB "
+                    "allocatable, under the %d MiB the cell's raised request still needs",
+                    cell_id, node, free // mib, allocatable // mib, needed // mib,
+                )
     if not denials:
         return cluster_config
     return dataclass_replace(cluster_config, media_engine_denials=denials)

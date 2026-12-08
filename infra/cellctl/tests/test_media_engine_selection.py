@@ -321,3 +321,30 @@ async def test_an_unpinned_cell_is_left_to_the_scheduler(cell_db) -> None:
         await connection.close()
 
     assert _engines(cluster, CANARY) == "images"
+
+
+async def test_a_job_pod_of_the_same_cell_is_not_the_request_a_rerender_frees(cell_db) -> None:
+    # 1100 MiB free beside the serving pod's 512: the raise needs 1280 more and must be
+    # refused. If the 256 MiB backup Job counted as the cell's own request, the check
+    # would wrongly admit it — the Job does not stop when the cell pod restarts.
+    config = dataclasses.replace(_cluster_config(), media_engine_cell_ids={"images": (CANARY,)})
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    await _seed_cell(cell_db, CANARY, CANARY)
+    cluster = FakeClusterGateway()
+    cluster.observations[CANARY] = ClusterObservation(pv_node="node-a", pod_node="node-a")
+    try:
+        # Pass one renders the cell at its base request: too little room, so the engine
+        # is refused and the pod serves at 512 MiB without the raise.
+        cluster.node_memory_map = {"node-a": (4 * 1024**3, int(3.6 * 1024**3))}
+        await reconcile.reconcile_once(connection, cluster, FakeHetznerVolumeProvider(),
+                                       _secrets_config(), config, now=datetime(2026, 1, 1, tzinfo=UTC))
+        # Now the node tightens: 1100 MiB free beside the cell, plus a 256 MiB Job of the same cell.
+        other = 4 * 1024**3 - 1100 * 1024**2 - 512 * 1024**2 - 256 * 1024**2
+        cluster.node_memory_map = {"node-a": (4 * 1024**3, other)}
+        cluster.node_memory_job_pods = [(CANARY, "node-a", 256)]
+        await reconcile.reconcile_once(connection, cluster, FakeHetznerVolumeProvider(),
+                                       _secrets_config(), config, now=datetime(2026, 1, 2, tzinfo=UTC))
+    finally:
+        await connection.close()
+
+    assert _engines(cluster, CANARY) is None

@@ -1311,36 +1311,43 @@ class ClusterClient:
 
     # -- capacity (D9): Kubernetes-native, never a Hetzner server id --
 
-    def node_memory(self, node: str) -> tuple[int, int, dict[str, int]]:
-        """One node's memory: (allocatable bytes, reserved bytes, {cell_id: request bytes}).
+    def node_memory(self) -> dict[str, tuple[int, int, dict[str, int]]]:
+        """Fleet memory by node: (allocatable bytes, reserved bytes, {cell_id: serving request bytes}).
 
-        Reserved counts every live pod the scheduler placed on the node. Only this
-        node's pods are listed, paged with a timeout: a fleet-wide census costs the
-        check the fleet's whole pod count. The accounting is `effective_pod_requests`,
-        the same rule the capacity observation publishes.
+        One node list and one paged fleet-wide pod list, grouped in memory — the module's
+        rule is one list per kind for the whole fleet, never a read per cell or per node.
+        Terminal phases are dropped server-side by the field selector. Every placed pod
+        counts as reserved whatever it runs; a cell's own request — the memory a re-render
+        frees — counts only its serving pods, never its Jobs: a backup or restore Job does
+        not stop when the cell's pod restarts, so it must not read as free headroom.
         """
-        node_obj = self._core.read_node(node, _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
-        resources = (node_obj.status.allocatable if node_obj.status else {}) or {}
-        allocatable = int(quantity(resources.get("memory", "0")))
-        reserved = 0
-        cells: dict[str, int] = {}
+        nodes: dict[str, list] = {}
+        for node in self._core.list_node(_request_timeout=NODE_MEMORY_REQUEST_SECONDS).items:
+            resources = (node.status.allocatable if node.status else {}) or {}
+            nodes[node.metadata.name] = [int(quantity(resources.get("memory", "0"))), 0, {}]
         continuation = None
         while True:
             response = self._core.list_pod_for_all_namespaces(
-                field_selector=f"spec.nodeName={node}", limit=500, _continue=continuation,
+                field_selector="status.phase!=Succeeded,status.phase!=Failed",
+                limit=500, _continue=continuation,
                 _request_timeout=NODE_MEMORY_REQUEST_SECONDS)
             for pod in response.items:
                 if pod.status and pod.status.phase in {"Succeeded", "Failed"}:
                     continue
+                node = pod.spec.node_name
+                if not node or node not in nodes:
+                    continue
                 _cpu, memory = effective_pod_requests(pod)
-                reserved += int(memory)
+                memory = int(memory)
+                nodes[node][1] += memory
                 cell_id = cell_id_from_namespace(pod.metadata.namespace)
-                if cell_id:
-                    cells[cell_id] = cells.get(cell_id, 0) + int(memory)
+                if cell_id and JOB_KIND_LABEL not in (pod.metadata.labels or {}):
+                    cells = nodes[node][2]
+                    cells[cell_id] = cells.get(cell_id, 0) + memory
             continuation = response.metadata._continue if response.metadata else None
             if not continuation:
                 break
-        return allocatable, reserved, cells
+        return {name: (allocatable, reserved, cells) for name, (allocatable, reserved, cells) in nodes.items()}
 
     def capacity_inputs(
         self, *, csi_driver: str, shared_policy: SharedWorkerPolicy | None = None
