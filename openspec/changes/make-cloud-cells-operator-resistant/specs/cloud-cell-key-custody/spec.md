@@ -4,7 +4,7 @@
 
 Each Cloud cell SHALL have one cell root key, generated for that cell and used by no other cell.
 
-A content key is a key that decrypts the cell's content without any other tenant-held key. Every content key SHALL be derived from the cell root key or wrapped by it. That covers the volume passphrase in standard mode, the inner-layer key in tenant-locked mode, the backup repository password (in tenant-locked mode wrapped by the root through its escrow), the media key bundle and any later key that decrypts content. No content key SHALL be wrapped only by a platform-wide key.
+A content key is a key that decrypts the cell's content without any other tenant-held key. Every content key SHALL be derived from the cell root key or wrapped by it. That covers the volume passphrase in standard mode, the inner-layer key in tenant-locked mode, the media key bundle and any later key that decrypts content. No content key SHALL be wrapped only by a platform-wide key. The backup repository password is outside this rule, because each cell generates its own.
 
 An infrastructure key is a per-cell key that decrypts only the ciphertext of a tenant-held inner layer. A tenant-locked cell's outer volume passphrase is one, and it MAY be wrapped under the platform master key. No key of either kind SHALL be shared between cells.
 

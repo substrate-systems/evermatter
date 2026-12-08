@@ -71,9 +71,10 @@ cellctl mints a 256-bit cell root key in standard mode. In tenant-locked mode th
 
 - the volume passphrase, in standard mode;
 - the inner-layer key, in tenant-locked mode;
-- the restic repository password: in standard mode cellctl derives or wraps it, and in tenant-locked mode the cell generates it and the root wraps it through the escrow of `contain-cloud-controller-compromise` D5;
 - the media key bundle of `add-cloud-media-store`;
 - any later key that decrypts content.
+
+The restic repository password is outside this hierarchy: each cell generates its own in both modes and keeps it out of controller custody (`contain-cloud-controller-compromise` D5).
 
 Wrapping uses AES-256-GCM, with the cell ID, purpose and version as additional data. This is the shape that backup keys already use. A tenant-locked cell's outer volume passphrase is an infrastructure key; cellctl keeps it per cell, wrapped under the platform master key, as in standard mode.
 
@@ -367,7 +368,7 @@ This subsection sets the unlock methods, recovery and re-key of the tenant lock.
 | Password check record | the 32-byte Ed25519 public key of the check key pair |
 | Password check message | the UTF-8 label `evermatter/lock/v1/password-check`, `00`, the challenge's 32 random bytes, the cell ID as 16 ASCII bytes, the ASCII operation `password_unlock`. The platform stores the challenge with the tenant, the session, the cell, the operation and an expiry, and verifies a signature only against a row that matches the requesting session and cell, once |
 | Ed25519 and age keys | the 32-byte HKDF output is the RFC 8032 private seed; an age identity takes the 32 bytes as its X25519 scalar, written as an `AGE-SECRET-KEY-1` string by the age rules |
-| Content key labels | exactly `evermatter/lock/v1/content/inner-layer` and `evermatter/lock/v1/content/media-bundle` in version 1; the backup repository password has no label, because each cell generates its own and the root wraps it through the escrow of `contain-cloud-controller-compromise` D5; a new purpose needs a design change and new vectors |
+| Content key labels | exactly `evermatter/lock/v1/content/inner-layer` and `evermatter/lock/v1/content/media-bundle` in version 1; the backup repository password has no label, because each cell generates its own in both modes (`contain-cloud-controller-compromise` D5); a new purpose needs a design change and new vectors |
 | Content key use | the inner-layer key is the 64 lowercase hex characters of the output, used as a passphrase with no trailing newline; the media bundle key is the 32 bytes used as an AES-256-GCM key; the inner layer's cipher and key size come from task 5.2's rehearsal and do not change these bytes |
 
 - *Key version.* The root key version is the root's generation within its cell: an unsigned 32-bit integer that starts at 1 and is stored beside the key-check value as `root_key_version`. It is not the mode statement's generation counter, which Substrate raises when it signs a new statement. Every wrap, the key-check value, the ceremony key and the derived content keys of one root use the same value. It is 1 in version 1, because a re-key moves the vault to a new cell with a new root. The label's `v1` and the envelope's format byte carry the format, so this number never does. The node agent takes the version from the client inside the unlock channel's encrypted envelope, never from controller state. The HPKE suite, the envelope's plaintext layout and the context bytes that bind the cell, operation, attempt and expiry belong to the unlock channel, not to this wrap contract: task 5.2 fixes them, and they join the vectors of task 5.21 before any node agent is built.
