@@ -386,15 +386,19 @@ A fetch whose final response is audio SHALL be allowed up to six redirects. Ever
 
 ### Requirement: Fetches are bounded
 
-Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents, each running one job at a time. A vault SHALL hold at most five open jobs, and a further call SHALL answer busy with a retry hint. The service SHALL enforce the size before and during the transfer. On Cloud a grant job SHALL take the small lane before the broker call and upgrade in place on a large head.
+Each vault SHALL have a small lane for pages and documents up to 25 MiB and a large lane for audio and larger documents, each running one job at a time. A vault SHALL hold at most five open jobs, and a further call SHALL answer busy with a retry hint. The service SHALL enforce the size before and during the transfer. On Cloud a vault SHALL cap its in-flight broker calls at two whatever their kind, and a job SHALL take the small or large lane only at the head, for the in-cluster copy.
 
 #### Scenario: A sixth link
 - **WHEN** a vault holds five open jobs and the agent saves another link
 - **THEN** the call answers busy with a retry hint
 
 #### Scenario: A burst of link saves on Cloud
-- **WHEN** a vault's jobs hold one small lane and one large lane and another job is ready to call the broker
-- **THEN** the job waits in its own thread inside the grant's window and saves when a lane frees, rather than holding another broker slot
+- **WHEN** a vault's jobs hold both in-flight broker calls and another job is ready to call the broker
+- **THEN** the job waits in its own thread inside the grant's window and calls when one frees, rather than holding another broker slot
+
+#### Scenario: A podcast and a page in one vault on Cloud
+- **WHEN** a vault's podcast download is in progress and the agent saves a page in the same vault
+- **THEN** the page save completes while the download continues
 
 ### Requirement: The gateway signs an acquire grant for each Cloud fetch
 

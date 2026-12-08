@@ -316,6 +316,32 @@ def test_a_cell_saves_an_article_through_the_broker(cell, broker, origin, upload
     assert broker.acquisition.pools.in_use == {"small": 0, "large": 0}
 
 
+@_needs_trafilatura
+def test_a_page_save_completes_while_the_vaults_podcast_download_is_in_progress(cell, broker, origin, upload_env):
+    """The lane covers only the in-cluster copy: a large download in flight never blocks a page save in the same vault."""
+    big = acquisition_policy.SMALL_LANE_BYTES + 1
+    origin.serve("/episode", ARTICLE, content_type="audio/mpeg", declared_length=big)
+    origin.serve("/article", ARTICLE)
+    hold = threading.Event()
+    origin.body_holds["/episode"] = hold
+    episode_url = origin.url("/episode")
+    cell.sign(episode_url)
+    podcast = threading.Thread(
+        target=_save, args=(upload_env, {"title": "Episode", "url": episode_url}), daemon=True)
+    podcast.start()
+    deadline = time.monotonic() + 20
+    while broker.acquisition.pools.in_use["large"] < 1 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert broker.acquisition.pools.in_use["large"] == 1  # the podcast download is in progress mid-stream
+
+    cell.sign(origin.url("/article"))
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved"
+    hold.set()
+    podcast.join(30)
+
+
 def test_an_origin_throttle_reaches_the_cell_as_a_retry_hint(cell, origin, upload_env):
     origin.serve("/slow", b"", status=429, headers={"Retry-After": "120"})
     cell.sign(origin.url("/slow"))

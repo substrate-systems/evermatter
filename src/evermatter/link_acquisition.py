@@ -190,6 +190,9 @@ class Acquirer:
         self._stop = threading.Event()
         self._small = threading.Semaphore(1)
         self._large = threading.Semaphore(1)
+        #: In-flight broker calls, whatever their kind: the old lane bound, so one vault's burst
+        #: cannot take the fleet's broker slots. The lanes themselves gate only the copies.
+        self._broker_calls = threading.Semaphore(2)
         #: Open jobs by id, with the event that a closing job sets.
         self._open: dict[str, threading.Event] = {}
         #: The open job of each canonical address and owner, so a repeat call joins it.
@@ -813,16 +816,12 @@ class _Job:
     def _fetch_in_lane(self, scratch: Path) -> _Fetched | None:
         """Fetch once the job holds its lane. A response too big for the small lane fetches again in the large lane.
 
-        The grant path takes the small lane before the broker call: one vault's in-flight broker
-        fetches cap at the old lane bound — one small, plus the one it upgraded to large — so a burst
-        of saves from one vault cannot take the fleet's broker slots. The wait sits in the job's own
-        thread inside the grant's window and never fails busy.
+        The grant path holds no lane while the broker fetches: the broker-call cap in `_through_broker`
+        bounds one vault's in-flight calls whatever their kind, and the small or large lane is taken
+        only at the head, for the in-cluster copy — as on the personal path, a podcast download never
+        blocks a page save in the same vault.
         """
         if self.record["grant"] is not None:
-            held = self._take_lane("small")
-            if held is None:
-                return None  # the service is stopping: the open record fetches again at the next start
-            self.held = held
             try:
                 return self._fetch(scratch)
             finally:
@@ -886,6 +885,20 @@ class _Job:
                 stop=stop, gate=gate, hop_gate=self._hop)
         return _Fetched(staged, chosen["row"], chosen["headers"], self.reservation)
 
+    def _take_broker_call(self) -> bool:
+        """Wait for one of the vault's two in-flight broker calls in the job's thread; False when the acquirer stops.
+
+        The wait answers `busy` only when the grant's own window ran out — full lanes never end the job early.
+        """
+        deadline = self._grant_deadline()
+        while not self.acquirer._broker_calls.acquire(timeout=0.2):
+            if self.acquirer.stopped:
+                return False
+            if deadline is not None and time.monotonic() >= deadline:
+                raise artifacts.SafeFetchError(
+                    "SAFE_FETCH_FAILED", "the grant's window ended while the job waited for a broker call", cause="busy")
+        return True
+
     def _through_broker(self, scratch: Path, gate: Callable[[artifacts.FetchResponse], int | None]) -> artifacts.StagedArtifact:
         """Present the job's grant once. The broker fetches under it: the site-policy reads and the narrow retries are its own."""
         from . import cloud_artifact_transport
@@ -894,6 +907,8 @@ class _Job:
         if grant["presented"]:
             # A restart ended the grant's only use; presenting it again would be refused as a replay.
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the grant was used before a restart", cause="restarted")
+        if not self._take_broker_call():
+            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled")
         self._note(grant={**grant, "presented": True})
         try:
             return cloud_artifact_transport.stage_cloud_acquisition(
@@ -906,6 +921,8 @@ class _Job:
                 # The broker never fetches a page whose site reserves its pages, whatever the cell's column says.
                 raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "") from error
             raise
+        finally:
+            self.acquirer._broker_calls.release()
 
     def _reserved(self, reservation: policy.Reservation) -> None:
         """What a reservation does is the deployment column's own pack data; the broker reads the same value."""
@@ -955,16 +972,16 @@ class _Job:
         size = int(declared) if declared.isascii() and declared.isdigit() else None
         needs_large = (size or row.max_bytes) > policy.SMALL_LANE_BYTES
         if self.record["grant"] is not None:
-            # A grant is single-use, so the response cannot be fetched again: the job took the small
-            # lane before the call went to the broker, and upgrades in place — while the broker holds
-            # the response open — only when the head names a large body.
-            if needs_large:
-                upgraded = self._take_lane("large")  # releases the small lane once the large is held
-                if upgraded is None:
-                    raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled")
-                self.held = upgraded
-                self.lane = "large"
-                self._note(lane="large")
+            # A grant is single-use, so the response cannot be fetched again: the lane is taken in
+            # place here at the head and covers only the in-cluster copy — the broker has already
+            # fetched the body, so a podcast download never held a lane while it streamed.
+            lane = "large" if needs_large else "small"
+            held = self._take_lane(lane)  # releases a retry's earlier lane once the new one is held
+            if held is None:
+                raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled")
+            self.held = held
+            self.lane = lane
+            self._note(lane=lane)
         elif needs_large and self.lane != "large":
             raise _NeedsLargeLane
         state.update(row=row, headers=dict(response.headers))
