@@ -162,6 +162,49 @@ def warm(vault: Path) -> dict:
     }
 
 
+def converge(vault: Path, since: str, *, bound: float = 30 * 60, poll: float = 5.0) -> dict:
+    """Wait until the serving store's copied views, derived rows and first whole-vault sweep agree.
+
+    This is a readiness check over the product's own state, never a write: the server running beside it does
+    the reconciliation. ``since`` is the UTC second before that server started, in the same ISO form the
+    importer records for its sweep, so a sweep record copied with the store cannot pass for this copy's one.
+    """
+    from exomem.collection_store import connection, edit_back
+    from exomem.vault_store import read
+
+    started = time.monotonic()
+    target = connection.store_path(vault)
+    last = {}
+    while True:
+        with sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=30) as store:
+            sweep = read.unowned_sweep(store)
+            counts = {
+                name: store.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
+                for name in ("store_projection_queue", "store_derivation_queue")
+            }
+            counts["pending_views"] = store.execute(
+                "SELECT count(*) FROM projection_state WHERE state='pending'"
+            ).fetchone()[0]
+            changed = 0
+            after = ""
+            while True:
+                found, after = edit_back.changed_views(store, vault, after=after)
+                changed += len(found)
+                if after is None:
+                    break
+            counts["changed_views"] = changed
+        waiting = {
+            "sweep": sweep.get("at", "") < since,
+            **{name: bool(count) for name, count in counts.items()},
+        }
+        last = {"sweep_at": sweep.get("at"), **counts}
+        if not any(waiting.values()):
+            return {"seconds": round(time.monotonic() - started, 1), **last}
+        if time.monotonic() - started >= bound:
+            raise SystemExit(f"the served store did not converge in {bound:g} s: {last}")
+        time.sleep(poll)
+
+
 def write_seed(vault: Path, out: Path) -> dict:
     """Copy the copy's serving semantic index and its active pointer into ``out/state/<dir>/``, as a seed reads it."""
     from exomem import index_paths, state_paths
@@ -222,6 +265,8 @@ def main(argv: list[str]) -> dict:
         return seed(vault_path, Path(rest[0]), Path(rest[1]))
     if command == "warm":
         return warm(vault_path)
+    if command == "converge":
+        return converge(vault_path, rest[0])
     if command == "build-seed":
         earlier, out = rest
         return build_seed(vault_path, Path(earlier) if earlier else None, Path(out))

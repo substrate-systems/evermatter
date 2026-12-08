@@ -30,6 +30,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refuse_unsafe_out_dir
@@ -359,6 +360,32 @@ def _mint(work: Path, arm_env: dict):
     return minter(REPO_ROOT, work, arm_env)
 
 
+def converge_served_copy(vault: Path, unit, arm_env: Mapping[str, str] | None) -> dict:
+    """Let the product server reconcile a copied store once, before the prepared baseline is kept.
+
+    The copied Records store and the frozen projection files come from different custodies. Only the serving
+    store thread, view publication and the store-mode importer reach their fixed point; this starts the
+    product's own server, waits for that state through ``state_side.converge``, and stops it again. The
+    measurement server then runs without the periodic watcher sweep: the sealed copy has no outside edits
+    for it to import, while its completed sweep marker is itself a store write.
+    """
+    env = unit.environment(arm_env)
+    since = datetime.now(UTC).isoformat(timespec="seconds")
+    with loopback_mcp(
+        vault.parent,
+        REPO_ROOT,
+        _mint(vault.parent, env),
+        remote_owner=True,
+        arm_env=env,
+    ):
+        return state.side(vault.parent, "converge", str(vault), since, arm_env=env)
+
+
+def measurement_env(unit, arm_env: Mapping[str, str] | None) -> dict[str, str]:
+    """The measurement server's unit environment, with no periodic watcher sweep across the sealed copy."""
+    return {**unit.environment(arm_env), "EXOMEM_DISABLE_FILE_WATCHER": "1"}
+
+
 @contextlib.contextmanager
 def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
     """Run the arm's coordinator and server for one call, settled, and yield what its sessions use.
@@ -372,9 +399,9 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
         loopback_mcp(
             work,
             REPO_ROOT,
-            _mint(work, unit.environment(arm["env"])),
+            _mint(work, measurement_env(unit, arm["env"])),
             remote_owner=True,
-            arm_env=unit.environment(arm["env"]),
+            arm_env=measurement_env(unit, arm["env"]),
         ) as config,
     ):
         record_["warm_seconds"] = asyncio.run(wait_until_warm(ask_over(config)))
@@ -607,7 +634,7 @@ def run_arm(
         for name in ("work", "golden"):
             shutil.rmtree(arm_dir / name, ignore_errors=True)
         print(f"arm {arm['code']}: preparing the working copy", flush=True)
-        made = state.prepare(arm_dir, inputs, arm["env"])
+        made = state.prepare(arm_dir, inputs, arm["env"], settle=converge_served_copy)
         made["work_bytes"] = state.disk_bytes(arm_dir / "work")
         made["golden_bytes"] = state.disk_bytes(arm_dir / "golden")
         _write(prepared, made)
