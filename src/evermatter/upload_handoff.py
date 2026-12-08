@@ -242,8 +242,8 @@ def wait_for_save(vault_root: Path, ticket_key: str, *, code: str, reason: str) 
     The retry wording follows the session's own: a read of the session retries a parked save, and the server
     also retries one that waits only for a busy or warming vault.
     """
-    retry = ("The server retries the save itself until the upload expires; running the `check` step also retries "
-             "it." if upload_sessions.retries_itself(code) else
+    retry = ("The server keeps every byte until the upload expires; running the `check` step retries the save, "
+             "including after a restart." if upload_sessions.retries_itself(code) else
              "Run the `check` step to retry the save once its reason is resolved; the server keeps every byte "
              "until the upload expires.")
     _change_status(vault_root, status_name(ticket_key), lambda record: (
