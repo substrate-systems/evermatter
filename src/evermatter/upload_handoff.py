@@ -508,7 +508,7 @@ def prepare_upload(
     base_url: str | None = None, max_bytes: int | None = None, import_identity: str | None = None,
     size_bytes: int | None = None, filename: str | None = None, held_only: bool = False,
     destination: Mapping[str, str | None] | None = None, description: str | None = None,
-    others: tuple[int, ...] = (), others_charged: int = 0, batch_hold_limit: int | None = None,
+    others: tuple[int, ...] = (), others_charged: int = 0, batch_in_parts: bool = False,
 ) -> dict:
     """Issue one upload handoff; the caller's current session owns its result.
 
@@ -632,7 +632,7 @@ def prepare_upload(
         await asyncio.to_thread(
             _admit_issue, vault_root, binding, size_bytes, limit, others,
             held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None,
-            batch_hold_limit=batch_hold_limit)
+            part_sent=resumable or batch_in_parts)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
@@ -706,6 +706,7 @@ def prepare_upload(
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"size_bytes": size_bytes} if resumable else {}),
                 **({"hold": True} if resumable_hold else {}),
+                **({"part_sent": True} if resumable or batch_in_parts else {}),
                 **({"declared_file": {"size_bytes": size_bytes, "filename": filename}}
                    if size_bytes is not None and not resumable else {}),
                 **({"destination": saved_to} if saved_to is not None else {}),
@@ -796,8 +797,7 @@ def prepare_batch(
     from . import media_store
 
     charged = media_store.allowance_charges(vault_root, lane, [(item["filename"], item["size_bytes"]) for item in items])
-    batch_hold_limit = cap if any(
-        item["size_bytes"] > limit and not cloud and max_bytes is None for item in items) else None
+    batch_in_parts = any(item["size_bytes"] > limit and not cloud and max_bytes is None for item in items)
     issued: list[dict] = []
     try:
         for index, item in enumerate(items):
@@ -807,7 +807,7 @@ def prepare_batch(
                 destination=None if destination is None else {**destination, "description": item.get("description")},
                 description=None if destination is not None else item.get("description"),
                 others=tuple(sizes[:index] + sizes[index + 1:]),
-                others_charged=sum(charged) - charged[index], batch_hold_limit=batch_hold_limit))
+                others_charged=sum(charged) - charged[index], batch_in_parts=batch_in_parts))
     except BaseException as error:
         for reply in issued:
             revoke_ticket(vault_root, reply["token"])
@@ -909,15 +909,15 @@ def ticket_limit(max_bytes: int | None = None) -> int:
 
 def _admit_issue(
     vault_root: Path, binding: str, size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
-    held: bool, session: bool = False, saves_on_arrival: bool = False, batch_hold_limit: int | None = None,
+    held: bool, session: bool = False, saves_on_arrival: bool = False, part_sent: bool = False,
 ) -> None:
     """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
 
     The floor applies with or without a declared size; the quota needs the size and only a send that ends as a
     held file meets it. The refusals are the ones the send would meet, so the agent hears them before any byte moves.
     ``limit`` is the ticket's own limit; a held resumable ``session`` holds under the session limit instead, as its
-    commit does. A batch that holds a resumable file passes that session limit as ``batch_hold_limit``, because the
-    batch's files are admitted together under the largest lane they use. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
+    commit does. ``part_sent`` says that this ticket or another ticket of its batch sends a file in parts, so the
+    held bytes share the session cap. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
     original stays on the volume. The quota does so only for files that stay held together: a ticket that saves on
     arrival releases its hold with a save that succeeds, so its send meets the quota alone.
     """
@@ -928,8 +928,8 @@ def _admit_issue(
         held_together = () if saves_on_arrival else others
         refusal = held_uploads.quota_refusal(
             vault_root, binding, size_bytes + sum(held_together),
-            held_uploads.hold_limit(session=session, ticket_max_bytes=batch_hold_limit or limit),
-            count=1 + len(held_together))
+            held_uploads.hold_limit(session=session, ticket_max_bytes=limit),
+            count=1 + len(held_together), part_sent=part_sent)
         if refusal is not None:
             raise ValueError(f"{refusal.code}: {refusal.reason}")
 

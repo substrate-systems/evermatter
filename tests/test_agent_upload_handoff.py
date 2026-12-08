@@ -855,7 +855,7 @@ def test_cancelling_a_restored_hold_releases_only_its_session_quota(upload_env):
         with pytest.raises(held_uploads.HeldUploadError, match="no redeemable"):
             held_uploads._cancel(vault, reference)
         assert held_uploads.restore(vault, claimed)
-        with pytest.raises(held_uploads.HeldUploadError, match="too many uploads"):
+        with pytest.raises(held_uploads.HeldUploadError, match="bytes in all"):
             held_uploads.hold(vault, BytesIO(data), lane="source", filename="next.txt",
                               content_type="text/plain", max_bytes=len(data))
         assert held_uploads._cancel(vault, reference) == len(data)
@@ -898,7 +898,7 @@ def test_failed_cancellation_keeps_payload_ownership_and_quota_beyond_expiry(upl
                               content_type="text/plain", max_bytes=32,
                               secret=reference[len(held_uploads.HELD_SCHEME):])
         assert marker.exists() and payload.read_bytes() == data
-        with pytest.raises(held_uploads.HeldUploadError, match="too many uploads"):
+        with pytest.raises(held_uploads.HeldUploadError, match="bytes in all"):
             held_uploads.hold(vault, BytesIO(data), lane="source", filename="next.txt",
                               content_type="text/plain", max_bytes=len(data))
         monkeypatch.setattr(Path, "unlink", original_unlink)

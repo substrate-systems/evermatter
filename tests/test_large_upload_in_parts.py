@@ -93,6 +93,20 @@ def _ask(arguments: dict, data: bytes, filename: str = "recording.bin") -> dict:
     return asyncio.run(ask())
 
 
+def _ask_batch(files: list[Path], arguments: dict) -> dict:
+    """The `upload_files` batch reply for local files, asked over MCP as an agent asks."""
+    async def ask():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return (await client.call_tool("upload_files", {
+                **arguments,
+                "uploads": [{"filename": path.name, "size_bytes": path.stat().st_size,
+                             "expected_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                            for path in files],
+            })).structured_content
+
+    return asyncio.run(ask())
+
+
 def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
     """Ask `upload_files` for `path`, run the reply's open, send and check lines, and return the reply and receipt."""
     *_, receiver = upload_env
@@ -306,6 +320,45 @@ def _park_save_on_arrival(upload_env, monkeypatch, listener, original):  # noqa:
         assert state["state"] not in ("committed", "failed") and time.monotonic() < deadline, state
         time.sleep(0.05)
     return reply, steps, session
+
+
+@needs_shell
+def test_a_batch_with_a_part_sent_file_sends_its_one_shot_file(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a mixed batch admitted under the session cap whose small send then refuses under the request cap."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    large = tmp_path / "large.bin"
+    large.write_bytes(_DATA)
+    small = tmp_path / "small.txt"
+    small.write_bytes(b"small")
+    reply = _ask_batch([large, small], {"lane": "evidence"})
+    assert "tickets" in reply, reply
+
+    with _listening(receiver) as listener:
+        large_ticket, small_ticket = reply["tickets"]
+        large_steps = {step["step"]: step for step in large_ticket["next"]}
+        opened = _shell(large_steps["open"]["shell"], listener, token=large_ticket["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        _shell(large_steps["send"]["shell"], listener, file=str(large), **session)
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(large_steps["check"]["shell"], listener, **session)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+        large_receipt = state["receipt"]
+        assert large_receipt["state"] == "held"
+
+        small_steps = {step["step"]: step for step in small_ticket["next"]}
+        sent = _shell(small_steps["send"]["shell"], listener, token=small_ticket["token"], file=str(small))
+        small_receipt = json.loads(sent)
+
+    assert small_receipt["state"] == "held"
+    with principal.request_scope(who):
+        saved = commands.op_preserve_artifacts(
+            vault, scope="Case", category="Recordings",
+            files=[large_receipt["file"], small_receipt["file"]])
+    assert [row["outcome"] for row in saved["files"]] == ["stored", "stored"]
+    assert {row["hash"] for row in saved["files"]} == {
+        hashlib.sha256(_DATA).hexdigest(), hashlib.sha256(b"small").hexdigest()}
 
 
 @needs_shell

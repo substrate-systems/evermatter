@@ -192,10 +192,11 @@ def _sweep(store: Path, now: float) -> None:
             _remove(leftover)
 
 
-def _usage(store: Path, binding: str) -> tuple[int, int]:
-    """Live holds and held bytes of one binding, after a sweep."""
+def _usage_state(store: Path, binding: str) -> tuple[int, int, bool]:
+    """Live holds and held bytes of one binding after a sweep, and whether one came in parts."""
     count = 0
     size = 0
+    part_sent = False
     for meta_path in store.glob("*.json"):
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -204,10 +205,23 @@ def _usage(store: Path, binding: str) -> tuple[int, int]:
             ):
                 continue
             size += int(record.get("size") or 0)
+            part_sent = part_sent or record.get("part_sent") is True
         except (OSError, ValueError, KeyError, TypeError):
             continue
         count += 1
+    return count, size, part_sent
+
+
+def _usage(store: Path, binding: str) -> tuple[int, int]:
+    """Live holds and held bytes of one binding, after a sweep."""
+    count, size, _part_sent = _usage_state(store, binding)
     return count, size
+
+
+def _pending_state(store: Path, binding: str) -> tuple[int, int, bool]:
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        return _usage_state(store, binding)
 
 
 def pending_count(store: Path, binding: str) -> tuple[int, int]:
@@ -217,9 +231,8 @@ def pending_count(store: Path, binding: str) -> tuple[int, int]:
     waiting until the next writer sweeps them, and reads can race a mid-write
     record — so this takes the FileLock and sweeps first, as `hold`/`redeem` do.
     """
-    with FileLock(store / ".lock"):
-        _sweep(store, _now())
-        return _usage(store, binding)
+    count, size, _part_sent = _pending_state(store, binding)
+    return count, size
 
 
 def hold_limit(*, session: bool, ticket_max_bytes: int | None = None) -> int:
@@ -238,32 +251,56 @@ def hold_limit(*, session: bool, ticket_max_bytes: int | None = None) -> int:
     return ticket_max_bytes
 
 
-def quota_refusal(vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1) -> HeldUploadError | None:
-    """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
+def _quota_cap(limit: int, part_sent: bool) -> int:
+    """The held-bytes cap: the session cap once a part-sent file is involved, otherwise the ticket's own."""
+    if part_sent:
+        from . import upload_sessions
 
-    A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
-    ``limit`` is the `hold_limit` of the ticket's kind, which the session's held total shares. Files that are held
-    together meet the cap on all held bytes at once, so a batch of ``count`` files is checked as a whole.
-    """
-    held_count, held_bytes = pending_count(_store(vault_root), binding)
-    if held_count + count > HOLD_MAX_COUNT or held_bytes + size > limit:
-        return _quota(batch=(count, size, limit) if count > 1 else None)
+        return upload_sessions.max_bytes_from_env()
+    return limit
+
+
+def _quota_refusal(
+    held_count: int, held_bytes: int, held_part_sent: bool,
+    size: int, limit: int, *, count: int = 1, part_sent: bool = False,
+) -> HeldUploadError | None:
+    cap = _quota_cap(limit, part_sent or held_part_sent)
+    if held_count + count > HOLD_MAX_COUNT or held_bytes + size > cap:
+        return _quota(count=count, size=size, limit=cap, held_count=held_count, held_bytes=held_bytes)
     return None
 
 
-def _quota(*, batch: tuple[int, int, int] | None = None) -> HeldUploadError:
-    """The refusal for a session at its hold quota; a batch's refusal names the cap on the files held together."""
-    if batch is None:
-        return HeldUploadError(
-            "HELD_UPLOAD_QUOTA",
-            "this session holds too many uploads; redeem or let some expire first",
-        )
-    count, size, limit = batch
-    return HeldUploadError(
-        "HELD_UPLOAD_QUOTA",
-        f"these {count} files, {size:,} bytes together, do not fit what one session holds at once: at most "
-        f"{HOLD_MAX_COUNT} files and {limit:,} bytes in all. Redeem or let held uploads expire, or ask for fewer files",
-    )
+def quota_refusal(
+    vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1, part_sent: bool = False,
+) -> HeldUploadError | None:
+    """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
+
+    A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
+    ``limit`` is the `hold_limit` of the ticket's kind. Once the binding holds or is issued a part-sent file, the
+    held bytes share the session cap; otherwise they share that ticket limit. Files held together meet the cap as a whole.
+    """
+    held_count, held_bytes, held_part_sent = _pending_state(_store(vault_root), binding)
+    return _quota_refusal(
+        held_count, held_bytes, held_part_sent, size, limit, count=count, part_sent=part_sent)
+
+
+def _quota(*, count: int, size: int, limit: int, held_count: int, held_bytes: int) -> HeldUploadError:
+    """The refusal for a session at its hold quota, naming whether the count or the bytes are the cause."""
+    if held_count + count > HOLD_MAX_COUNT:
+        if count == 1:
+            reason = (f"this session already holds {held_count} files; one more would pass its hold quota of at most "
+                      f"{HOLD_MAX_COUNT} files. Redeem or let some expire first")
+        else:
+            reason = (f"these {count} files would bring this session past its hold quota of at most {HOLD_MAX_COUNT} "
+                      f"files; it already holds {held_count}. Redeem or let held uploads expire, or ask for fewer files")
+    elif count == 1:
+        reason = (f"this session already holds {held_bytes:,} bytes; this file's {size:,} bytes would pass its hold "
+                  f"quota of at most {limit:,} bytes in all. Redeem or let held uploads expire, or ask for fewer files")
+    else:
+        reason = (f"this session already holds {held_bytes:,} bytes; these {count} files, {size:,} bytes together, "
+                  f"would pass its hold quota of at most {limit:,} bytes in all. Redeem or let held uploads expire, "
+                  "or ask for fewer files")
+    return HeldUploadError("HELD_UPLOAD_QUOTA", reason)
 
 
 def _write_record(store: Path, key: str, record: dict) -> None:
@@ -305,6 +342,7 @@ def hold(
     secret: str | None = None,
     import_key: str | None = None,
     status: str | None = None,
+    part_sent: bool = False,
 ) -> dict:
     """Hold one upload for the verified session and return its file handle.
 
@@ -315,7 +353,7 @@ def hold(
     """
     return _hold(vault_root, stream, None, lane=lane, filename=filename, content_type=content_type,
                  max_bytes=max_bytes, expected_sha256=expected_sha256, secret=secret, import_key=import_key,
-                 status=status)
+                 status=status, part_sent=part_sent)
 
 
 def hold_verified_file(
@@ -330,6 +368,7 @@ def hold_verified_file(
     secret: str,
     import_key: str | None = None,
     status: str | None = None,
+    part_sent: bool = False,
 ) -> dict:
     """Hold a file that the caller verified against `sha256` and writes no more, without a second copy.
 
@@ -340,7 +379,7 @@ def hold_verified_file(
     """
     return _hold(vault_root, None, path, lane=lane, filename=filename, content_type=content_type,
                  max_bytes=max_bytes, expected_sha256=sha256, secret=secret, import_key=import_key,
-                 status=status)
+                 status=status, part_sent=part_sent)
 
 
 def _linked(source: Path, target: Path) -> bool:
@@ -365,6 +404,7 @@ def _hold(
     secret: str | None,
     import_key: str | None,
     status: str | None,
+    part_sent: bool,
 ) -> dict:
     binding = _binding()
     if binding is None:
@@ -381,9 +421,7 @@ def _hold(
           media_capacity.upload_room(vault_root, device=store.stat().st_dev) as room):
         now = _now()
         _sweep(store, now)
-        held_count, held_bytes = _usage(store, binding)
-        if held_count >= HOLD_MAX_COUNT:
-            raise _quota()
+        held_count, held_bytes, held_part_sent = _usage_state(store, binding)
         if verified is not None:
             length = verified.stat().st_size
         else:
@@ -391,6 +429,10 @@ def _hold(
             start = stream.tell()
             length = stream.seek(0, os.SEEK_END) - start
             stream.seek(start)
+        cap = _quota_cap(max_bytes, part_sent or held_part_sent)
+        if (refusal := _quota_refusal(
+                held_count, held_bytes, held_part_sent, length, max_bytes, part_sent=part_sent)) is not None:
+            raise refusal
         secret = secret if secret is not None else secrets.token_urlsafe(32)
         if _SECRET.fullmatch(secret) is None:
             raise HeldUploadError("INVALID_UPLOAD", "a hold secret is 43 URL-safe characters")
@@ -402,8 +444,8 @@ def _hold(
             if verified is not None and _linked(verified, part):
                 if length > max_bytes:
                     raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
-                if held_bytes + length > max_bytes:
-                    raise _quota()
+                if held_bytes + length > cap:
+                    raise _quota(count=1, size=length, limit=cap, held_count=held_count, held_bytes=held_bytes)
                 size, sha256 = length, expected_sha256
             else:
                 if room is not None:
@@ -421,9 +463,8 @@ def _hold(
                             size += len(chunk)
                             if size > max_bytes:
                                 raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
-                            # The session's held total is the largest single hold, so one such hold always fits.
-                            if held_bytes + size > max_bytes:
-                                raise _quota()
+                            if held_bytes + size > cap:
+                                raise _quota(count=1, size=size, limit=cap, held_count=held_count, held_bytes=held_bytes)
                             digest.update(chunk)
                             sink.write(chunk)
                 sha256 = digest.hexdigest()
@@ -440,6 +481,7 @@ def _hold(
                 "expires": now + HOLD_TTL_SECONDS,
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"status": status} if status is not None else {}),
+                **({"part_sent": True} if part_sent else {}),
             }
             _write_record(store, key, record)
         except BaseException:

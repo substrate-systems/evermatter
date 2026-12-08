@@ -155,7 +155,8 @@ async def _quota_refused(vault_root: Path, ticket: Mapping[str, Any], file_bytes
 
     refusal = await run_in_threadpool(
         held_uploads.quota_refusal, vault_root, ticket["binding"], file_bytes,
-        held_uploads.hold_limit(session=False, ticket_max_bytes=ticket["max_bytes"]))
+        held_uploads.hold_limit(session=False, ticket_max_bytes=ticket["max_bytes"]),
+        part_sent=ticket.get("part_sent") is True)
     if refusal is None:
         return None
     return _AllowanceAnswer(
@@ -811,7 +812,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
             handle = held_uploads.hold_verified_file(
                 vault_root, part, sha256=record["sha256"], lane=target["lane"], filename=target["filename"],
                 content_type=target.get("content_type"), max_bytes=held_uploads.hold_limit(session=True),
-                secret=secret, import_key=target.get("import_key"), status=status,
+                secret=secret, import_key=target.get("import_key"), status=status, part_sent=True,
             )
     except held_uploads.HeldUploadError as exc:
         # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
@@ -1315,6 +1316,7 @@ async def _hold_ticket_upload(
                     content_type=upload.content_type,
                     max_bytes=held_uploads.hold_limit(session=False, ticket_max_bytes=maximum),
                     expected_sha256=ticket["expected_sha256"],
+                    part_sent=ticket.get("part_sent") is True,
                     import_key=ticket.get("import_key"),
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
