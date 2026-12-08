@@ -659,7 +659,7 @@ def _resolved(writer, row: Mapping[str, Any], manifest, request: _Request) -> _R
 class Source:
     ref: str
     path: Path
-    guard: vault.PathGuard | _BoundGuard | _FencedGuard | _StoredGuard
+    guard: vault.PathGuard | _BoundGuard | _FencedGuard
     members: tuple[_Member, ...] = ()
     canonical_ref: str | None = None
 
@@ -702,70 +702,14 @@ class _FencedGuard:
     size: int
 
     def read(self) -> bytes:
-        stored = _StoredGuard.capture(self.root, self.ref)
-        if stored is not None:
-            original = _fenced_original(stored.read()) if stored.size <= _fenced_page_bytes() else None
-            if original is None or (hashlib.sha256(original).hexdigest(), len(original)) != (self.sha256, self.size):
-                raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
-            return original
-        try:
-            path, relative = vault.resolve_under_vault(self.root, self.ref, must_exist=True, must_be_file=True)
-            info = os.lstat(path)
-            if info.st_size > _fenced_page_bytes():
-                raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
-            guard = vault.PathGuard.capture(self.root, relative, leaf_policy="generation",
-                                            expected_generation=vault.stat_generation(info))
-            with _open_source(Source(relative, path, guard)) as handle:
-                original = _fenced_original(handle.read())
-            guard.recheck(self.root)
-        except (vault.VaultPathError, OSError) as error:
-            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
+        page = _read_source_page(self.root, self.ref, limit=_fenced_page_bytes())[0]
+        original = _fenced_original(page)
         if original is None or (hashlib.sha256(original).hexdigest(), len(original)) != (self.sha256, self.size):
             raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
         return original
 
     def recheck(self, root: Path) -> None:
         self.read()
-
-
-@dataclass(frozen=True, slots=True)
-class _StoredGuard:
-    """A page that the vault store serves, bound by its stored digest and size.
-
-    A filesystem stat cannot witness a stored page, and its disk copy can be absent or older, so each read takes the
-    page's bytes from the store and refuses them unless they still have the bound digest.
-    """
-
-    root: Path
-    ref: str
-    sha256: str
-    size: int
-
-    @classmethod
-    def capture(cls, root: Path, ref: str) -> _StoredGuard | None:
-        """The stored page at ``ref``, or None where the disk holds the file."""
-        from ..vault_store import read as stored_pages
-
-        try:
-            meta = stored_pages.owned_meta(root, ref)
-        except FileNotFoundError as error:
-            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
-        return None if meta is None else cls(root, ref, meta.sha256, meta.size)
-
-    def read(self) -> bytes:
-        from ..vault_store import read as stored_pages
-
-        try:
-            page = stored_pages.owned_page(self.root, self.ref)
-        except FileNotFoundError as error:
-            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
-        if page is None or (page.meta.sha256, page.meta.size) != (self.sha256, self.size):
-            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
-        return page.body
-
-    def recheck(self, root: Path) -> None:
-        if type(self).capture(root, self.ref) != self:
-            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
 
 
 def _content_proof(bound: Mapping[str, Any]) -> str | None:
@@ -870,9 +814,14 @@ def resolve_source(
     found: list[tuple[Source, str, int]] = []
 
     def guarded(relative: str, path: Path) -> Source | None:
-        stored = _StoredGuard.capture(root, relative)
-        if stored is not None:
-            return Source(relative, path, stored)
+        try:
+            stored = vault.PathGuard.capture_store(root, relative)
+        except vault.PathGuardError as error:
+            if error.code != "PATH_GUARD_INVALID":
+                raise
+        else:
+            if stored.binds_bytes:
+                return Source(relative, path, stored)
         try:
             generation = vault.stat_generation(os.lstat(path))
         except FileNotFoundError:
@@ -899,7 +848,7 @@ def resolve_source(
         from .. import memory_refs
 
         try:
-            with _open_source(source) as stream:
+            with _open_source(root, source) as stream:
                 header = vault.read_frontmatter_header(stream, 64 * 1024)
             canonical_ref = memory_refs.ref_from_markdown(header.decode("utf-8"))
         except (UnicodeDecodeError, vault.FrontmatterError):
@@ -918,18 +867,29 @@ def resolve_source(
         found.append((source, *proved[0]))
         return True
 
-    if records.resolve_preserved_source(root, reference, released) is None:
+    from ..vault_store import read as stored_pages
+
+    try:
+        resolved = records.resolve_preserved_source(root, reference, released)
+    except connection.CollectionStoreError as error:
+        # A rollback commits the store's file mode while a kept answer still says store: the first
+        # store read in that window refuses the source like a lost binding, not a raw error.
+        if error.code != stored_pages.NOT_ACTIVE:
+            raise
+        resolved = None
+    if resolved is None:
         _source_not_found()
     return found[0]
 
 
 def _released_original(root: Path, source: Source, digest: str, size: int) -> bytes | None:
     """The original a released Markdown page fences, read from the bytes its release proved, or None."""
-    # Adoption files a fenced original as a Markdown page with a file at its path, so no other extension, and no
-    # filing that only a shared archive holds, can hold one; ``_FencedGuard`` re-reads that file at each batch.
+    # Adoption files a fenced original as a Markdown page, so no other extension, and no filing that only a
+    # shared archive holds, can hold one; ``_FencedGuard`` re-reads that page — its stored bytes or its
+    # file — at each batch.
     if not source.ref.endswith(".md") or isinstance(source.guard, _BoundGuard) or size > _fenced_page_bytes():
         return None
-    with _open_source(source) as handle:
+    with _open_source(root, source) as handle:
         page = handle.read()
     source.guard.recheck(root)
     if hashlib.sha256(page).hexdigest() != digest:
@@ -937,11 +897,37 @@ def _released_original(root: Path, source: Source, digest: str, size: int) -> by
     return _fenced_original(page)
 
 
-def _open_source(source: Source):
-    if isinstance(source.guard, _FencedGuard | _StoredGuard):
-        return io.BytesIO(source.guard.read())
+def _read_source_page(root: Path, ref: str, *, limit: int | None = None) -> tuple[bytes, vault.PathGuard]:
+    """A source page's bytes and the fresh guard that binds them, from the store or the file.
+
+    The vault's own read picks the backend, so a rollback that a kept mode answer still showed as store mode
+    meets ``VAULT_STORE_NOT_ACTIVE`` raw, and a file its flip has not written meets ``FileNotFoundError``: both
+    are the import binding's own refusal, not a raw error.
+    """
+    from ..vault_store import read as stored_pages
+
+    try:
+        if limit is None:
+            return vault.read_guarded_bytes(root, root / ref)
+        return vault.read_bounded_guarded_bytes(root, ref, limit=limit)
+    except FileNotFoundError as error:
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
+    except connection.CollectionStoreError as error:
+        if error.code != stored_pages.NOT_ACTIVE:
+            raise
+        raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed") from error
+
+
+def _open_source(root: Path, source: Source):
     if isinstance(source.guard, _BoundGuard):
         return _BoundStream(source.guard)
+    if isinstance(source.guard, _FencedGuard):
+        return io.BytesIO(source.guard.read())
+    if source.guard.leaf_policy == "store":
+        data, guard = _read_source_page(root, source.ref)
+        if guard != source.guard:
+            raise vault.PathGuardError("PATH_GUARD_CHANGED", "import source binding changed")
+        return io.BytesIO(data)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(source.path, flags)
     handle = os.fdopen(descriptor, "rb", buffering=0)
@@ -955,7 +941,7 @@ def _open_source(source: Source):
 
 def _digest(root: Path, source: Source) -> tuple[str, int]:
     digest, size = hashlib.sha256(), 0
-    with _open_source(source) as handle:
+    with _open_source(root, source) as handle:
         while chunk := handle.read(1 << 20):
             digest.update(chunk)
             size += len(chunk)
@@ -1065,14 +1051,14 @@ def _open_member(root: Path, member: _Member) -> tuple[_Unpacked, vault.PathGuar
         )
         source = Source(member.blob, path, guard)
         digest, size = hashlib.sha256(), 0
-        with _open_source(source) as raw, gzip.GzipFile(fileobj=raw, mode="rb") as data:
+        with _open_source(root, source) as raw, gzip.GzipFile(fileobj=raw, mode="rb") as data:
             while size <= member.bytes and (chunk := data.read(1 << 20)):
                 digest.update(chunk)
                 size += len(chunk)
         guard.recheck(root)
         if (digest.hexdigest(), size) != (member.sha256, member.bytes):
             raise _Lost
-        return _Unpacked(_open_source(source)), guard
+        return _Unpacked(_open_source(root, source)), guard
     except (OSError, EOFError, zlib.error, vault.PathGuardError) as error:
         raise _Lost from error
 
@@ -3012,7 +2998,7 @@ def _live(writer, job: _Job, proof: Source, plan: Plan) -> _Streams:
             for member in proof.members
         )
     else:
-        streams = (_Stream(None, bound["bytes"], lambda: (_open_source(proof), None)),)
+        streams = (_Stream(None, bound["bytes"], lambda: (_open_source(root, proof), None)),)
     reader = readers[job.id] = _Streams(
         streams, job.binding["mapping"]["format"], plan.rows, job.checkpoint, _skipper(writer, job), bounded=True
     )
@@ -3845,7 +3831,7 @@ def _batch(root: Path, writer, job: _Job) -> str:
             reader.marked = _cursor(batch.checkpoint)
             guards = reader.guards()
         else:
-            with _open_source(proof) as handle:
+            with _open_source(root, proof) as handle:
                 reader = _Reader(handle, fmt, job.checkpoint, plan.table)
                 reader.prime()
                 batch = _next_batch(
@@ -4675,14 +4661,14 @@ def _row_reader(root: Path, source: Source, members, size: int, fmt: str, rows: 
         streams = tuple(
             _Stream(member.sha256, member.bytes, lambda member=member: _open_member(root, member))
             for member in members
-        ) or (_Stream(None, size, lambda: (_open_source(source), None)),)
+        ) or (_Stream(None, size, lambda: (_open_source(root, source), None)),)
         reader = _Streams(streams, fmt, rows, {"row": 0, "byte": 0, "member": 0, "member_row": 0})
         try:
             yield reader
         finally:
             reader.close()
     else:
-        with _open_source(source) as handle:
+        with _open_source(root, source) as handle:
             yield _Reader(handle, fmt, _START, table)
 
 
@@ -4993,7 +4979,7 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
         _require_members(manifest, request)
         source, sha256, size = resolve_source(root, writer._operation, request.source_ref)
         if request.format is None:
-            with _open_source(source) as stream:
+            with _open_source(root, source) as stream:
                 found = import_draft.derived_format(source, stream.read(64))
             if found is None:
                 _invalid("import_request.format", "the file's format cannot be told from its name", allowed=list(FORMATS))

@@ -381,6 +381,8 @@ def _records_manifests(
             return working_set_index.records_manifests(
                 vault_root, index_generation, token=index_token
             )
+        except working_set_index.ManifestReadBudgetExhausted:
+            raise  # a read the budget cut is unknown, not "no manifests": the caller marks state unavailable
         except Exception:  # noqa: BLE001 - an unreadable manifest costs its state entry
             log.debug("current state: collection discovery failed", exc_info=True)
             return ()
