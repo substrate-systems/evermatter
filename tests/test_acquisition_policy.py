@@ -112,6 +112,14 @@ def test_an_unset_setting_selects_the_personal_column(monkeypatch: pytest.Monkey
     assert policy.load_setting({}).column == "personal"
 
 
+def test_a_cloud_cell_refuses_a_column_that_records_a_reservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a personal install may keep a reserved page; a hand-set Cloud environment cannot select that column."""
+    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda: True)
+
+    with pytest.raises(policy.SettingError, match=policy.SETTING_ENV):
+        policy.load_setting({policy.SETTING_ENV: '{"column": "personal"}'})
+
+
 # --- robots.txt and TDMRep ----------------------------------------------------------------------------------
 
 

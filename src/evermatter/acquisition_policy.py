@@ -74,29 +74,36 @@ def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
 
     Read at each fetch, so an operator's change takes effect without a release (cellctl renders the same value per cell).
     """
+    from .cloud_cell import cloud_mode_enabled
+
     raw = (environ if environ is not None else os.environ).get(SETTING_ENV, "").strip()
     if not raw:
-        return Setting(default_column(), {}, {})
+        return setting_from(None, cloud=cloud_mode_enabled())
     try:
         document = json.loads(raw)
     except ValueError as error:
         raise SettingError(f"{SETTING_ENV} is not JSON: set it to an object such as {{\"column\": \"hosted\"}}") from error
-    return setting_from(document)
+    return setting_from(document, cloud=cloud_mode_enabled())
 
 
-def setting_from(document: object) -> Setting:
+def setting_from(document: object, *, cloud: bool = False) -> Setting:
     """The setting one parsed document gives: the same shape `load_setting` checks. None or `{}` gives the own column.
 
     The Cloud broker builds the cell's setting from the request body with this, so a request
-    and an environment value mean the same thing to every verdict.
+    and an environment value mean the same thing to every verdict. `cloud` is the cell's own mode:
+    a column whose reservation action is `record` belongs only to a personal install.
     """
     if document is None:
-        return Setting(default_column(), {}, {})
+        document = {}
     if not isinstance(document, dict) or set(document) - {"column", "routes", "hosts"}:
         raise SettingError(f"{SETTING_ENV} takes only the keys column, routes and hosts")
     column = document.get("column", default_column())
     if column not in link_providers.COLUMNS:
         raise SettingError(f"{SETTING_ENV} column must be one of {', '.join(link_providers.COLUMNS)}")
+    if cloud and link_providers.reservation_action(column) == "record":
+        raise SettingError(
+            f"{SETTING_ENV} column records a site's reservation, which a Cloud cell may not do; "
+            "set the column to one whose reservation is link-only")
     return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.ROUTES),
                    _overrides(document, "hosts", link_providers.is_host_suffix))
 
