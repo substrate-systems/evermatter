@@ -239,6 +239,13 @@ def test_the_executor_alerts_render_only_where_the_prometheus_rule_api_exists() 
     assert rule["apiVersion"] == "monitoring.coreos.com/v1"
     assert {entry["alert"] for group in rule["spec"]["groups"] for entry in group["rules"]} == {
         "ExomemExecutorRouteErrors", "ExomemExecutorRouteLatency"}
+    expressions = {entry["alert"]: entry["expr"] for group in rule["spec"]["groups"] for entry in group["rules"]}
+    # A bare `or` union of empty-label vectors keeps only the first present arm. Each arm must therefore
+    # become a boolean before the union, so a healthy restore arm cannot hide a breaching export or import arm.
+    errors = expressions["ExomemExecutorRouteErrors"]
+    assert errors.count("> 0.05") == 3 and ") > 0.05" not in errors.splitlines()[-1]
+    latency = expressions["ExomemExecutorRouteLatency"]
+    assert latency.count("> 2") == 3 and ") > 2" not in latency.splitlines()[-1]
 
 
 def test_a_namespace_enrolled_for_protected_exports_refuses_the_legacy_plaintext_export_job() -> None:
