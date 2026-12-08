@@ -36,13 +36,22 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import find_corpus, foreground_priority, freshness, note_types, sidecar_store, vault
+from . import (
+    find_corpus,
+    foreground_priority,
+    freshness,
+    note_types,
+    request_budget,
+    sidecar_store,
+    vault,
+)
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -2232,6 +2241,30 @@ def published_collection_manifests(
         return held[1].get(int(generation))
 
 
+class ManifestReadBudgetExhausted(RuntimeError):
+    """The request's budget ended a manifest discovery, so there is no manifest set to serve or to publish.
+
+    An `Exception`, unlike `request_budget.ReadBudgetExhausted`, so each caller that already treats a failed
+    discovery as "no evidence for this answer" keeps doing so.
+    """
+
+
+@contextmanager
+def _within_request_budget() -> Iterator[None]:
+    """Run a manifest discovery under the request's deadline, a stage reserve before it, unless one is bound already."""
+    budget = request_budget.current()
+    if budget is None or request_budget.current_checkpoint() is not None:
+        yield  # no deadline, or a caller that owns its own allowance and its own refusal
+        return
+    try:
+        with request_budget.leaving(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
+            with request_budget.checking(request_budget.ReadCheckpoint(request_budget.current())):
+                yield
+    except request_budget.ReadBudgetExhausted:
+        budget.note_truncated("working_set.collection_manifests")
+        raise ManifestReadBudgetExhausted from None
+
+
 def collection_manifests(
     vault_root: Path, generation: int, *, token: Sequence[int] | None = None
 ) -> tuple[Any, ...]:
@@ -2242,7 +2275,9 @@ def collection_manifests(
     process has since moved on — computes once through the ordinary discovery
     and publishes the result, so the miss is paid once rather than per request.
     A discovery that fails raises, exactly as calling it directly would: the
-    callers here already treat unavailable manifests as no evidence.
+    callers here already treat unavailable manifests as no evidence. One that the
+    request's budget ends raises `ManifestReadBudgetExhausted` and falls back to no
+    other discovery, which would walk the vault past the deadline.
     """
     if bound_writer(vault_root) is not None:
         from . import structured_collections
@@ -2263,13 +2298,14 @@ def collection_manifests(
     try:
         # The shared set is the owner's, as `_write` derives it, and no request binds this
         # thread to the store, so the store this process serves is read beside its thread.
-        with principal.owner_local_producer(vault_root, "working_set_index"):
+        with principal.owner_local_producer(vault_root, "working_set_index"), _within_request_budget():
             manifests = store_runtime.read_served(vault_root, discover)
     except (CollectionStoreError, OpError):
         # A store that cannot answer now leaves its collections out of this answer alone:
         # publishing that set would keep them out until the index next moves.
         log.debug("activation: the collection store could not answer manifest discovery", exc_info=True)
-        return discover()
+        with _within_request_budget():
+            return discover()
     if _may_store(vault_root, generation, sidecar_identity(token)):
         publish_collection_manifests(vault_root, generation, manifests, token=token)
     return manifests

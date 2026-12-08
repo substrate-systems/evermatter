@@ -1407,3 +1407,48 @@ def test_a_declared_method_page_that_the_turn_also_leads_to_is_served_once(
     assert STOCKTAKE_METHOD in {item["source_ref"] for item in packet["task_context"]["candidates"]}
     (method,) = _methods_of(packet, STOCKTAKE_METHOD)
     assert method["ref"].endswith("#count")
+
+
+def test_a_manifest_read_the_deadline_cut_stops_discovery_as_a_budget_stop(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A routing read the request budget cut is a deadline, not a discovery failure: the block keeps the
+    methods it revalidated and names the budget, as it does for a deadline anywhere else in discovery."""
+    import inspect
+
+    from evermatter import working_set_index
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _declare_capture_method(vault, "[[Stocktake recording method]]")
+    _write(vault, STOCKTAKE_METHOD, STOCKTAKE_PAGE)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _resident_resolver(vault)
+    first = _activate(vault, turn=DEPOT_TURN, max_chars=8000)
+    assert _methods_of(first, STOCKTAKE_METHOD)
+
+    records_manifests = working_set_index.records_manifests
+
+    def cut_at_the_task_routing_read(*args, **kwargs):
+        # `task_candidates` reaches the manifests through `working_set._routing_targets_or_none` alone.
+        caller = inspect.currentframe().f_back
+        routed_by = caller.f_back if caller is not None else None
+        if (
+            caller is not None and caller.f_code.co_name == "_routing_targets_or_none"
+            and routed_by is not None and routed_by.f_code.co_name == "task_candidates"
+        ):
+            raise working_set_index.ManifestReadBudgetExhausted
+        return records_manifests(*args, **kwargs)
+
+    monkeypatch.setattr(working_set_index, "records_manifests", cut_at_the_task_routing_read)
+    packet, _budget = _activate_within(
+        vault, 50, turn=DEPOT_TURN, continuity=first["continuity"], max_chars=8000
+    )
+
+    task = packet["task_context"]
+    assert not packet.get("abstained") and packet["map"]
+    assert task["state"] == "partial"
+    assert task["candidates"] == []
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert task["methods"]["reset"] is False
+    assert "advice" not in task["methods"]

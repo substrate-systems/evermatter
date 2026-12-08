@@ -43,6 +43,7 @@ from evermatter import (
     readiness,
     recall_policy,
     recall_space,
+    request_budget,
     served_context,
     source_taxonomy,
     stance,
@@ -803,11 +804,69 @@ def test_a_keyword_reading_that_does_not_run_with_no_turn_vector_leaves_the_prof
     profiles_vault, monkeypatch, keyword_reading,
 ) -> None:
     # Only the profile selection's own reading fails; the turn slice and task context keep theirs.
-    monkeypatch.setattr(domain_profile_selection, "lexstore", SimpleNamespace(search_bm25_result=keyword_reading))
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(keyword_reading))
 
     packet = _activate(profiles_vault, GAMES_TURN)
 
     assert packet["domain_profiles"] == {"state": "unavailable", "profiles": [], "omitted": None, "selection": "none"}
+
+
+def _keyword_lexstore(keyword_reading) -> SimpleNamespace:
+    """`lexstore` as the profile selection sees it, with its keyword reading replaced and the budget scope kept real."""
+    return SimpleNamespace(
+        search_bm25_result=keyword_reading,
+        stopping_at_budget=lexstore.stopping_at_budget,
+        DEADLINE_STATUS=lexstore.DEADLINE_STATUS,
+    )
+
+
+def test_the_profile_keyword_query_runs_where_the_budget_can_stop_it_and_names_the_stage(
+    profiles_vault, monkeypatch
+) -> None:
+    """Outside a stop scope the budget interrupt did nothing, and the query ran to its end on a starved host."""
+    scopes: list[bool] = []
+
+    def deadline_reached(*args, **kwargs):
+        scopes.append(lexstore.budget_scope() is not None)
+        return lexstore.CatalogQueryResult(None, lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "auto"))
+
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(deadline_reached))
+    budget = request_budget.RequestBudget(seconds=50)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(profiles_vault, GAMES_TURN)
+    finally:
+        request_budget.reset_current(token)
+
+    assert scopes == [True]
+    assert "working_set.profiles" in budget.truncated
+    assert packet["domain_profiles"]["state"] == "unavailable"
+
+
+def test_the_profile_keyword_query_does_not_start_with_less_than_a_stage_reserve_left(
+    profiles_vault, monkeypatch
+) -> None:
+    """The vector reading can take the stage past its gate; the query that follows must not start on what is left."""
+    started: list[str] = []
+
+    def never_asked(*args, **kwargs):
+        started.append("keyword query")
+
+    monkeypatch.setattr(domain_profile_selection, "lexstore", _keyword_lexstore(never_asked))
+    budget = request_budget.RequestBudget(seconds=0.5)
+    token = request_budget.set_current(budget)
+    try:
+        selection = domain_profile_selection.select(
+            profiles_vault, ["Knowledge Base/Profiles/games.md"], GAMES_TURN, None,
+            semantic_floor=0.0, lexical_floor=0.0, restricted=False,
+            lexical=domain_profile_selection.LexicalBasis((), object()),
+        )
+    finally:
+        request_budget.reset_current(token)
+
+    assert started == []
+    assert selection.evidence == domain_profile_selection.NONE
+    assert "working_set.profiles" in budget.truncated
 
 
 def test_a_follow_up_without_content_words_still_needs_a_snapshot_to_read_profiles(profiles_vault) -> None:

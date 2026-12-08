@@ -364,7 +364,7 @@ def test_an_existing_source_is_not_required_to_match_the_projection(
     assert legacy.exists()
     assert legacy.read_text(encoding="utf-8") == before
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Sources/Other/|Other]]" in index
+    assert "\n- Other — " in index
 
     response = commands.op_ask_memory(vault, query="legacy fallback capture", limit=20)
     hits = response["hits"] if isinstance(response, dict) else response
@@ -722,7 +722,7 @@ def test_an_unshipped_kind_appears_in_the_index_with_a_description(
 ) -> None:
     _capture(vault, source_schema, source_type="field-notebook", title="Notebook entry")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Sources/Field Notebook/|Field Notebook]] — captured material (1)" in index
+    assert "\n- Field Notebook — captured material (1)" in index
 
 
 def test_a_shipped_kind_gets_its_registry_description(
@@ -730,17 +730,17 @@ def test_a_shipped_kind_gets_its_registry_description(
 ) -> None:
     _capture(vault, source_schema, source_type="research-report", title="A report")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "Sources/Reports/|Reports]] — a compiled investigation or research report" in index
+    assert "\n- Reports — a compiled investigation or research report" in index
 
 
 def test_legacy_index_descriptions_are_unchanged(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    """Upgrading must not rewrite an existing index row's text."""
+    """Upgrading must keep an existing index row's description."""
     _capture(vault, source_schema, source_type="research-report", title="A report")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "|Articles]] — captured web/PDF content" in index
-    assert "|Sessions]] — pasted Claude/conversation transcripts" in index
+    assert "\n- Articles — captured web/PDF content" in index
+    assert "\n- Sessions — pasted Claude/conversation transcripts" in index
 
 
 def test_nested_sources_count_under_their_kind(
@@ -752,7 +752,7 @@ def test_nested_sources_count_under_their_kind(
         title="Nested report",
     )
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
-    assert "|Reports]] — a compiled investigation or research report (2)" in index
+    assert "\n- Reports — a compiled investigation or research report (2)" in index
 
 
 # ---------------------------------------------------------------------------
