@@ -220,6 +220,30 @@ def test_installer_wiring_and_option_refusal(linux_env: dict[str, Path], tmp_pat
     assert "cannot be combined" in refused.stderr
 
 
+def test_an_upgrade_without_the_request_keeps_the_old_names(linux_env: dict[str, Path]) -> None:
+    """The fakes end the upgrade after it stops the service; until then it touches only the old unit."""
+    original = _old_linux_layout(linux_env)
+    _write_executable(original["service_root"] / ".venv" / "bin" / "python", "#!/bin/sh\nexit 0\n")
+    vault = linux_env["home"] / "vault"
+    vault.mkdir()
+
+    subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never", "--vault", str(vault)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert "systemctl --user stop exomem" in linux_env["log"].read_text(encoding="utf-8")
+    old_unit = linux_env["config"] / "systemd" / "user" / "exomem.service"
+    assert old_unit.read_bytes() == original["unit"]
+    assert (linux_env["config"] / "exomem" / "service.env").read_bytes() == original["env"]
+    assert not (linux_env["config"] / "systemd" / "user" / "evermatter.service").exists()
+    assert not (linux_env["config"] / "evermatter").exists()
+    log = linux_env["log"].read_text(encoding="utf-8") if linux_env["log"].exists() else ""
+    assert "evermatter" not in log
+
+
 def test_macos_move_and_undo_skip_journals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
     bin_dir = tmp_path / "bin"
