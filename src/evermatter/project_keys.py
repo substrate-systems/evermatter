@@ -550,10 +550,12 @@ def keys_hint(vault_root: Path) -> str:
     """
     registry = load_project_registry(vault_root)
     keys = ", ".join(registry.keys) or "(none yet)"
+    parent = project_parent_rel(vault_root)
+    folder = "" if parent is None else f" and create the matching {parent}/<Folder>/"
     return (
         "Any slug-shaped key is accepted; unknown keys auto-register on first "
         "use (a typo guard rejects near-misses within edit distance 2 of an "
-        "existing key) and create the matching Notes/Research/<Folder>/. Pass "
+        f"existing key){folder}. Pass "
         f"project_category to bucket a new key. Current keys (not exhaustive): {keys}."
     )
 

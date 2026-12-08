@@ -75,10 +75,13 @@ class _Result(_Message):
     max_frames_effective: int = Field(gt=0)
 
 
+_REASON_LIMIT = 1024
+
+
 class _Error(_Message):
     kind: Literal["error"] = "error"
     code: str = Field(min_length=1, max_length=64)
-    reason: str = Field(min_length=1, max_length=1024)
+    reason: str = Field(min_length=1, max_length=_REASON_LIMIT)
 
 
 def async_owner(bound):
@@ -359,6 +362,7 @@ def _child(vault: Path) -> int:
 
     request = _read_message(sys.stdin.buffer, _Request, lambda: None)
     from . import layout
+    from .cli_ops import OpError
 
     # The child is its own process, and no vault resolution runs in it. Unbound, it would read a `root` vault's
     # managed paths under the `nested` root.
@@ -366,7 +370,12 @@ def _child(vault: Path) -> int:
         layout.bind(vault)
     except Exception as failure:  # noqa: BLE001 - the store's read errors are open-ended; the parent reports the code
         code = str(getattr(failure, "code", None) or type(failure).__name__)[:64]
-        sys.stdout.buffer.write(_wire(_Error(code=code, reason=f"the layout of this vault could not be read ({code})")))
+        if isinstance(failure, OpError):
+            # A layout error names the record and its fix, which a person needs to repair it; the parent shows this.
+            reason = " ".join(part for part in (failure.message, failure.remediation) if part)
+        else:
+            reason = f"the layout of this vault could not be read ({code})"
+        sys.stdout.buffer.write(_wire(_Error(code=code, reason=reason[:_REASON_LIMIT])))
         sys.stdout.buffer.flush()
         return 0
     lock = _VaultLock(worker_lock_path(vault))
@@ -428,7 +437,7 @@ def _child(vault: Path) -> int:
         else:
             code, reason = "NO_DECODABLE_FRAMES", "the frame worker could not read this video"
         with contextlib.suppress(BrokenPipeError):
-            sys.stdout.buffer.write(_wire(_Error(code=code, reason=reason[:1024])))
+            sys.stdout.buffer.write(_wire(_Error(code=code, reason=reason[:_REASON_LIMIT])))
             sys.stdout.buffer.flush()
     finally:
         lock.release()
