@@ -3310,8 +3310,8 @@ def op_find(
                     "reason": "explain_does_not_trace_dataset_values",
                 }
             elif not request_budget_module.skipped_at_deadline(dataset_values_module.LANE):
-                # The lane stops at the deadline card by card, so it starts whenever time is left.
-                with find_module._span(timings, "dataset_values"):
+                # Inside the budget scope so its catalogue reads stop at the deadline as `find`'s do.
+                with find_module._span(timings, "dataset_values"), find_module.reading_within_budget():
                     value_lane = dataset_values_module.search(
                         vault_root, query=query, scope=scope, admit_path=admit_path, limit=retrieval_limit
                     )
@@ -4388,6 +4388,8 @@ def op_audit(
       `project:` instead of plural `projects:`.
     - `unregistered_project_key`: a `project`/`projects` value not in the
       registry (typo or genuinely new scope).
+    - `project_binding`: a repository remote or working-folder key that two
+      projects of the registry list, so it binds neither. The finding names both.
     - `owner_identity`: two or more live pages carry the owner's self mark, so
       none is the owner's page. The finding names every page.
     - `embedding_drift`: vector sidecar rows out of sync with disk (a file
@@ -6057,28 +6059,28 @@ def op_note(
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
 
-    Six note types:
+    Six note types (the folders sit under `Notes/` in a `nested` vault):
     - `research-note`: project-scoped findings. `project` REQUIRED.
-      → `Notes/Research/<Project>/<slug>.md`
+      → `Research/<Project>/<slug>.md`
     - `insight`: cross-cutting claim. Optional `projects` (plural).
-      → `Notes/Insights/<slug>.md`
+      → `Insights/<slug>.md`
     - `failure`: documented failure mode. Optional `projects`, optional
       `severity` ∈ {minor, moderate, serious, critical}.
-      → `Notes/Failures/<slug>.md`
+      → `Failures/<slug>.md`
     - `pattern`: reusable cross-cutting pattern. Optional `projects`,
       optional `pattern_type` ∈ {architectural, workflow, prompting,
       governance, pedagogical}.
-      → `Notes/Patterns/<slug>.md`
+      → `Patterns/<slug>.md`
     - `experiment`: hypothesis + protocol. `domain`, `started` (YYYY-MM-DD),
       and `duration` (e.g. "30 days", "ongoing") REQUIRED. Optional
       `hypothesis`, `n` (default 1), `concluded`, `outcome`.
-      → `Notes/Experiments/<domain>/YYYY-MM-<slug>.md`
+      → `Experiments/<domain>/YYYY-MM-<slug>.md`
     - `production-log`: creative artifact log. `medium` REQUIRED (e.g.
       "Posts", "Articles"). Optional `recorded`, `published`, `host`,
       `editor`, `projects`. Status enum is richer: {planned, recorded,
       edited, published, reflected, dropped, archived}; defaults to
       `planned`.
-      → `Notes/Productions/<medium>/YYYY-MM-<slug>.md`
+      → `Productions/<medium>/YYYY-MM-<slug>.md`
 
     For each `sources:` wikilink, appends this note's wikilink to that
     source's `ingested_into:` frontmatter (maintaining the source→note graph).
@@ -7653,6 +7655,7 @@ def op_activate_context(
     native_skills: list[str] | None = None,
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
+    repository: str | None = None,
 ) -> dict:
     """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
 
@@ -7664,12 +7667,13 @@ def op_activate_context(
         anchor: Ref of a subject already settled here, to keep recall on it.
         client: Your app's name, lowercase.
         session: Conversation id, if any.
-        workspace: Project, if any.
+        workspace: Project; a registered project key serves that project's profiles.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
+        repository: Your repository's git remote, or its key.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -7703,13 +7707,16 @@ def op_activate_context(
     # that abstains still resolved placement several times on its way there,
     # and the abstention paths are the ones a struggling server takes most.
     #
-    # `client`, `session` and `workspace` never reach resolution or the
+    # `client`, `session`, `workspace` and `repository` never reach resolution or the
     # continuity token. They rank the heat projection's tiers for a turn that
     # names nothing (ruling S5-1), enter the packet cache key only as the
     # digest of that ranking, and are recorded by the activation log after the
     # packet exists — the session as a vault-keyed hash, the workspace not at
     # all. `session` has one other reader, the upkeep carrier below, where it
     # names the caller whose session start may carry one upkeep item.
+    # `workspace` and `repository` have one other reader: the domain profiles
+    # block, which finds the project they name and touches its domains. Neither
+    # enters the packet, the token or the log, and `repository` reaches nothing else.
     from . import read_next_action
     from .vault_store import read as store_read_module
 
@@ -7760,7 +7767,10 @@ def op_activate_context(
                         # Holds the pages this request proves withheld (`pin_lexical_checkpoint`).
                         egress_module.proven_withheld_scope(),
                         # A store-mode vault's lanes read one store revision on this thread.
-                        store_read_module.request_snapshot(Path(vault_root)),
+                        # Timed for its entry alone: opening the snapshot is the prelude's one wait on the store.
+                        call_spans_module.entered(
+                            "activation.request_snapshot", store_read_module.request_snapshot(Path(vault_root)),
+                        ),
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -7788,7 +7798,9 @@ def op_activate_context(
                         # as the block itself is.
                         from . import subject_records
 
-                        with principal_module.declared_purpose_scope(purpose):
+                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            "activation.subject_records_reserve"
+                        ):
                             ledger_reserve = subject_records.reserve(
                                 vault_root, turn, requested_chars - read_next_action.MAX_CHARS - later_turns
                                 - (capture_policy.reserve if capture_policy else 0),
@@ -7804,6 +7816,7 @@ def op_activate_context(
                             client=client,
                             session=session,
                             workspace=workspace,
+                            repository=repository,
                             conversation=bounded,
                             observation_timings=observation_timings,
                             trigger=trigger,
@@ -7826,7 +7839,9 @@ def op_activate_context(
 
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root) as store_reads:
-                            with principal_module.declared_purpose_scope(purpose):
+                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                                "activation.subject_records"
+                            ):
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -7843,7 +7858,8 @@ def op_activate_context(
                             if carry_notices:
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
-                            sensed_model.for_packet(vault_root, packet)
+                            with call_spans_module.span("activation.sensed_model"):
+                                sensed_model.for_packet(vault_root, packet)
                             # After the ledger entry, which serves a collection's sums, and the notices: the rows
                             # then take what room is left, before the leads' citations.
                             with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
@@ -7853,7 +7869,9 @@ def op_activate_context(
                         # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
                         # its own, and the agent's own query keeps the other. Decided under the purpose the request
                         # declared, as its leads were.
-                        with principal_module.declared_purpose_scope(purpose):
+                        with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                            "activation.cite_leads"
+                        ):
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -7861,18 +7879,21 @@ def op_activate_context(
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # The owner's own page, from stored rows, after the guard: a withheld or restricted caller gets none.
                         if _abstention_reason(packet) != activation_result_module.WITHHELD:
-                            _attach_owner_page(vault_root, packet)
+                            with call_spans_module.span("activation.owner_page"):
+                                _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
                         if carry_notices:
-                            vocabulary_delta_module.for_packet(
-                                vault_root, packet, session=session, after_release=deliveries,
-                            )
+                            with call_spans_module.span("activation.vocabulary_delta"):
+                                vocabulary_delta_module.for_packet(
+                                    vault_root, packet, session=session, after_release=deliveries,
+                                )
                         # A store-mode vault serves its rows while a registry pass re-derives them,
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
                         # and the lanes serve.
-                        registry_lag = store_read_module.request_registry_notice(vault_root)
+                        with call_spans_module.span("activation.registry_notice"):
+                            registry_lag = store_read_module.request_registry_notice(vault_root)
                         if registry_lag is not None:
                             packet.update(_store_registry_lag(vault_root) or {})
                             if isinstance(packet.get("generation"), dict):
@@ -8312,6 +8333,7 @@ def _op_activate_context_body(
     client: str | None = None,
     session: str | None = None,
     workspace: str | None = None,
+    repository: str | None = None,
     conversation: working_set_conversation_module.Conversation | None = None,
     observation_timings: find_types.FindTimings | None = None,
     trigger: str = "user_turn",
@@ -8695,6 +8717,7 @@ def _op_activate_context_body(
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
                         turn=turn, snapshot=snapshot,
+                        repository=repository, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
                         reached=lambda: reach.paths,
@@ -9747,6 +9770,22 @@ def _warn_on_skipped_learned_aliases(vault_root: Path, value: Any, result: Any) 
     )
 
 
+def _kept_observation_text(content: Any, context: Any) -> tuple[Any, Any, list[str]]:
+    """The content and context that an observation keeps, with card numbers and credentials removed.
+
+    The commit writes this text, so the busy intake judges it too. The warnings name what was removed.
+    """
+    warnings: list[str] = []
+    if content:
+        kept_content, _caption, _text, warnings = _preserve_module().redact_capture_text(content=content)
+        content = content if kept_content is None else kept_content
+    if isinstance(context, str) and context:
+        kept_context, _caption, _text, context_warnings = _preserve_module().redact_capture_text(content=context)
+        context = context if kept_context is None else kept_context
+        warnings += [warning.replace("from the text", "from the context") for warning in context_warnings]
+    return content, context, warnings
+
+
 def op_observe_memory(
     vault_root: Path,
     path: str,
@@ -9883,14 +9922,7 @@ def op_observe_memory(
             f"INVALID_PATH: observe_memory parent reference resolves outside {managed_root_label()}"
         )
     # Every operation, preview included, sees the same kept text, so a validate token still matches its add.
-    observation_warnings: list[str] = []
-    if content:
-        kept_content, _caption, _text, observation_warnings = _preserve_module().redact_capture_text(content=content)
-        content = content if kept_content is None else kept_content
-    if isinstance(context, str) and context:
-        kept_context, _caption, _text, context_warnings = _preserve_module().redact_capture_text(content=context)
-        context = context if kept_context is None else kept_context
-        observation_warnings += [warning.replace("from the text", "from the context") for warning in context_warnings]
+    content, context, observation_warnings = _kept_observation_text(content, context)
     try:
         result = observe_memory_module.observe_memory(
             vault_root,
@@ -14377,6 +14409,7 @@ def op_schema_memory(
     version: str | None = None,
     registry_scope: str | None = None,
     review: str | None = None,
+    target: str | None = None,
 ) -> dict:
     """Infer, validate, diff, or save governed memory schemas and workflow contracts.
 
@@ -14394,7 +14427,7 @@ def op_schema_memory(
             source-kinds, domains, statuses, planning-values, note-types, homes,
             topic-carriers);
             traversal-profiles, context-roles, activation-conventions, or workflow-contracts.
-        project: Project scope for inference.
+        project: Project scope for inference, or the registered project that bind-project binds.
         page_type: Page-type scope for inference.
         save: Legacy inference flag; true is refused for workflow contracts.
         expected_hash: Current registry hash (relations, workflow save/refresh,
@@ -14420,9 +14453,21 @@ def op_schema_memory(
         version: Kept version from `history`, for `restore`.
         registry_scope: Public instance token or canonical private Scope ID; grants no authority.
         review: A registry save or restore that takes over headings returns a preview. Send the same call with its review_token.
+        target: bind-project, unbind-project, preview-binding: a repository's remote URL, or a folder's absolute path.
     """
     operation = operation.strip().lower()
     subject = subject.strip().lower()
+    if operation in _PROJECT_BINDING_OPERATIONS:
+        return _project_binding_operation(
+            vault_root, operation, project=project, target=target,
+            unexpected=(
+                name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
+                query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
+                save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
+            ),
+        )
+    if target is not None:
+        raise ValueError("INVALID_SCHEMA_ARGUMENT: target is only supported by the project binding operations")
     from .vocabulary import contract as vocabulary_contract
     from .vocabulary import registry_spec
 
@@ -15288,6 +15333,47 @@ def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: st
         lines.extend(made["vocabulary_receipt"])
         steps.extend([made["next_action"]] if "next_action" in made else [])
     return {"vocabulary_receipt": lines, **({"next_action": " ".join(steps)} if steps else {})}
+
+
+#: The operations that bind a repository or a working folder to a project (`serve-goals-for-the-working-subject`).
+_PROJECT_BINDING_OPERATIONS = frozenset({"bind-project", "unbind-project", "preview-binding"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+
+
+def _project_binding_operation(
+    vault_root: Path, operation: str, *, project: str | None, target: str | None, unexpected: tuple,
+) -> dict:
+    """List a repository or a working folder on a project of the project registry, remove it, or preview either.
+
+    The service does what `evermatter project bind` does on the owner's own machine, through the same core
+    (`project_binding`), so that a store-mode vault is bound without a local file. Only a caller that sees the
+    whole vault (RAW authority and no connector ceiling) edits or previews it: the registry names every project.
+    """
+    from . import project_binding
+
+    if any(value is not None for value in unexpected):
+        raise ValueError(f"INVALID_SCHEMA_ARGUMENT: {operation} accepts project and target only")
+    if not target:
+        raise ValueError(f"INVALID_SCHEMA_ARGUMENT: {operation} needs `target`, a repository's remote URL or a folder's absolute path")
+    if operation == "bind-project" and not project:
+        raise ValueError("INVALID_SCHEMA_ARGUMENT: bind-project needs `project`, a project key that the registry already holds")
+    if not egress_module.unrestricted_content_access(vault_root, principal_module.effective_principal()):
+        return {"subject": "project-bindings", "available": False, "reason": egress_module.AUDIENCE_RESTRICTED}
+    from .cli_ops import OpError
+
+    try:
+        if operation == "unbind-project" or (operation == "preview-binding" and not project):
+            plan, action = project_binding.plan_unbind(vault_root, target), "unbind"
+        else:
+            plan, action = project_binding.plan_bind(vault_root, str(project), target), "bind"
+        applied = operation != "preview-binding"
+        if applied:
+            project_binding.apply(vault_root, plan)
+    except project_binding.ProjectBindingError as refused:
+        raise OpError(refused.code, refused.message) from refused
+    return {
+        "subject": "project-bindings", "operation": "project_binding",
+        **project_binding.outcome(action, plan, project=project, applied=applied),
+    }
 
 
 #: The generic registry contract (`add-vocabulary-registries`). A registry
@@ -17067,6 +17153,11 @@ def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | N
     if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
     error = observe_memory_module.argument_refusal(arguments)
+    if error is None:
+        # The commit reads the kept text, and a page cannot change the lines it renders of a compact add.
+        error = observe_memory_module.one_line_refusal(
+            arguments, kept_text=lambda content, context: _kept_observation_text(content, context)[:2],
+        )
     return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 

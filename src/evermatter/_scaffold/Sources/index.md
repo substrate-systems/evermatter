@@ -8,9 +8,9 @@ appear here as they are used — see `_Schema/source-taxonomy.yaml`.
 
 ## By type
 
-- [[Sources/Articles/|Articles]] — captured web/PDF content (0)
-- [[Sources/Books/|Books]] — book notes/excerpts (0)
-- [[Sources/Sessions/|Sessions]] — pasted conversation transcripts (0)
+- Articles — captured web/PDF content (0)
+- Books — book notes/excerpts (0)
+- Sessions — pasted conversation transcripts (0)
 
 ## Recent captures
 
