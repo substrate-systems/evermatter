@@ -4843,6 +4843,89 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
     return checks
 
 
+def _unit_env_vault(text: str) -> Path | None:
+    """The vault one rendered service unit's environment names, or None when it names none."""
+    import re
+    import shlex
+
+    value, env_files = None, []
+    for line in text.splitlines():
+        if line.startswith("Environment="):
+            for word in shlex.split(line.partition("=")[2]):
+                name, separator, rest = word.partition("=")
+                if separator and name == "EVERMATTER_VAULT_PATH":
+                    value = rest
+        elif line.startswith("EnvironmentFile="):
+            encoded = line.partition("=")[2].strip().lstrip("-")
+            env_files.append(
+                Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), encoded))
+            )
+    # systemd applies each EnvironmentFile after the Environment= lines, so a file's setting wins.
+    for env_file in env_files:
+        try:
+            env_lines = env_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        for env_line in env_lines:
+            name, separator, rest = env_line.partition("=")
+            if separator and name.strip() == "EVERMATTER_VAULT_PATH":
+                value = rest.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+    return Path(value).expanduser() if value else None
+
+
+def _unit_port(text: str) -> int:
+    """The port one rendered service unit's ExecStart serves; the installer's default when unstated."""
+    import shlex
+
+    for line in text.splitlines():
+        if not line.startswith("ExecStart="):
+            continue
+        try:
+            arguments = shlex.split(line.partition("=")[2])
+            index = arguments.index("--port")
+            return int(arguments[index + 1])
+        except (ValueError, IndexError):
+            continue
+    return 8765
+
+
+def _checked_service_port(vault_root: Path | None) -> int | None:
+    """The port of the unit serving the vault this run checks, or None when no unit declares it."""
+    if vault_root is None:
+        return None
+    from . import canary_systemd, managed_runtime
+
+    stem = Path(managed_runtime.DEFAULT_UNIT_NAME).stem
+    try:
+        units = sorted(canary_systemd.unit_directory().glob(f"{stem}*.service"))
+    except OSError:
+        return None
+    for unit in units:
+        # The glob's prefix also matches the observer's own unit, which serves no vault.
+        if unit.name == canary_systemd.SERVICE:
+            continue
+        try:
+            text = unit.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if _unit_env_vault(text) == vault_root:
+            return _unit_port(text)
+    return None
+
+
+def _canary_observes_another_service(vault_root: Path | None) -> bool:
+    """Whether the installed observer's configured target port is not the checked service's port.
+
+    A port either side cannot name proves nothing, so the explicit flag still decides those runs."""
+    from . import canary_systemd
+
+    target = canary_systemd.configured_target_port()
+    checked = _checked_service_port(vault_root)
+    return target is not None and checked is not None and target != checked
+
+
 def _check_recall_canary(*, observes_another_service: bool = False) -> DoctorCheck:
     """Judge the host's one recall canary, which observes the default service.
 
@@ -4925,7 +5008,9 @@ def doctor(
         profile=profile,
         probe=probe,
         replica_urls=replica_urls,
-        canary_observes_another_service=canary_observes_another_service,
+        canary_observes_another_service=(
+            canary_observes_another_service or _canary_observes_another_service(vault_root)
+        ),
     )
 
 

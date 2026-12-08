@@ -652,6 +652,41 @@ def test_a_failed_canary_warns_only_a_doctor_run_for_another_service(installed):
     assert doctor._check_recall_canary().status == "fail"
 
 
+def test_a_by_hand_doctor_run_infers_the_observer_watches_another_service(installed, tmp_path):
+    """With no flag, the checked vault's own unit decides: an observer whose configured target
+    port is not that unit's port observes another service — the by-hand upgrade.sh case."""
+    units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    units.mkdir(parents=True)
+    configuration = installed.configuration
+    rendered = monitor.render_units(
+        **{**configuration, "mcp_url": "http://127.0.0.1:8765/mcp"}
+    )
+    for name in (monitor.SERVICE, monitor.TIMER):
+        (units / name).write_text(rendered[name])
+    for name, port, key in (
+        ("exomem.service", 8765, "default"),
+        ("exomem-second.service", 8766, "second"),
+    ):
+        env_file = tmp_path / f"{key}.env"
+        env_file.write_text(f'EVERMATTER_VAULT_PATH="{tmp_path / key}"\n', encoding="utf-8")
+        (units / name).write_text(
+            f"[Service]\nEnvironmentFile={env_file}\n"
+            f'ExecStart="/nonexistent/python" -I -m evermatter --port {port}\n'
+        )
+    second_vault, default_vault = tmp_path / "second", tmp_path / "default"
+    assert doctor._canary_observes_another_service(second_vault) is True
+    assert doctor._canary_observes_another_service(default_vault) is False
+    assert doctor._canary_observes_another_service(tmp_path / "unserved") is False
+
+    report = {**installed.report, "check_verdict": "failed"}
+    configuration["report_file"].write_text(json.dumps(report))
+    installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
+    check = doctor._check_recall_canary(
+        observes_another_service=doctor._canary_observes_another_service(second_vault)
+    )
+    assert (check.status, check.details["state"]) == ("warn", "failed")
+
+
 def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):
     monkeypatch.setattr(monitor, "status", lambda: {"state": "old-success-after-failed-execution"})
     check = doctor._check_recall_canary()

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import install_info
 from .env_compat import is_module_command
@@ -60,6 +62,28 @@ def _refusal_of(error: BaseException) -> str:
 
 def unit_directory() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+
+
+def configured_target_port(*, unit_dir: Path | None = None) -> int | None:
+    """The port the installed observer's target URL calls, or None when the unit names none.
+
+    Reads the unit file itself, never the bus: doctor runs this inspection offline."""
+    try:
+        text = ((unit_dir or unit_directory()) / SERVICE).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    for line in text.splitlines():
+        if not line.startswith("ExecStart="):
+            continue
+        try:
+            arguments = shlex.split(line.partition("=")[2])
+            target = urlsplit(arguments[arguments.index("--mcp-url") + 1])
+            port = target.port
+        except (ValueError, IndexError):
+            return None
+        # A URL that names no port calls its scheme's default.
+        return port if port is not None else {"http": 80, "https": 443}.get(target.scheme)
+    return None
 
 
 def _private_file(path: Path) -> None:
