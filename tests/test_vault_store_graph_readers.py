@@ -3823,5 +3823,5 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
     print(f"target_reached: {report['budgets']['target_reached']}")
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
-    if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS"):
+    if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS") == "1":
         assert_store_load_budgets(report["budgets"])
