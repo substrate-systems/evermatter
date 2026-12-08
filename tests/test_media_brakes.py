@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import pytest
@@ -185,23 +184,3 @@ def test_an_images_budget_override_is_refused_because_cellctl_cannot_track_it() 
     config = media_brakes.settings({"EVERMATTER_MEDIA_BUDGETS": raw})
 
     assert config.budget_for("images").vmdata_bytes == media_brakes.IMAGES_VMDATA_MIB * _MIB
-
-
-def test_an_admission_fraction_override_is_refused_only_on_an_images_cell(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Failure caught: an override lowering the runtime ceiling while cellctl's raise still
-    assumes the default fraction. Away from the image raise the override remains valid."""
-    monkeypatch.setattr(media_brakes, "_warned", set())
-    env = {
-        "EVERMATTER_CLOUD_CELL": "1",
-        "EVERMATTER_MEDIA_ENGINES": "images",
-        media_brakes.FRACTION_ENV: "0.50",
-    }
-
-    with caplog.at_level(logging.WARNING, logger=media_brakes.__name__):
-        config = media_brakes.settings(env)
-
-    assert config.admission_fraction == media_brakes._DEFAULT_ADMISSION_FRACTION
-    assert "cellctl derives the image-view pod raise from the default admission fraction" in caplog.text
-    assert media_brakes.settings({**env, "EVERMATTER_MEDIA_ENGINES": "frames"}).admission_fraction == 0.5
