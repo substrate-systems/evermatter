@@ -32,12 +32,19 @@ param(
     [string]$PackageVersion = "",
     [ValidateSet("auto", "always", "never")]
     [string]$CudaTorch = "auto",
-    [switch]$ResumeStoppedTransition
+    [switch]$ResumeStoppedTransition,
+    [switch]$MoveToNewNames,
+    [switch]$UndoMoveToNewNames
 )
 
 $ErrorActionPreference = "Stop"
 
 . "$PSScriptRoot\_service-common.ps1"
+if ($MoveToNewNames -and $UndoMoveToNewNames) { throw "-MoveToNewNames and -UndoMoveToNewNames are mutually exclusive." }
+$moveRequested = $MoveToNewNames -or $UndoMoveToNewNames
+if ($moveRequested -and @($PSBoundParameters.Keys | Where-Object { $_ -notin @("NssmPath", "MoveToNewNames", "UndoMoveToNewNames") }).Count -gt 0) {
+    throw "The install-name move switches cannot be combined with install options."
+}
 if (-not $ServiceName) { $ServiceName = Get-ExomemInstallServiceName }
 
 # Service install/config needs a full admin token. With UAC enabled, a normal admin
@@ -66,6 +73,11 @@ if (-not $isAdmin) {
     if ($ResumeStoppedTransition) { $relaunchArgs += "-ResumeStoppedTransition" }
     Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList $relaunchArgs
     exit
+}
+
+if ($moveRequested) {
+    $moveResult = Invoke-ExomemInstallNameMove -NssmPath $NssmPath -Undo:$UndoMoveToNewNames
+    exit $moveResult
 }
 
 $script:StateRootTransitionBegan = $false

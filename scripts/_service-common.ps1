@@ -1588,3 +1588,169 @@ function Get-ExomemTorchVersion {
     if (-not $version) { return $null }
     return $version.Trim()
 }
+
+function Wait-ExomemNssmServiceState {
+    param([string]$NssmPath, [string]$Name, [string]$Target, [int]$TimeoutSec = 30)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    do {
+        $status = [string](& $NssmPath status $Name 2>$null)
+        if ($status -eq $Target) { return $true }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    return ([string](& $NssmPath status $Name 2>$null) -eq $Target)
+}
+
+function New-ExomemDirectoryLink {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Target)
+    $type = if ($IsWindows) { "Junction" } else { "SymbolicLink" }
+    New-Item -ItemType $type -Path $Path -Target $Target | Out-Null
+}
+
+function Get-ExomemServiceParameterValues {
+    param([Parameter(Mandatory)][string]$ServiceName)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+    $item = Get-ItemProperty -Path $key -ErrorAction Stop
+    $values = @{}
+    foreach ($property in $item.PSObject.Properties) {
+        if ($property.Name -notmatch '^PS') { $values[$property.Name] = $property.Value }
+    }
+    return $values
+}
+
+function Set-ExomemServiceParameterValues {
+    param([Parameter(Mandatory)][string]$ServiceName, [Parameter(Mandatory)][hashtable]$Values)
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName\Parameters"
+    New-Item -Path $key -Force | Out-Null
+    foreach ($entry in $Values.GetEnumerator()) {
+        New-ItemProperty -Path $key -Name $entry.Key -Value $entry.Value -Force | Out-Null
+    }
+}
+
+function Invoke-ExomemInstallNameMove {
+    param(
+        [Parameter(Mandatory)][string]$NssmPath,
+        [switch]$Undo,
+        [string]$Root = ""
+    )
+    $src = if ($Undo) { "evermatter" } else { "exomem" }
+    $dst = if ($Undo) { "exomem" } else { "evermatter" }
+    $base = if ($Root) { $Root } else {
+        if ($env:ProgramData) { $env:ProgramData } elseif ($env:ALLUSERSPROFILE) { $env:ALLUSERSPROFILE } else { "C:" + "\ProgramData" }
+    }
+    $srcDir = Join-Path $base $src
+    $dstDir = Join-Path $base $dst
+    $srcService = Get-Service -Name $src -ErrorAction SilentlyContinue
+    if (-not $srcService -or (Get-Service -Name $dst -ErrorAction SilentlyContinue)) {
+        Write-Host "Cannot move this install: the source service is not registered alone."
+        return 1
+    }
+    $objectName = [string](& $NssmPath get $src ObjectName 2>$null)
+    if ($objectName -notmatch 'LocalSystem') {
+        Write-Host "Cannot move this install: the service does not run as LocalSystem, so its account cannot be copied."
+        return 1
+    }
+    if ($Undo) {
+        $oldLink = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
+        if ((Test-Path -LiteralPath $dstDir) -and -not $oldLink.LinkType -and (Test-Path -LiteralPath $srcDir)) {
+            Write-Host "This install was not moved from the old names, so there is nothing to undo."
+            return 1
+        }
+    } elseif ((Test-Path -LiteralPath $dstDir) -and -not (Get-Item -LiteralPath $dstDir -Force).LinkType) {
+        Write-Host "Cannot move this install: destination already exists: $dstDir"
+        return 1
+    }
+    $actions = @()
+    $createdDst = $false
+    try {
+        $wasRunning = ([string](& $NssmPath status $src 2>$null) -eq "RUNNING")
+        if ($wasRunning) {
+            & $NssmPath stop $src | Out-Null
+            if (-not (Wait-ExomemNssmServiceState -NssmPath $NssmPath -Name $src -Target "STOPPED")) {
+                throw "could not stop the service; nothing moved"
+            }
+        }
+        if ($Undo) {
+            $reverse = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
+            if ($reverse -and $reverse.LinkType) {
+                Remove-Item -LiteralPath $dstDir -Force
+                $actions += @{Kind="link"; Path=$dstDir; Target=([string]$reverse.Target)}
+            }
+            if (Test-Path -LiteralPath $srcDir) {
+                [IO.Directory]::Move($srcDir, $dstDir)
+                $actions += @{Kind="move"; Source=$dstDir; Target=$srcDir}
+            }
+            New-ExomemDirectoryLink -Path $srcDir -Target $dstDir
+            $actions += @{Kind="newlink"; Path=$srcDir}
+        } else {
+            $reverse = Get-Item -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue
+            if ($reverse -and $reverse.LinkType) {
+                Remove-Item -LiteralPath $dstDir -Force
+                $actions += @{Kind="link"; Path=$dstDir; Target=([string]$reverse.Target)}
+            }
+            if (Test-Path -LiteralPath $srcDir) {
+                [IO.Directory]::Move($srcDir, $dstDir)
+                $actions += @{Kind="move"; Source=$dstDir; Target=$srcDir}
+                New-ExomemDirectoryLink -Path $srcDir -Target $dstDir
+                $actions += @{Kind="newlink"; Path=$srcDir}
+            }
+        }
+        $application = [string](& $NssmPath get $src Application)
+        & $NssmPath install $dst $application | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "could not register the renamed service" }
+        $createdDst = $true
+        $values = Get-ExomemServiceParameterValues -ServiceName $src
+        if ($values.Contains("AppEnvironmentExtra")) {
+            $values["AppEnvironmentExtra"] = @($values["AppEnvironmentExtra"]) | ForEach-Object {
+                $entry = [string]$_
+                $eq = $entry.IndexOf('=')
+                if ($eq -gt 0 -and $entry.Substring($eq + 1).StartsWith($srcDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $entry.Substring(0, $eq + 1) + $dstDir + $entry.Substring($eq + 1 + $srcDir.Length)
+                } else { $entry }
+            }
+        }
+        Set-ExomemServiceParameterValues -ServiceName $dst -Values $values
+        foreach ($property in @("Start", "Description", "DisplayName")) {
+            $value = [string](& $NssmPath get $src $property 2>$null)
+            if ($value) {
+                if ($property -eq "DisplayName" -and $value -eq $src) { $value = $dst }
+                & $NssmPath set $dst $property $value | Out-Null
+            }
+        }
+        $acl = (& sc.exe sdshow $src | Where-Object { $_ -match '^D:' } | Select-Object -First 1)
+        if ($acl) { & sc.exe sdset $dst $acl | Out-Null }
+        if ($wasRunning) {
+            & $NssmPath start $dst | Out-Null
+            if (-not (Wait-ExomemNssmServiceState -NssmPath $NssmPath -Name $dst -Target "RUNNING")) { throw "the renamed service did not start" }
+            Start-Sleep -Milliseconds ($script:ExomemInstallNameMoveSettleMs ? [int]$script:ExomemInstallNameMoveSettleMs : 2000)
+            if ([string](& $NssmPath status $dst) -ne "RUNNING") { throw "the renamed service did not stay running" }
+        }
+        & $NssmPath remove $src confirm | Out-Null
+        if ($Undo) { Write-Host "Moved this install back to the old names." } else {
+            Write-Host "Moved this install to the new names."
+            Write-Host "Undo: pwsh -File scripts/install-service.ps1 -UndoMoveToNewNames"
+        }
+        return 0
+    } catch {
+        if ($createdDst) {
+            & $NssmPath stop $dst 2>$null | Out-Null
+            & $NssmPath remove $dst confirm 2>$null | Out-Null
+        }
+        $rollbackErrors = @()
+        $reversedActions = @($actions)
+        [array]::Reverse($reversedActions)
+        foreach ($action in $reversedActions) {
+            try {
+                if ($action.Kind -eq "newlink" -and (Test-Path -LiteralPath $action.Path)) { Remove-Item -LiteralPath $action.Path -Force }
+                elseif ($action.Kind -eq "move" -and (Test-Path -LiteralPath $action.Source)) { [IO.Directory]::Move($action.Source, $action.Target) }
+                elseif ($action.Kind -eq "link" -and -not (Test-Path -LiteralPath $action.Path)) { New-ExomemDirectoryLink -Path $action.Path -Target $action.Target }
+            } catch { $rollbackErrors += $_.Exception.Message }
+        }
+        if ($wasRunning) { & $NssmPath start $src 2>$null | Out-Null }
+        if ($rollbackErrors) {
+            Write-Host "The move failed and rollback also failed: $($rollbackErrors -join '; '). The service is stopped."
+            return 2
+        }
+        Write-Host "The move failed at activation: $($_.Exception.Message). Everything was put back, and the install runs under its old names."
+        return 1
+    }
+}

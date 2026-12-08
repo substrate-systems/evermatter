@@ -13,11 +13,18 @@ it as a standalone file under the service's interpreter.
 
 from __future__ import annotations
 
+import argparse
+import fcntl
 import os
+import re
 import stat
+import subprocess
+import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 NEW, OLD = "evermatter", "exomem"  # the closed pair of names this rename design fixes (D6, task 5.4)
 JOURNAL_FOLDERS = ("local-imports", "cloud-imports")
@@ -126,3 +133,395 @@ def windows_machine_dir(root: Path) -> Path:
     if os.path.lexists(old):
         return old
     return new
+
+# --- explicit move/undo -----------------------------------------------------
+
+SETTLE_SECONDS = 2.0
+
+
+def _scalar_path(value: str) -> str:
+    escaped = {" ": "\\x20", "\t": "\\x09", "\n": "\\x0a", "\r": "\\x0d", "\\": "\\x5c"}
+    return "".join(escaped.get(char, char) for char in value)
+
+
+def _exec_path(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _substitute(text: str, src: Path, dst: Path) -> str:
+    pairs = []
+    for encode in (str, _scalar_path, _exec_path, xml_escape):
+        pairs.append((encode(str(src)), encode(str(dst))))
+    for old, new in pairs:
+        text = re.sub(re.escape(old) + r"(?=[/\"'<\s]|$)", lambda _m, n=new: n, text)
+    return text
+
+
+def _atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
+    tmp = path.with_name(path.name + ".move-tmp")
+    tmp.write_bytes(data)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, text=True, capture_output=True, check=False)
+
+
+def _wait(predicate, seconds: float = 8.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+def _linux_state(service: str) -> tuple[bool, bool, str]:
+    show = _run(["systemctl", "--user", "show", service, "--property", "ActiveState", "--value"])
+    enabled = _run(["systemctl", "--user", "is-enabled", service])
+    active = show.returncode == 0 and show.stdout.strip() in {"active", "activating"}
+    return active, enabled.returncode == 0 and enabled.stdout.strip() == "enabled", show.stdout.strip()
+
+
+def _linux_pid(service: str) -> str:
+    result = _run(["systemctl", "--user", "show", service, "--property", "MainPID", "--value"])
+    return result.stdout.strip()
+
+
+def _linux_active(service: str) -> bool:
+    result = _run(["systemctl", "--user", "show", service, "--property", "ActiveState", "--value"])
+    return result.returncode == 0 and result.stdout.strip() == "active"
+
+
+def _darwin_loaded(label: str) -> bool:
+    return _run(["launchctl", "print", f"gui/{os.getuid()}/{label}"]).returncode == 0
+
+
+def _darwin_running(label: str) -> tuple[bool, str]:
+    result = _run(["launchctl", "print", f"gui/{os.getuid()}/{label}"])
+    pid = re.search(r"(?m)^\s*pid\s*=\s*([0-9]+)\s*$", result.stdout)
+    running = result.returncode == 0 and pid is not None and "state = running" in result.stdout
+    return running, pid.group(1) if pid else ""
+
+
+def _managed_unit(text: str) -> bool:
+    return re.search(r"(?:^|\s)-m\s+(?:evermatter|exomem)\.service_manager\s+serve(?:\s|$)", text) is not None
+
+
+def _interpreter_from_unit(text: str) -> Path | None:
+    match = re.search(r'^ExecStart="?([^"\s]*?/\.venv/bin/python)"?', text, re.MULTILINE)
+    return Path(match.group(1)) if match else None
+
+
+def _service_root_from_unit(text: str) -> Path | None:
+    python = _interpreter_from_unit(text)
+    if python is None or not str(python).endswith("/.venv/bin/python"):
+        return None
+    return python.parent.parent.parent
+
+
+def _make_link(link: Path, target: Path) -> None:
+    # Release boundary: an older release, an old hook, and console-script shebangs in the moved venv
+    # still name the old paths; this link serves them until the Removal review.
+    os.symlink(os.path.relpath(target, link.parent), link)
+
+
+def _rewrite_pair(path: Path, pairs: list[tuple[Path, Path]], original: dict[Path, bytes]) -> None:
+    if not path.is_file() or path in original:
+        return
+    data = path.read_bytes()
+    original[path] = data
+    text = data.decode("utf-8")
+    for src, dst in pairs:
+        text = _substitute(text, src, dst)
+    _atomic_write(path, text.encode("utf-8"), stat.S_IMODE(path.stat().st_mode))
+
+
+def _move_linux(src: PosixInstall, dst: PosixInstall, move_service_root: bool, undo: bool, actions: list) -> list[tuple[Path, Path]]:
+    moved = [(src.config_root, dst.config_root)]
+    if move_service_root:
+        moved.append((src.default_service_root, dst.default_service_root))
+    for source, target in moved:
+        if undo:
+            if links_to(target, source):
+                target_text = os.readlink(target)
+                target.unlink()
+                actions.append(("link", target, target_text))
+            elif os.path.lexists(target):
+                raise RuntimeError(f"destination still exists: {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(source, target)
+            actions.append(("rename", target, source))
+        else:
+            if os.path.lexists(target):
+                raise RuntimeError(f"destination already exists: {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(source, target)
+            actions.append(("rename", target, source))
+            _make_link(source, target)
+            actions.append(("newlink", source, None))
+    return moved
+
+
+def _darwin_entries(root: Path) -> list[Path]:
+    return [entry for entry in root.iterdir() if entry.name not in JOURNAL_FOLDERS] if root.is_dir() else []
+
+
+def _move_darwin(src: PosixInstall, dst: PosixInstall, undo: bool, actions: list) -> list[tuple[Path, Path]]:
+    moved = []
+    if undo:
+        for link in _darwin_entries(dst.config_root):
+            target = link.parent / os.readlink(link) if is_link(link) else None
+            if target is None or not str(os.path.normpath(target)).startswith(str(dst.config_root)):
+                continue
+            target_text = os.readlink(link)
+            link.unlink()
+            actions.append(("link", link, target_text))
+            os.rename(target, link)
+            actions.append(("rename", link, target))
+            moved.append((target, link))
+    else:
+        dst.config_root.mkdir(parents=True, exist_ok=True)
+        actions.append(("mkdir", dst.config_root, None))
+        for entry in _darwin_entries(src.config_root):
+            target = dst.config_root / entry.name
+            if os.path.lexists(target):
+                raise RuntimeError(f"destination already exists: {target}")
+            os.rename(entry, target)
+            actions.append(("rename", target, entry))
+            _make_link(entry, target)
+            actions.append(("newlink", entry, None))
+            moved.append((entry, target))
+    return moved
+
+
+def _rollback(actions: list) -> list[str]:
+    errors = []
+    for kind, path, extra in reversed(actions):
+        try:
+            if kind == "rename":
+                if os.path.lexists(path):
+                    os.rename(path, extra)
+            elif kind == "newlink" and is_link(path):
+                path.unlink()
+            elif kind == "link" and not os.path.lexists(path):
+                os.symlink(extra, path)
+            elif kind == "mkdir":
+                try:
+                    path.rmdir()
+                except OSError:
+                    pass
+            elif kind == "restore":
+                _atomic_write(path, extra, stat.S_IMODE(path.stat().st_mode) if os.path.lexists(path) else 0o600)
+            elif kind == "remove":
+                if os.path.lexists(path):
+                    path.unlink()
+        except OSError as error:
+            errors.append(f"{path}: {error}")
+    return errors
+
+
+def _posix_move(direction: str, platform: str, receipt: str | None) -> int:
+    moving = direction == "move"
+    src_name, dst_name = (OLD, NEW) if moving else (NEW, OLD)
+    src = posix_install(platform, src_name, Path.home(), os.environ)
+    dst = posix_install(platform, dst_name, Path.home(), os.environ)
+    decided = posix_name(platform, Path.home(), os.environ)
+    if moving and decided == NEW and os.path.lexists(dst.unit_path):
+        print("This install already uses the new names.")
+        return 0
+    if decided != src_name or not os.path.lexists(src.unit_path):
+        print(f"Cannot {direction} this install: no {src_name} service unit is installed.")
+        return 1
+    if not moving and os.path.lexists(src.unit_path) is False:
+        pass
+    if not moving and os.path.lexists(dst.unit_path):
+        print("Cannot undo the move: the old service unit already exists.")
+        return 1
+    unit_text = src.unit_path.read_text(encoding="utf-8")
+    if _managed_unit(unit_text):
+        print("Moving a managed (seamless) install is not supported yet; it keeps working under its current names.")
+        return 1
+    if receipt and os.path.lexists(receipt):
+        print("Cannot move this install: a failed install transition is waiting to resume.")
+        return 1
+    if not moving:
+        if platform == "Linux":
+            evidence = links_to(dst.config_root, src.config_root)
+        else:
+            evidence = any(
+                is_link(entry) and str(os.path.normpath(entry.parent / os.readlink(entry))).startswith(str(src.config_root))
+                for entry in _darwin_entries(dst.config_root)
+            )
+        if not evidence:
+            print("This install was not moved from the old names, so there is nothing to undo.")
+            return 1
+    locks = []
+    if platform == "Linux":
+        try:
+            src.unit_path.parent.mkdir(parents=True, exist_ok=True)
+            for name in (OLD, NEW):
+                handle = (src.unit_path.parent / f"{name}.service.install.lock").open("w")
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locks.append(handle)
+        except OSError:
+            print("Cannot move this install: another installer holds its unit lock.")
+            return 1
+    try:
+        if platform == "Linux":
+            active, enabled, _state = _linux_state(src.service_id)
+        else:
+            active, enabled = _darwin_loaded(src.service_id), False
+        unit_bytes = src.unit_path.read_bytes()
+        unit_mode = stat.S_IMODE(src.unit_path.stat().st_mode)
+        service_root = _service_root_from_unit(unit_text)
+        move_service_root = service_root == src.default_service_root
+        if moving:
+            occupied = [dst.config_root] + ([dst.default_service_root] if move_service_root else [])
+            if platform == "Darwin":
+                occupied = [dst.config_root / entry.name for entry in _darwin_entries(src.config_root)]
+            occupied = [path for path in occupied if os.path.lexists(path)]
+            if occupied:
+                print(f"Cannot move this install: destination already exists: {occupied[0]}")
+                return 1
+        actions, original = [], {}
+        try:
+            if active:
+                if platform == "Linux":
+                    stopped = _run(["systemctl", "--user", "stop", src.service_id]).returncode == 0 and _wait(
+                        lambda: not _linux_active(src.service_id)
+                    )
+                else:
+                    stopped = _run(["launchctl", "bootout", f"gui/{os.getuid()}/{src.service_id}"]).returncode == 0 and _wait(
+                        lambda: not _darwin_loaded(src.service_id)
+                    )
+                if not stopped:
+                    if platform == "Linux":
+                        _run(["systemctl", "--user", "start", src.service_id])
+                    else:
+                        _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(src.unit_path)])
+                    raise RuntimeError("could not stop the service; nothing moved")
+            if platform == "Linux":
+                _move_linux(src, dst, move_service_root, not moving, actions)
+            else:
+                _move_darwin(src, dst, not moving, actions)
+            pairs = [(src.config_root, dst.config_root)]
+            if move_service_root:
+                pairs.append((src.default_service_root, dst.default_service_root))
+            for name in ("service.env", "launchd-environment.xml"):
+                _rewrite_pair(dst.config_root / name, pairs, original)
+            text = unit_text
+            for old_path, new_path in pairs:
+                text = _substitute(text, old_path, new_path)
+            if platform == "Darwin":
+                text = re.sub(
+                    r"(<key>Label</key>\s*<string>)com\." + re.escape(src_name) + r"(</string>)",
+                    r"\1com." + dst_name + r"\2",
+                    text,
+                )
+            original[dst.unit_path] = b""
+            _atomic_write(dst.unit_path, text.encode("utf-8"), unit_mode)
+            actions.append(("remove", dst.unit_path, None))
+            if platform == "Linux":
+                if enabled:
+                    _run(["systemctl", "--user", "disable", src.service_id])
+                src.unit_path.unlink()
+                actions.append(("restore", src.unit_path, unit_bytes))
+                reloaded = _run(["systemctl", "--user", "daemon-reload"]).returncode == 0
+                if enabled:
+                    reloaded = _run(["systemctl", "--user", "enable", dst.service_id]).returncode == 0 and reloaded
+                if active:
+                    if _run(["systemctl", "--user", "start", dst.service_id]).returncode != 0 or not _wait(
+                        lambda: _linux_active(dst.service_id), 3
+                    ):
+                        raise RuntimeError("the renamed service did not start")
+                    pid = _linux_pid(dst.service_id)
+                    time.sleep(SETTLE_SECONDS)
+                    if not _linux_active(dst.service_id) or _linux_pid(dst.service_id) != pid:
+                        raise RuntimeError("the renamed service did not stay running")
+                if not reloaded:
+                    raise RuntimeError("systemd could not reload or enable the renamed service")
+            else:
+                src.unit_path.unlink()
+                actions.append(("restore", src.unit_path, unit_bytes))
+                if active:
+                    if _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(dst.unit_path)]).returncode != 0:
+                        raise RuntimeError("the renamed service did not bootstrap")
+                    running, pid = _darwin_running(dst.service_id)
+                    if not running:
+                        raise RuntimeError("the renamed service did not start")
+                    time.sleep(SETTLE_SECONDS)
+                    later, later_pid = _darwin_running(dst.service_id)
+                    if not later or later_pid != pid:
+                        raise RuntimeError("the renamed service did not stay running")
+            for path, data in original.items():
+                if path != dst.unit_path and data:
+                    original.setdefault(path, data)
+        except (OSError, RuntimeError, ValueError, UnicodeError) as error:
+            if platform == "Linux":
+                _run(["systemctl", "--user", "stop", dst.service_id])
+                _run(["systemctl", "--user", "disable", dst.service_id])
+            else:
+                _run(["launchctl", "bootout", f"gui/{os.getuid()}/{dst.service_id}"])
+            for path, data in original.items():
+                if data and os.path.lexists(path):
+                    try:
+                        _atomic_write(path, data)
+                    except OSError:
+                        pass
+            errors = _rollback(actions)
+            if platform == "Linux":
+                if enabled:
+                    _run(["systemctl", "--user", "enable", src.service_id])
+                if active:
+                    _run(["systemctl", "--user", "start", src.service_id])
+            elif active:
+                _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(src.unit_path)])
+            if errors:
+                print(f"The {direction} failed and rollback also failed: {'; '.join(errors)}. The service is stopped.")
+                return 2
+            print(f"The {direction} failed at activation: {error}. Everything was put back, and the install runs under its old names.")
+            return 1
+        if moving:
+            print("Moved this install to the new names.")
+            print(f"Unit: {dst.unit_path}")
+            print(f"Config root: {dst.config_root}")
+            if move_service_root:
+                print(f"Service root: {dst.default_service_root}")
+            else:
+                print(f"Service root stayed in place: {service_root}")
+            if platform == "Darwin":
+                print("Journal folders stayed in place under the old Application Support root.")
+            print("Undo: bash scripts/install-service.sh --undo-move-to-new-names")
+        else:
+            print("Moved this install back to the old names.")
+            if platform == "Linux" and move_service_root:
+                try:
+                    src.default_service_root.parent.rmdir()
+                except OSError:
+                    pass
+            elif platform == "Darwin":
+                try:
+                    src.config_root.rmdir()
+                except OSError:
+                    pass
+        return 0
+    finally:
+        for handle in locks:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            handle.close()
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("direction", choices=("move", "undo"))
+    parser.add_argument("--platform", required=True, choices=("Linux", "Darwin"))
+    parser.add_argument("--transition-receipt")
+    args = parser.parse_args(argv)
+    return _posix_move(args.direction, args.platform, args.transition_receipt)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
