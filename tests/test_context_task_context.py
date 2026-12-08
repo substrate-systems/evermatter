@@ -1,5 +1,6 @@
 """Task discovery reaches evidence and revisions outside an anchor's neighborhood."""
 
+import copy
 import threading
 import time
 from contextlib import contextmanager
@@ -1555,3 +1556,53 @@ def test_projection_stops_when_the_next_lead_plus_the_guard_reserve_no_longer_fi
     assert len(task["candidates"]) == 2
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
+
+
+@pytest.mark.parametrize("method_backed, expected", [(False, 2), (True, 1)], ids=["light", "method_backed"])
+def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, method_backed: bool, expected: int
+) -> None:
+    """A method-backed lead is rechecked by the full projection, so its measured cost is part of the reserve."""
+    from types import SimpleNamespace
+
+    from evermatter import context_task, context_views
+
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    body = (
+        "- [technique] Inspect the optical alignment before the workshop ^alignment\n"
+        if method_backed else "Inspect the optical alignment before the workshop.\n"
+    )
+    pages = [_page(vault, f"alignment-method-{number}", body=body) for number in range(2)]
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    owner = principal.owner_principal(surface="library")
+    with principal.request_scope(owner):
+        caller = context_views.CallerView.current(vault, principal=owner)
+        assert bool(context_task.project_source(vault, pages[0], caller).methods) is method_backed
+
+    leads = [{"ref": path, "source_ref": path, "origins": ["turn"]} for path in pages]
+    clock = _clock_at(monkeypatch)
+
+    def discovered_after_discovery_spent_time(*args, **kwargs):
+        clock[0] += 6.7
+        return copy.deepcopy(leads), [], {}
+
+    monkeypatch.setattr(working_set, "task_candidates", discovered_after_discovery_spent_time)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+    project = context_task.project_source
+
+    def one_second_projection(root, source_ref, caller, **kwargs):
+        source = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is None:
+            clock[0] += 1.0
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    packet, _ = _activate_within(vault, 10, turn="Inspect the optical alignment", max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(task["candidates"]) == expected
+    if method_backed:
+        assert task["state"] == "partial"
+        assert {"role": "task_context", "reason": "budget"} in task["missing"]

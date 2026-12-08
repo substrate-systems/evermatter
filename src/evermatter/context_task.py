@@ -330,7 +330,7 @@ def _recorded_projection_cost(root: Path, caller: Any) -> float:
 
 
 def _guard_reserve(
-    root: Path, caller: Any, paths: Collection[str], method_paths: Collection[str],
+    root: Path, caller: Any, paths: Collection[str], method_paths: Collection[str], *, full_cost: float,
 ) -> float:
     """Seconds held for the final guard over `paths`, before the caller's own deadline."""
     distinct = set(paths)
@@ -340,7 +340,7 @@ def _guard_reserve(
     light = len(distinct) - full
     reserve = (
         request_budget.ACTIVATION_STAGE_RESERVE_SECONDS
-        + full * _recorded_projection_cost(root, caller)
+        + full * full_cost
         + light * request_budget.GUARD_LIGHT_RECHECK_SECONDS
     )
     ceiling = max(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS, request_budget.task_context_reserve())
@@ -352,7 +352,10 @@ def guard_reserve(root: Path, caller: Any, block: Mapping[str, Any]) -> float:
     methods = block.get("methods") or {}
     method_items = methods.get("items") or ()
     paths = {item["source_ref"] for item in (*(block.get("candidates") or ()), *method_items)}
-    return _guard_reserve(root, caller, paths, {item["source_ref"] for item in method_items})
+    return _guard_reserve(
+        root, caller, paths, {item["source_ref"] for item in method_items},
+        full_cost=_recorded_projection_cost(root, caller),
+    )
 
 
 def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expected_hash=None, provider=None, check=None):
@@ -966,7 +969,7 @@ def compile_context(
                 mean_projection = projection_seconds / projected
                 lead_paths = {item["source_ref"] for item in candidates}
                 lead_paths.add(candidate["source_ref"])
-                reserve = _guard_reserve(root, caller, lead_paths, set(methods_by_source))
+                reserve = _guard_reserve(root, caller, lead_paths, set(methods_by_source), full_cost=mean_projection)
                 budget = request_budget.current()
                 if budget is not None and not budget.can_afford(mean_projection + reserve):
                     # The leads already projected are complete; the next one would leave the guard no time.
@@ -1025,8 +1028,12 @@ def compile_context(
                 source, candidate["source_ref"],
             ):
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
+        projection_cost = projection_seconds / projected if projected else 0.0
         completion_holds.enter_context(request_budget.leaving(
-            _guard_reserve(root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source))
+            _guard_reserve(
+                root, caller, {item["source_ref"] for item in candidates}, set(methods_by_source),
+                full_cost=projection_cost,
+            )
         ))
         if len(candidates) > 1 and full_source_access(root, caller):
             working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
@@ -1182,7 +1189,7 @@ def compile_context(
         block["state"] = "partial" if block["missing"] else ("ready" if has_content else "empty")
         _remember_sources(
             root, caller, sources, _allocation_order(block, selected, candidates, methods_by_source, declared_by_lead),
-            projection_cost=projection_seconds / projected if projected else None,
+            projection_cost=projection_cost if projected else None,
         )
         return block
     except (TaskDeadline, working_set.BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
