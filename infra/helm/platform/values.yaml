@@ -548,7 +548,8 @@ artifactBroker:
     # cell over it answers busy rather than holding the fleet's slots.
     slotsPerCell: 2
     scratchMiB: 1792
-  # transcribe-youtube-links-on-cloud D4-D6: the captions-vendor route. `vendor` names the shipped adapter;
+  # transcribe-youtube-links-on-cloud D4-D6: the captions-vendor route. `vendor` names the shipped adapter
+  # (`supadata` or `searchapi`);
   # its API key lives in the Secret (create it first: docs/runbooks). `cellIds` is the enabled-cell list —
   # it ships empty, serves no cell, and is mounted as a file the broker re-reads when it changes, so adding
   # a cell restarts no pod. `slots` sizes the broker's own captions pool; `dailyCap` bounds the day's spend

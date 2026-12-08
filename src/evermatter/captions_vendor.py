@@ -41,7 +41,7 @@ DEFAULT_REQUEST_CREDITS = 1
 VENDOR_PORTS = frozenset({443})
 #: The adapters the chart may pick. A new vendor is a new adapter plus a chart value, never a pack change.
 # nosemgrep: ep-word-set -- the closed set of vendor adapters the code implements, not vocabulary.
-ADAPTERS = frozenset({"supadata"})
+ADAPTERS = frozenset({"supadata", "searchapi"})
 
 #: The closed answers an adapter maps every vendor reply to; the broker maps each to a response.
 # nosemgrep: ep-word-set -- closed adapter answer kinds, not vocabulary.
@@ -131,11 +131,11 @@ class DailyCap:
         return max(1, int((midnight - self._now()).total_seconds()))
 
 
-class Supadata:
-    """The Supadata transcript API, asked for a video's own captions only (`mode=native` on every request)."""
+class _VendorTransport:
+    """One vendor's pinned HTTPS GET and its bounded retry; an adapter adds its request and answer mapping."""
 
-    name = "Supadata"
-    BASE_URL = "https://api.supadata.ai"
+    name = ""
+    BASE_URL = ""
     #: Attempts after the first on a 429, a 5xx or a dead connection; the design's bound is two.
     RETRIES = 2
     TIMEOUT = 20.0
@@ -146,22 +146,6 @@ class Supadata:
         self.key = key
         self.base_url = (base_url or self.BASE_URL).rstrip("/")
         self.timeout = timeout or self.TIMEOUT
-
-    def fetch(
-        self, canonical_url: str, *, deadline: float, spend: Callable[[], None], stop: threading.Event,
-        max_bytes: int,
-    ) -> VendorReply:
-        """The item's captions or the vendor's mapped answer, inside `deadline` (epoch seconds).
-
-        `spend` charges one vendor request at the day's worst-case cost and raises when the cap is reached.
-        """
-        path = "/v1/transcript?" + urlencode({"url": canonical_url, "mode": "native"})
-        status, headers, body = self._call(path, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes)
-        if status == 202:
-            job = _json_object(body).get("jobId")
-            return self._poll(job, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes) \
-                if isinstance(job, str) and job else VendorReply(UNAVAILABLE)
-        return self._answer(status, headers, body)
 
     def _call(
         self, path: str, *, deadline: float, spend: Callable[[], None], stop: threading.Event, max_bytes: int,
@@ -187,27 +171,6 @@ class Supadata:
             retry_after = _retry_after(headers)
         return last
 
-    def _poll(
-        self, job: str, *, deadline: float, spend: Callable[[], None], stop: threading.Event, max_bytes: int,
-    ) -> VendorReply:
-        """A vendor job polled with backoff inside the window; a job not done by then is `timed_out`."""
-        path = f"/v1/transcript/{job}?" + urlencode({"mode": "native"})
-        wait = _POLL_START
-        while True:
-            remaining = deadline - time.time()
-            if remaining <= 0 or stop.wait(min(wait, remaining)):
-                return VendorReply(TIMED_OUT)
-            status, _headers, body = self._call(path, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes)
-            doc = _json_object(body)
-            state = doc.get("status")
-            if status != 0 and state != "queued" and state != "active":
-                if state == "completed" or isinstance(doc.get("content"), list):
-                    return self._completed(doc)
-                if state == "failed":
-                    return VendorReply(UNAVAILABLE)
-                return self._answer(status, _headers, body)
-            wait = min(wait * 2, _POLL_MAX)
-
     def _request(self, path: str, *, deadline: float, max_bytes: int) -> tuple[int, Mapping[str, str], bytes]:
         """One HTTPS GET to the vendor on a pinned address, its answer body bounded by `max_bytes`."""
         parts = artifacts.validate_download_url(self.base_url + path)
@@ -229,7 +192,7 @@ class Supadata:
                 connection.putheader("Host", parts.netloc)
                 connection.putheader("Accept-Encoding", "identity")
                 # The key goes in this header and nowhere else: no reply, log, metric or exception carries it.
-                connection.putheader("x-api-key", self.key)
+                connection.putheader(*self._auth_header())
                 connection.endheaders()
                 response = connection.getresponse()
                 headers = {key.lower(): value for key, value in response.getheaders()}
@@ -246,6 +209,56 @@ class Supadata:
                     connection.close()
         raise error if error is not None else artifacts.SafeFetchError(
             "SAFE_FETCH_FAILED", "the captions service could not be reached", cause="dns")
+
+    def _auth_header(self) -> tuple[str, str]:
+        raise NotImplementedError
+
+
+class Supadata(_VendorTransport):
+    """The Supadata transcript API, asked for a video's own captions only (`mode=native` on every request)."""
+
+    name = "Supadata"
+    BASE_URL = "https://api.supadata.ai"
+
+    def fetch(
+        self, canonical_url: str, *, deadline: float, spend: Callable[[], None], stop: threading.Event,
+        max_bytes: int,
+    ) -> VendorReply:
+        """The item's captions or the vendor's mapped answer, inside `deadline` (epoch seconds).
+
+        `spend` charges one vendor request at the day's worst-case cost and raises when the cap is reached.
+        """
+        path = "/v1/transcript?" + urlencode({"url": canonical_url, "mode": "native"})
+        status, headers, body = self._call(path, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes)
+        if status == 202:
+            job = _json_object(body).get("jobId")
+            return self._poll(job, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes) \
+                if isinstance(job, str) and job else VendorReply(UNAVAILABLE)
+        return self._answer(status, headers, body)
+
+    def _poll(
+        self, job: str, *, deadline: float, spend: Callable[[], None], stop: threading.Event, max_bytes: int,
+    ) -> VendorReply:
+        """A vendor job polled with backoff inside the window; a job not done by then is `timed_out`."""
+        path = f"/v1/transcript/{job}?" + urlencode({"mode": "native"})
+        wait = _POLL_START
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0 or stop.wait(min(wait, remaining)):
+                return VendorReply(TIMED_OUT)
+            status, _headers, body = self._call(path, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes)
+            doc = _json_object(body)
+            state = doc.get("status")
+            if status != 0 and state != "queued" and state != "active":
+                if state == "completed" or isinstance(doc.get("content"), list):
+                    return self._completed(doc)
+                if state == "failed":
+                    return VendorReply(UNAVAILABLE)
+                return self._answer(status, _headers, body)
+            wait = min(wait * 2, _POLL_MAX)
+
+    def _auth_header(self) -> tuple[str, str]:
+        return "x-api-key", self.key
 
     def _answer(self, status: int, headers: Mapping[str, str], body: bytes) -> VendorReply:
         """The vendor's non-job answer mapped to the closed set."""
@@ -298,6 +311,51 @@ class Supadata:
         })
 
 
+class SearchApi(_VendorTransport):
+    """SearchApi.io's `youtube_transcripts` engine: YouTube's own caption tracks, never a generated transcript.
+
+    It answers every video without a track, a removed video and a live stream alike,
+    with HTTP 200 and an `error` string, so all three map to `no_captions`.
+    """
+
+    name = "SearchApi"
+    BASE_URL = "https://www.searchapi.io"
+
+    def fetch(
+        self, canonical_url: str, *, deadline: float, spend: Callable[[], None], stop: threading.Event,
+        max_bytes: int,
+    ) -> VendorReply:
+        # `only_available` takes the video's first track; without it the engine refuses a video with no English one.
+        path = "/api/v1/search?" + urlencode(
+            {"engine": "youtube_transcripts", "video_id": canonical_url, "only_available": "true"})
+        status, headers, body = self._call(path, deadline=deadline, spend=spend, stop=stop, max_bytes=max_bytes)
+        if status != 200:
+            return VendorReply(UNAVAILABLE, retry_after_seconds=_retry_after(headers))
+        doc = _json_object(body)
+        segments = []
+        for item in doc.get("transcripts") or []:
+            if not isinstance(item, dict):
+                continue
+            text, start, duration = item.get("text"), item.get("start"), item.get("duration")
+            if isinstance(text, str) and isinstance(start, int | float) and isinstance(duration, int | float):
+                # The engine reports seconds; the vendor-neutral document carries milliseconds.
+                segments.append({"text": text, "offset": round(start * 1000), "duration": round(duration * 1000)})
+        if not segments:
+            return VendorReply(NO_CAPTIONS)
+        params = doc.get("search_parameters") if isinstance(doc.get("search_parameters"), dict) else {}
+        available = doc.get("available_languages") if isinstance(doc.get("available_languages"), list) else []
+        return VendorReply(CAPTIONS, {
+            "segments": segments,
+            "language": params.get("lang") if isinstance(params.get("lang"), str) else "",
+            "available_languages": [item["lang"] for item in available
+                                    if isinstance(item, dict) and isinstance(item.get("lang"), str)],
+            "retrieved_via": self.name,
+        })
+
+    def _auth_header(self) -> tuple[str, str]:
+        return "Authorization", f"Bearer {self.key}"
+
+
 def _setting(name: str, default: int) -> int:
     value = os.environ.get(name, "").strip()
     return int(value) if value.isascii() and value.isdigit() and int(value) > 0 else default
@@ -311,7 +369,7 @@ class Captions:
     """
 
     def __init__(
-        self, *, cells_file: str, adapter: Supadata | None, daily_cap: int, request_credits: int,
+        self, *, cells_file: str, adapter: Supadata | SearchApi | None, daily_cap: int, request_credits: int,
         now: Callable[[], dt.datetime] | None = None,
     ) -> None:
         self.cells = EnabledCells(cells_file)
@@ -329,7 +387,7 @@ class Captions:
         base_url = os.environ.get(VENDOR_URL_ENV, "").strip() or None
         return cls(
             cells_file=os.environ.get(CELLS_FILE_ENV, "").strip(),
-            adapter=Supadata(key, base_url=base_url) if key else None,
+            adapter=(SearchApi if vendor == "searchapi" else Supadata)(key, base_url=base_url) if key else None,
             daily_cap=_setting(DAILY_CAP_ENV, DEFAULT_DAILY_CAP),
             request_credits=_setting(REQUEST_CREDITS_ENV, DEFAULT_REQUEST_CREDITS),
         )

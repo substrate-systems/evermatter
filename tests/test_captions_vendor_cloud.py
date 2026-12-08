@@ -245,6 +245,48 @@ def test_a_captioned_video_files_its_timed_text_with_the_provenance_header(cell,
     assert "Notes on tides" in text
 
 
+@pytest.fixture
+def searchapi(broker, origin, tmp_path, monkeypatch):
+    """The route on the SearchApi adapter: `CELL` enabled, the loopback vendor."""
+    monkeypatch.setattr(captions_vendor, "VENDOR_PORTS", frozenset({origin.port}))
+    file = tmp_path / "captions-cells.txt"
+    file.write_text(f"{CELL}\n", encoding="utf-8")
+    broker.acquisition.captions = captions_vendor.Captions(
+        cells_file=str(file), adapter=captions_vendor.SearchApi(VENDOR_KEY, base_url=origin.url("")),
+        daily_cap=100, request_credits=1)
+
+
+def test_searchapi_files_the_videos_own_track_in_milliseconds(cell, searchapi, origin, upload_env):
+    origin.serve("/api/v1/search", json.dumps({
+        "search_parameters": {"engine": "youtube_transcripts", "lang": "pt"},
+        "available_languages": [{"name": "Portuguese (auto-generated)", "lang": "pt"}],
+        "transcripts": [{"text": "a lua puxa o mar", "start": 0.28, "duration": 2.84}],
+    }).encode())
+    url = f"https://youtu.be/{ID}?si=x"
+    cell.sign(url)
+
+    reply = _save(upload_env, {"title": "Marés", "url": url})
+
+    assert reply["outcome"] == "saved_text_only"
+    original = _pages(upload_env[0], ".txt.md")[0].with_suffix("").read_text(encoding="utf-8")
+    header = original.split("\n\n", 1)[0]
+    assert "Retrieved via SearchApi" in header and "Language: pt" in header
+    assert "a lua puxa o mar" in original
+    (request,) = [path for path, _agent in origin.requests if path.startswith("/api/v1/search")]
+    assert _params(request)["video_id"] == [CANONICAL]
+
+
+def test_searchapi_without_a_track_files_the_link_only(cell, searchapi, origin, upload_env):
+    # The engine answers a video with no track, a removed video and a live stream alike: 200 with an error.
+    origin.serve("/api/v1/search", json.dumps({"error": "There is no available translation for this video."}).encode())
+    url = "https://youtu.be/" + ID
+    cell.sign(url)
+
+    reply = _save(upload_env, {"title": "Silent film", "url": url})
+
+    assert reply["outcome"] == "saved_link_only" and reply["reason"] == "this video has no captions"
+
+
 def test_two_share_links_file_one_source_and_cost_one_vendor_request(cell, captions, origin, upload_env):
     origin.serve("/v1/transcript", _transcript(("same video", 0, 900)))
     first_url = f"https://youtu.be/{ID}?si=x"
