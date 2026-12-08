@@ -54,7 +54,7 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 #### Scenario: A failed save is named until it is cleared
 
 - **WHEN** a login's save fails with a public refusal
-- **THEN** every owner reply to that login carries a line that names the note and the plain reason
+- **THEN** every owner reply to that login carries a line that names the note, says it was not saved, and quotes the public remediation
 - **AND** a diagnostics line carries the reference, the code, the tool and the refusal's words, and no named line does
 - **AND** the lines go when the owner dismisses the save
 
@@ -101,7 +101,7 @@ A queued failure SHALL leave the notice when its own call runs again, applies, a
 
 #### Scenario: A replayed resend does not clear the failure
 
-- **WHEN** the sender sends the same call inside its own idempotency scope before 600 s pass
+- **WHEN** a save was definitely refused and the sender sends the same call under an implicit key inside its own idempotency scope before 600 s pass
 - **THEN** the call receives the failed receipt and does not run
 - **AND** the notice still names the failure
 
