@@ -1036,6 +1036,44 @@ def test_a_drop_in_pin_still_refuses_when_systemd_cannot_be_asked(
     assert _readers() == machine.old()
 
 
+def test_a_drop_in_decides_what_the_unit_runs(
+    machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """systemd applies a drop-in's ExecStart over the unit file's: repointed at the product the unit
+    moves with it; cleared of it, it is left alone — the unit file alone gets both wrong."""
+    _install_old_layout(machine)
+    unit_dir = tmp_path / "xdg-config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    env_file = tmp_path / "service.env"
+    env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
+    (unit_dir / "repointed.service").write_text(
+        f"[Service]\nEnvironmentFile={env_file}\nExecStart=/usr/bin/other\n", encoding="utf-8"
+    )
+    drop_in = unit_dir / "repointed.service.d" / "run.conf"
+    drop_in.parent.mkdir()
+    drop_in.write_text("[Service]\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8")
+    cleared_env = tmp_path / "cleared.env"
+    cleared_env.write_text("OTHER=yes\n", encoding="utf-8")
+    (unit_dir / "cleared.service").write_text(
+        f"[Service]\nEnvironmentFile={cleared_env}\nExecStart=/venv/bin/exomem serve\n", encoding="utf-8"
+    )
+    drop_in = unit_dir / "cleared.service.d" / "run.conf"
+    drop_in.parent.mkdir()
+    # systemd: an empty `ExecStart=` clears the earlier values, and the next value is what runs.
+    drop_in.write_text("[Service]\nExecStart=\nExecStart=/usr/bin/other\n", encoding="utf-8")
+    shim = tmp_path / "systemctl"
+    shim.write_text("#!/bin/bash\necho 'Failed to connect to bus' >&2\nexit 1\n", encoding="utf-8")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    assert cli.main(["move-state", "--service-stopped"]) == 0
+    out = capsys.readouterr().out
+    assert "repointed is left alone" not in out  # the drop-in's ExecStart makes it the product
+    assert "service: cleared is left alone" in out
+    assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
+    assert _readers() == machine.new()
+
+
 def test_a_leftover_config_write_temporary_does_not_block_the_move(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:

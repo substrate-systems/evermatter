@@ -370,6 +370,26 @@ def _execstart_words(props: dict[str, list[str]]) -> list[str]:
     ]
 
 
+_EXEC_KEYS = ("ExecStart", "ExecStartPre", "ExecStartPost")
+
+
+def _exec_vectors(text: str) -> list[list[str]]:
+    """The argument vectors a unit file and its drop-ins set, merged the way systemd applies them:
+    each `ExecStart*` directive keeps one list, an empty `ExecStart=` line clears it, and a drop-in's
+    values come after the unit file's."""
+    merged: dict[str, list[list[str]]] = {key: [] for key in _EXEC_KEYS}
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if not sep or key.strip() not in merged:
+            continue
+        words = _words(value)
+        if words:
+            merged[key.strip()].append(words)
+        else:
+            merged[key.strip()] = []
+    return [vector for key in _EXEC_KEYS for vector in merged[key]]
+
+
 def _launchd_state(service_id: str) -> tuple[bool, int]:
     """Whether the job is loaded, and its pid (0 when `launchctl print` names none). A loaded job counts
     as up for detection and stop even without a pid: the shipped plist is KeepAlive, so launchd starts a
@@ -810,11 +830,14 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 text = unit.read_text(encoding="utf-8")
             except (OSError, UnicodeError):
                 unit_unreadable = True  # keep it only when the name claims it, so the pin read below reports
-            vectors = [
-                _words(line.partition("=")[2])
-                for line in text.splitlines()
-                if line.strip().startswith(("ExecStart=", "ExecStartPre=", "ExecStartPost="))
-            ]
+            # A drop-in is part of the unit: systemd applies each `<unit>.d/*.conf` in name order
+            # after the unit file, so a drop-in can repoint ExecStart or a pin the file itself holds.
+            for drop_in in sorted(unit.with_name(unit.name + ".d").glob("*.conf")):
+                try:
+                    text += "\n" + drop_in.read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    unit_unreadable = True
+            vectors = _exec_vectors(text)
             service_id = unit.name.removesuffix(".service")
             platform = "Linux"
             show_failed = False
@@ -825,14 +848,6 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                 # already vouched for the service, so the unit's own file is the whole record.
                 props = {} if service_stopped else None
                 show_failed = True
-                if service_stopped:
-                    # Without `show`, a pin in the user's own drop-in would go unseen: read those files as
-                    # part of the unit, so a moving path they name still refuses.
-                    for drop_in in sorted(unit.with_name(unit.name + ".d").glob("*.conf")):
-                        try:
-                            text += "\n" + drop_in.read_text(encoding="utf-8")
-                        except (OSError, UnicodeError):
-                            unit_unreadable = True
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
             for word in env_words:
                 key, _, value = word.partition("=")
