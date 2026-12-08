@@ -10,9 +10,9 @@ from __future__ import annotations
 import io
 import struct
 import subprocess
-import time
 
 import pytest
+
 from evermatter import commands, image_view, server
 
 pytestmark = [pytest.mark.frame_codecs, pytest.mark.skipif(
@@ -180,6 +180,32 @@ def test_cloud_surface_exposes_image_action_only_when_selected(vault, cloud_imag
     assert any(
         exclusion.command == "read_media" for exclusion in commands.cloud_surface_exclusions()
     )
+
+
+def test_a_cloud_cells_media_view_move_follows_the_image_selection(cloud_images, monkeypatch):
+    """Failure caught: a search hit offering the `media_view` move on a cell that refuses
+    to serve it, or never offering it once the cell selects `images`."""
+    from evermatter import capabilities, read_next_action
+    from evermatter.public_surface import public_surface
+
+    photo = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+
+    def move_on_cell():
+        served = commands.product_commands_for("mcp", cloud=True)
+        cell = capabilities.ActiveSurfaceDescriptor(
+            surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+            product_commands=public_surface().listed_names(served), contributing_commands=served,
+        )
+        with capabilities.active_surface(cell):
+            return read_next_action.move({"hits": [photo]}, search=True)
+
+    move = move_on_cell()
+    assert move is not None and move["state"] == "media_view"
+    assert move["args"] == {"operation": "media.image", "arguments": {"path": "Photos/a.jpg"}}
+
+    # A frames-only cell keeps withholding the move, exactly as it refuses the action.
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "frames")
+    assert move_on_cell() is None
 
 
 def test_image_view_engine_status_reports_a_codec_check(cloud_images, monkeypatch):
