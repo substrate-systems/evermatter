@@ -27,6 +27,8 @@ ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
 STATES = ("on", "off", "link-only")
 # nosemgrep: ep-word-set -- the closed deployment columns that the deployment setting selects.
 COLUMNS = ("personal", "hosted", "business")
+# nosemgrep: ep-word-set -- the closed answers a column gives for a TDM reservation; the service implements exactly these.
+RESERVATIONS = ("record", "link-only")
 _EXTRACTOR_ATTRIBUTES = {"extractor", "keeps", "fallback", "canonical", "source_kind"}
 _ACQUISITION_ATTRIBUTES = {"hosts", "mime", "route", "max_bytes", "source_kind", "deployments", "reason", "magic"}
 #: The most bytes a row may allow: the Cloud broker's grant carries this ceiling (`artifact_broker`).
@@ -217,6 +219,31 @@ def _magic(entry: registry.Entry, route: str) -> tuple[Magic, ...]:
 def rows() -> tuple[ProviderRow, ...]:
     """The shipped rows. A malformed shipped pack is a build defect and raises."""
     return parse(registry.pack_entries(PACK))
+
+
+@cache
+def _reservation_actions() -> dict[str, str]:
+    """The pack's `columns` map: what a site's TDM reservation does under each deployment column."""
+    import yaml  # noqa: PLC0415 - a pack read, alongside the entries' own
+
+    data = yaml.safe_load(registry.pack_text(PACK))
+    columns = data.get("columns") if isinstance(data, dict) else None
+    if (
+        not isinstance(columns, dict)
+        or set(columns) != set(COLUMNS)
+        or not all(
+            isinstance(value, dict) and set(value) == {"reservation"} and value["reservation"] in RESERVATIONS
+            for value in columns.values())
+    ):
+        raise RuntimeError(
+            f"{PACK} is malformed: `columns` names {', '.join(COLUMNS)}, each with a reservation of "
+            f"{' or '.join(RESERVATIONS)}")
+    return {name: value["reservation"] for name, value in columns.items()}
+
+
+def reservation_action(column: str) -> str:
+    """What a site's TDM reservation does under this deployment column: `record` or `link-only`."""
+    return _reservation_actions()[column]
 
 
 def keeps(extractor: str | None) -> str:

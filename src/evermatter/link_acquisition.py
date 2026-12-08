@@ -17,6 +17,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
 import tempfile
 import threading
 import time
@@ -224,10 +225,12 @@ class Acquirer:
         if now - self._swept < 3600:
             return
         self._swept = now
-        for path in _store(self.vault_root).glob("*.json"):
-            record = _read(self.vault_root, path.stem)
-            if record is not None and record["state"] == _CLOSED and record["expires_at"] < _now():
-                private_state.remove(path)
+        _sweep_records(self.vault_root)
+
+    def running(self, job_id: str) -> bool:
+        """Whether this process holds the job's thread: the only state that makes `still_working` honest."""
+        with self._lock:
+            return job_id in self._open
 
     # ----- jobs
 
@@ -404,6 +407,7 @@ def acquire(
         "updated_at": _now(), "expires_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=RETENTION_DAYS))
         .isoformat().replace("+00:00", "Z"),
         "principal": write_intake.principal_record(principal), "scopes": scopes, "surface": write_intake.surface_record(),
+        "owner": _owner(),
         "request": {
             "title": title, "given": address.given, "raw": address.raw, "canonical": address.canonical, "fetch": address.fetch,
             "source_kind": source_kind, "domain": domain, "projects": projects, "tags": tags, "why": why,
@@ -522,6 +526,56 @@ def _earlier_save_check(
             next((s for s in found["sources"] if not s["holds_content"]), None), False)
 
 
+def _process_start(pid: int) -> int | None:
+    """A process's start token: the field procfs stamps it with, so a reused pid is not mistaken for an old owner."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    try:
+        return int(text.rsplit(")", 1)[1].split()[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def _owner() -> dict[str, Any]:
+    """The process this job runs under, so a later reader can tell a dead owner from a live one."""
+    return {"pid": os.getpid(), "started": _process_start(os.getpid())}
+
+
+def _sweep_records(vault_root: Path) -> None:
+    """Delete closed records past `RETENTION_DAYS`: the work an acquirer's sweep and a read both run."""
+    for path in _store(vault_root).glob("*.json"):
+        record = _read(vault_root, path.stem)
+        if record is not None and record["state"] == _CLOSED and record["expires_at"] < _now():
+            private_state.remove(path)
+
+
+def _owner_gone(owner: object) -> bool:
+    """Whether the process that started this job has exited, so its open record can never settle."""
+    if not isinstance(owner, Mapping) or type(owner.get("pid")) is not int or owner["pid"] <= 0:
+        return False  # a record without an owner cannot be told from a live one
+    pid, started = owner["pid"], owner.get("started")
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        if os.name != "posix":
+            return False  # no procfs to ask on this platform
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False  # alive, or running where this build cannot ask
+    if started is None:
+        return False
+    try:
+        return int(text.rsplit(")", 1)[1].split()[19]) != started
+    except (IndexError, ValueError):
+        return False
+
+
 def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
     """The current state of a job by its ref, without waiting. A ref that is not the caller's answers as one that is gone."""
     job_id = context_refs.parse_ref(ref, NAMESPACE)
@@ -529,6 +583,21 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
     mine = _scopes(principal)
     if record is None or mine is None or not set(mine) & set(record["scopes"]):
         raise OpError("NOT_FOUND", "path does not exist")
+    with _ACQUIRERS_LOCK:
+        acquirer = _ACQUIRERS.get(Path(vault_root).resolve())
+    if acquirer is not None:
+        acquirer._sweep()  # reads, as restarts do, keep the record store within its retention
+        running = acquirer.running(job_id)
+    else:
+        _sweep_records(vault_root)
+        running = False
+    if record["expires_at"] < _now():
+        raise OpError("NOT_FOUND", "path does not exist")
+    if record["state"] == _OPEN and not running and _owner_gone(record.get("owner")):
+        # A job whose owner exited mid-fetch has no runtime to resume it: the honest answer is to save again.
+        return _reply_for(record, {
+            "outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"},
+            title=record["request"]["title"])
     result = record.get("result") or {}
     queued = result.get("queued_write") or {}
     if record["state"] == _CLOSED and isinstance(queued, Mapping) and queued.get("ref"):

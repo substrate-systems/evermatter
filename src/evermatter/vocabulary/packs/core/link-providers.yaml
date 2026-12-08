@@ -19,6 +19,15 @@ registry: link-providers
 # `hosted` a consumer Cloud cell and `business` a business tier. Each state is quoted ("on", "off" or
 # "link-only"), because YAML reads a bare on or off as a boolean. `reason` is the sentence a link-only save
 # repeats to the caller. The fallback row covers every other content type and keeps only the link.
+#
+# `columns` names each deployment column and what a site's TDM reservation (a `tdm-reservation` marker, in a
+# header, a `tdmrep.json` rule or the page's meta) does under it: `record` fetches the item and records the
+# reservation with the save; `link-only` keeps the link and fetches nothing. The cell and the broker read
+# this one value, so a reservation means the same on every path.
+columns:
+  personal: {reservation: record}
+  hosted: {reservation: link-only}
+  business: {reservation: link-only}
 entries:
   membership-platform:
     label: Membership platform

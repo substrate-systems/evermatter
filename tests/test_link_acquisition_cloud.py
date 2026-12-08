@@ -347,6 +347,51 @@ def test_a_job_whose_grant_predates_a_broker_restart_ends_failed_with_the_restar
     assert reply["retry_after_ms"] > 0 and origin.requests == []
 
 
+def test_a_hosted_cell_under_a_tdmrep_rule_keeps_only_the_link(cell, origin, upload_env):
+    """The hosted column's own answer: the broker ends the fetch and the cell files the link alone."""
+    origin.serve(
+        "/.well-known/tdmrep.json", b'[{"location": "/", "tdm-reservation": 1}]', content_type="application/json")
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/article"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["reason"]) == ("saved_link_only", "this site reserves its pages")
+    assert not _pages(upload_env[0])  # the citation record alone is filed; no HTML original
+
+
+def test_a_personal_cell_saves_under_a_reservation_the_way_its_column_says(
+        cell, origin, upload_env, monkeypatch):
+    """The pack's column data rules on Cloud as on a personal server: `personal` fetches and records."""
+    _set_setting(monkeypatch, {"column": "personal"})
+    origin.serve(
+        "/.well-known/tdmrep.json", b'[{"location": "/", "tdm-reservation": 1}]', content_type="application/json")
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/article"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved"
+    (page,) = _pages(upload_env[0])
+    assert "reserves text and data mining" in page.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("extra", [
+    {"content": "  \n"},
+    {"files": []},
+    {"options": {}},
+    {"content": None, "files": None, "options": None},
+])
+def test_the_cell_reads_the_fetch_trigger_the_way_the_gateway_signs_it(cell, origin, upload_env, extra):
+    """Null, blank, empty-list and empty-object shapes still ask for a fetch: the grant is used for the URL alone."""
+    origin.serve("/article", ARTICLE)
+    cell.sign(origin.url("/article"))
+
+    reply = _save(upload_env, {"title": "Notes on tides", "url": origin.url("/article"), **extra})
+
+    assert reply["outcome"] == "saved"
+
+
 def test_a_cell_without_a_grant_refuses_and_fetches_nothing(cell, origin, upload_env):
     origin.serve("/article", ARTICLE)
     cell.withhold()

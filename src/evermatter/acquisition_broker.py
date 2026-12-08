@@ -30,6 +30,7 @@ import jwt
 
 from . import acquisition_fetch
 from . import acquisition_policy as policy
+from . import link_providers
 from . import client_artifacts as artifacts
 from .cloud_artifact_transport import (
     ACQUIRE_MAX_BYTES,
@@ -429,14 +430,14 @@ class _Fetch:
         self.status: int | None = None
         self.headers: dict[str, str] = {}
         self.final_url = admission.url
+        self.reservation: policy.Reservation | None = None
 
     def run(self) -> artifacts.StagedArtifact:
         url = self.admission.url
-        # The broker is the fetcher for every tenant, so a reservation keeps the item unfetched whatever a cell's column says.
-        self._refuse_reservation(acquisition_fetch.site_policy(
+        self._check_reservation(acquisition_fetch.site_policy(
             url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
         try:
-            return acquisition_fetch.fetch_item(
+            staged = acquisition_fetch.fetch_item(
                 url, self.scratch, max_bytes=self.admission.max_bytes, stop=self.cancelled, gate=self._gate,
                 hop_gate=self._hop, allowed_ports=ORIGIN_PORTS)
         except _EndedAtHop as ended:
@@ -444,14 +445,23 @@ class _Fetch:
             self.final_url, self.status, self.headers = ended.url, ended.status, ended.headers
             fd, path = tempfile.mkstemp(prefix="acquire-empty-", dir=self.scratch)
             os.close(fd)
-            return artifacts.StagedArtifact(
+            staged = artifacts.StagedArtifact(
                 "link", Path(path), 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 "application/octet-stream", "empty")
+        if self.reservation is not None:
+            # A `record` column's cell reads the reservation from the head's own allow-listed signals.
+            self.headers.setdefault("tdm-reservation", "1")
+            if self.reservation.policy:
+                self.headers.setdefault("tdm-policy", self.reservation.policy)
+        return staged
 
-    @staticmethod
-    def _refuse_reservation(reservation: policy.Reservation | None) -> None:
-        if reservation is not None:
+    def _check_reservation(self, reservation: policy.Reservation | None) -> None:
+        """What the column the cell sent says of a reservation: `link-only` ends the fetch; `record` relays it."""
+        if reservation is None:
+            return
+        if link_providers.reservation_action(self.admission.setting.column) != "record":
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", policy.REASON_TDM, cause="tdm_reserved")
+        self.reservation = self.reservation or reservation
 
     def _hop(self, response: artifacts.FetchResponse) -> None:
         """End the fetch on a hop whose host's row or override the cell does not fetch."""
@@ -462,7 +472,7 @@ class _Fetch:
             raise _EndedAtHop(response)
 
     def _gate(self, response: artifacts.FetchResponse) -> int | None:
-        self._refuse_reservation(policy.tdm_header(response.headers))
+        self._check_reservation(policy.tdm_header(response.headers))
         host = acquisition_fetch._origin(response.url)[0]
         row = policy.row_for(host, response.headers.get("content-type"))
         declared = response.headers.get("content-length", "")
@@ -473,7 +483,7 @@ class _Fetch:
         # The verdict runs before the site-policy read so a kept-link final host costs no policy fetch.
         if verdict.state != "on":
             return 0
-        self._refuse_reservation(acquisition_fetch.final_site_policy(
+        self._check_reservation(acquisition_fetch.final_site_policy(
             self.admission.url, response.url, self.scratch, stop=self.cancelled, allowed_ports=ORIGIN_PORTS))
         # The request's cap is the largest a candidate row allows; the row this response picked narrows it.
         bound = min(row.max_bytes, self.admission.max_bytes)

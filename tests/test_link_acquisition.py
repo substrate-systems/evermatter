@@ -536,6 +536,48 @@ def test_a_fetch_that_a_restart_interrupted_runs_again_and_saves(upload_env, ori
     assert done["outcome"] == "saved" and len(_pages(upload_env[0])) == 1
 
 
+def test_an_expired_record_answers_as_gone_and_the_read_runs_the_sweep(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    assert first["outcome"] == "saved"
+
+    vault = upload_env[0]
+    job_id = first["ref"].rsplit("/", 1)[-1]
+    record = link_acquisition._read(vault, job_id)
+    record["expires_at"] = "2000-01-01T00:00:00Z"
+    link_acquisition._write(vault, record)
+    path = link_acquisition._record_path(vault, job_id)
+
+    reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+
+    assert reply["error"]["code"] == "NOT_FOUND"
+    assert not path.exists()  # the read ran the sweep, as a restart does
+
+
+def test_a_job_whose_owning_process_exited_answers_failed_with_a_next_step(
+        upload_env, origin, monkeypatch, tmp_path):
+    """A stdio session that closed mid-download has no runtime to resume the job: the caller saves again."""
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.3)
+    origin.hold = threading.Event()
+    origin.serve("/article", ARTICLE)
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    assert first["outcome"] == "still_working"
+    link_acquisition.stop_all(timeout=2)
+
+    vault = upload_env[0]
+    job_id = first["ref"].rsplit("/", 1)[-1]
+    record = link_acquisition._read(vault, job_id)
+    record["owner"] = {"pid": 2 ** 30, "started": 1}
+    link_acquisition._write(vault, record)
+    try:
+        reply = _read(upload_env, monkeypatch, tmp_path, first["ref"])
+    finally:
+        origin.hold.set()
+
+    assert (reply["outcome"], reply["reason"], reply["next_step"]) == (
+        "failed", "the save stopped when the app closed", "save the link again")
+
+
 def test_only_the_caller_who_started_a_fetch_reads_its_ref(upload_env, origin, monkeypatch, tmp_path):
     from evermatter import auth_sessions
     from evermatter.governance import principal
