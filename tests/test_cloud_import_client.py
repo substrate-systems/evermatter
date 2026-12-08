@@ -68,7 +68,7 @@ class FakeCloud:
             self.reads += 1
             if self.reads >= 3:
                 self.row.update(observed_state="done")
-        if request.method == "GET" and request.url.path == "/api/exomem/cloud/imports":
+        if request.method == "GET" and request.url.path == "/api/evermatter/cloud/imports":
             return httpx2.Response(200, json={"imports": [], **self.listing})
         if request.method == "POST":
             body = json.loads(request.content)
@@ -254,7 +254,7 @@ def test_a_folder_with_nothing_left_to_import_is_refused_before_anything_is_sent
         asyncio.run(cloud.run(folder, tmp_path / "checkpoint"))
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "NOTHING_TO_IMPORT")
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")]
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")]
 
 
 def test_a_folder_with_more_entries_than_the_cell_accepts_is_refused_before_encrypting(tmp_path, monkeypatch):
@@ -271,7 +271,7 @@ def test_a_folder_with_more_entries_than_the_cell_accepts_is_refused_before_encr
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "ARCHIVE_TOO_LARGE")
     assert "3 entries" in refused.value.message and "at most 2" in refused.value.message
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")] and not (tmp_path / "checkpoint/archive.age").exists()
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")] and not (tmp_path / "checkpoint/archive.age").exists()
 
 
 @needs_age
@@ -310,7 +310,7 @@ def test_missing_age_is_refused_before_anything_is_sent(tmp_path, monkeypatch):
         asyncio.run(cloud.run(folder, tmp_path / "checkpoint"))
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "AGE_MISSING")
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")]
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")]
     assert not (tmp_path / "checkpoint/checkpoint.json").exists()
 
 
@@ -326,7 +326,7 @@ def test_too_little_disk_for_the_ciphertext_is_refused_before_anything_is_sent(t
 
     assert (refused.value.phase, refused.value.code) == ("preflight", "INSUFFICIENT_DISK")
     assert "50000 bytes are free" in refused.value.message
-    assert cloud.requests == [("GET", "/api/exomem/cloud/imports")]
+    assert cloud.requests == [("GET", "/api/evermatter/cloud/imports")]
     assert not (tmp_path / "checkpoint/checkpoint.json").exists()
     assert not list((tmp_path / "checkpoint").glob("archive*"))
 
