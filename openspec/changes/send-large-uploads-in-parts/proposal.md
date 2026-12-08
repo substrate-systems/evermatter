@@ -10,6 +10,9 @@ An assistant cannot save a file larger than 100 MiB through `upload_files` on a 
 - `upload_files` routes by the declared `size_bytes`. Above the ticket's request limit, every lane gets a resumable session: Evidence, Source with or without a hold, an import identity, the import lane, and an Evidence ticket that saves on arrival. The reply gives ordered `open`, `send` and `check` steps as shell lines that need only `sh` and `curl`. The session ends as the one-request send ends: a held file, a save to the ticket's destination, or a published Source.
 - A held session's commit links the verified part into the hold store instead of copying it, so the file is one copy on disk until a save makes the vault's copy.
 - Each part that a session accepts keeps the destination ticket's status record alive for as long as the session lives.
+- A batch routes each item by its own lane: a large item gets the same part-sending ticket and steps as a single call, and the batch reply carries those per-item steps. One hold-quota rule at issue and send counts held bytes against the session cap once a part-sent file is involved.
+- A destination save that fails for a retryable reason parks as `waiting` and retries; a session that expires while committing reports `unknown` because the save may have landed. Terminal upload status writes wait until they land.
+- A typed refusal before any session record restores the ticket and leaves the status `not_received` with `last_refusal`.
 - A file above the per-file setting is refused with `TOO_LARGE`. The refusal names the file's size, the limit and the setting that raises it.
 - A login that cannot open an upload in parts is told so, and told that the owner's login can or that a file within one request goes through.
 - A send page ticket without a digest, for a file above one request, says what the person can do: an assistant sends it in parts from a sandbox, or the person runs `evermatter attach` on the server.

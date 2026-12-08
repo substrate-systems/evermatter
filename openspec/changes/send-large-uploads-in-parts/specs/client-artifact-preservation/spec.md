@@ -72,9 +72,23 @@ When `upload_files` on a personal server declares `size_bytes` above the ticket'
 - **THEN** `upload_files` refuses with `INVALID_UPLOAD_HANDOFF`
 - **AND** the reason says that a sandbox can send the file in parts with its digest, or that the person can run `evermatter attach` on the server
 
+### Requirement: A batch routes each item by its own lane
+
+When `upload_files` receives `uploads`, each item above one request on a personal server SHALL receive the same part-sending ticket and steps that a single call gives it. The batch pre-check SHALL refuse only what a single call would refuse for that item. When any item goes in parts, the batch reply SHALL carry the item's own steps. The batch SHALL remain all-or-none, with its disk-floor and hold-quota admission over the full sizes.
+
+#### Scenario: A mixed batch sends in parts and in one request
+
+- **WHEN** a held Evidence batch has one item above one request and one within it
+- **THEN** the large item's steps send it in parts, the small item sends once, and both held files reach their saves
+
+#### Scenario: A batch item above the per-file cap
+
+- **WHEN** one batch item is above `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`
+- **THEN** the batch is refused with the per-file cap's wording and no ticket is issued
+
 ### Requirement: A ticket stays within the proxy edge's request limit
 
-A ticket SHALL send in one request at most the smaller of `EVERMATTER_UPLOAD_MAX_BYTES` and `EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, whose default SHALL be 100 MiB, and SHALL send a larger declared file in parts.
+A ticket SHALL send in one request at most the smaller of `EVERMATTER_UPLOAD_MAX_BYTES` and `EVERMATTER_UPLOAD_EDGE_MAX_BYTES`, whose default SHALL be 100 MiB, and SHALL send a larger declared file in parts. Parts SHALL be the fixed part size, which is within the default edge limit; the edge setting SHALL decide routing, not the part size.
 
 #### Scenario: A raised single-request setting
 

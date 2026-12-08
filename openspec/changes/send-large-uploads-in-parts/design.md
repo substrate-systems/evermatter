@@ -8,9 +8,9 @@ Disk admission keeps its floors, eviction and room checks. A session checks room
 
 ### D1. One setting bounds a file, with a 10 GiB default
 
-`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is the largest file that an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle may carry on a standalone server. `upload_sessions.max_bytes_from_env()` is its only reader. An import archive has a lower bound (D7).
+`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is the largest file that an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle may carry on a standalone server. `upload_sessions.max_bytes_from_env()` is its only reader. An import archive has a lower bound (D8).
 
-The default is 10 GiB. A session carries any length in parts of at most 64 MiB, so the limit no longer protects memory or one request. The disk checks bound what the server stores. The default only stops a mistaken declaration, and 10 GiB keeps a long recording. Nothing in the code argues for more: a session lasts 24 hours, which covers 10 GiB at about 125 KB/s. An operator who needs more raises the setting.
+The default is 10 GiB. A session carries any length in parts of at most 64 MiB, so the limit no longer protects memory or one request. The disk checks bound what the server stores. The default only stops a mistaken declaration, and 10 GiB keeps a long recording. A session's time to live counts from its last accepted part, so a slow send can keep going while parts keep arriving. An operator who needs more raises the setting.
 
 A Cloud cell keeps the cap that its artifact broker grants, because the gateway owns that route.
 
@@ -29,7 +29,7 @@ Upgrade effect: before this change a ticket took at most the smaller of `EVERMAT
 - An Evidence or held Source ticket holds the file under the session secret, and the reply's `save` step redeems it.
 - An import ticket holds the archive under the name that `imports.file` derives from the ticket token.
 - An import identity rides on the hold, so a replayed import finds the earlier Source.
-- An Evidence ticket with a destination saves on arrival and records the same `upload-…` status that a one-request send records. Each part that the session accepts extends that status record to the session's expiry plus one hold's life, so the status never lapses while its session lives. A session that keeps nothing settles that status as `refused` or `failed`, with its code and reason: bytes that fail the digest, a cancelled session, and an open refused after the claim. A session whose save parks as retryable sets the status to `waiting`, with the park's code, its reason and what retries it; the commit that follows sets `saved`, and the session's expiry sets `failed` with the park's code.
+- An Evidence ticket with a destination saves on arrival and records the same `upload-…` status that a one-request send records. Each part that the session accepts extends that status record to the session's expiry plus one hold's life, so the status never lapses while its session lives. A session that keeps nothing settles that status as `refused` or `failed`, with its code and reason: bytes that fail the digest, a cancelled session, and an open refused after the claim. A save that fails with a retryable code parks the session as retryable and sets the status to `waiting`, with the park's code, its reason and what retries it; the commit that follows sets `saved`. A session that expires while receiving settles the status `failed` with nothing kept. One that expires while committing settles it `unknown`, because the save may have finished, with a reason that says to check before resending. A retryable park that expires still settles `failed` with the park's code. A terminal status write waits for the status lock until it lands; a non-terminal write may skip.
 
 The save on arrival runs in the session's background commit, outside any MCP request, so a file of several gigabytes fits no request budget. Evidence with `scope` and `category`, and a Source without a hold, therefore keep a large file as its last part arrives. A hold remains only where a later call needs its handle: `imports.file`, or a save that takes fields the ticket does not carry. The reply then says that this save copies and hashes the whole file and can take a while.
 
@@ -53,6 +53,7 @@ The `open` line base64-encodes the metadata in the shell. The MCP reply scrubber
 - A one-request send that exceeds its ticket tells the agent to ask `upload_files` again with `size_bytes` and `filename`.
 - A login that cannot open an upload in parts keeps the code `UPLOAD_HANDOFF_UNAVAILABLE`, and its reason says that the owner's own login can, or that a file within the request limit goes through.
 - A send page ticket with no digest, for a file above the request limit, says that a sandbox can send it in parts with `expected_sha256`, or that the person can run `evermatter attach` on the server.
+- A typed refusal raised before any session record restores the ticket when it can still be used, and the status keeps `not_received` with `last_refusal` set to that refusal's code.
 
 ### D6. A held commit links the part instead of copying it
 
@@ -62,7 +63,11 @@ Where the link fails, because the stores sit on different volumes or the volume 
 
 `commit_copy_count` counts nothing for a held session without a destination: its commit allocates nothing, and the later save checks its own room. A held session with a destination counts the copies of its save, as an Evidence session does.
 
-### D7. The import lane is bounded by what one import unpacks
+### D7. Batches use each item's lane and one hold-quota rule
+
+A batch item above one request gets the same part-sending ticket and steps that a single call gives it. The batch pre-check refuses only what that single call would refuse: the per-file cap, or one request on a Cloud cell or under the caller's own `max_bytes`. When any item goes in parts, the batch reply carries each item's own steps. One hold-quota rule runs at issue and at send: the binding's held bytes count against the session cap whenever it holds or is issued a part-sent file, and otherwise against the one-request limit. A refusal names whether the count or the bytes caused it, with the bytes already held and the limit.
+
+### D8. The import lane is bounded by what one import unpacks
 
 `imports.file` refuses an archive whose members unpack to more than `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES` (default 512 MiB), and a zip member above 2 GiB. An archive's members take about its own size or more, so `upload_files` with lane `import` refuses a declared `size_bytes` above that cap with `ARCHIVE_TOO_LARGE`, before any byte is sent. The refusal names the cap and its setting.
 
@@ -72,7 +77,7 @@ Where the link fails, because the stores sit on different volumes or the volume 
 - A large upload of any lane now needs the owner's unrestricted login. A restricted login is refused for a file above one request, as a large Source was before, and its refusal now names the cause and the remedy.
 - The hold shares the part's file. The session writes no more to a verified part, and redeeming the hold hashes the bytes again, so a changed file is refused.
 - An uncompressed tar of many small members can be a little larger than what it unpacks to. Near the import cap, the ticket can refuse such an archive; compressing it or raising the setting sends it.
-- Each part adds one offset request. A 10 GiB file in 32 MiB parts makes about 320 part requests and 320 offset requests, each bounded as before. One login keeps at most four sessions open at once.
+- Each part adds one offset request. Parts are a fixed 32 MiB, within the default 100 MiB proxy-edge cap; the edge setting decides whether a file routes in parts, not the size of those parts. One login keeps at most four sessions open at once.
 
 ## Deferred
 

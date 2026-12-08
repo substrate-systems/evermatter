@@ -21,7 +21,7 @@ A session that an `upload_files` ticket opens SHALL take its lane, hold, destina
 
 ### Requirement: A ticket's session that keeps nothing settles its status
 
-When a destination ticket's session ends with nothing kept, the ticket's status SHALL report `refused` or `failed` with the code and reason, as a refused one-request send does. This SHALL hold when the bytes fail the declared digest, when the session is cancelled, and when the open is refused after the claim in a way that cannot restore the ticket. A typed open refusal raised before any session record SHALL restore the ticket, and the status SHALL remain `not_received` with `last_refusal` set to the refusal's code. A status that already reports an outcome SHALL keep it.
+When a destination ticket's session ends with nothing kept, its status SHALL report `refused` or `failed` with the code and reason. A typed refusal before any session record SHALL restore the ticket when it can still be used, leaving `not_received` with `last_refusal` set. A settled status SHALL keep its outcome.
 
 #### Scenario: Bytes that fail the declared digest
 
@@ -38,9 +38,25 @@ When a destination ticket's session ends with nothing kept, the ticket's status 
 - **WHEN** a destination ticket's open is refused at the live session limit before any session record exists
 - **THEN** the refusal does not report `handoff_spent`, the ticket is restored with its `last_refusal` set to `UPLOAD_SESSION_QUOTA`, and a later open can use it
 
+### Requirement: A destination session's expiry keeps the save's uncertainty
+
+A destination ticket's session that expires while receiving SHALL settle its status `failed` with nothing kept. One that expires while committing SHALL settle it `unknown`, because the save may have finished, with a reason that says to check before resending.
+
+#### Scenario: A session that expires while receiving
+
+- **WHEN** a destination ticket's session expires before every part arrives
+- **THEN** the ticket's status reports `failed` with `UPLOAD_SESSION_EXPIRED` and a reason that says nothing was kept
+
+
+#### Scenario: A session that expires while committing
+
+- **WHEN** a destination ticket's session expires while its save is finishing
+- **THEN** the ticket's status reports `unknown`, and its reason says the save may have finished and to check whether the file is already kept before resending
+
+
 ### Requirement: A ticket's parked save reports that it waits
 
-When a destination ticket's session holds every byte and parks its save as retryable, the ticket's status SHALL report `waiting` with the park's code, its reason and what retries the save. A later commit SHALL move the status to `saved` without them. When the session expires while it waits, the status SHALL report `failed` with the park's code.
+When a destination ticket's session holds every byte and its hold or save fails with a retryable code, the session SHALL park as retryable and the ticket's status SHALL report `waiting` with the park's code, its reason and what retries the save. A later commit SHALL move the status to `saved` without them. When the session expires while it waits, the status SHALL report `failed` with the park's code.
 
 #### Scenario: A save that waits for room
 
@@ -51,6 +67,15 @@ When a destination ticket's session holds every byte and parks its save as retry
 
 - **WHEN** a destination ticket's session expires while its save waits
 - **THEN** the ticket's status reports `failed` with the park's code and a reason that says nothing was kept
+
+### Requirement: Terminal destination status writes always land
+
+A terminal destination status write — `saved`, `held`, `failed`, `refused` or `unknown` — SHALL wait for the status lock until it lands. A non-terminal write MAY still skip when the lock or store is busy.
+
+#### Scenario: A terminal write behind a busy lock
+
+- **WHEN** a destination upload commits while its status lock is busy
+- **THEN** its terminal status write waits for the lock and the status reports the terminal state
 
 ### Requirement: The send step reports a refused part
 
