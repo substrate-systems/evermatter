@@ -7,8 +7,10 @@ saves (failed rows whose outcome is known, and kept rows past their grace) and s
 Where the caller's current access shows stored save details, the notice also names up to five of
 those saves, newest first, with the reason each one ended and how it clears. A caller that cannot
 see stored details gets the counts alone, so the counts need no disclosure check. The notice records
-no delivery: a save stays named on every reply until it is dismissed, settled, or superseded by a
-later applied save to the same target. Error codes and references stay in a marked diagnostics line.
+no delivery: a save stays named on every reply until it is dismissed, settled or redeemed, or until
+its own call lands. A later applied save to the same target supersedes a kept row, but only marks a
+queued failure, which stays named until its own call lands. Error codes and references stay in a
+marked diagnostics line.
 
 The counts come from count rows that the intake's own triggers keep in the same transaction as
 each change, whichever process makes it: the receipt counts, the kept totals and the
