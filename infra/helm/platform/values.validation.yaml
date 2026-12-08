@@ -23,7 +23,7 @@ cellData:
   endpoint: https://s3.us-west-004.backblazeb2.com
 cellStorage:
   local:
-    maxCellGib: null
+    maxCellGib: 4
     enabled: true
 cloudGateway:
   enabled: true
