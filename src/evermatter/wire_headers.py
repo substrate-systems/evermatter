@@ -1,22 +1,25 @@
-"""The two spellings an internal ``x-exomem-*`` HTTP header is read under.
+"""The two spellings an internal ``x-exomem-*`` HTTP header travels under.
 
 While the product renames from Exomem to Evermatter every header that crosses
-a process boundary carries two spellings: ``x-exomem-*``, which writers still
-emit, and ``x-evermatter-*``, which readers in this release also accept. A
-later release flips the writers once these readers are deployed everywhere, so
-nothing here emits the new spelling.
+a process boundary carries two spellings: ``x-exomem-*``, the original name,
+and ``x-evermatter-*``, the renamed one. Readers accept either spelling and
+writers emit both with the same value, so installed clients, the gateway and
+other readers that only know the old spelling keep working. A later release
+drops the old spelling once every reader is deployed.
 
-Every reader goes through this module so the rule lives in one place: equal
-values under both spellings are one header, and a conflicting pair is refused
-the way that reader already refuses a malformed value. No spelling silently
-wins a header that can carry authorization or integrity data.
+Every reader and writer goes through this module so the rule lives in one
+place: equal values under both spellings are one header, and a conflicting
+pair is refused the way that reader already refuses a malformed value. No
+spelling silently wins a header that can carry authorization or integrity
+data.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 
-#: The spelling writers still emit, and the spelling readers also accept.
+#: The spelling writers have always emitted, and the spelling they now also
+#: emit; readers accept either.
 LEGACY_PREFIX = "x-exomem-"
 RENAMED_PREFIX = "x-evermatter-"
 #: The one legacy header that drops the `x-` marker entirely.
@@ -104,3 +107,31 @@ def raw_values(headers: Iterable[tuple[bytes, bytes]], name: bytes) -> list[byte
         if alternate and alternate != merged:
             merged = [*merged, *alternate] if merged else alternate
     return merged
+
+
+def write(headers: MutableMapping[str, str], name: str, value: str) -> None:
+    """Set `name` under every spelling a writer emits.
+
+    The pair is derived from `name` by `spellings`, never a second hand-kept
+    table: a name without an alias is set exactly once.
+    """
+    for spelling in spellings(name):
+        headers[spelling] = value
+
+
+def write_pairs(
+    pairs: Iterable[tuple[str, str] | tuple[bytes, bytes]],
+) -> list[tuple[str, str] | tuple[bytes, bytes]]:
+    """The header pair list with every internal name set under both spellings.
+
+    A pair whose name has no alias passes through unchanged, so a mixed list
+    is safe to expand whole.
+    """
+    expanded: list[tuple[str, str] | tuple[bytes, bytes]] = []
+    for name, value in pairs:
+        if isinstance(name, bytes):
+            emitted = (s.encode("latin-1") for s in spellings(name.decode("latin-1")))
+        else:
+            emitted = iter(spellings(name))
+        expanded.extend((spelling, value) for spelling in emitted)
+    return expanded
