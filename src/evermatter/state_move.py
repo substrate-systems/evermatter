@@ -972,6 +972,7 @@ def find_services(pending: list[Move], service_stopped: bool = False) -> tuple[l
                     # systemd's merge, never this command's partial reread of one sibling drop-in directory.
                     vectors = _exec_vectors(text)
                     unit_unreadable = False
+                    show_failed = False  # `cat` answered what systemd loads, though `show` could not answer
                     props = {}
             env_words = [word for value in (props or {}).get("Environment", []) for word in _words(value)]
             # `show` reports the merged `Environment=`, drop-ins included; when it cannot be read the

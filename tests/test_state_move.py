@@ -1207,6 +1207,7 @@ def test_a_drop_in_pin_outside_the_move_is_reported_as_pinned_not_unset(
     assert "service: exomem is left alone (its state root setting does not move)" in out
     assert f"service: exomem state root setting {elsewhere} is not in a location that moves; it stays" in out
     assert "no state root setting" not in out
+    assert "could not read what systemd runs" not in out
     assert _readers() == machine.old()
 
 
