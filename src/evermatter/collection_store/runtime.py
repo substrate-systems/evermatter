@@ -1921,6 +1921,11 @@ class _RollingAllowance(request_budget.RequestBudget):
     def deadline(self, _fixed: float) -> None:
         """``RequestBudget`` sets a fixed deadline; this one rolls."""
 
+    def remaining(self) -> float:
+        # One clock read: a thread that loses the interpreter lock between two reads would see none left.
+        now = time.monotonic()
+        return max(0.0, min(self.until, now + self.seconds) - now)
+
 
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
     def __init__(self, until: float) -> None:
@@ -2124,7 +2129,8 @@ class StoreServer:
         from ..cli_ops import OpError
         from . import capability
 
-        # The instant that would bound the fallback's take also ends the open.
+        # The open's own work runs to the reply's acceptance deadline; a wait that outlasts the allowance,
+        # or an open that reaches that deadline, queues the work as before.
         until = self._deadlines(time.monotonic(), None)[2]
         allowance = _TerminalSnapshotOpen(until)
 
@@ -2140,9 +2146,6 @@ class StoreServer:
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
                 raise
-            if time.monotonic() >= until:
-                # The open ran to the reply's own deadline, so a queued fallback has no time to be taken.
-                raise TerminalReadUnavailable("snapshot_open_timeout") from None
             fallback_reason = "snapshot_open_timeout"
         except OpError as error:
             if allowance.opened or error.code != "COLLECTION_STORE_BUSY":
