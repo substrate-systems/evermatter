@@ -141,6 +141,7 @@ class PublicationBatch:
         self.cleanup = []
         self.alias_cleanup = []
         self.pending = False
+        self.cut = False
         self.committed = False
         self.contexts = {}
         self.history_contexts = {}
@@ -167,7 +168,7 @@ class PublicationBatch:
 
     def stopped(self):
         if self.stop is not None and self.stop():
-            self.pending = True
+            self.pending = self.cut = True
             return True
         return False
 

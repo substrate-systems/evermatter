@@ -26,14 +26,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from filelock import FileLock, Timeout
-from platformdirs import user_state_dir
 
-from . import held_fs, import_selection, import_stage
+from . import held_fs, import_selection, import_stage, machine_paths
 from .cli_progress import Progress, files_are, files_phrase, human_bytes
 from .import_selection import Kept
 from .vault_store import cli_fence
 
-JOURNAL_DIR = "local-imports"
+JOURNAL_DIR = machine_paths.LOCAL_IMPORT_JOURNALS
 _OPEN_SUFFIX = ".partial.jsonl"
 _DONE_SUFFIX = ".jsonl"
 _LOCK_SUFFIX = ".lock"
@@ -110,7 +109,7 @@ def _journal_dir() -> Path:
     A vault's state placement is settled when the vault is first initialised, and a state folder created
     earlier by this command would make that later step refuse with a placement conflict.
     """
-    directory = Path(user_state_dir("exomem")) / JOURNAL_DIR
+    directory = machine_paths.resolved_journal_folder(JOURNAL_DIR)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     return directory
 
@@ -121,7 +120,7 @@ def recorded_files(vault: Path) -> Iterator[tuple[Path, str, int]]:
     The file may have changed or gone since, so a caller hashes it before trusting it. This reads the
     journals without creating their folder, and skips a journal it cannot read.
     """
-    directory = Path(user_state_dir("exomem")) / JOURNAL_DIR
+    directory = machine_paths.resolved_journal_folder(JOURNAL_DIR)
     vaults = {str(vault), str(Path(vault).resolve())}
     try:
         journals = sorted(directory.glob(f"*{_DONE_SUFFIX}"))  # finished and unfinished journals both end so

@@ -31,7 +31,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import cloud_cell, cloud_containment
+from . import cloud_cell, cloud_containment, wire_headers
 
 # Version 1 of the protocol; the Substrate gateway signs the same names and formats.
 PUBLIC_KEY_ENV = "EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY"
@@ -280,7 +280,9 @@ def verify_request(
     ticket, so each GET carries its own proof.
     """
     extra = {"ticket_sha256"} if ticket is not None else {"target_sha256"} if download_path is not None else set()
-    proof = _claims(headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
+    # Each gateway header is accepted under the `x-evermatter-` spelling too;
+    # writers flip in a later release.
+    proof = _claims(wire_headers.read(headers.get, ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE,
                     fields=_PROOF_FIELDS | extra, lifetime=_PROOF_LIFETIME)
     if proof is None:
         return None
@@ -299,7 +301,7 @@ def verify_request(
         return RequestOrigin(_origin(proof), None)
     if proof["purpose"] != "mcp":
         return None
-    capsule = headers.get(ROUTE_HEADER)
+    capsule = wire_headers.read(headers.get, ROUTE_HEADER)
     if capsule is None:
         # The gateway signs the proof for every cell and the capsule only for a cell that serves upload handoffs.
         return RequestOrigin(_origin(proof), None)
@@ -316,8 +318,9 @@ def verify_import_recipient(
     pod_uid = cloud_cell.canonical_app_id(os.environ.get(SERVING_POD_UID_ENV))
     if pod_uid is None or cloud_cell.canonical_app_id(import_id) is None:
         return None
+    # Accepted under the `x-evermatter-` spelling too; writers flip in a later release.
     proof = _claims(
-        headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE, lifetime=_PROOF_LIFETIME,
+        wire_headers.read(headers.get, ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE, lifetime=_PROOF_LIFETIME,
         # nosemgrep: ep-word-set -- The protected recipient request's exact JWT claim set.
         fields=_PROOF_FIELDS | {"target_sha256", "serving_pod_uid", "storage_binding_id", "registration_id"},
     )
@@ -404,7 +407,8 @@ def _report_request(
     elif not verification_enabled():
         proof = cloud_containment.Proof.UNCONFIGURED
     else:
-        proof = cloud_containment.Proof.INVALID if ORIGIN_HEADER in headers else cloud_containment.Proof.ABSENT
+        proof = (cloud_containment.Proof.INVALID if wire_headers.present(headers, ORIGIN_HEADER)
+                 else cloud_containment.Proof.ABSENT)
     # FastMCP authenticates the bearer before the request reaches its route.
     bearer_valid = type(getattr(scope.get("user"), "access_token", None)) is CloudCellAccessToken
     return cloud_containment.judge_request(

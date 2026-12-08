@@ -212,7 +212,11 @@ def _filed_original(root: Path, page_path: str, artifact_path: str | None) -> tu
             return None, size, 0
         data = vault.read_guarded_bytes(root, root / artifact_path)[0]
         return data, len(data), len(data)
-    page_size = (root / page_path).stat().st_size
+    from .vault_store import read as stored_pages
+
+    # A store-mode vault serves the page from its store, and the page's disk copy can be absent or older.
+    stored = stored_pages.owned_meta(root, page_path)
+    page_size = stored.size if stored is not None else (root / page_path).stat().st_size
     if page_size - _FENCED_PAGE_ROOM > DATASET_PREVIEW_BYTES:
         return None, page_size - _FENCED_PAGE_ROOM, 0
     page = vault.read_guarded_bytes(root, root / page_path)[0]

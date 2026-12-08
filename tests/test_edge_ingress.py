@@ -280,6 +280,76 @@ def test_valid_stamp_passes_through(monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent == []
 
 
+def test_renamed_spellings_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `x-evermatter-` spelling of the stamp and request id is accepted."""
+    _set_lease_env(monkeypatch)
+    auth = edge_ingress.compute_edge_auth(_TOKEN, _REQUEST_ID)
+    scope = _scope(
+        headers={
+            "cf-ray": "abc123",
+            "x-evermatter-request-id": _REQUEST_ID,
+            "x-evermatter-edge-auth": auth,
+        }
+    )
+
+    sent, app_called = _run_middleware(scope)
+
+    assert app_called is True
+    assert sent == []
+
+
+def test_equal_values_under_both_spellings_pass_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_lease_env(monkeypatch)
+    auth = edge_ingress.compute_edge_auth(_TOKEN, _REQUEST_ID)
+    scope = _scope(
+        headers={
+            "cf-ray": "abc123",
+            "x-exomem-request-id": _REQUEST_ID,
+            "x-evermatter-request-id": _REQUEST_ID,
+            "x-exomem-edge-auth": auth,
+            "x-evermatter-edge-auth": auth,
+        }
+    )
+
+    sent, app_called = _run_middleware(scope)
+
+    assert app_called is True
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"x-exomem-edge-auth": "0" * 64},
+        {"x-evermatter-edge-auth": "0" * 64},
+        {"x-evermatter-request-id": "22222222-2222-4222-8222-222222222222"},
+    ],
+)
+def test_conflicting_spellings_are_refused(
+    monkeypatch: pytest.MonkeyPatch, conflict: dict[str, str]
+) -> None:
+    """A spelling that disagrees with its twin is malformed, never a winner."""
+    _set_lease_env(monkeypatch)
+    auth = edge_ingress.compute_edge_auth(_TOKEN, _REQUEST_ID)
+    scope = _scope(
+        headers={
+            "cf-ray": "abc123",
+            "x-exomem-request-id": _REQUEST_ID,
+            "x-evermatter-request-id": _REQUEST_ID,
+            "x-exomem-edge-auth": auth,
+            "x-evermatter-edge-auth": auth,
+            **conflict,
+        }
+    )
+
+    sent, app_called = _run_middleware(scope)
+
+    assert app_called is False
+    assert sent[0]["status"] == 403
+
+
 def test_single_host_coordination_does_not_require_an_ha_edge_stamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
