@@ -80,3 +80,9 @@ When a search returns a hit whose media kind `read_media` shows on the serving s
 - **WHEN** a search on a Cloud cell that selects `images` returns a picture hit
 - **THEN** the result carries the `media_view` move
 - **AND** calling its `tool` with its `args` as written returns the stored image as image content
+
+#### Scenario: A Cloud cell that has not selected images withholds the view
+
+- **WHEN** a search on a Cloud cell that has not selected `images` returns a picture hit
+- **THEN** the result carries no `media_view` move for it, and the surface cannot spell the image read
+- **AND** a direct `read_media` image call is refused with `IMAGE_VIEW_UNAVAILABLE`, naming the download route and the operator's engine selection

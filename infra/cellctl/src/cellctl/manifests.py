@@ -314,8 +314,9 @@ class ResourceSettings:
 # it: requests.cpu, requests.memory and limits.cpu still equal the serving pod's
 # values, so a Job next to the serving pod is bounded by those.
 JOB_MEMORY_LIMIT_MIB = 1024
-# The decode budget of a cell pod that selects the `images` engine
-# (spec: preserved-image-access, bounded child decode on Cloud): the child's
+# The decode budget of a cell pod that selects the `images` engine (spec
+# preserved-image-access, "Agents see stored images as image content": a Cloud
+# cell decodes each image in a bounded child): the child's
 # whole cap, measured against the image pixel ceiling with margin. It must
 # equal the runtime's image-view budget (media_brakes.IMAGES_VMDATA_MIB):
 # the scheduler sees the same number the child's VmData limit enforces.
