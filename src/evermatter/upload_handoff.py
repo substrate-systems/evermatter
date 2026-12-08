@@ -155,7 +155,7 @@ _STATUS_LOCK_SECONDS = 5
 #: The states of an upload in parts that has kept nothing yet; only these settle when its session ends.
 _UNSETTLED = ("arriving", "waiting")
 #: What a waiting save adds to a status record; any later state replaces them.
-_WAITING_FIELDS = ("code", "reason", "retry")
+_WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
