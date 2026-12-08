@@ -10861,7 +10861,16 @@ def _worker_write_reply(
             if isinstance(failure, TerminalReadUnavailable)
             else "terminal_filter_failed"
         )
+        fallback = getattr(failure, "fallback", None) if isinstance(failure, TerminalReadUnavailable) else None
+        # The type name only: an exception's message may carry page content.
+        logger.warning(
+            "write reply withheld: reason=%s fallback=%s error=%s",
+            reason, fallback or "none", type(failure).__name__,
+        )
         mark = {"state": "unavailable", "reason": reason}
+        if fallback:
+            # A diagnostic for the live reply only; the stored outcome and a replay keep the reason alone.
+            mark["fallback"] = fallback
         details = {"request_id": request_id, "withheld": mark}
         if committed is True:
             reply = {**details, "committed": True}
