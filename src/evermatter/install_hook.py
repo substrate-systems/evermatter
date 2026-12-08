@@ -57,6 +57,7 @@ from functools import cache
 from pathlib import Path
 
 from .hook_stamp import STAMP_NAME
+from .windows_shell import quote_windows_cmd as _quote_windows
 
 _HOOK_DIR_SRC = Path(__file__).parent / "_hooks"
 # (python script, bash wrapper, hook event) — the hooks this installs.
@@ -172,13 +173,6 @@ def _windows_python_command(script: Path) -> str:
 def _quote_unix(value: str) -> str:
     return '"' + re.sub(r'([\\"$`])', r'\\\1', value) + '"'
 
-
-def _quote_windows(value: str) -> str:
-    # cmd.exe expands percent/exclamation even inside quotes. Native Windows
-    # filenames cannot contain quotes or line breaks; never interpolate them.
-    if any(char in value for char in '\x00\r\n"%!'):
-        raise ValueError("hook path cannot be represented safely by Windows cmd.exe")
-    return '"' + re.sub(r"(\\+)$", r"\1\1", value) + '"'
 
 
 def _activation_mode(value: str | None) -> str | None:
