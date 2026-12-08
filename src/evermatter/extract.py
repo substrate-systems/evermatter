@@ -1026,6 +1026,16 @@ def _speech_start(
     return start
 
 
+def _confident_top(item: dict, policy: dict) -> bool:
+    """Whether a held window's own top-1 is confident enough to decode in.
+
+    A weak top-1 over a weak held language means the model reads neither: decoding in the
+    top-1 would write the speech as a translation, so the window keeps its first decode.
+    """
+    floor = float(policy.get("hold_min_top_probability") or 0.0)
+    return float(item.get("probability") or 0.0) >= floor
+
+
 def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
     """Yield each segment with its decoding window's language tags set on it."""
     for segment in segments:
@@ -1038,9 +1048,11 @@ def _tag_segments(segments: Iterable, detections: _WindowDetections | None):
             segment.start = _speech_start(segment.start, segment.end, detections.speech, detections.speech_ends, snap)
         if index is not None:
             item = detections.items[index]
-            segment.language = item["chosen"]
+            # A tail whose text was dropped keeps its span for the flag but claims no language.
+            dropped = bool(item.get("dropped"))
+            segment.language = None if dropped else item["chosen"]
             segment.detected_language = item["language"]
-            segment.language_probability = item["chosen_probability"]
+            segment.language_probability = None if dropped else item["chosen_probability"]
             segment.window = index
             segment.window_slices = item["slices"]
             segment.window_redecoded = bool(item.get("redecoded"))
@@ -1101,7 +1113,11 @@ def _per_window_pipeline(
                 item = detections.items[index]
                 output = outputs[position]
                 held = item.get("overridden") and item.get("language") is not None
-                if held and ((repeats and _window_repeats(output, repeats)) or _loops(output, compression_ratio_threshold)):
+                if (
+                    held
+                    and _confident_top(item, policy)
+                    and ((repeats and _window_repeats(output, repeats)) or _loops(output, compression_ratio_threshold))
+                ):
                     forced = item["language"]
                 elif (
                     not item.get("overridden")
@@ -1201,7 +1217,7 @@ def _per_window_pipeline(
                     for segment in segments:
                         segment["end"] = min(segment["end"], meta["offset"] + meta["duration"])
                     if _loops(segments, compression_ratio_threshold):
-                        if item.get("overridden") and item.get("language") is not None:
+                        if item.get("overridden") and item.get("language") is not None and _confident_top(item, policy):
                             detections.forced = item["language"]
                             try:
                                 redone = super().forward(np.stack([windows[tail_number]]), tokenizer, [tail_meta], options)

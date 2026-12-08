@@ -2149,6 +2149,47 @@ def test_a_held_window_whose_decode_repeats_decodes_again_in_its_top_language() 
     assert not calls
 
 
+def test_a_held_window_with_a_weak_top_language_keeps_its_decode_instead_of_translating() -> None:
+    """When the window's top-1 is weak too, the model reads neither language: decoding in the
+    top-1 would write the speech as a translation, so the held window keeps its first decode."""
+    import numpy as np
+
+    detections = extract._WindowDetections({"switch_probability": 0.9}, window_seconds=30.0, switch=True)
+    calls = deque([_batch(("de", 0.95), ("en", 0.3), ("de", 0.9), ("de", 0.95))])
+    real = SimpleNamespace(detect_language=lambda _enc: calls.popleft())
+    repeated = [{"text": " Üks rida.", "end": 5.0}, {"text": "üks rida.", "end": 10.0}, {"text": "ÜKS RIDA.", "end": 15.0}]
+    model = _FakeSpeechModel(
+        detections,
+        real,
+        [[[{"text": "esimene.", "end": 5.0}], repeated, [{"text": "kolmas.", "end": 5.0}], [{"text": "neljas.", "end": 5.0}]]],
+    )
+    pipeline = extract._per_window_pipeline(
+        _FakePipelineBase, detections, {"redecode_repeats": 3, "hold_min_top_probability": 0.5}
+    )(model)
+    features = np.stack([np.full((3, 8), i, dtype=np.float32) for i in range(4)])
+    metas = [{"offset": float(30 * i), "duration": 30.0} for i in range(4)]
+
+    outputs = pipeline.forward(features[0:4], SimpleNamespace(language_code="de"), metas, SimpleNamespace(word_timestamps=False))
+
+    item = detections.items[1]
+    assert outputs[1] is repeated
+    assert item["chosen"] == "de" and not item.get("redecoded")
+
+
+def test_a_dropped_tail_claims_no_language_over_its_span() -> None:
+    detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
+    detections.items = [
+        {"language": "en", "probability": 0.6, "chosen": "de", "chosen_probability": 0.4, "slices": None, "dropped": True}
+    ]
+    detections.last_chunk = 0
+    placeholder = SimpleNamespace(start=5.0, end=30.0, seek=-1, text="")
+
+    list(extract._tag_segments(iter([placeholder]), detections))
+
+    assert placeholder.language is None and placeholder.language_probability is None
+    assert placeholder.text_dropped is True
+
+
 def test_a_held_window_whose_decode_does_not_repeat_keeps_the_held_language() -> None:
     """The same hold with distinct adjacent lines is left alone: one decode per window."""
     import numpy as np
