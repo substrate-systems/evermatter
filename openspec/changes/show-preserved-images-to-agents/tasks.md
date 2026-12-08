@@ -32,12 +32,12 @@
 
 ## 6. Cloud decode in a bounded child
 
-- [x] 6.1 Decode every Cloud image view in a bounded child process with the fixed memory budget, the pixel ceiling and the request's deadline, never in the serving process; the parent owns the deadline, kills a still-running child before releasing the decode slot, and maps a failed fork or a full spool filesystem to IO_REFUSED
+- [x] 6.1 Decode every Cloud image view in a bounded child process with the fixed memory budget, the pixel ceiling and the request's deadline, never in the serving process; the parent owns the deadline, kills a still-running child before releasing the decode slot, and maps a failed fork or a full spool filesystem to ORIGINAL_UNAVAILABLE
 - [x] 6.2 Hand the original to the child as its seekable stdin — an unlinked file in the disk-backed image-view store — so a killed process leaves nothing behind
 - [x] 6.3 Reserve the image budget in media admission only on cells that deploy the engine, keep it out of every other cell's verdict context, and refuse an `images` override in `EVERMATTER_MEDIA_BUDGETS`
 - [x] 6.4 Raise the cell pod's memory request and limit in cellctl by the budget divided by the admission fraction, and refuse the engine where the pinned node cannot fit the raise — without flapping a rendering cell, holding decisions on a failed read, and checking the cells sharing one node together in a stable order
 - [x] 6.5 Withhold each `read_media` action on Cloud unless its engine is selected — image, video, preview — so the search `media_view` move never spells a read the cell refuses
-- [x] 6.6 Apply the approved-review follow-up batch for the admission-fraction override, spool hygiene, the raise comment, the plain refusal, the timing seams and the fleet-read assertion
+- [x] 6.6 Apply the approved-review follow-up batch for spool hygiene, the raise comment, the plain refusal that names the download route, the timing seams and the fleet-read assertion
 
 ## 7. Acceptance
 
