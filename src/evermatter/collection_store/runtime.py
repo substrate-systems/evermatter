@@ -2154,6 +2154,7 @@ class StoreServer:
                 raise
             fallback_reason = "snapshot_open_timeout"
         except OpError as error:
+            # nosemgrep: ep-word-membership -- OpError codes are closed protocol tokens, not caller values.
             if allowance.opened or error.code not in ("COLLECTION_STORE_BUSY", "WRITER_COORDINATOR_UNAVAILABLE"):
                 raise
             if error.code == "WRITER_COORDINATOR_UNAVAILABLE":
