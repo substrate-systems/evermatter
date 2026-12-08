@@ -296,7 +296,7 @@ def _settings(manifests, job_egress_except: tuple[str, ...]):
 ])
 def test_restore_preview_requires_a_readable_snapshot_and_current_binding(monkeypatch, capsys, problem, diagnostic):
     manifests = _manifests()
-    namespace = manifests.namespace_name(CELL_ID)
+    namespace = f"exo-cell-{CELL_ID}"
     namespace_uid = "0c74ffda-8a33-40f5-897f-45ad7df4a017"
     claim_uid = "99d7c14b-abae-46ae-b10f-6efdb748c63e"
     volume_uid = "c617e3a8-39fd-4aeb-818a-e7d254b4d8df"
@@ -439,8 +439,8 @@ def test_an_in_place_restore_reaches_the_store_its_cell_backs_up_to(stored_key_i
     statefulset = {"spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "exomem", "image": IMAGE}]}}}}
 
     job = manifests.in_place_job(
-        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT, settings=_settings(manifests, ()),
-        started_at="2026-10-09T10:00:00+00:00", stored_key_id=stored_key_id,
+        cell_id=CELL_ID, namespace=f"exo-cell-{CELL_ID}", statefulset=statefulset, snapshot=SNAPSHOT,
+        settings=_settings(manifests, ()), started_at="2026-10-09T10:00:00+00:00", stored_key_id=stored_key_id,
     )
 
     env = {e["name"]: e for c in job["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])}
@@ -471,8 +471,8 @@ def test_the_restore_jobs_render_as_the_live_cellctl_renders_its_own(env, closed
         started_at="2026-10-09T10:00:00+00:00", storage_class="exomem-cloud-encrypted",
     )[-1]
     in_place = manifests.in_place_job(
-        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT, settings=settings,
-        started_at="2026-10-09T10:00:00+00:00",
+        cell_id=CELL_ID, namespace=f"exo-cell-{CELL_ID}", statefulset=statefulset, snapshot=SNAPSHOT,
+        settings=settings, started_at="2026-10-09T10:00:00+00:00",
     )
 
     assert settings.enforce_pod_templates is closed
@@ -481,7 +481,8 @@ def test_the_restore_jobs_render_as_the_live_cellctl_renders_its_own(env, closed
         assert ("python3 -c" not in script) is closed
 
 
-def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
+@pytest.mark.parametrize("namespace", [f"exo-cell-{CELL_ID}", f"evm-cell-{CELL_ID}"])
+def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs(namespace: str) -> None:
     manifests = _manifests()
     placement = {
         "nodeSelector": {"exomem.io/dedicated-cell": CELL_ID},
@@ -494,18 +495,20 @@ def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
     }}}}
 
     job = manifests.in_place_job(
-        cell_id=CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT,
+        cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, snapshot=SNAPSHOT,
         settings=_settings(manifests, ()),
         started_at="2026-10-09T10:00:00+00:00",
     )
 
-    helper = manifests.helper_pod(cell_id=CELL_ID, statefulset=statefulset, name="cell-restore-helper")
+    helper = manifests.helper_pod(cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, name="cell-restore-helper")
     verify = manifests.helper_pod(
-        cell_id=CELL_ID, statefulset=statefulset, name="restore-verify", scratch=f"exo-scratch-{CELL_ID}-0123abcd"
+        cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, name="restore-verify",
+        scratch=f"exo-scratch-{CELL_ID}-0123abcd"
     )
 
     pod = job["spec"]["template"]["spec"]
-    assert job["metadata"]["namespace"] == helper["metadata"]["namespace"] == f"exo-cell-{CELL_ID}"
+    assert job["metadata"]["namespace"] == helper["metadata"]["namespace"] == namespace
+    assert verify["metadata"]["namespace"] == f"exo-scratch-{CELL_ID}-0123abcd"
     assert pod["containers"][0]["image"] == helper["spec"]["containers"][0]["image"] == IMAGE
     # Without them, a dedicated or shared-profile cell's Job waits Pending while
     # the cell is down, and its helper moves the volume to another node.
@@ -517,23 +520,49 @@ def test_the_in_place_restore_and_its_helper_run_where_the_cell_runs() -> None:
     assert verify["spec"]["volumes"][0]["persistentVolumeClaim"]["readOnly"] is True
 
 
-def _offer_documents(manifests, *, stored_key_id: str = "", statefulset: dict | None = None):
+def test_the_restore_renderers_refuse_a_namespace_outside_the_cells_names() -> None:
+    manifests = _manifests()
+    statefulset = {"spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "exomem", "image": IMAGE}]}}}}
+    settings = _settings(manifests, ())
+    request = {"snapshot": SNAPSHOT, "path": "a/b", "kind": "file", "sha256": "f" * 64}
+
+    with pytest.raises(ValueError, match="one of the cell's names"):
+        manifests.in_place_job(
+            cell_id=CELL_ID, namespace="exo-scratch-" + CELL_ID, statefulset=statefulset, snapshot=SNAPSHOT,
+            settings=settings, started_at="2026-10-09T10:00:00+00:00",
+        )
+    with pytest.raises(ValueError, match="one of the cell's names"):
+        manifests.helper_pod(
+            cell_id=CELL_ID, namespace="exo-scratch-" + CELL_ID, statefulset=statefulset, name="cell-restore-helper",
+        )
+    with pytest.raises(ValueError, match="one of the cell's names"):
+        manifests.original_offer_documents(
+            cell_id=CELL_ID, namespace="exo-scratch-" + CELL_ID, statefulset=statefulset, settings=settings,
+            request=request,
+        )
+
+
+def _offer_documents(
+    manifests, *, stored_key_id: str = "", statefulset: dict | None = None, namespace: str = f"exo-cell-{CELL_ID}",
+):
     statefulset = statefulset or {"spec": {"replicas": 1, "template": {"spec": {
         "containers": [{"name": "exomem", "image": IMAGE}]}}}}
     request = {"snapshot": SNAPSHOT, "path": "Knowledge Base/Evidence/Field/photo.bin", "kind": "file",
                "sha256": "f" * 64}
     return request, manifests.original_offer_documents(
-        cell_id=CELL_ID, statefulset=statefulset, settings=_settings(manifests, ()), request=request,
+        cell_id=CELL_ID, namespace=namespace, statefulset=statefulset, settings=_settings(manifests, ()), request=request,
         stored_key_id=stored_key_id,
     )
 
 
-def test_the_offer_job_mounts_only_the_host_root_and_carries_the_request_in_a_secret() -> None:
+@pytest.mark.parametrize("namespace", [f"exo-cell-{CELL_ID}", f"evm-cell-{CELL_ID}"])
+def test_the_offer_job_mounts_only_the_host_root_and_carries_the_request_in_a_secret(namespace: str) -> None:
     # Catches an offer Job that can write the vault, or whose spec or log would name the original's path.
     manifests = _manifests()
     from cellctl import manifests as cell_manifests
 
-    request, [secret, job] = _offer_documents(manifests)
+    request, [secret, job] = _offer_documents(manifests, namespace=namespace)
+    assert secret["metadata"]["namespace"] == job["metadata"]["namespace"] == namespace
 
     pod = job["spec"]["template"]["spec"]
     container = pod["containers"][0]
@@ -652,7 +681,7 @@ def test_in_place_restore_guards_distinguish_the_read_only_verifier(monkeypatch,
         pod["spec"]["volumes"].append({"name": "data", "persistentVolumeClaim": {"claimName": "cell-data"}})
     workloads = {"jobs": [job], "pods": [pod]}
     monkeypatch.setattr(manifests, "_kubectl", lambda _context, *args, **_kw: json.dumps({"items": workloads[args[3]]}))
-    monkeypatch.setattr(manifests, "_check_cell_namespace", lambda _context, cell: manifests.namespace_name(cell))
+    monkeypatch.setattr(manifests, "_check_cell_namespace", lambda _context, cell: f"exo-cell-{cell}")
     monkeypatch.setattr(manifests, "_get", lambda _context, kind, *_rest: {"data": {}} if kind == "secret" else statefulset)
     monkeypatch.setattr(manifests, "_cellctl", lambda _context: {"spec": {"replicas": 0}})
     monkeypatch.setattr(manifests, "platform_settings", lambda _deployment: _settings(manifests, ()))
