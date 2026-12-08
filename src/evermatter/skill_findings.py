@@ -33,6 +33,10 @@ CATEGORY = "skill_findings"
 #: How many findings of one kind an audit lists; the rest are counted in a closing finding of that kind.
 PER_KIND = 50
 
+#: How many skills' folders one walk-and-release batch holds; the extension's page size bounds one cold page,
+#: so it bounds one budgeted batch the same way (`skills_extension.PAGE_SIZE`).
+_WALK_CHUNK = 50
+
 #: The kinds, as `meta.class` names them.
 BROKEN_LINK = "broken_link"
 DUPLICATE_NAME = "duplicate_name"
@@ -184,25 +188,30 @@ def _large_folders(root: Path, live: list[tuple[str, str]]) -> list[AuditFinding
     """One finding per live skill whose folder passes the skills extension's limits, so the extension does not offer it.
 
     What it prevents: an owner who sees a skill in recall and never in the client's skill list. It only reports.
+    The folders are walked and released in chunks of the extension's page size, with the budget checked between
+    chunks, so a long audit ends inside its deadline instead of after one pass over every skill.
     """
-    released = skill_files.release_folders(
-        root, skill_files.walk_folders(root, [path for path, _name in live]),
-    )
     found: list[AuditFinding] = []
-    for path, _name in live:
+    downloadable = egress.release_download_filter(root)
+    for start in range(0, len(live), _WALK_CHUNK):
         request_budget.checkpoint()
-        if released[path] is not None:
-            continue
-        found.append(AuditFinding(
-            category=CATEGORY, severity="warn", path=path,
-            detail=(
-                f"The skill's folder passes the skills extension's limits of {skill_files.SERVED_MAX_FILES} files, "
-                f"SKILL.md included, and {skill_files.SERVED_MAX_BYTES // (1024 * 1024)} MiB, so a client that lists "
-                "skills over MCP does not show it. Recall and read_page still offer it."
-            ),
-            proposed_fix="Move the files the skill does not need out of its folder.",
-            meta={"class": LARGE_FOLDER},
-        ))
+        chunk = live[start:start + _WALK_CHUNK]
+        released = skill_files.release_folders(
+            root, skill_files.walk_folders(root, [path for path, _name in chunk]), downloadable=downloadable,
+        )
+        for path, _name in chunk:
+            if released[path] is not None:
+                continue
+            found.append(AuditFinding(
+                category=CATEGORY, severity="warn", path=path,
+                detail=(
+                    f"The skill's folder passes the skills extension's limits of {skill_files.SERVED_MAX_FILES} "
+                    f"files, SKILL.md included, and {skill_files.SERVED_MAX_BYTES // (1024 * 1024)} MiB, so a "
+                    "client that lists skills over MCP does not show it. Recall and read_page still offer it."
+                ),
+                proposed_fix="Move the files the skill does not need out of its folder.",
+                meta={"class": LARGE_FOLDER},
+            ))
     return found
 
 
