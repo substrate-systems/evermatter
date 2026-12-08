@@ -206,7 +206,7 @@ A caller SHALL redeem a kept save of another sign-in of its client registration 
 
 ### Requirement: Naming failed saves reads a bounded number of rows
 
-The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes it holds, and its names with one ranking seek for each of up to 64 scopes, then two indexed seeks of five rows for each of the eight newest. The read SHALL NOT query once per save. A reply SHALL wait at most 50 ms for its refresh, which SHALL read the names inside a bound of its own; one whose names run past it SHALL keep its counts, go without names, warn and retry them after 5 s.
+The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes it holds. It SHALL consider the caller's own scopes and at most 64 further holding scopes in sort order. It SHALL rank each candidate scope with at most two indexed seeks. It SHALL then read each of the eight newest scopes with at most two indexed seeks. A failed seek reads at most five rows; a kept seek reads at most five rows plus the rows still in grace. The read SHALL NOT query once per save. A reply SHALL wait at most 50 ms for its refresh, which SHALL read the names inside a bound of its own; one whose names run past it SHALL keep its counts, go without names, warn and retry them after 5 s.
 
 #### Scenario: Names add no per-save query
 

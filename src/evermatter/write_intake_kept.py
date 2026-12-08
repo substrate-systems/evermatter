@@ -95,8 +95,7 @@ _COLUMNS = (
     # `_failed_by_call` reads it on queued failures, and `keep` writes it on every kept row so the target
     # supersession can tell a resend of the row's own call from a different save of its target even after a
     # cap dropped the input (`_settle_resend`). It is not `argument_digest`, which marks a row that holds its
-    # input for a redeem. A store that predates it takes the column without a recount of the kept rows
-    # (`_add_resend_digest`).
+    # input for a redeem. A kept write adds the column to a store that predates it.
     ("resend_digest", "TEXT"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
@@ -352,7 +351,6 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     current = ready(conn)
     if current and write_intake_capacity.formula_current(conn):
         # Added after the kept formula: idempotent installs upgrade a current store, where a rebuild would recount.
-        _add_resend_digest(conn)
         _install_later_save(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
