@@ -22,7 +22,7 @@ When the compact line of an observation parses with tags or a context that its c
 
 ### Requirement: A stale prepared slot on a live page is replaced
 
-This rule covers a live page whose prepared lifecycle slot matches neither its bytes nor either slot side, with no binding trash proof. The next lifecycle transition on that page SHALL replace the slot under the prepared guard. An edit, an observation, a relation decision, or a move that carries the lifecycle SHALL each do so. The transition SHALL log one line naming page and slot. It SHALL NOT refuse every edit with `LIFECYCLE_TRANSITION_STALE`. A curation proposal or a link repoint SHALL refuse the page until reconcile. A slot with a trash proof, and any slot of a page in the trash, SHALL keep its refusal.
+This rule covers a live page whose prepared lifecycle slot matches neither its bytes nor either slot side. The next lifecycle transition on that page SHALL replace the slot under the prepared guard. An edit, an observation, a relation decision, or a move that carries the lifecycle SHALL each do so. The transition SHALL log one line naming page and slot. It SHALL NOT refuse every edit with `LIFECYCLE_TRANSITION_STALE`. A curation proposal or a link repoint SHALL refuse the page until reconcile. A trash proof that binds the stale slot SHALL count it as committed, and the transition SHALL go ahead. A trash proof that does not bind it SHALL refuse with `LIFECYCLE_TRANSITION_MISMATCH`. Any slot of a page in the trash SHALL keep `LIFECYCLE_TRANSITION_STALE`.
 
 #### Scenario: An edit replaces a stale slot
 
@@ -41,7 +41,20 @@ This rule covers a live page whose prepared lifecycle slot matches neither its b
 - **WHEN** a curation proposal or a link repoint writes a live page with a stale slot
 - **THEN** it refuses before writing and asks for reconcile
 
-#### Scenario: A trash proof keeps the refusal
+#### Scenario: A binding trash proof commits the stale slot
 
-- **WHEN** the stale slot's transition has a trash proof, or its page is in the trash
-- **THEN** the transition refuses and the slot stays
+- **WHEN** a valid trash proof binds the stale slot's after side
+- **THEN** the proof counts the slot as committed
+- **AND** the transition goes ahead
+
+#### Scenario: A non-binding trash proof refuses as mismatch
+
+- **WHEN** a valid trash proof does not bind the stale slot
+- **THEN** the transition refuses with `LIFECYCLE_TRANSITION_MISMATCH`
+- **AND** the slot stays
+
+#### Scenario: A page in the trash keeps the stale refusal
+
+- **WHEN** the page is in the trash and its slot matches neither side
+- **THEN** the transition refuses with `LIFECYCLE_TRANSITION_STALE`
+- **AND** the slot stays
