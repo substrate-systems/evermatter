@@ -33,6 +33,11 @@ from . import acquisition_policy as policy
 from . import client_artifacts as artifacts
 from .cli_ops import OpError
 
+if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
+    import msvcrt
+else:
+    import fcntl
+
 log = logging.getLogger(__name__)
 
 RECORDS = "link-acquisition"
@@ -203,6 +208,47 @@ def _write(vault_root: Path, record: dict[str, Any]) -> None:
     private_state.sync_directory(store)
 
 
+@contextlib.contextmanager
+def _record_mutex(vault_root: Path, job_id: str) -> Iterator[None]:
+    """Serialize one record's compare-and-write sections across processes; the OS releases a dead holder."""
+    path = _store(vault_root) / f"{job_id}.write.lock"
+    with path.open("a+b") as handle:
+        if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _write_while_open(vault_root: Path, job_id: str, changes: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Write `changes` only over a still-open record, under the record mutex; None means it is already closed or gone."""
+    with _record_mutex(vault_root, job_id):
+        latest = _read(vault_root, job_id)
+        if latest is None or latest["state"] != _OPEN:
+            return None
+        latest.update(changes, updated_at=_now())
+        _write(vault_root, latest)
+        return latest
+
+
+def _record_open(vault_root: Path, job_id: str) -> bool:
+    with _record_mutex(vault_root, job_id):
+        latest = _read(vault_root, job_id)
+        return latest is not None and latest["state"] == _OPEN
+
+
 def _scopes(principal: Any) -> list[str] | None:
     """The stable identifiers of the principal that owns a job, or None for a caller whose job could not be replayed."""
     from . import write_intake, write_intake_access
@@ -355,9 +401,14 @@ class Acquirer:
             return  # the service is stopping: stop() releases the job's lease, and the next start adopts it at once
         record = _read(self.vault_root, job_id) or record
         if result is not None:
-            # The grant is a bearer credential that the job no longer needs.
-            record.update(state=_CLOSED, result=result, updated_at=_now(), grant=None)
-            _write(self.vault_root, record)
+            # The grant is a bearer credential that the job no longer needs. A reader may have closed the
+            # record while this owner was paused; the compare-and-write keeps that first final answer.
+            closed = _write_while_open(
+                self.vault_root, job_id, {"state": _CLOSED, "result": result, "grant": None})
+            if closed is None:
+                log.info("link acquisition job %s was already closed; keeping its outcome", job_id)
+            else:
+                record = closed
         self._finish(record)
 
     # ----- lanes
@@ -615,11 +666,12 @@ def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
         # again, and it is final — the record closes as failed, so a later resume never adopts it and a repeat read
         # never answers a different outcome for a ref the caller already saved again.
         outcome = {"outcome": FAILED, "reason": "the save stopped when the app closed", "fix": "save the link again"}
-        latest = _read(vault_root, job_id)  # compare-and-set: close it only if it is still open and still orphaned
-        if latest is not None and latest["state"] == _OPEN and _lease_stale(vault_root, job_id):
-            latest.update(state=_CLOSED, result=outcome, updated_at=_now(), grant=None)
-            _write(vault_root, latest)
-            _drop_lease(vault_root, job_id)
+        with _record_mutex(vault_root, job_id):
+            latest = _read(vault_root, job_id)  # compare-and-set: close it only if it is still open and still orphaned
+            if latest is not None and latest["state"] == _OPEN and _lease_stale(vault_root, job_id):
+                latest.update(state=_CLOSED, result=outcome, updated_at=_now(), grant=None)
+                _write(vault_root, latest)
+                _drop_lease(vault_root, job_id)
         return _reply_for(record, outcome, title=record["request"]["title"])
     result = record.get("result") or {}
     queued = result.get("queued_write") or {}
@@ -715,6 +767,10 @@ class _Fetched:
     reservation: policy.Reservation | None
 
 
+class _RecordClosed(Exception):
+    """The job's record already carries a final answer, so its owner files nothing more."""
+
+
 class _Job:
     """One fetch, from its first policy check to its filing, run on its own thread."""
 
@@ -742,9 +798,10 @@ class _Job:
     # ----- bookkeeping
 
     def _note(self, **changes: Any) -> None:
-        self.record = _read(self.vault_root, self.record["id"]) or self.record
-        self.record.update(changes, updated_at=_now())
-        _write(self.vault_root, self.record)
+        latest = _write_while_open(self.vault_root, self.record["id"], changes)
+        if latest is None:
+            raise _RecordClosed
+        self.record = latest
 
     # ----- the run
 
@@ -758,6 +815,8 @@ class _Job:
         ):
             try:
                 result = self._pipeline(principal)
+            except _RecordClosed:
+                return None
             except _Stop as stop:
                 result = self._stopped(principal, stop)
             except artifacts.SafeFetchError as error:
@@ -1130,6 +1189,8 @@ class _Job:
         from . import schema as schema_module
         from . import write_intake, writer_lease
 
+        if not self.acquirer.running(self.record["id"]) or not _record_open(self.vault_root, self.record["id"]):
+            raise _RecordClosed
         command = write_intake.command_named("capture_source")
         injected: tuple[Any, ...] = (
             (self.vault_root, schema_module.load_source_schema(self.vault_root)) if command.needs_schema

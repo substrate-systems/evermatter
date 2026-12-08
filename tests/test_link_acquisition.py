@@ -615,6 +615,44 @@ def test_an_expired_record_answers_as_gone_and_the_read_sweeps_nothing(upload_en
     assert path.exists()  # a read is one primary-key read; the sweep stays on the acquirer's schedule
 
 
+def test_an_owner_that_finishes_after_a_reader_closed_failed_keeps_that_answer(upload_env, origin, monkeypatch, tmp_path):
+    """The late owner neither overwrites the failed record nor files the page it went on fetching."""
+    origin.hold = threading.Event()
+    origin.serve("/article", ARTICLE)
+    box: dict[str, dict] = {}
+    call = threading.Thread(target=lambda: box.setdefault(
+        "save", _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})),
+        daemon=True)
+    call.start()
+    vault = upload_env[0]
+    deadline = time.monotonic() + 10
+    record = None
+    while time.monotonic() < deadline and record is None and call.is_alive():
+        paths = sorted(link_acquisition._store(vault).glob("*.json"))
+        if paths:
+            record = link_acquisition._read(vault, paths[0].stem)
+        if record is None or record.get("phase") != "fetching":
+            record = None
+            time.sleep(0.05)
+    assert record is not None
+    job_id = record["id"]
+
+    # Close exactly as an orphaned-record reader does, while the owner's fetch is paused.
+    record.update(state="closed", result={
+        "outcome": "failed", "reason": "the save stopped when the app closed", "fix": "save the link again"},
+        updated_at=link_acquisition._now(), grant=None)
+    link_acquisition._write(vault, record)
+    link_acquisition._drop_lease(vault, job_id)
+    origin.hold.set()
+    call.join(30)
+
+    assert not call.is_alive()
+    latest = link_acquisition._read(vault, job_id)
+    assert latest["result"]["outcome"] == "failed"
+    assert box["save"]["outcome"] == "failed"
+    assert not _pages(vault)
+
+
 def _stranded_open_record(
         upload_env, monkeypatch, tmp_path, origin, *, lease_age: float, path: str = "/article") -> str:
     """A real job's record flipped back to open with no thread and no owner process — the shape a death mid-fetch leaves."""
