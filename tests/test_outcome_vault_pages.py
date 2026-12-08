@@ -73,6 +73,10 @@ class _BuilderSession:
             }
             for relative, body in plan.items():
                 _write(vault / relative, body)
+            rows_file = self.cwd.parent / "work" / "exomem-state" / "store-rows.json"
+            rows = json.loads(rows_file.read_text())
+            rows["pages"].extend(plan)
+            rows_file.write_text(json.dumps(rows), encoding="utf-8")
             return "written"
         if self.repair:
             for page in (vault / "Pages").glob("*.md"):
