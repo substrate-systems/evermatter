@@ -2619,6 +2619,30 @@ async def test_every_waiting_target_is_read_in_one_batch_per_pass(cell_db: CellD
         await connection.close()
 
 
+async def test_a_failed_batch_read_leaves_the_pass_running(cell_db: CellDatabase, caplog) -> None:
+    # automate-cloud-releases D10: the batch read sits outside the row loop; a raise there would leave every cell
+    # unreconciled. It leaves the evidence unread instead, which extends no deadline.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+
+    class _BrokenReads(FakeClusterGateway):
+        def read_target_readiness(self, addresses: dict[str, str]) -> dict[str, bytes]:
+            raise RuntimeError("event loop closed")
+
+    cluster = _BrokenReads()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        applied = await _waiting_target(cell_db, connection, cluster, cell_id, now)
+        with caplog.at_level(logging.WARNING, logger="cellctl"):
+            await _pass(connection, cluster, applied + reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline
+                        + timedelta(minutes=1))
+        assert "readiness answers could not be read" in caplog.text
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "restore"
+    finally:
+        await connection.close()
+
+
 @pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "repair-after-publish", "cap"])
 async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: CellDatabase, ending: str) -> None:
     # automate-cloud-releases D10: only positive evidence ends the wait early; the cap bounds it whatever the answers.

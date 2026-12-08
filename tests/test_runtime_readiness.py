@@ -940,6 +940,9 @@ def test_cellctl_reads_a_rebuilding_target_from_its_not_ready_answer() -> None:
                        "repair": {"phase": phase, "age_seconds": 120.0, "last_result": result}},
         )).encode()
 
+    # A retrieval state the cell renames would read as no rebuild: the cell must still answer each by that name.
+    for state in sorted(cell_readiness.RETRIEVAL_REBUILDING_STATES):
+        assert json.loads(answer("building", state=state))["retrieval"]["state"] == state, state
     for phase in sorted(cell_readiness.REPAIR_ACTIVE_PHASES):
         assert cell_readiness.rebuild_evidence(answer(phase)) == cell_readiness.REBUILD_PROGRESS, phase
     for result in sorted(cell_readiness.REPAIR_FAILED_RESULTS):

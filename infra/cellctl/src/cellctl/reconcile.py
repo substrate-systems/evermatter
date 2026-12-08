@@ -3357,7 +3357,12 @@ async def _read_waiting_targets(cluster: ClusterGateway, observations: dict[str,
     addresses = {cell_id: obs.target_pod_ip for cell_id, obs in observations.items() if _waits_for_target(obs)}
     if not addresses:
         return
-    bodies = await asyncio.to_thread(cluster.read_target_readiness, addresses)
+    try:
+        bodies = await asyncio.to_thread(cluster.read_target_readiness, addresses)
+    except Exception as error:  # noqa: BLE001 - outside the row loop, a raise would leave every cell unreconciled
+        logger.warning("cellctl: the waiting targets' readiness answers could not be read, so none extends a "
+                       "deadline this pass: %s", type(error).__name__)
+        return
     for cell_id in addresses:
         body = bodies.get(cell_id)
         observations[cell_id] = dataclass_replace(
