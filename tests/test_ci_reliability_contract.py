@@ -828,10 +828,12 @@ def test_change_scope_runs_the_pull_requests_own_test_modules_in_measured_groups
 
     assert decision["docs_only"] == "false"
     assert decision["changed_tests"] == "tests/store/test_added.py tests/test_changed.py"
-    # 1400 measured seconds need two groups; the unchanged module's time does not count.
+    # 1400 measured seconds need two groups and the unmeasured added module a third; the unchanged
+    # module's time does not count.
     assert json.loads(decision["core_matrix"]) == [
-        {"python-version": "3.11", "shard": 1, "splits": 2, "selection": "changed tests 1/2"},
-        {"python-version": "3.11", "shard": 2, "splits": 2, "selection": "changed tests 2/2"},
+        {"python-version": "3.11", "shard": 1, "splits": 3, "selection": "changed tests 1/3"},
+        {"python-version": "3.11", "shard": 2, "splits": 3, "selection": "changed tests 2/3"},
+        {"python-version": "3.11", "shard": 3, "splits": 3, "selection": "changed tests 3/3"},
     ]
     assert json.loads(decision["harness_matrix"]) == []
 

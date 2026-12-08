@@ -1307,10 +1307,12 @@ def _referrer_outcome(
 
         iter_reader = _held_iter_reader
 
-    # Reclassification writes only classification and record fields, none in `membership.FRONTMATTER_INPUTS`:
-    # the current frontmatter is the moved page's for visibility, so its previews and the move's referrer proof agree.
+    # Reclassification writes only classification and record fields, none in
+    # `membership.FRONTMATTER_INPUTS`: the current frontmatter is the moved page's for
+    # visibility, so its previews and the move's referrer proof agree.
     plans = move_file_module.iter_inbound_rewrites(
-        vault_root, rel, destination, inbound, moved_text=text, named_in=named_in, paired=paired, undo=undo,
+        vault_root, rel, destination, inbound,
+        moved_text=text, named_in=named_in, paired=paired, undo=undo,
         check=foreground_priority.check_cancelled if read_hashes is not None else None,
         resolver_factory=borrow_resolver if read_hashes is not None else None,
         read_text=iter_reader,
