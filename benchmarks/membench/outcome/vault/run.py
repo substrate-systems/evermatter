@@ -75,6 +75,8 @@ RUN_KEYS = (
     "input_digests",
     "arms",
     "decision_run",
+    # A resumed call in a shell that lost the declaration would bill the other source: one run never mixes them.
+    "billing",
 )
 #: A full vault's server finishes its warm-up and then loads the corpus matrix on CPU after recall answers,
 #: so search waits on its own, longer budget; a copy whose search never settles leaves the arm's call unplayed.
@@ -418,7 +420,7 @@ def converge_served_copy(vault: Path, unit, arm_env: Mapping[str, str] | None) -
 
 def measurement_env(unit, arm_env: Mapping[str, str] | None) -> dict[str, str]:
     """The measurement server's unit environment, with no periodic watcher sweep across the sealed copy."""
-    return {**unit.environment(arm_env), "EXOMEM_DISABLE_FILE_WATCHER": "1"}
+    return {**unit.environment(arm_env), "EVERMATTER_DISABLE_FILE_WATCHER": "1"}
 
 
 @contextlib.contextmanager

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from membench.outcome import billing
+from membench.outcome import billing, record
 from membench.outcome.incidents.store import OPERATOR_ENV, store_unit
 from membench.outcome.vault import (
     judge,
@@ -452,6 +452,18 @@ def test_a_case_session_bills_the_source_the_run_declares(tmp_path, monkeypatch,
     assert ("harness" in started[0]) is (command == "harness")
 
 
+@pytest.mark.parametrize(
+    ("first", "resumed"), [("subscription", "credits"), ("credits", "subscription")]
+)
+def test_a_resumed_run_refuses_a_changed_billing_source(tmp_path, first, resumed):
+    """Fails when resuming a run in a shell with another billing declaration mixes the two sources in one run."""
+    stored = {"billing": {"actor": first}}
+    now = {"billing": {"actor": resumed}}
+
+    with pytest.raises(SystemExit, match="billing"):
+        record.require_same_run(tmp_path / "outcome.json", stored, now, run.RUN_KEYS)
+
+
 def test_a_seed_is_never_written_inside_the_scratch_root_the_build_deletes(tmp_path: Path):
     """Fails when a finished seed is deleted with the scratch root that held it."""
     root = tmp_path / "scratch"
@@ -695,7 +707,7 @@ def test_the_measured_server_runs_without_the_periodic_store_sweep():
     env = run.measurement_env(unit, {"EXOMEM_MODE": "normal"})
 
     assert env["EXOMEM_MODE"] == "normal"
-    assert env["EXOMEM_DISABLE_FILE_WATCHER"] == "1"
+    assert env["EVERMATTER_DISABLE_FILE_WATCHER"] == "1"
 
 
 def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
