@@ -196,7 +196,7 @@ The brakes stop media from taking the serving process down. They run only in Clo
 
 The brakes fail closed. When the cgroup does not read as a Cloud cell's (cgroup v1, a missing file, no `anon` entry, an unreadable `memory.max`, or no memory limit), no media child starts. Runtime status shows `media_brakes` as `unavailable` with the reason, and `evermatter doctor` warns "media brakes unavailable: <reason>". Media waits until the cgroup reads correctly again. Personal installs have no brakes, and runtime status shows them as `off`.
 
-Each value is deployment configuration. Set it in the cell's environment.
+Each value is deployment configuration. Set it in the cell's environment. On a cell that selects `images`, `EXOMEM_MEDIA_ADMISSION_FRACTION` stays at its default: cellctl cannot size the image-view pod raise for another fraction, and the runtime refuses the override with a warning.
 
 | Variable | Default | Reason for the default |
 |---|---|---|

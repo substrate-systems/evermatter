@@ -215,6 +215,22 @@ def _image_view_budget() -> Budget:
     return Budget(IMAGES_VMDATA_MIB * _MIB, IMAGES_VMDATA_MIB * _MIB)
 
 
+def _admission_fraction(values: Mapping[str, str]) -> float:
+    """The effective admission fraction, refusing one cellctl cannot size the image raise for."""
+    fraction = _number(values, FRACTION_ENV, _DEFAULT_ADMISSION_FRACTION, low=0.05, high=1.0)
+    if (
+        fraction != _DEFAULT_ADMISSION_FRACTION
+        and enabled(values)
+        and media_engines.IMAGES in media_engines.deployed_engines(values)
+    ):
+        _warn_once(
+            f"{FRACTION_ENV} is refused on a cell that selects images: cellctl derives the "
+            "image-view pod raise from the default admission fraction; using the default"
+        )
+        return _DEFAULT_ADMISSION_FRACTION
+    return fraction
+
+
 def image_reserve_bytes(config: Settings, env: Mapping[str, str] | None = None) -> int:
     """Anonymous memory `admits` must leave free for one image-view decode on this cell.
 
@@ -244,7 +260,7 @@ def settings(env: Mapping[str, str] | None = None, cell: CellMemory | None = Non
             DEFAULT_BUDGET_KEY, Budget(_DEFAULT_ANON_MIB * _MIB, _DEFAULT_VMDATA_MIB * _MIB)
         ),
         margin_bytes=int(_number(values, MARGIN_ENV, _DEFAULT_MARGIN_MIB, low=0, high=65536)) * _MIB,
-        admission_fraction=_number(values, FRACTION_ENV, _DEFAULT_ADMISSION_FRACTION, low=0.05, high=1.0),
+        admission_fraction=_admission_fraction(values),
         pressure_avg10=_number(values, PRESSURE_ENV, _DEFAULT_PRESSURE_AVG10, low=0.0, high=100.0),
         stop_limit=int(_number(values, STOP_LIMIT_ENV, _DEFAULT_STOP_LIMIT, low=1, high=100)),
         job_timeout_seconds=_number(
