@@ -375,6 +375,45 @@ def test_the_same_arguments_under_another_command_read_as_a_different_save(vault
     )
 
 
+def test_a_resend_marks_its_own_call_replaced_and_every_other_input_for_its_target_superseded(vault: Path) -> None:
+    """Defect: one landed resend must mark its own call, held without its input, as replaced by it, and
+    a different input or the same input under another command only as superseded, each row once."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 96)
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        assert captured is not None
+        keeping = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    own = keeping.intake_id
+    assert own is not None
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM intake WHERE id = ?", (own,)).fetchone()
+        base = {key: row[key] for key in row.keys() if key != "seq"}
+        for changes in (
+            {"id": f"{own}-other-input", "resend_digest": "another-call", "argument_digest": "another-call"},
+            {"id": f"{own}-other-command", "command": "observe_memory"},
+        ):
+            values = {**base, "claim_key": None, "write_attempt": None, **changes}
+            conn.execute(f"INSERT INTO intake ({', '.join(values)}) VALUES ({', '.join('?' for _key in values)})",
+                         tuple(values.values()))
+        # A cap dropped the own call's input, so the resend supersedes it rather than applying it.
+        conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL WHERE id = ?", (own,))
+
+    _send(command, vault, sent, scope=None)
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        marked = conn.execute(
+            "SELECT id, state, superseded_at IS NOT NULL, json_extract(outcome, '$.settled_by_resend') "
+            "FROM intake WHERE kept_custody = 1 ORDER BY id"
+        ).fetchall()
+    assert marked == [
+        (own, kept.KEPT, 1, 1),
+        (f"{own}-other-command", kept.KEPT, 1, None),
+        (f"{own}-other-input", kept.KEPT, 1, None),
+    ]
+
+
 def _drop_resend_digest_as_the_current_release(vault: Path) -> None:
     """Hold the store as the current release wrote it: kept formula current, without the call-digest column."""
     with sqlite3.connect(write_intake.store_path(vault)) as conn:

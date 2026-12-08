@@ -1378,11 +1378,11 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 f"WHERE {same_target} AND command = ? AND (resend_digest = ? OR argument_digest = ?)",
                 (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
             )
+            # The own call's rows are superseded already, so `same_target` leaves them out here.
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target} "
-                "AND (command IS NOT ? OR (resend_digest IS NOT ? AND argument_digest IS NOT ?))",
-                (now, KEPT, now, *target_values, captured.command, argument_digest, argument_digest),
+                f"updated_at = ? WHERE {same_target}",
+                (now, KEPT, now, *target_values),
             )
         if failed:
             # The same call has landed, so its failure is closed. A row that another process dismissed or settled
