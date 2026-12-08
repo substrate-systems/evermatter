@@ -203,34 +203,42 @@ def alternating_parts(first: str, second: str, utterances_each: int) -> list[dic
 
 
 def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str], *,
-                         earlier_recipes: list[dict], exclude: list[dict]) -> dict:
-    """The second held-out recipe data. Every speech config comes from `allow`."""
+                         earlier_recipes: list[dict], exclude: list[dict],
+                         left_out: dict[str, set[str]] | None = None) -> dict:
+    """The second held-out recipe data. Every speech config comes from `allow`.
+
+    `left_out` maps a category to the configs whose utterances cannot supply it (`draw_supplied`).
+    """
+    left_out = left_out or {}
     if len(allow) < 12:
         run.fail("the heldout-2 draw needs at least 12 allowed FLEURS configs for 60 distinct rapid pairs")
-    configs = list(allow)
+
+    def pool(category: str) -> list[str]:
+        return [config for config in allow if config not in left_out.get(category, set())]
+
     rng = random.Random(SEED)
     factory = CaseFactory(SEED0, earlier_case_ids(earlier_recipes))
     cases = []
 
-    for first, second in take_pairs(unordered_pairs(configs), 12, rng):
+    for first, second in take_pairs(unordered_pairs(pool("sustained")), 12, rng):
         cases.append(factory.case(f"h2-sustained-{whisper_code(first)}-{whisper_code(second)}",
                                   "sustained", 1.0, [speech(first, 6), speech(second, 6)]))
-    for first, second in take_pairs(unordered_pairs(configs), 10, rng):
+    for first, second in take_pairs(unordered_pairs(pool("quiet_second")), 10, rng):
         cases.append(factory.case(f"h2-quiet-{whisper_code(first)}-{whisper_code(second)}",
                                   "quiet_second", 1.0, [speech(first, 6), speech(second, 6, gain_db=-18)]))
-    for config in repeated_draw(configs, 20, rng):
+    for config in repeated_draw(pool("monolingual"), 20, rng):
         cases.append(factory.case(f"h2-mono-{whisper_code(config)}", "monolingual", 0.8,
                                   [speech(config, 12)]))
 
     split_patterns = [(5, 4), (3, 6), (6, 4), (4, 5)]
-    for index, (majority, minority) in enumerate(take_pairs(ordered_pairs(configs), 60, rng), 1):
+    for index, (majority, minority) in enumerate(take_pairs(ordered_pairs(pool("minority")), 60, rng), 1):
         before, after = split_patterns[(index - 1) % len(split_patterns)]
         cases.append(factory.case(f"h2-minority-{whisper_code(majority)}-{whisper_code(minority)}-{index}",
                                   "minority", 0.8,
                                   [speech(majority, before), speech(minority, 1, max_seconds=9),
                                    speech(majority, after)]))
 
-    for index, (first, second) in enumerate(take_pairs(unordered_pairs(configs), 60, rng), 1):
+    for index, (first, second) in enumerate(take_pairs(unordered_pairs(pool("rapid")), 60, rng), 1):
         cases.append(factory.case(f"h2-rapid-{whisper_code(first)}-{whisper_code(second)}-{index}",
                                   "rapid", 0.5, alternating_parts(first, second, 6)))
 
@@ -238,7 +246,7 @@ def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str],
                               [noise("white", 110, -30)]))
     cases.append(factory.case("h2-noise-pink-only", "noise", 0.8,
                               [noise("pink", 110, -26)]))
-    noise_languages = shuffled(configs, rng)
+    noise_languages = shuffled(pool("noise"), rng)
     first_three, second_three = noise_languages[:3], noise_languages[3:6]
     for configs3, kinds in ((first_three, ("pink", "white")), (second_three, ("white", "pink"))):
         a, b, c = configs3
@@ -247,11 +255,11 @@ def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str],
             [speech(a, 4), noise(kinds[0], 25, -30), speech(b, 4), noise(kinds[1], 20, -35),
              speech(c, 4)]))
 
-    for config in long_monolingual_configs(configs, earlier_recipes, relatives, languages, rng):
+    for config in long_monolingual_configs(pool("monolingual_long"), earlier_recipes, relatives, languages, rng):
         cases.append(factory.case(f"h2-monolong-{whisper_code(config)}", "monolingual_long", 1.0,
                                   [speech(config, 50)]))
 
-    lowconf_fresh = fresh_language_configs(configs, earlier_recipes, "switch_lowconf")
+    lowconf_fresh = fresh_language_configs(pool("switch_lowconf"), earlier_recipes, "switch_lowconf")
     if len(lowconf_fresh) < 2:
         run.fail("fewer than 2 allowed languages are fresh to the low-confidence switch category")
     for host, low in take_pairs(ordered_pairs(lowconf_fresh), 2, rng):
@@ -266,8 +274,32 @@ def make_heldout_recipes(allow: list[str], relatives: dict, languages: set[str],
                         "sentence ids and the screen recipe's picks."),
         "utterance_seconds": {"min": 6, "max": 20},
         "exclude": exclude,
+        "left_out": {category: sorted(found) for category, found in sorted(left_out.items())},
         "cases": cases,
     }
+
+
+def draw_supplied(allow: list[str], relatives: dict, languages: set[str], *, earlier_recipes: list[dict],
+                  exclude: list[dict], tables_for) -> dict:
+    """Draw the recipe; a config that cannot supply a category leaves that category, and the draw repeats.
+
+    The screen and the earlier runs spend utterances, so a small `test` split can run out of one length
+    window. Each repeat starts from the same seed, so the result stays deterministic, and the recipe's
+    `left_out` names every config a category lost. A config leaves a category at most once, so the loop ends.
+    """
+    left_out: dict[str, set[str]] = {}
+    while True:
+        recipes = make_heldout_recipes(allow, relatives, languages, earlier_recipes=earlier_recipes,
+                                       exclude=exclude, left_out=left_out)
+        try:
+            supply_check(recipes, tables_for(recipes))
+            return recipes
+        except run.SupplyShort as short:
+            category = next(case["category"] for case in recipes["cases"] if case["id"] == short.case_id)
+            if short.config in left_out.get(category, set()):
+                raise
+            left_out.setdefault(category, set()).add(short.config)
+            print(f"{short.config} cannot supply {category}; left out of that category, drawing again")
 
 
 def screen_case_id(config: str, number: int, used: set[str]) -> str:
@@ -377,10 +409,8 @@ def cmd_heldout(args: argparse.Namespace) -> None:
     screen_used = plan_entries(screen_recipes, screen_plan, "used by the language screen")
     exclude = merge_exclude(spent, screen_used)
 
-    recipes = make_heldout_recipes(
-        allow, relatives, model_languages(), earlier_recipes=load_earlier_recipes(), exclude=exclude)
-    tables = load_tables(recipes, root)
-    supply_check(recipes, tables)
+    recipes = draw_supplied(allow, relatives, model_languages(), earlier_recipes=load_earlier_recipes(),
+                            exclude=exclude, tables_for=lambda drawn: load_tables(drawn, root))
     run.dump_json(Path(args.out), recipes)
     print(f"wrote {args.out}: {len(recipes['cases'])} cases; exclude holds {len(exclude)} sentence ids")
 

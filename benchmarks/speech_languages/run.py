@@ -86,6 +86,15 @@ def fail(message: str) -> NoReturn:
     raise SystemExit(f"error: {message}")
 
 
+class SupplyShort(SystemExit):
+    """A speech part asks for more utterances than its config has left; the recipe generator reads which."""
+
+    def __init__(self, case_id: str, config: str, message: str):
+        super().__init__(f"error: {message}")
+        self.case_id = case_id
+        self.config = config
+
+
 # --------------------------------------------------------------------------------------- recipes
 
 
@@ -194,9 +203,10 @@ def select_utterances(recipes: dict, tables: dict) -> dict:
             rng = random.Random(f"{case['seed']}|{index}|{config}|{split}")
             rng.shuffle(candidates)
             if len(candidates) < part["utterances"]:
-                fail(
+                raise SupplyShort(
+                    case["id"], config,
                     f"{case['id']}: part {index} needs {part['utterances']} utterances of {config}/{split} "
-                    f"({low}-{high} s); only {len(candidates)} remain"
+                    f"({low}-{high} s); only {len(candidates)} remain",
                 )
             chosen = []
             for sid in candidates[: part["utterances"]]:

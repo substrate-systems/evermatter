@@ -68,6 +68,40 @@ def test_heldout_generator_never_reuses_an_earlier_case_id():
     assert "h2-sustained-cs-sk" not in ids
 
 
+
+def test_a_language_too_short_for_the_minority_window_leaves_only_that_category():
+    starved = "hu_hu"
+
+    def tables_for(recipes):
+        tables = {}
+        for case in recipes["cases"]:
+            for part in case["parts"]:
+                if part["type"] != "speech":
+                    continue
+                seconds = 12 if part["config"] == starved else 7  # 12 s is outside the minority part's 6-9 s
+                tables[(part["config"], part["split"])] = [
+                    gen.run.Utterance(sid, f"{sid}.wav", "text", "text", seconds * gen.run.SAMPLE_RATE, "FEMALE")
+                    for sid in range(1, 400)
+                ]
+        return tables
+
+    recipes = gen.draw_supplied(
+        ALLOW,
+        _relatives(),
+        {"cs", "sk", "pl", "uk", "it", "ro", "pt", "ca", "tr", "el", "hu", "sl", "az"},
+        earlier_recipes=[],
+        exclude=[],
+        tables_for=tables_for,
+    )
+
+    assert recipes["left_out"] == {"minority": [starved]}
+    minority = [case for case in recipes["cases"] if case["category"] == "minority"]
+    assert len(minority) == 60
+    assert all(part["config"] != starved for case in minority for part in case["parts"])
+    assert any(part.get("config") == starved for case in recipes["cases"] if case["category"] == "rapid"
+               for part in case["parts"])
+
+
 def _screen_case(case_id, config, language):
     return gen.run.Case(case_id, "screen", Path(f"{case_id}.wav"), {
         "regions": [{"kind": "speech", "language": language, "config": config,
