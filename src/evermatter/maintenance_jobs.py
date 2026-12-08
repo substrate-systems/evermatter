@@ -272,32 +272,6 @@ def _write(
             raise
 
 
-def _jobs_table_ddl(name: str, *, if_not_exists: bool) -> str:
-    create = "CREATE TABLE IF NOT EXISTS" if if_not_exists else "CREATE TABLE"
-    return (
-        f"{create} {name} ("
-        "seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, "
-        "flags TEXT NOT NULL, plan_id TEXT NOT NULL, why TEXT NOT NULL, surface TEXT NOT NULL, "
-        "audience TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, "
-        "done INTEGER DEFAULT 0, total INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, "
-        "cancel_why TEXT, started_at REAL NOT NULL, ended_at REAL, error_code TEXT, notes TEXT, outcome TEXT)"
-    )
-
-
-def _migrate_jobs_done_nullable(conn: sqlite3.Connection) -> None:
-    """Let a phase change record unknown counts in a store created before they could be null."""
-    rows = conn.execute("PRAGMA table_info(jobs)").fetchall()
-    done = next((row for row in rows if row[1] == "done"), None)
-    if done is None or not int(done[3]):
-        return
-    columns = ", ".join(str(row[1]) for row in rows)
-    conn.execute("DROP TABLE IF EXISTS jobs_progress_rebuilt")
-    conn.execute(_jobs_table_ddl("jobs_progress_rebuilt", if_not_exists=False))
-    conn.execute(f"INSERT INTO jobs_progress_rebuilt ({columns}) SELECT {columns} FROM jobs")
-    conn.execute("DROP TABLE jobs")
-    conn.execute("ALTER TABLE jobs_progress_rebuilt RENAME TO jobs")
-
-
 def _open(
     root: Path, path: Path, retained: Path, create: bool, *,
     check: request_budget.ReadCheckpoint | None, busy_seconds: float,
@@ -317,8 +291,14 @@ def _open(
             conn.execute("PRAGMA synchronous=NORMAL")
             # Make the whole WAL family reachable while the private-state boundary is held.
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute(_jobs_table_ddl("jobs", if_not_exists=True))
-            _migrate_jobs_done_nullable(conn)
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS jobs ("
+                "seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, "
+                "flags TEXT NOT NULL, plan_id TEXT NOT NULL, why TEXT NOT NULL, surface TEXT NOT NULL, "
+                "audience TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, "
+                "done INTEGER NOT NULL DEFAULT 0, total INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, "
+                "cancel_why TEXT, started_at REAL NOT NULL, ended_at REAL, error_code TEXT, notes TEXT, outcome TEXT)"
+            )
             conn.execute("CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, started_at)")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS jobs_source_preview_snapshot ON jobs(flags, plan_id, seq DESC) "
@@ -1362,11 +1342,9 @@ def checkpoint(phase: str, done: int | None = None, total: int | None = None) ->
     with _write(live.vault_root) as conn:
         row = conn.execute("SELECT cancel_requested FROM jobs WHERE run_id = ?", (live.run_id,)).fetchone()
         conn.execute(
-            "UPDATE jobs SET phase = ?, "
-            "done = CASE WHEN phase IS ? THEN COALESCE(?, done) ELSE ? END, "
-            "total = CASE WHEN phase IS ? THEN COALESCE(?, total) ELSE ? END "
+            "UPDATE jobs SET phase = ?, done = COALESCE(?, done), total = COALESCE(?, total) "
             "WHERE run_id = ? AND state = ?",
-            (phase, phase, done, done, phase, total, total, live.run_id, RUNNING),
+            (phase, done, total, live.run_id, RUNNING),
         )
     if row is not None and row["cancel_requested"]:
         # Another process (the CLI) asked; this process's own cancel set the event already.
