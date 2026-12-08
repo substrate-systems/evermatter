@@ -4847,7 +4847,7 @@ def advance_corpus_to_audit_point(
                 if context is entry[1] and config == _stored_config_census(entry[0]):
                     return True
             if context is None:
-                return declined("reconcile_failed")
+                return declined("delta_not_local")
             patched = _patch_markdown_census(
                 root, entry[0], changed_paths=changed, deleted_paths=()
             )
