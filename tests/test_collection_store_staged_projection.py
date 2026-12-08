@@ -5,9 +5,9 @@ from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external
 
-from exomem import record_governance
-from exomem.collection_store.preview import preview_store
-from exomem.governance.principal import owner_principal, request_scope
+from evermatter import record_governance
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
 
 
 @pytest.mark.parametrize("restricted", [False, True])

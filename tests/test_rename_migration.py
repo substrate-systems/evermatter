@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem import client_config, cloud_address, doctor, install_hook, rename_migration
-from exomem.__main__ import main
-from exomem._hooks import exomem_retrieve_nudge as retrieve
+from evermatter import client_config, cloud_address, doctor, install_hook, rename_migration
+from evermatter.__main__ import main
+from evermatter._hooks import exomem_retrieve_nudge as retrieve
 
 LEGACY_BLOCK = (
     f"{client_config.LEGACY_LEARNING_BEGIN}\nold wording\n{client_config.LEGACY_LEARNING_END}\n"
@@ -29,7 +29,7 @@ command = "exomem"
 args = ["--transport", "stdio"]
 
 [mcp_servers.exomem.env]
-EXOMEM_VAULT_PATH = "/vault"
+EVERMATTER_VAULT_PATH = "/vault"
 
 [mcp_servers.keeper]
 command = "keep-me"
@@ -87,10 +87,6 @@ STDIO = {"type": "stdio", "command": "exomem", "args": [], "env": {"A": "1"}}
 HTTP = {"type": "http", "url": "https://memory.example/mcp"}
 CODEX_HTTP_CONFIG = '[mcp_servers.exomem]\nurl = "https://memory.example/mcp"\n'
 CLOUD_HTTP = {"type": "http", "url": cloud_address.LEGACY_MCP_URL}
-CLOUD_KEPT = (
-    f"kept `exomem` for {cloud_address.LEGACY_MCP_URL}: it moves with the Cloud plugin's address change, "
-    "so you sign in once"
-)
 
 
 class Install:
@@ -149,7 +145,7 @@ def test_migrate_renames_the_server_key_in_claude_and_codex_with_backups(tmp_pat
     assert install.config.with_suffix(".json.exomem-bak").read_text(encoding="utf-8") == claude_before
     config = tomllib.loads((install.codex_home / "config.toml").read_text(encoding="utf-8"))
     assert set(config["mcp_servers"]) == {"evermatter", "keeper"}
-    assert config["mcp_servers"]["evermatter"]["env"] == {"EXOMEM_VAULT_PATH": "/vault"}
+    assert config["mcp_servers"]["evermatter"]["env"] == {"EVERMATTER_VAULT_PATH": "/vault"}
     assert (install.codex_home / "config.toml.exomem-bak").read_text(encoding="utf-8") == CODEX_CONFIG
 
 
@@ -203,41 +199,32 @@ def test_migrate_renames_a_codex_url_server_and_prints_the_sign_in_step(tmp_path
     assert backup.read_text(encoding="utf-8") == CODEX_HTTP_CONFIG
 
 
-def test_migrate_keeps_a_claude_cloud_url_and_renames_a_url_that_is_not_the_cloud(
+def test_migrate_moves_a_claude_cloud_registration_to_the_new_key_and_address_in_one_step(
     tmp_path: Path,
 ) -> None:
-    install = Install(tmp_path, claude=CLOUD_HTTP, local=HTTP)
+    install = Install(tmp_path, claude=CLOUD_HTTP)
 
     code, out = install.migrate()
 
     assert code == 0
-    assert CLOUD_KEPT in out
-    assert out.count("shows as not connected, run /mcp in Claude Code") == 1  # the local scope only
+    assert f"address now {cloud_address.MCP_URL}" in out
+    assert out.count("shows as not connected, run /mcp in Claude Code") == 1
     config = json.loads(install.config.read_text(encoding="utf-8"))
-    assert config["mcpServers"]["exomem"] == CLOUD_HTTP
-    assert config["projects"][str(install.project)]["mcpServers"] == {"evermatter": HTTP}
+    assert config["mcpServers"]["evermatter"] == {"type": "http", "url": cloud_address.MCP_URL}
+    assert "exomem" not in config["mcpServers"]
 
 
-def test_migrate_keeps_a_codex_cloud_url_where_it_is(tmp_path: Path) -> None:
-    cloud_config = f'[mcp_servers.exomem]\nurl = "{cloud_address.LEGACY_MCP_URL}"\n'
-    install = Install(tmp_path, codex=cloud_config)
+def test_migrate_moves_a_codex_cloud_registration_to_the_new_key_and_address_in_one_step(
+    tmp_path: Path,
+) -> None:
+    install = Install(tmp_path, codex=f'[mcp_servers.exomem]\nurl = "{cloud_address.LEGACY_MCP_URL}"\n')
 
     code, out = install.migrate()
 
     assert code == 0
-    assert CLOUD_KEPT in out
-    assert "codex mcp login" not in out
-    assert (install.codex_home / "config.toml").read_text(encoding="utf-8") == cloud_config
-
-
-def test_a_registration_on_the_legacy_cloud_host_stays_recognised_once_the_cloud_address_moves(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(cloud_address, "MCP_URL", "https://cloud.example.net/mcp")
-
-    assert cloud_address.is_cloud_url(cloud_address.LEGACY_MCP_URL)
-    assert cloud_address.is_cloud_url("https://cloud.example.net/mcp")
-    assert not cloud_address.is_cloud_url("https://memory.example/mcp")
+    assert out.count("codex mcp login") == 1
+    config = tomllib.loads((install.codex_home / "config.toml").read_text(encoding="utf-8"))
+    assert config["mcp_servers"] == {"evermatter": {"url": cloud_address.MCP_URL}}
 
 
 def test_migrating_two_scopes_leaves_the_backup_holding_the_original_file(tmp_path: Path) -> None:

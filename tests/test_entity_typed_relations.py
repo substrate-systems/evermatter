@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, graph_sync, memory_refs
-from exomem.__main__ import main as cli_main
+from evermatter import commands, graph_sync, memory_refs
+from evermatter.__main__ import main as cli_main
 
 ENTITIES = "Knowledge Base/Entities/Concepts"
 
@@ -286,7 +286,7 @@ def test_a_connection_that_packs_two_links_is_refused(vault: Path) -> None:
 
 
 def test_curation_plan_authors_typed_relations_through_the_entity_leaf(vault: Path) -> None:
-    from exomem import curation
+    from evermatter import curation
 
     target = _create_target(vault)
     proposed = curation.propose(

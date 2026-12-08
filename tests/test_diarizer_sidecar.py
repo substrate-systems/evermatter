@@ -17,14 +17,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from exomem import diarizer_sidecar, extract
+from evermatter import diarizer_sidecar, extract
 
 
 def _fake_python(monkeypatch) -> None:
     """Make the sidecar locator return a real file so `_run_diarization` proceeds to spawn, and
     short-circuit the PyAV duration probe via the timeout override (keeps the test hermetic)."""
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: Path(sys.executable))
-    monkeypatch.setenv("EXOMEM_DIARIZE_TIMEOUT", "30")
+    monkeypatch.setenv("EVERMATTER_DIARIZE_TIMEOUT", "30")
 
 
 def test_sidecar_absent_returns_none_without_spawning(monkeypatch) -> None:
@@ -38,10 +38,10 @@ def test_sidecar_absent_returns_none_without_spawning(monkeypatch) -> None:
 
 
 def test_sidecar_absent_logs_warning(monkeypatch, caplog) -> None:
-    # _run_diarization only runs when EXOMEM_DIARIZE is on, so a missing venv is a
+    # _run_diarization only runs when EVERMATTER_DIARIZE is on, so a missing venv is a
     # misconfiguration the operator must see — WARNING, not DEBUG (it hid for days).
     monkeypatch.setattr(extract, "_diarizer_sidecar_python", lambda: None)
-    with caplog.at_level(logging.WARNING, logger="exomem.extract"):
+    with caplog.at_level(logging.WARNING, logger="evermatter.extract"):
         assert extract._run_diarization(Path("x.wav")) is None
     assert any("sidecar venv is not provisioned" in r.getMessage() for r in caplog.records)
 
@@ -146,7 +146,7 @@ def test_is_nvidia_wheel_bin() -> None:
 
 
 def test_child_env_cpu_forces_cuda_off(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_DIARIZE_DEVICE", "cpu")
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/x/nvidia/cublas/bin"]))
     env = extract._diarizer_child_env()
     assert env["CUDA_VISIBLE_DEVICES"] == ""  # CPU forced
@@ -159,7 +159,7 @@ def test_child_env_cuda_keeps_gpu_and_strips_nvidia_bins(monkeypatch) -> None:
     # `:`, which IS os.pathsep on Linux — joining/splitting it on the CI runner shatters the
     # drive letter. `_is_nvidia_wheel_bin` normalizes separators, so unix-style paths still
     # exercise the strip on every platform (mirrors test_child_env_cpu_forces_cuda_off).
-    monkeypatch.setenv("EXOMEM_DIARIZE_DEVICE", "cuda")
+    monkeypatch.setenv("EVERMATTER_DIARIZE_DEVICE", "cuda")
     monkeypatch.setenv(
         "PATH", os.pathsep.join(["/usr/bin", "/x/nvidia/cublas/bin", "/x/nvidia/cudnn/bin"])
     )
@@ -171,21 +171,21 @@ def test_child_env_cuda_keeps_gpu_and_strips_nvidia_bins(monkeypatch) -> None:
 
 
 def test_child_env_default_follows_mode_cpu_in_normal(monkeypatch) -> None:
-    """With no explicit EXOMEM_DIARIZE_DEVICE, the sidecar follows the compute mode:
+    """With no explicit EVERMATTER_DIARIZE_DEVICE, the sidecar follows the compute mode:
     normal (default) → CPU, so it doesn't spin the GPU up mid-game."""
-    from exomem import accel
+    from evermatter import accel
 
-    monkeypatch.delenv("EXOMEM_DIARIZE_DEVICE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE_DEVICE", raising=False)
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     env = extract._diarizer_child_env()
     assert env["CUDA_VISIBLE_DEVICES"] == ""  # CPU by default
 
 
 def test_child_env_default_gpu_in_performance(monkeypatch) -> None:
-    from exomem import accel
+    from evermatter import accel
 
-    monkeypatch.delenv("EXOMEM_DIARIZE_DEVICE", raising=False)
-    monkeypatch.setenv("EXOMEM_MODE", "performance")
+    monkeypatch.delenv("EVERMATTER_DIARIZE_DEVICE", raising=False)
+    monkeypatch.setenv("EVERMATTER_MODE", "performance")
     monkeypatch.setattr(accel, "gpu_usable", lambda *a, **k: True)
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/x/nvidia/cublas/bin"]))
     env = extract._diarizer_child_env()
@@ -194,7 +194,7 @@ def test_child_env_default_gpu_in_performance(monkeypatch) -> None:
 
 def test_run_diarization_passes_device_env(monkeypatch) -> None:
     _fake_python(monkeypatch)
-    monkeypatch.setenv("EXOMEM_DIARIZE_DEVICE", "cpu")
+    monkeypatch.setenv("EVERMATTER_DIARIZE_DEVICE", "cpu")
     captured: dict[str, dict] = {}
 
     def _run(cmd, *a, **k):
@@ -208,22 +208,22 @@ def test_run_diarization_passes_device_env(monkeypatch) -> None:
 
 
 def test_sidecar_python_override_missing_returns_none(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE_SIDECAR_PYTHON", str(tmp_path / "nope.exe"))
+    monkeypatch.setenv("EVERMATTER_DIARIZE_SIDECAR_PYTHON", str(tmp_path / "nope.exe"))
     assert extract._diarizer_sidecar_python() is None
 
 
 def test_timeout_override_and_floor(monkeypatch) -> None:
-    monkeypatch.setenv("EXOMEM_DIARIZE_TIMEOUT", "123")
+    monkeypatch.setenv("EVERMATTER_DIARIZE_TIMEOUT", "123")
     assert extract._diarizer_timeout(Path("x.wav")) == 123.0
-    monkeypatch.delenv("EXOMEM_DIARIZE_TIMEOUT", raising=False)
+    monkeypatch.delenv("EVERMATTER_DIARIZE_TIMEOUT", raising=False)
     # Unprobeable path → the generous floor.
     assert extract._diarizer_timeout(Path("does-not-exist.wav")) >= 900.0
 
 
 def test_built_sidecar_is_the_one_the_service_finds(monkeypatch, tmp_path) -> None:
     """Defect: the venv was built where the installed service never looked (sidecar_venv=False)."""
-    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path))
-    monkeypatch.delenv("EXOMEM_DIARIZE_SIDECAR_PYTHON", raising=False)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path))
+    monkeypatch.delenv("EVERMATTER_DIARIZE_SIDECAR_PYTHON", raising=False)
     monkeypatch.setattr(diarizer_sidecar.shutil, "which", lambda name: "/usr/bin/uv")
 
     def _run(cmd, env=None, check=False):

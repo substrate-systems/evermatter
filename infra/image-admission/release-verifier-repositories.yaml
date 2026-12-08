@@ -1,0 +1,37 @@
+# The repositories the release verifier may append images from. An administrator writes the one object
+# `current` (docs/runbooks/cloud-platform-deploy.md); cellctl and the release verifier cannot write it.
+# The policy exomem-release-verifier-repositories reads it as its parameter.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: cellimagerepositorysets.release.exomem.io
+spec:
+  group: release.exomem.io
+  scope: Namespaced
+  names:
+    plural: cellimagerepositorysets
+    singular: cellimagerepositoryset
+    kind: CellImageRepositorySet
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [repositories]
+              properties:
+                # Each item has the repository shape that the record policy admits in an image key.
+                repositories:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    maxLength: 256
+                    pattern: '^ghcr[.]io/[a-z0-9._-]+/[a-z0-9._-]+$'

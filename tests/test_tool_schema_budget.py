@@ -120,14 +120,19 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-TOTAL_BUDGET = 36_240
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
+# `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
+# 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the wire measures
+# 36,763 B on the merged main, and the total and the `upload_files` ceiling round it up to 10.
+TOTAL_BUDGET = 36_770
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    "add_record": 1500,
+    # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
+    "add_record": 1580,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1030,
@@ -153,7 +158,9 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1600,
+    # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
+    # description (rename-stored-identifiers-to-evermatter): 1,601 B.
+    "save_episode": 1610,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
@@ -161,7 +168,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
+    "upload_files": 2260,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
@@ -175,8 +182,8 @@ CLOUD_ONLY_CEILINGS: dict[str, int] = {
 
 
 def _cloud_total_budget() -> int:
-    from exomem import commands
-    from exomem.public_surface import public_surface
+    from evermatter import commands
+    from evermatter.public_surface import public_surface
 
     surface = public_surface()
     ordinary = set(surface.listed_names(commands.product_commands_for("mcp")))
@@ -275,7 +282,7 @@ def test_published_schemas_do_not_advertise_optional_null(server) -> None:
 def test_compaction_preserves_required_and_array_item_nullability() -> None:
     from jsonschema import validate
 
-    from exomem.command_surface import compact_input_schema
+    from evermatter.command_surface import compact_input_schema
 
     nullable = {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
     schema = {
@@ -321,10 +328,10 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
     """CLI and REST are not agent context: one pointer line, never on the MCP wire."""
     from starlette.testclient import TestClient
 
-    from exomem import semantic_authoring
-    from exomem.__main__ import main
+    from evermatter import semantic_authoring
+    from evermatter.__main__ import main
 
-    monkeypatch.setenv("EXOMEM_REST_API_KEY", "synthetic-test-key")
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "synthetic-test-key")
     server = _build_server(monkeypatch, tmp_path)
     pointer = semantic_authoring.CLI_REST_POINTER
     assert 'bootstrap(profile="full")' in pointer and "evermatter bootstrap --profile full" in pointer
@@ -352,7 +359,7 @@ def test_cli_help_and_rest_point_to_the_contract_but_the_mcp_wire_does_not(
 def test_a_schema_capture_leaves_the_callers_state_root_alone() -> None:
     """Run from an operator shell, the inherited state root is the live
     service's, and every capture left a `schema_vault-<digest>` directory in it."""
-    caller_root = Path(os.environ["EXOMEM_STATE_ROOT"])
+    caller_root = Path(os.environ["EVERMATTER_STATE_ROOT"])
 
     def entries() -> list[str]:
         return sorted(path.name for path in caller_root.iterdir()) if caller_root.exists() else []

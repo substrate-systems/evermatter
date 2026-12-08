@@ -7,6 +7,8 @@ the row's values, and says so in the same reply. Everything else about the schem
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import yaml
 from test_automatic_collection import WHY, file_create, records_manifest
@@ -23,9 +25,9 @@ from test_planning_mutation import _manifest as planning_manifest
 from test_single_purpose_tools_mcp import _call, _session
 from test_single_purpose_tools_mcp import build as build  # noqa: F401 - the fixture, by name
 
-from exomem import automatic_collection, commands, envelope, structured_collections
-from exomem.cli_ops import OpError
-from exomem.plan_memory import plan_memory
+from evermatter import automatic_collection, commands, envelope, structured_collections
+from evermatter.cli_ops import OpError
+from evermatter.plan_memory import plan_memory
 
 # One outside claim that arrives after the collection exists, and a dated observation of it.
 CLAIM = {"title": "second", "outside_claim": "the maker says 40 g", "checked_on": "2026-11-21"}
@@ -181,6 +183,23 @@ def test_an_automatic_collection_at_the_field_bound_refuses_one_more_field(file_
     assert error["maximum"] == automatic_collection.MAX_FIELDS
     assert "one_more" not in declared(file_vault)
     assert "thirteenth" not in {row["title"] for row in rows(file_vault)}
+
+
+def test_a_guessed_field_beside_imported_ones_counts_against_the_bound(file_vault):
+    """Eleven guessed fields and three that a saved import fills: the twelfth guess is added, the thirteenth refused."""
+    names = ["title", *(f"f{n}" for n in range(1, 14))]
+    mapping = {"format": "csv", "mapping": {"fields": {name: name for name in names[-3:]}}}
+    commands.op_record_memory(
+        file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"), why=WHY, automatic=True,
+        manifest_text=records_manifest("Ledger", fields=14).replace(
+            "\n---\n", f"\nimports: {json.dumps({'export': mapping})}\n---\n", 1),
+    )
+
+    assert append(file_vault, item={"title": "one", "guess": "x"}, new_fields=["guess"])["added_fields"] == {"guess": "string"}
+    with pytest.raises(OpError) as refused:
+        append(file_vault, item={"title": "two", "another": "x"}, new_fields=["another"])
+
+    assert refused.value.as_public_dict()["fields"] == automatic_collection.MAX_FIELDS + 1
 
 
 def wide_ledger(vault, **flags):

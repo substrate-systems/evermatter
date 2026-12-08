@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     lexstore,
     working_set,
     working_set_index,
@@ -309,7 +309,7 @@ def test_a_unit_too_long_to_serve_whole_becomes_a_pointer_never_a_half_claim() -
 
 def _recency_referent(vault: Path, turn: str) -> dict:
     """The entity becomes the fresh session's referent by recency alone."""
-    from exomem import commands, working_set_heat
+    from evermatter import commands, working_set_heat
 
     working_set_heat.reset_for_tests()
     working_set_runtime.reset_caches_for_tests()
@@ -354,7 +354,7 @@ def test_a_recency_only_page_in_a_project_gets_no_standing_page_on_a_bare_refere
 def test_reach_precedents_gives_a_prior_only_project_anchor_no_standing_page(
     study_vault: Path,
 ) -> None:
-    from exomem import context_roles
+    from evermatter import context_roles
 
     index = working_set_index.WorkingSetIndex(study_vault)
     row = next(r for r in index.anchors() if r.anchor_id == "project:harbor-study")
@@ -384,7 +384,7 @@ def test_reach_precedents_gives_a_prior_only_project_anchor_no_standing_page(
 
 
 def test_reach_precedents_skips_an_anchor_reached_by_recency_alone(study_vault: Path) -> None:
-    from exomem import context_roles
+    from evermatter import context_roles
 
     index = working_set_index.WorkingSetIndex(study_vault)
     row = next(r for r in index.anchors() if r.path == ENTITY)
@@ -424,7 +424,7 @@ def test_a_referent_carrying_only_recency_and_a_qualifier_is_not_read_for_conclu
     """A tie-break or qualifier beside `recency` is still not the turn naming the
     anchor: only a CONTACT kind is. Direct reach with the qualifier stacked on
     `recency`, through both the `turn_cue` route and the compiler's own roles."""
-    from exomem import context_roles
+    from evermatter import context_roles
 
     registry = context_roles.load_roles(study_vault)
     index = working_set_index.WorkingSetIndex(study_vault)
@@ -469,7 +469,7 @@ def test_an_anchor_the_agent_chose_is_named_and_still_read_for_conclusions(
 ) -> None:
     """`agent_choice` is no contact kind, but the agent naming the anchor by ref
     is the turn naming it: the prior-only gate must not swallow it."""
-    from exomem import commands, working_set_heat
+    from evermatter import commands, working_set_heat
 
     working_set_heat.reset_for_tests()
     working_set_runtime.reset_caches_for_tests()
@@ -519,7 +519,7 @@ def test_before_we_ship_where_were_we_serves_no_conclusions_through_the_compiler
 def test_the_conclusion_pages_kept_are_the_newest_not_the_alphabetically_first(
     study_vault: Path,
 ) -> None:
-    from exomem import context_roles
+    from evermatter import context_roles
 
     for index in range(30):
         _write(

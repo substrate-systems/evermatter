@@ -23,7 +23,7 @@ Three machines take part:
 
 The cell is down from step 5 to step 7, which takes minutes for a vault of a few gigabytes. Everything that can refuse the archive runs before step 5, so a refusal never costs downtime. Run the node steps in an interactive shell **without** `set -e`: a failed gate must leave the shell and its variables in place so that [recovery](#if-a-step-fails-after-step-5) can run. A cell on a Hetzner volume is backed up between 02:00 and 05:00 UTC, so don't start then. A cell on local storage is backed up hourly; step 5 checks that no backup is in progress.
 
-The unpacker is the reviewed commit's `src/exomem/cloud_import.py`. It uses only the standard library. Copy it to the source machine and to the node before starting, and record its SHA-256 on both.
+The unpacker is the reviewed commit's `src/evermatter/cloud_import.py`. It uses only the standard library. Copy it to the source machine and to the node before starting, and record its SHA-256 on both.
 
 ## What the cell's volume holds
 

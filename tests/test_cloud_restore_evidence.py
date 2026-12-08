@@ -13,9 +13,9 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 
-from exomem.cloud_restore_evidence import MountEvidenceReader
-from exomem.cloud_restore_executor import PermissionRefused, PermissionUnavailable, WorkerNames
-from exomem.cloud_storage_binding import StorageBindings, volume_of
+from evermatter.cloud_restore_evidence import MountEvidenceReader
+from evermatter.cloud_restore_executor import PermissionRefused, PermissionUnavailable, WorkerNames
+from evermatter.cloud_storage_binding import StorageBindings, volume_of
 from tests._cloud_volumes import CELL, NAMESPACE, Cluster, Store, lvm_uuid, topolvm_cluster
 
 POD_PATH = f"/api/v1/namespaces/{NAMESPACE}/pods/restore-job"

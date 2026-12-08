@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import (
+from evermatter import (
     context_refs,
     deferred_write_advisory,
     derived_drain,
@@ -37,9 +37,9 @@ from exomem import (
     vault,
     writer_lease,
 )
-from exomem import find as find_module
-from exomem import vault as vault_module
-from exomem.derived_receipts import DerivedComponent
+from evermatter import find as find_module
+from evermatter import vault as vault_module
+from evermatter.derived_receipts import DerivedComponent
 
 #: The emitted prefix of a write-advisory result reference.
 _ADVISORY_RESULT = f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}"
@@ -56,7 +56,7 @@ pytestmark = pytest.mark.skipif(
 
 def _batch_ids(root: Path) -> list[str]:
     """Every prepared batch id, oldest first, read straight from the store."""
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     store = deferred_index.store_path(root)
     if not store.exists():
@@ -204,8 +204,8 @@ def _hybrid(root: Path, query: str, *, limit: int = 5) -> list[str]:
 
 @pytest.fixture(autouse=True)
 def _fast_ack_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     pending_recall.reset()
     find_module.clear_cache()
 
@@ -410,7 +410,7 @@ def test_advisory_result_reaches_ready_after_the_scheduler_drains_it(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real executor must run from the real scheduler, not by hand."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     rel = "Knowledge Base/Notes/Insights/lane5-advisory-ready.md"
     terminal = _governed_write(
         _manager(tmp_path),
@@ -444,7 +444,7 @@ def test_advisory_result_reaches_ready_after_the_scheduler_drains_it(
 def test_flag_off_restores_the_prior_synchronous_terminal(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     rel = "Knowledge Base/Notes/Insights/lane5-flag-off.md"
     terminal = _governed_write(
         _manager(tmp_path),
@@ -475,7 +475,7 @@ def test_flag_on_enables_the_fast_path(vault: Path, tmp_path: Path) -> None:
 
 def test_flag_default_is_inactive(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shipped default stays off until live acceptance flips it."""
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     assert writer_lease.fast_durable_ack_active() is False
 
 
@@ -484,12 +484,12 @@ def test_import_checkpoint_does_not_drain_existing_graph_debt_unless_disabled(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str | None
 ) -> None:
     """Saving operational progress must not turn a bounded import into a graph rebuild."""
-    from exomem import adoption_run, commands, deferred_index
+    from evermatter import adoption_run, commands, deferred_index
 
     if flag is None:
-        monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+        monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", flag)
+        monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", flag)
     started = commands.op_adoption_studio(vault, action="start", path="")
     run = adoption_run.AdoptionRunStore(vault).load(started["run_id"])
     deferred_index.mark_graph_full_rebuild(vault, generation=1)
@@ -510,7 +510,7 @@ def test_expired_acknowledgement_does_not_wait_for_status_io(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slow status read after the deadline must not hold a committed reply."""
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     entered, release = threading.Event(), threading.Event()
     checking = {"active": False}
     acknowledge = writer_lease._acknowledge_derived_batches_timed
@@ -553,9 +553,9 @@ def test_own_note_continuations_leave_time_for_mandatory_custody(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Leaf-only pacing must not spend the time needed to publish committed custody."""
-    from exomem import adopt, adoption_run, commands, mutation_lock, request_budget
+    from evermatter import adopt, adoption_run, commands, mutation_lock, request_budget
 
-    monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+    monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     folder = vault / "Collection"
     folder.mkdir()
     for index in range(9):
@@ -640,7 +640,7 @@ def _import_three_sources_while(
     after one. Returns what `hold` returned, the chunks committed then, the chunks committed
     at each custody handoff, and the import's applied items.
     """
-    from exomem import adoption_run, commands, mutation_lock
+    from evermatter import adoption_run, commands, mutation_lock
 
     monkeypatch.setattr(adoption_run, "APPLY_CHUNK_ITEMS", 1)
     folder = vault / "Collection"
@@ -785,7 +785,7 @@ def test_an_import_does_not_lend_when_the_custody_handoff_before_a_loan_cannot_f
     When that handoff would end after the waiting proof gives up, or take longer than the time
     left for the import's next chunk, the import spends nothing on it and the proof retries.
     """
-    from exomem import adoption_run
+    from evermatter import adoption_run
 
     if room_seconds is not None:
         next_unit = adoption_run._ApplyPacer.next_unit
@@ -941,7 +941,7 @@ def test_a_handoff_that_cannot_read_custody_re_proves_every_sharing_batch_and_st
     that shares a page it moved. The last one runs as the import's hold ends, which must end
     without an error: an error there reports committed batches as failed.
     """
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     def held_store_gate(*_args):
         raise OpError("MUTATION_BUSY", "the custody store gate stayed held")
@@ -960,13 +960,13 @@ def test_media_import_returns_with_durable_custody_unless_explicitly_disabled(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str | None
 ) -> None:
     """A slow sidecar fan-out must not hold the default import reply."""
-    from exomem import adoption_run, commands, freshness, media_jobs, media_processing
+    from evermatter import adoption_run, commands, freshness, media_jobs, media_processing
 
     if flag is None:
-        monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
+        monkeypatch.delenv("EVERMATTER_FAST_DURABLE_ACK", raising=False)
     else:
-        monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", flag)
-    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "documents")
+        monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", flag)
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents")
     original = vault / "Collection/custodyprobe.pdf"
     original.parent.mkdir()
     content = b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n"
@@ -1064,7 +1064,7 @@ def test_flag_rollback_drains_outstanding_custody_before_old_behaviour(
     outstanding = derived_receipts.due_component_count(vault)
     assert outstanding >= 1
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     assert _drain(vault) >= 1
     assert derived_receipts.due_component_count(vault) == 0
 
@@ -1127,8 +1127,8 @@ def test_default_write_never_encodes_advisory_inline(
     Mutant: restore the inline encode and this node blocks on the injected
     encoder, so the default public-write latency claim is false.
     """
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
-    from exomem import corpus_aware, embeddings, index_sync
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    from evermatter import corpus_aware, embeddings, index_sync
 
     calls: list[str] = []
 
@@ -1221,7 +1221,7 @@ def test_exact_replay_returns_the_original_terminal(
 
 def _prime_recall(root: Path) -> None:
     """Publish every persistent projection at the current corpus, then freeze."""
-    from exomem import freshness, memory_refs
+    from evermatter import freshness, memory_refs
 
     find_module.clear_cache()
     lexstore.clear_stores()
@@ -1577,8 +1577,8 @@ def test_a_write_refused_at_the_commit_fence_retires_its_own_receipt(
     Only the writer knows it replaced nothing. Left prepared, the receipt was stranded for good once later
     writes moved its paths on, and the drain retried it every cycle.
     """
-    from exomem import writer_lease
-    from exomem.cli_ops import OpError
+    from evermatter import writer_lease
+    from evermatter.cli_ops import OpError
 
     rel = "Knowledge Base/Notes/Insights/fenced-after-prepare.md"
     original = _compiled_page("Fenced after prepare", "fencedafterprepare")
@@ -1754,7 +1754,7 @@ def test_crash_cut_worker_death_after_publication_never_recomputes(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Cut 6: a published advisory result is replayed, never recomputed."""
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     rel = "Knowledge Base/Notes/Insights/lane5-cut-worker-after.md"
     _governed_write(
         _manager(tmp_path),
@@ -1772,7 +1772,7 @@ def test_crash_cut_worker_death_after_publication_never_recomputes(
     assert published is not None and published.state != "pending"
 
     # A later worker re-claims the same component and must not recompute.
-    from exomem import embeddings
+    from evermatter import embeddings
 
     def exploding(*_args, **_kwargs):
         raise AssertionError("a published advisory result was recomputed")
@@ -1851,7 +1851,7 @@ def test_crash_cut_old_queue_stays_drainable_beside_exact_custody(
     vault: Path, tmp_path: Path
 ) -> None:
     """Cut 8: legacy queues remain readable and drainable during migration."""
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     legacy_rel = "Knowledge Base/Notes/legacy-queued.md"
     _put(vault, legacy_rel, "legacy body\n")
@@ -1895,7 +1895,7 @@ def test_crash_cut_new_reader_reads_an_old_writers_batch_fail_closed(
 
     # An old writer left no target identity on the result row.
     connection = _sqlite3.connect(
-        __import__("exomem.deferred_index", fromlist=["x"]).store_path(vault)
+        __import__("evermatter.deferred_index", fromlist=["x"]).store_path(vault)
     )
     try:
         with connection:
@@ -2019,7 +2019,7 @@ def test_a_real_governed_write_records_every_derived_phase(
     and asserts the phases that write actually reaches -- which is what makes
     the ledger able to say where a slow acknowledgement spent its time.
     """
-    from exomem import call_ledger, call_spans
+    from evermatter import call_ledger, call_spans
 
     call_spans.reset()
     token = call_spans.MCP_CALL_TOKEN.set("lane5-phase-token")
@@ -2056,7 +2056,7 @@ def test_the_drain_records_its_pass_and_the_diagnostics_report_it(
     vault: Path, tmp_path: Path
 ) -> None:
     """Depth, age and completion are readable without touching the store."""
-    from exomem import call_ledger
+    from evermatter import call_ledger
 
     derived_drain.reset_pass_observations()
     call_ledger.reset_derived_counters()
@@ -2094,7 +2094,7 @@ def test_the_drain_records_its_pass_and_the_diagnostics_report_it(
 
 
 def _batch_states(root: Path) -> dict[str, str]:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     connection = sqlite3.connect(deferred_index.store_path(root))
     try:
@@ -2109,7 +2109,7 @@ def _batch_states(root: Path) -> dict[str, str]:
 
 
 def _pending_row_states(root: Path) -> list[str]:
-    from exomem import deferred_index
+    from evermatter import deferred_index
 
     connection = sqlite3.connect(deferred_index.store_path(root))
     try:
@@ -2351,7 +2351,7 @@ def test_an_older_published_batch_never_retires_a_newer_unlanded_batch(
 
 def _fanout_report(*rows: tuple[str, str]):
     """One bounded fan-out report with exactly the component rows given."""
-    from exomem import index_sync
+    from evermatter import index_sync
 
     return index_sync.IndexSyncReport(
         operation="upsert",
@@ -2378,7 +2378,7 @@ def test_a_degraded_fanout_is_rerun_and_never_replayed_from_the_memo(
     the batch's other components must not complete off the convergent rows a
     degraded report happens to carry. Half a fan-out is not a fan-out.
     """
-    from exomem import index_sync
+    from evermatter import index_sync
 
     index_sync.reset_derived_fanout_memo()
     rel = "Knowledge Base/Notes/convergence-degraded.md"
@@ -2454,7 +2454,7 @@ def test_a_required_component_the_fanout_never_reached_does_not_converge(
     convergence would retire the pending overlay over content no index holds --
     the reader would be told the write is live in a lane that never saw it.
     """
-    from exomem import index_sync
+    from evermatter import index_sync
 
     index_sync.reset_derived_fanout_memo()
     rel = "Knowledge Base/Notes/convergence-absent.md"
@@ -2529,18 +2529,18 @@ def test_the_fast_path_never_warms_the_embedding_model_inline(
     encode has moved to a background component, so paying for the load on the
     request thread would buy the caller nothing and cost it seconds.
     """
-    from exomem import embeddings, readiness, semantic_writes
+    from evermatter import embeddings, readiness, semantic_writes
 
     loads: list[int] = []
     monkeypatch.setattr(embeddings, "get_model", lambda *a, **k: loads.append(1))
     monkeypatch.setattr(readiness, "should_defer", lambda *_a, **_k: False)
-    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     semantic_writes._prewarm_embeddings()
     assert loads == [], "the fast path must not load the model inline"
 
     # The control: with the flag off, the warm-up is exactly what it was.
-    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "0")
+    monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "0")
     semantic_writes._prewarm_embeddings()
     assert loads == [1], "the prior synchronous path still warms the model"

@@ -154,6 +154,46 @@ picture takes longer to read in the background, because every listed model reads
 Cloud cells ignore the setting. Pictures read before you set it keep their text
 until you reprocess them.
 
+A personal install that reads every picture with `EVERMATTER_OCR_ALWAYS_LANGS` can add a second
+reader for Japanese and Cyrillic text in photos. Tesseract still reads first. When it kept only a small
+share of a picture's words, RapidOCR reads the picture again. Its text replaces Tesseract's kept text
+only when it is mostly Japanese or Cyrillic, passes the reader's guard, and Tesseract's own reading was
+mostly in that script, in a script the reader may replace, or held no letter. Otherwise Tesseract's text
+stays. When the second reader replaces the text, Tesseract's whole text moves to `## Low-confidence OCR`,
+outside search, and `ocr_confidence` stays Tesseract's. The engine label then reads
+`tesseract+rapidocr-<version>`, with `-kept` when Tesseract's text stayed and `-stopped` when the read
+hit a limit.
+
+1. Install the extra. A service that `install-service` or `upgrade` manages with the `media` profile
+   has it, and every upgrade keeps it. An upgrade from a release before 0.228.0 leaves it out,
+   because the older launcher chooses the extras. When `import rapidocr` fails in the serving
+   release, run `bash scripts/upgrade.sh --refresh-launcher --profile media --package-version VERSION`
+   from a checkout of the serving release. In a checkout, keep the extras the install already has:
+   `uv sync --extra embeddings --extra media --extra ocr-second-reader`. Other managed profiles do not
+   carry it: switch the service to the `media` profile, because a package added by hand to a managed
+   release is gone after the next upgrade.
+2. Set `EVERMATTER_OCR_SECOND_READER=on` for every script the install ships, or a comma list such as
+   `cyrillic` for some of them. Unset or `off` keeps the reader off.
+3. Restart the service.
+4. Run `evermatter doctor`. Expected result: `ocr.second_reader` passes and names the scripts that read.
+   Until the served Cyrillic model is fetched, the check warns that the artifact is not installed. The
+   reader fetches it for the first picture that needs it; `evermatter warm`, run with the reader's
+   setting, fetches it at once.
+
+The `ocr.second_reader` check warns, and names the cause, for a missing extra, another RapidOCR version,
+a missing Cyrillic artifact, a model file that differs from the pinned one, an always-read list that does
+not apply, a Cloud cell and each script name the install does not ship. A picture keeps Tesseract's text
+and the label `tesseract` while the reader cannot run. RapidOCR itself never downloads a model. The Cyrillic
+model is a served artifact: the reader fetches it through the served-models path, or reads it from
+`EVERMATTER_MODEL_ARTIFACT_DIR`.
+
+The reader runs in one background process that keeps its models in memory while the media child runs,
+and each gated picture takes more worker time. A read that runs past its timeout, or a reader process
+that fails, stops that picture with Tesseract's text and starts a new process for the next one. Scanned
+PDF pages, video scene frames and pictures that OCR routes by script never go to it. Cloud cells ignore
+the setting, and the Cloud image does not install the extra. Pictures read before you turn it on keep
+their text until you reprocess them.
+
 OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLOOR`
 (default `70`, scale 0 to 100) out of search. The sidecar keeps those words in a
 `## Low-confidence OCR` section. Set the variable to `0` to keep every word searchable in each image that OCR reads from then on.

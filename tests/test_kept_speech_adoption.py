@@ -18,7 +18,7 @@ import test_adoption_consume as consume
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 from test_adoption_series import _window
 
-from exomem import (
+from evermatter import (
     adoption_run,
     cloud_import_job,
     commands,
@@ -37,8 +37,8 @@ from exomem import (
     write_intake,
     writer_lease,
 )
-from exomem.governance import principal as principal_module
-from exomem.vault import parse_frontmatter
+from evermatter.governance import principal as principal_module
+from evermatter.vault import parse_frontmatter
 
 TODAY = dt.date(2026, 11, 26)
 STAGE = "_Imports/6619ea22-235a-40fb-9664-46cde7cde292"
@@ -76,7 +76,7 @@ def _transcribed(
     """A recording with a finished transcript, as the media worker writes it; returns the original and its page."""
     stub = preserve.preserve_bytes(owner, scope="Rental", category=media, filename=name, data=payload or f"bytes of {name}".encode())
     binary, page = owner / stub.path, owner / stub.sidecar_path
-    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     media_processing.reconcile_media(owner, binary, explicit=False)  # the pending page that records the original's identity
     turns = _transcript(lines)
     monkeypatch.setattr(
@@ -159,6 +159,21 @@ def test_a_transcribed_recording_keeps_its_transcript_and_parts_when_its_folder_
     assert planned["plan"]["kept_speech"]["staged"] == 1
     assert planned["plan"]["kept_speech"]["part_pages"] == extraction_parts.count_of(old) - 1
     assert applied["apply_result"]["kept_speech"]["filled"] == 1
+
+
+def test_a_kept_transcript_queues_the_comparison_of_its_text(
+    vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch, long_transcripts: None
+) -> None:
+    """Kept text bypasses the media ledger's result transaction, so its settlement queues the comparison
+    with the transcripts that the vault holds as files (match-standalone-transcripts D3)."""
+    binary, old_page = _transcribed(owner, monkeypatch, "interview.m4a", lines=40)
+    _stage(vault, binary, old_page)
+
+    _planned, applied = _adopt(vault)
+
+    page = applied["outcomes"][f"{STAGE}/{binary.name}"]["target_path"]
+    job = media_jobs.MediaJobStore(vault).get_by_binary(vault / page.removesuffix(".md"))
+    assert job is not None and job.do_match and not job.do_ocr
 
 
 def _stored_pages(vault: Path) -> list[Path]:
@@ -315,7 +330,8 @@ def test_a_later_window_fills_the_pending_source_of_a_recording_with_its_transcr
     assert _whole(vault, source) == _whole(owner, old_page)
     assert _fields(source)["speakers"] == _fields(old_page)["speakers"]
     assert _stored_pages(vault) == pages  # no text Source holds the old page
-    assert media_jobs.MediaJobStore(vault).counts()["pending"] == 0
+    # The only work left is the comparison of the kept text with filed transcripts: no speech job.
+    assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
     _assert_a_repeat_writes_nothing(vault, binary, old_page)
 
 
@@ -392,7 +408,7 @@ def test_a_video_that_keeps_its_transcript_in_a_later_window_keeps_its_frame_vec
     duplicate_index: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = duplicate_index
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     binary, old_page = _transcribed(owner, monkeypatch, "clip.mp4", media="video")
     source = _window_one(vault, binary, old_page)
     stored = vault / source.with_suffix("").relative_to(vault)
@@ -428,7 +444,8 @@ def test_the_result_of_a_job_that_was_running_while_a_later_window_kept_the_tran
 
     assert cell_text not in _whole(vault, source) and _whole(vault, source) == _whole(owner, old_page)
     assert not _prior_pages(source)
-    assert media_jobs.MediaJobStore(vault).counts()["pending"] == 0
+    # The only work left is the comparison of the kept text with filed transcripts: no speech job.
+    assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
 
 
 def test_a_page_is_held_not_filed_as_text_while_the_duplicate_index_cannot_answer_and_pairs_when_it_can(
@@ -463,7 +480,7 @@ def test_a_page_is_held_not_filed_as_text_while_the_duplicate_index_cannot_answe
 def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_kept_video_is_indexed_by_frame(
     vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     audio, audio_page = _transcribed(owner, monkeypatch, "interview.m4a")
     video, video_page = _transcribed(owner, monkeypatch, "clip.mp4", media="video")
@@ -484,9 +501,10 @@ def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_k
     stored_audio = vault / applied["outcomes"][f"{STAGE}/{audio.name}"]["artifact_path"]
     stored_video = vault / applied["outcomes"][f"{STAGE}/{video.name}"]["artifact_path"]
     ledger = media_jobs.MediaJobStore(vault)
-    assert ledger.get_by_binary(stored_audio) is None  # acknowledged, no job
+    kept = ledger.get_by_binary(stored_audio)
+    assert kept is not None and not kept.do_ocr and kept.do_match  # only the comparison of its kept text, no speech job
     job = ledger.get_by_binary(stored_video, media_type="video")
-    assert job is not None and job.do_clip and not job.do_ocr and ledger.counts()["pending"] == 1
+    assert job is not None and job.do_clip and not job.do_ocr and ledger.counts()["pending"] == 2
 
     media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
@@ -498,7 +516,7 @@ def test_with_the_speech_engine_on_a_kept_recording_queues_no_speech_job_and_a_k
 def test_a_kept_video_whose_page_settles_in_a_later_chunk_still_gets_its_frame_vector_job(
     vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("EXOMEM_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
     monkeypatch.setattr(embeddings, "clip_enabled", lambda: True)
     video, video_page = _transcribed(owner, monkeypatch, "clip.mp4", media="video")
     _stage(vault, video, video_page)
@@ -585,7 +603,8 @@ def test_a_page_whose_recording_is_in_an_earlier_window_that_is_not_applied_yet_
     assert applied["outcomes"][f"_Imports/{page_window}/{audio_page.name}"]["kept_speech"]["outcome"] == "filled"
     assert _whole(vault, source) == _whole(owner, audio_page)
     assert [page for page in _stored_pages(vault) if page not in pages] == [source]
-    assert media_jobs.MediaJobStore(vault).counts()["pending"] == 0
+    # The only work left is the comparison of the kept text with filed transcripts: no speech job.
+    assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
 
 
 def test_a_page_with_no_recording_in_its_series_files_as_text_and_the_plan_counts_the_reason(
@@ -658,7 +677,7 @@ def test_a_page_is_not_held_when_the_configuration_turns_the_duplicate_index_off
     audio, audio_page = _transcribed(owner, monkeypatch, "interview.m4a", lines=40)
     page_window = _series_window(vault, audio_page, series=(audio_page,))
     pages = _stored_pages(vault)
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")  # no index will ever answer: waiting cannot change that
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")  # no index will ever answer: waiting cannot change that
 
     run_id, plan_id = consume._plan(vault, f"_Imports/{page_window}")
     plan = adoption_run.AdoptionRunStore(vault).load(run_id)["plan"]

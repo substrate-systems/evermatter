@@ -44,10 +44,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import find as find_module
-from exomem import freshness, lexstore
-from exomem.governance import principal
-from exomem.vault import walk_vault_md
+from evermatter import find as find_module
+from evermatter import freshness, lexstore
+from evermatter.governance import principal
+from evermatter.vault import walk_vault_md
 
 # Reuse the ONE synthetic-vault generator (scripts/synth_vault.py).
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -192,10 +192,10 @@ def model_free(monkeypatch: pytest.MonkeyPatch):
     """
     find_module.clear_cache()
     freshness.clear()
-    monkeypatch.setenv("EXOMEM_DISABLE_CLIP", "1")
-    monkeypatch.setenv("EXOMEM_FIND_CACHE_SIZE", "0")  # every call runs all lanes
+    monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
+    monkeypatch.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")  # every call runs all lanes
 
-    from exomem import embeddings as embeddings_module
+    from evermatter import embeddings as embeddings_module
 
     def _raise(*_a, **_k):
         raise ImportError("model-free latency gate: vector lane disabled")
@@ -304,7 +304,7 @@ def test_relation_filtered_recall_stays_bounded(dense_vault_2k: Path) -> None:
     the sidecar is built once here; `links_to` is the broadest relation (every
     wikilink), exercising the largest participant set the corpus can produce.
     """
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     epistemic_graph.EpistemicGraphIndex(dense_vault_2k).rebuild_all()
     samples: list[float] = []
@@ -334,7 +334,7 @@ def test_warm_candidate_admission_reuses_checkpointed_projection(
 ) -> None:
     """Lane filtering uses the request's exact projection instead of re-statting
     every ranked path.  One live check before page hydration remains allowed."""
-    from exomem import recall_policy
+    from evermatter import recall_policy
 
     note_count = 200
     vault = _build_dense_vault(tmp_path, note_count)
@@ -394,7 +394,7 @@ def test_warm_graph_lane_does_not_scale_linearly(tmp_path: Path, model_free) -> 
 
 
 def _measure_referent_stage(vault: Path) -> tuple[float, float, dict]:
-    from exomem import commands
+    from evermatter import commands
 
     def call() -> dict:
         result = commands.op_find(
@@ -427,7 +427,7 @@ def test_referent_stage_stays_bounded_at_scale(
 ) -> None:
     from synth_vault import gen_entity_overlay
 
-    from exomem import commands, referent_runtime
+    from evermatter import commands, referent_runtime
 
     vault = _build_dense_vault(tmp_path, N_NOTES)
     gen_entity_overlay(vault, 500, seed=19)
@@ -459,7 +459,7 @@ def test_referent_stage_stays_bounded_at_scale(
     assert "referents" not in non_cue["timings"]["stages"]
     assert resolver_calls == 0
 
-    monkeypatch.setenv("EXOMEM_DISABLE_REFERENTS", "1")
+    monkeypatch.setenv("EVERMATTER_DISABLE_REFERENTS", "1")
     disabled = commands.op_find(
         vault,
         query="my two synthetic friends",
@@ -503,7 +503,7 @@ def test_entity_type_registry_load_is_bounded_at_scale(
     model_free,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import commands, entity_types
+    from evermatter import commands, entity_types
 
     original_parse = entity_types._parse_extension_data
     vault = _build_dense_vault(tmp_path, N_NOTES_LARGE)
@@ -603,7 +603,7 @@ def test_entity_type_registry_load_is_bounded_at_scale(
     # paired delta with vs without the fifty extension folders — the dense
     # fixture's own entity pages cost the same with or without a registry and
     # are bounded by the referents gate, not here.
-    from exomem import entity_registry, referent_resolution
+    from evermatter import entity_registry, referent_resolution
 
     for index in range(50):
         (vault / "Knowledge Base" / "Entities" / f"Places{index:02d}").mkdir(
@@ -698,7 +698,7 @@ def _compiler_ms(timings: dict) -> float:
 def _prepare_working_set_vault(vault: Path) -> None:
     """Give the generated entities a unique alias, then warm the catalogue, the
     lexical store and the activation index, as startup would."""
-    from exomem import working_set_index, working_set_runtime
+    from evermatter import working_set_index, working_set_runtime
 
     # The generated entities otherwise all share the words "Synthetic Person",
     # which can trigger disambiguation before any role work runs.
@@ -724,7 +724,7 @@ def _measure_working_set(vault: Path) -> tuple[float, dict]:
     is: startup owns a potentially unbounded derived build, and an interactive call
     must never become that build.
     """
-    from exomem import commands, working_set_runtime
+    from evermatter import commands, working_set_runtime
 
     _prepare_working_set_vault(vault)
 
@@ -814,7 +814,7 @@ def _p95(samples: list[float]) -> float:
 
 def measure_conversation_gate(vault: Path) -> dict:
     """Warm p95s with and without a maximum-size conversation, over one vault."""
-    from exomem import commands, working_set_runtime
+    from evermatter import commands, working_set_runtime
 
     _prepare_working_set_vault(vault)
     conversation = _max_size_conversation()
@@ -889,7 +889,7 @@ def test_working_set_compiler_with_an_upkeep_item_stays_bounded(
     import dreamer_fixture
     from synth_vault import gen_entity_overlay
 
-    from exomem import commands, dreamer, dreamer_store, upkeep, working_set_runtime
+    from evermatter import commands, dreamer, dreamer_store, upkeep, working_set_runtime
 
     vault = _build_dense_vault(tmp_path, N_NOTES)
     gen_entity_overlay(vault, 500, seed=19)
@@ -965,9 +965,9 @@ def test_maps_packet_stays_bounded_at_scale(
     from synth_vault import gen_entity_overlay
     from test_governance_egress import _external
 
-    from exomem import commands, context_views, working_set_runtime
+    from evermatter import commands, context_views, working_set_runtime
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
 
     def measure(vault: Path, mode: str, turn: str, slice_state: str | None) -> dict:
         caller = _external() if mode == "restricted" else principal.owner_principal(surface="library")
@@ -1004,7 +1004,7 @@ def test_maps_packet_stays_bounded_at_scale(
         gen_entity_overlay(vault, entities, seed=23)
         _prepare_working_set_vault(vault)
         with monkeypatch.context() as slice_off:
-            slice_off.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")  # the map alone, as the rollback serves it
+            slice_off.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")  # the map alone, as the rollback serves it
             commands.op_activate_context(vault, turn=WORKING_SET_TURN)  # startup warmup
             measured[notes] = {
                 mode: measure(vault, mode, WORKING_SET_TURN, None)
@@ -1053,23 +1053,23 @@ def test_the_turn_slice_adds_a_bounded_paired_cost_to_a_maps_activation(
     from synth_vault import gen_entity_overlay
     from test_governance_egress import _external
 
-    from exomem import commands, context_views, readiness, working_set_runtime
+    from evermatter import commands, context_views, readiness, working_set_runtime
 
-    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     vault = _build_dense_vault(tmp_path, N_NOTES)
     gen_entity_overlay(vault, 125, seed=23)
     _prepare_working_set_vault(vault)
     for caller in (principal.owner_principal(surface="library"), _external()):
         with principal.request_scope(caller):
             for setting in ("off", "on"):
-                monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", setting)
+                monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", setting)
                 commands.op_activate_context(vault, turn=WORKING_SET_TURN)  # startup warmup of each path and caller
     # After the unmanaged warm-up, which builds the identity inventory that a managed request only schedules.
     readiness.manage_runtime()
     request.addfinalizer(readiness.reset)
 
     def call(mode: str, turn: str, setting: str, conversation: dict | None) -> dict:
-        monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", setting)
+        monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", setting)
         working_set_runtime.reset_caches_for_tests(packets_only=True)
         if mode == "owner_cleared":
             with context_views._OWNER_MAPS_LOCK:
@@ -1138,8 +1138,8 @@ def test_restricted_view_reads_under_a_withholding_policy_are_reported_not_gated
     from test_governance_egress import _external
     from test_working_set_withheld_twins import _withhold
 
-    from exomem import commands, context_catalogue, context_views
-    from exomem.governance import egress
+    from evermatter import commands, context_catalogue, context_views
+    from evermatter.governance import egress
 
     measured = {}
     for notes, entities in ((N_NOTES, 125), (N_NOTES_LARGE, 500)):
@@ -1223,7 +1223,7 @@ def _measure_unresolved_carry(vault: Path) -> list[tuple[float, dict[str, dict[s
     belong to the index refresh, not to the carry, so this gate times the
     carry's own stage.
     """
-    from exomem import call_spans, commands, working_set_runtime
+    from evermatter import call_spans, commands, working_set_runtime
 
     _prepare_working_set_vault(vault)
     notes = sorted((vault / "Knowledge Base").rglob("note-0000*.md"))
@@ -1272,7 +1272,7 @@ def _measure_unresolved_carry(vault: Path) -> list[tuple[float, dict[str, dict[s
 def test_unresolved_carry_does_not_scale_with_the_corpus(tmp_path: Path, model_free) -> None:
     from synth_vault import gen_entity_overlay
 
-    from exomem import call_spans, working_set, working_set_runtime
+    from evermatter import call_spans, working_set, working_set_runtime
 
     stems = working_set_runtime.pairable_stems(CARRY_TURN)
     large_ms = 0.0
@@ -1328,7 +1328,7 @@ def _measure_referential_working_set(vault: Path) -> tuple[float, dict]:
     profile from the full ring rather than serving a cached aggregation: the
     steady state of a session that reads between turns.
     """
-    from exomem import commands, working_set_heat, working_set_index, working_set_runtime
+    from evermatter import commands, working_set_heat, working_set_index, working_set_runtime
 
     person = next((vault / "Knowledge Base/Entities/People").glob("synthetic-person-00007-*.md"))
     _seed_freshness_live(vault)
@@ -1432,7 +1432,7 @@ def _conventions_override_at_caps() -> dict:
     evaluation cost, not the number of pages one rule admits (design.md
     decision 3's own point), so this measures the cost of the RULE COUNT.
     """
-    from exomem import activation_conventions as ac_module
+    from evermatter import activation_conventions as ac_module
 
     return {
         "schema_version": 1,
@@ -1461,7 +1461,7 @@ def _roles_override_at_caps() -> dict:
     """An override sized to exactly every cap `context_roles` names: the
     roles-per-override, cues-per-role and evidence-categories-per-role caps.
     """
-    from exomem import context_roles as roles_module
+    from evermatter import context_roles as roles_module
 
     categories = [
         "decision", "fact", "finding", "insight",
@@ -1487,8 +1487,8 @@ def _roles_override_at_caps() -> dict:
 def _write_overrides_at_caps(vault: Path) -> None:
     import yaml
 
-    from exomem import activation_conventions as ac_module
-    from exomem import context_roles as roles_module
+    from evermatter import activation_conventions as ac_module
+    from evermatter import context_roles as roles_module
 
     roles_module.override_path(vault).parent.mkdir(parents=True, exist_ok=True)
     roles_module.override_path(vault).write_text(
@@ -1560,7 +1560,7 @@ def test_a_rule_admitting_a_large_folder_is_reported_not_gated(
     import yaml
     from synth_vault import gen_entity_overlay
 
-    from exomem import activation_conventions as ac_module
+    from evermatter import activation_conventions as ac_module
 
     vault = _build_dense_vault(tmp_path, N_NOTES)
     gen_entity_overlay(vault, 500, seed=19)
@@ -1603,7 +1603,7 @@ CEIL_WIKILINK_SCAN_MS = 600.0
 
 def test_wikilink_scanning_keeps_the_line_masker_for_ordinary_pages() -> None:
     """Pages without an origin carrier must not pay for a CommonMark parse."""
-    from exomem import vault
+    from evermatter import vault
 
     fixtures = Path(__file__).resolve().parent / "fixtures"
     texts = [path.read_text(encoding="utf-8") for path in sorted(fixtures.rglob("*.md"))] * 43

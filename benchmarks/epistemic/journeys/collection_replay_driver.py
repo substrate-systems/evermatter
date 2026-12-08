@@ -37,8 +37,8 @@ def _environment(env: Mapping[str, str]):
 
 def seed_inputs(corpus: ReplayCorpus, root: Path) -> None:
     """Lay historical inputs, never the observed records the replay is testing."""
-    from exomem import records
-    from exomem.init import init_vault
+    from evermatter import records
+    from evermatter.init import init_vault
 
     init_vault(root, vault_layout="nested")
     if corpus.family_id == "f28":
@@ -155,7 +155,7 @@ def run_development(
         env = client.arm_environment(floor, arm=arm, workdir=workdir, vault=vault)
         env.update(
             {
-                "EXOMEM_STATE_ROOT": str(workdir / "state"),
+                "EVERMATTER_STATE_ROOT": str(workdir / "state"),
                 "XDG_STATE_HOME": str(workdir / "xdg-state"),
                 "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
@@ -183,7 +183,7 @@ def run_development(
         ]
         # Only benchmark-owned pins are recorded; inherited credential values never are.
         pins = {
-            key: env[key] for key in ("EXOMEM_STATE_ROOT", "EXOMEM_VAULT_PATH", "XDG_STATE_HOME")
+            key: env[key] for key in ("EVERMATTER_STATE_ROOT", "EVERMATTER_VAULT_PATH", "XDG_STATE_HOME")
         }
         row: dict[str, Any] = {
             "arm": arm_id,

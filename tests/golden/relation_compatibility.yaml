@@ -64,6 +64,7 @@ relations:
   supplies: {direction: directed, origins: [semantic_relation]}
   supports: {direction: directed, origins: [semantic_relation]}
   tests: {direction: directed, origins: [semantic_relation]}
+  transcript_of: {direction: directed, origins: [frontmatter, semantic_relation]}
   used_by: {direction: directed, inverse: uses, origins: [semantic_relation]}
   used_for: {direction: directed, origins: [semantic_relation]}
   uses: {direction: directed, inverse: used_by, origins: [semantic_relation]}

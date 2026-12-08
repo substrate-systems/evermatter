@@ -22,11 +22,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import commands, curation, referent_resolution, referent_runtime
-from exomem import find as find_module
-from exomem import query_data as query_data_module
-from exomem.find_types import GraphProvenance, Hit
-from exomem.governance import (
+from evermatter import commands, curation, referent_resolution, referent_runtime
+from evermatter import find as find_module
+from evermatter import query_data as query_data_module
+from evermatter.find_types import GraphProvenance, Hit
+from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
     bridges,
@@ -34,8 +34,8 @@ from exomem.governance import (
     policy,
     receipts,
 )
-from exomem.governance.decisions import Decision
-from exomem.governance.principal import (
+from evermatter.governance.decisions import Decision
+from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
@@ -110,7 +110,7 @@ def write_broken_policy(vault: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _clear_governance_caches():
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -124,7 +124,7 @@ def _clear_governance_caches():
 
 
 def _reset_governance_caches() -> None:
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -176,7 +176,7 @@ def _verified_external_session() -> tuple[
 
 def _reset_caches() -> None:
     """Policy/membership/decision caches, between two differently-scoped calls."""
-    from exomem.governance import membership, policy
+    from evermatter.governance import membership, policy
 
     policy._CACHE.clear()
     membership.clear_memo()
@@ -394,8 +394,8 @@ RESTRICTED_KB_RELATIVE = "Notes/Patterns/kill-switch-for-risky-releases.md"
 
 
 def _read_alias_surface(vault: Path, *, path: str, surface: str) -> object:
-    from exomem import get_frontmatter as get_frontmatter_module
-    from exomem import get_page as get_page_module
+    from evermatter import get_frontmatter as get_frontmatter_module
+    from evermatter import get_page as get_page_module
 
     if surface == "get":
         return commands.op_get(vault, path=path)
@@ -554,7 +554,7 @@ def test_annotate_hits_blocked_policy_withholds_for_the_owner_too(vault: Path) -
 def test_annotate_hits_unresolved_principal_fails_closed(vault: Path) -> None:
     """A surface that expected an identity and could not resolve one must not
     be handed the open fast path even on a governed vault."""
-    from exomem.governance.principal import most_restrictive_principal
+    from evermatter.governance.principal import most_restrictive_principal
 
     write_scope(vault)
     write_rule(vault, ceiling=0)
@@ -924,7 +924,7 @@ def test_referents_release_decisions_are_receipted(vault: Path) -> None:
 def test_referents_block_omitted_when_guard_withholds_every_match(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from exomem.referent_resolution import EntityRecord
+    from evermatter.referent_resolution import EntityRecord
 
     entity_path = "Knowledge Base/Entities/People/hidden-entity.md"
     write_scope(vault, paths="Entities/People/**", name="People")
@@ -1319,8 +1319,8 @@ def test_personal_and_delegated_overlap_meets_across_every_product_family(
     """One dual-member fixture cannot borrow the more permissive compartment."""
     from record_fixtures import copy_vehicle_maintenance_fixture
 
-    from exomem.cli_ops import OpError
-    from exomem.writer_lease import invoke_command
+    from evermatter.cli_ops import OpError
+    from evermatter.writer_lease import invoke_command
 
     delegated_scope = "01ARZ3NDEKTSV4RRFFQ69G5FC0"
     root = _gov_dir(vault)
@@ -1807,6 +1807,29 @@ def test_annotate_page_strips_provenance_naming_a_withheld_item(vault: Path) -> 
     assert RESTRICTED_PATH not in str(out)
 
 
+def test_a_raw_read_never_names_a_page_that_the_read_withheld(vault: Path) -> None:
+    """A full release cleans the page's frontmatter, but its raw text is the whole file: a reader
+    who may not see a note that the page cites in `sources` gets no raw text, and the owner's raw
+    read stays exact."""
+    target = vault / OPEN_PATH
+    cited = target.read_text(encoding="utf-8").replace(
+        "sources: []", f'sources: ["[[{RESTRICTED_PATH.removesuffix(".md")}]]"]', 1
+    )
+    target.write_text(cited, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+
+    with request_scope(_external()):
+        shown = commands.op_get(vault, path=OPEN_PATH, include_raw=True)
+    with request_scope(owner_principal()):
+        owner = commands.op_get(vault, path=OPEN_PATH, include_raw=True)
+
+    assert "sources" not in shown["frontmatter"]
+    assert RESTRICTED_STEM not in json.dumps(shown, default=str)
+    assert owner["content"] == cited
+
+
 # --------------------------------------------------------------------------
 # Reverse provenance — `ingested_into` (release-gate task 4)
 #
@@ -2100,7 +2123,7 @@ def test_fetch_blocked_policy_denies(vault: Path) -> None:
 
 
 def test_fetch_unresolved_principal_denies(vault: Path) -> None:
-    from exomem.governance.principal import most_restrictive_principal
+    from evermatter.governance.principal import most_restrictive_principal
 
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_FULL)
@@ -2288,7 +2311,7 @@ def test_two_vaults_sharing_a_policy_do_not_share_decisions(vault: Path, tmp_pat
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 
-    from exomem.governance import policy as policy_module
+    from evermatter.governance import policy as policy_module
 
     assert policy_module.load(vault).fingerprint == policy_module.load(other).fingerprint
 
@@ -2395,7 +2418,7 @@ def test_no_artifact_text_still_scrubs_credentials(vault: Path) -> None:
     """Skipping an unnecessary artifact walk must not skip the credential scrubber."""
     from test_governance_postfilter import AWS_KEY
 
-    from exomem.governance import scrubber
+    from evermatter.governance import scrubber
 
     _restricted_vault(vault)
     payload = {"hits": [{"path": OPEN_PATH, "excerpt": f"key={AWS_KEY}"}]}
@@ -2428,7 +2451,7 @@ def test_filter_withheld_entries_blocked_policy_drops_everything(vault: Path) ->
 def test_filter_withheld_entries_unresolved_principal_drops_everything(
     vault: Path,
 ) -> None:
-    from exomem.governance.principal import most_restrictive_principal
+    from evermatter.governance.principal import most_restrictive_principal
 
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_FULL)
@@ -2447,7 +2470,7 @@ def _through_dispatcher(vault: Path, name: str, **kwargs):
     surfaces are gated — so a test that calls the leaf directly would be
     testing a path no client uses.
     """
-    from exomem.writer_lease import invoke_command
+    from evermatter.writer_lease import invoke_command
 
     command = next(c for c in commands.COMMANDS if c.name == name)
     return invoke_command(command, vault, **kwargs)
@@ -3424,7 +3447,7 @@ def test_structure_surfaces_are_registered_content_returning() -> None:
 
 def test_notice_token_is_bound_to_the_items_own_ceiling(vault: Path) -> None:
     """An item capped at L1 must not yield an L5-capable capability."""
-    from exomem.governance import tokens
+    from evermatter.governance import tokens
 
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NOTICE)
@@ -3440,7 +3463,7 @@ def test_no_token_is_minted_for_a_truncated_notice(vault: Path) -> None:
     token row — including the ones dropped a moment later."""
     import sqlite3
 
-    from exomem.governance.store import sidecar_path
+    from evermatter.governance.store import sidecar_path
 
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NOTICE)
@@ -3821,7 +3844,7 @@ PATTERNS_DIR = "Knowledge Base/Notes/Patterns"
 
 
 def _browse_overview(vault: Path, *, path: str, principal):
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(principal):
         return commands.op_browse_memory(vault, path=path, mode="overview")
@@ -3919,7 +3942,7 @@ def test_ungoverned_overview_is_untouched(vault: Path) -> None:
 
 
 def _inbound(vault: Path, target: str, principal):
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(principal):
         return commands.op_list_inbound_links(vault, target=target)
@@ -3992,7 +4015,7 @@ def test_inbound_links_withheld_matches_the_no_links_shape(vault: Path) -> None:
 
 @pytest.mark.parametrize("withhold_entity", [False, True])
 def test_inbound_name_mention_requires_both_pages(vault: Path, withhold_entity: bool) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     (vault / entity).parent.mkdir(parents=True, exist_ok=True)
@@ -4019,8 +4042,8 @@ def test_inbound_name_mention_requires_both_pages(vault: Path, withhold_entity: 
 def test_a_withheld_entitys_name_walk_tells_a_restricted_reader_nothing(vault: Path) -> None:
     """The owner hears that the visible Entity's mention list is still being built while a
     withheld Entity's new alias walks the same name; a reader who cannot see that Entity does not."""
-    from exomem import epistemic_graph
-    from exomem.vault_store import name_mention_pass
+    from evermatter import epistemic_graph
+    from evermatter.vault_store import name_mention_pass
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     withheld = "Knowledge Base/Entities/Organizations/Quarry Office.md"
@@ -4056,8 +4079,8 @@ def test_a_withheld_entity_that_restarts_a_visible_entitys_walk_tells_a_restrict
     """A withheld Entity that takes the key of a visible Entity's walk restarts that walk.
     The restart handed the walk to the withheld Entity alone, so the reader's status changed, and it
     cleared a failed walk's attempts, so a reader told `incomplete` was then told `pending`."""
-    from exomem import epistemic_graph
-    from exomem.vault_store import name_mention_pass
+    from evermatter import epistemic_graph
+    from evermatter.vault_store import name_mention_pass
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     withheld = "Knowledge Base/Entities/Organizations/Quarry Office.md"
@@ -4087,7 +4110,7 @@ def test_a_withheld_entity_that_restarts_a_visible_entitys_walk_tells_a_restrict
 
 
 def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vault: Path) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     chart = "Knowledge Base/Notes/Insights/Tide Chart.md"
@@ -4127,7 +4150,7 @@ def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vaul
 def test_withheld_mentioning_pages_leave_a_restricted_reader_the_mentions_it_may_see(vault: Path) -> None:
     """The bound on an Entity's derived edges was taken before the reader's admission. Withheld
     pages that sort first used it up, and the reader got none of the visible mentions."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     visible_notes = [f"Knowledge Base/Notes/Insights/z-{n}.md" for n in range(2)]
@@ -4170,7 +4193,7 @@ def test_withheld_pages_leave_a_restricted_readers_connections_unchanged(vault: 
     the visible one without them."""
     from test_context_catalogue import _built
 
-    from exomem import context_views, working_set
+    from evermatter import context_views, working_set
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     note = "Knowledge Base/Notes/Insights/registry-use.md"
@@ -4234,7 +4257,7 @@ def test_thousands_of_withheld_mentions_cost_a_restricted_reader_a_few_statement
     connections read grew with the hub's withheld fan-in. The owner's read must not change."""
     from test_context_catalogue import _graph
 
-    from exomem import epistemic_graph, working_set
+    from evermatter import epistemic_graph, working_set
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     visible_note = "Knowledge Base/Notes/Insights/registry-use.md"
@@ -4304,9 +4327,9 @@ def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a
     """A withheld page named like a visible link target makes the reader's view re-derive the note.
     That view must not carry the note's derived name mentions into the reads of written edges that
     find ranking and referent corroboration make."""
-    from exomem import epistemic_graph
-    from exomem import find as find_module
-    from exomem import vault as vault_module
+    from evermatter import epistemic_graph
+    from evermatter import find as find_module
+    from evermatter import vault as vault_module
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     note = "Knowledge Base/Notes/Insights/registry-use.md"
@@ -4354,7 +4377,7 @@ def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a
 def test_a_link_to_an_entity_keeps_its_name_unmentioned_beside_a_withheld_homonym(vault: Path, link: str) -> None:
     """A withheld page with the Entity's file name made the owner's link ambiguous, so the owner
     stored a mention that the restricted reader saw beside the link it resolves to the Entity."""
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     note = "Knowledge Base/Notes/Insights/registry-use.md"
@@ -4388,7 +4411,7 @@ def test_a_link_to_an_entity_keeps_its_name_unmentioned_beside_a_withheld_homony
 
 
 def test_inbound_mentions_keep_an_unreleased_entity_indistinguishable_from_absence(vault: Path) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     folder = vault / "Knowledge Base/Entities/Libraries"
     folder.mkdir(parents=True, exist_ok=True)
@@ -4409,7 +4432,7 @@ def test_inbound_mentions_keep_an_unreleased_entity_indistinguishable_from_absen
 
 
 def test_restricted_inbound_mentions_seek_past_withheld_paths(vault: Path) -> None:
-    from exomem import epistemic_graph
+    from evermatter import epistemic_graph
 
     entity = vault / "Knowledge Base/Entities/Libraries/Sable Registry.md"
     entity.parent.mkdir(parents=True, exist_ok=True)
@@ -4445,7 +4468,7 @@ def test_restricted_inbound_mentions_seek_past_withheld_paths(vault: Path) -> No
 
     # The read budget runs out inside the withheld run: the page resumes after
     # the admitted row it holds, and no withheld path becomes the cursor.
-    from exomem import request_budget
+    from evermatter import request_budget
 
     calls = []
 
@@ -4557,7 +4580,7 @@ def test_adopt_scan_inherits_the_walk_gate(vault: Path) -> None:
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     _reset_caches()
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(_external()):
         report = commands.op_adopt(vault, path="", mode="scan-only")
@@ -4666,7 +4689,7 @@ def test_permitted_media_still_downloads_for_the_owner(vault: Path) -> None:
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     _reset_caches()
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
         assert egress.release_allows_download(vault, rel) is True
@@ -4679,7 +4702,7 @@ def test_withheld_media_download_is_still_denied(vault: Path) -> None:
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     _reset_caches()
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(_external()):
         assert egress.release_allows_download(vault, rel) is False
@@ -4845,7 +4868,7 @@ GOV_DIR = "Knowledge Base/_Governance"
 
 
 def _browse_list(vault: Path, *, path: str, principal, recursive: bool = True):
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(principal):
         return commands.op_browse_memory(vault, path=path, mode="list", recursive=recursive)
@@ -4991,7 +5014,7 @@ def test_an_outbound_link_only_a_withheld_page_answers_is_listed_unresolved(
     )
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NONE)
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     def links() -> object:
         _reset_caches()
@@ -5020,7 +5043,7 @@ def test_outbound_links_keep_permitted_stems(vault: Path) -> None:
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     _reset_caches()
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(_external()):
         page = commands.op_read_memory(
@@ -5050,7 +5073,7 @@ def test_a_bare_stem_shared_with_a_withheld_page_names_the_visible_one(vault: Pa
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     _reset_caches()
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(_external()):
         page = commands.op_read_memory(
@@ -5092,7 +5115,7 @@ def test_get_refuses_to_read_the_policy_tree(vault: Path, audience: str, target:
     who = (
         RequestPrincipal(audience_id="owner", surface="cli") if audience == "owner" else _external()
     )
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(who), pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_get(vault, path=target)
@@ -5106,7 +5129,7 @@ def test_fetch_refuses_to_read_the_policy_tree(vault: Path, audience: str) -> No
     who = (
         RequestPrincipal(audience_id="owner", surface="cli") if audience == "owner" else _external()
     )
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(who), pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_fetch(vault, id=GOV_RULE)
@@ -5117,7 +5140,7 @@ def test_get_refuses_markdown_planted_inside_the_policy_tree(vault: Path) -> Non
     rel = _plant_gov_markdown(vault)
     write_scope(vault)
     _reset_caches()
-    from exomem.governance.principal import request_scope
+    from evermatter.governance.principal import request_scope
 
     with request_scope(_external()), pytest.raises(ValueError, match="NOT_FOUND"):
         commands.op_get(vault, path=rel)
@@ -5311,8 +5334,8 @@ def test_direct_read_uses_the_prepared_ordinary_snapshot_after_target_replacemen
     vault: Path, leaf: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A post-classification rename cannot substitute the returned bytes."""
-    from exomem import get_frontmatter as get_frontmatter_module
-    from exomem import get_page as get_page_module
+    from evermatter import get_frontmatter as get_frontmatter_module
+    from evermatter import get_page as get_page_module
 
     rel = "Knowledge Base/Notes/prepared-snapshot.md"
     target = vault / rel
@@ -5362,7 +5385,7 @@ def test_prepare_page_read_refuses_a_target_replaced_while_binding(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Preparation refuses rather than binding bytes from a swapped leaf."""
-    from exomem import get_page as get_page_module
+    from evermatter import get_page as get_page_module
 
     rel = "Knowledge Base/Notes/preparation-race.md"
     target = vault / rel
@@ -5402,8 +5425,8 @@ def test_direct_read_refuses_an_ordinary_alias_to_an_excluded_target(
     vault: Path, surface: str
 ) -> None:
     """Direct readers enforce exclusion on the resolved target as well."""
-    from exomem import get_frontmatter as get_frontmatter_module
-    from exomem import get_page as get_page_module
+    from evermatter import get_frontmatter as get_frontmatter_module
+    from evermatter import get_page as get_page_module
 
     secret = vault / "Knowledge Base/Private/secret.md"
     secret.parent.mkdir(parents=True, exist_ok=True)
@@ -5492,7 +5515,7 @@ DECLARED_VIDEO = "Knowledge Base/Notes/Patterns/board-briefing.mp4"
 def _audience_for(credential: str) -> str:
     """The audience id a bearer credential resolves to, as the MCP surface
     mints it — the thing a rotation changes."""
-    from exomem.governance.principal import normalize_audience
+    from evermatter.governance.principal import normalize_audience
 
     return normalize_audience(subject=credential, issuer="mcp-bearer")
 
@@ -5777,7 +5800,7 @@ def test_a_broad_undeclared_scope_cannot_reopen_a_declared_one(vault: Path) -> N
     )
     _reset_caches()
 
-    from exomem.governance import policy as policy_module
+    from evermatter.governance import policy as policy_module
 
     pol = policy_module.load(vault)
     decision = egress._decide_path(
@@ -5801,7 +5824,7 @@ def test_a_broad_undeclared_scope_cannot_reopen_a_declared_one(vault: Path) -> N
 
 
 def test_owner_explain_exposes_per_scope_contributions_only_to_owner(vault: Path) -> None:
-    from exomem.governance.inspection import inspect_operation
+    from evermatter.governance.inspection import inspect_operation
 
     write_scope(vault, default_deny=True)
     second_scope = "01ARZ3NDEKTSV4RRFFQ69G5FC2"
@@ -5889,7 +5912,7 @@ def test_owner_explain_exposes_per_scope_contributions_only_to_owner(vault: Path
 def test_owner_explain_labels_purpose_branches_before_conservative_meet(
     vault: Path,
 ) -> None:
-    from exomem.governance.inspection import inspect_operation
+    from evermatter.governance.inspection import inspect_operation
 
     write_scope(vault)
     rules = _gov_dir(vault) / "rules"
@@ -5935,7 +5958,7 @@ def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A long listing rescanned the tombstone tree for every path; a pass now reads it once."""
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     # Released to the caller, but under a restricting rule, so its deletion is
     # governed and writes the tombstone the next pass must observe.
@@ -5969,7 +5992,7 @@ def test_each_pass_reads_the_tombstone_set_once_and_sees_a_new_deletion(
 
 def test_nested_artifact_references_share_one_lifecycle_capture_per_pass(vault, monkeypatch):
     """Repeated free-text references must not rescan lifecycle state or survive the next deletion pass."""
-    from exomem.governance import lifecycle
+    from evermatter.governance import lifecycle
 
     write_scope(vault)
     write_rule(vault, ceiling=egress.RELEASE_FLOOR)
@@ -6000,8 +6023,8 @@ def test_nested_artifact_references_share_one_lifecycle_capture_per_pass(vault, 
 
 def _held_row(vault: Path, rel: str, raw: bytes, who: RequestPrincipal):
     """The record a completed preview job holds for a simple governed row."""
-    from exomem import maintenance_jobs
-    from exomem.governance import connector_boundary, lifecycle
+    from evermatter import maintenance_jobs
+    from evermatter.governance import connector_boundary, lifecycle
 
     compiled = policy.load(vault)
     scopes = connector_boundary._membership_sets(vault, rel, compiled, content=raw, who=who)
@@ -6021,7 +6044,7 @@ def _held_row(vault: Path, rel: str, raw: bytes, who: RequestPrincipal):
 
 def _byte_read_spies(monkeypatch: pytest.MonkeyPatch, rel: str) -> list[str]:
     """Spies on the three byte-read seams the terminal gate uses for one path."""
-    from exomem import reserved_paths
+    from evermatter import reserved_paths
 
     reads: list[str] = []
     page_bytes, receipt_bytes, generic_bytes = (
@@ -6106,7 +6129,7 @@ def test_terminal_gate_serves_a_held_report_row_without_reproving_bytes(
     the stat witness and the recomputed identity still match, the terminal gate needs no bytes at
     all — not for the decision, the receipt hash, or the connector ceiling.
     """
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     rel = "Knowledge Base/Notes/Patterns/large-referrer.md"
     target = vault / rel
@@ -6118,7 +6141,7 @@ def test_terminal_gate_serves_a_held_report_row_without_reproving_bytes(
 
     reads = _byte_read_spies(monkeypatch, rel)
     with request_scope(_external()):
-        from exomem.governance.principal import effective_principal
+        from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
         result = {"entries": [{"path": rel}]}
@@ -6143,7 +6166,7 @@ def test_a_changed_between_job_and_release_row_gets_no_fast_path(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A same-size in-place edit with restored mtime still misses the witness (ino/ctime)."""
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
     target = vault / rel
@@ -6155,7 +6178,7 @@ def test_a_changed_between_job_and_release_row_gets_no_fast_path(
 
     reads = _byte_read_spies(monkeypatch, rel)
     with request_scope(_external()):
-        from exomem.governance.principal import effective_principal
+        from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
         mtime = target.stat().st_mtime_ns
@@ -6171,7 +6194,7 @@ def test_a_changed_between_job_and_release_row_gets_no_fast_path(
     # Witness mismatch sends the row down the full path; the changed page withholds itself.
     assert reads
     assert out["entries"] == []
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
         retained.require_complete_projection(out)
@@ -6181,7 +6204,7 @@ def test_a_policy_change_between_job_and_release_takes_the_full_path(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A different policy fingerprint changes the release identity — no fast path."""
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
     target = vault / rel
@@ -6193,7 +6216,7 @@ def test_a_policy_change_between_job_and_release_takes_the_full_path(
 
     reads = _byte_read_spies(monkeypatch, rel)
     with request_scope(_external()):
-        from exomem.governance.principal import effective_principal
+        from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
         write_rule(vault, ceiling=egress.LEVEL_NONE)
@@ -6206,7 +6229,7 @@ def test_a_policy_change_between_job_and_release_takes_the_full_path(
 
     assert reads
     assert out["entries"] == []
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
         retained.require_complete_projection(out)
@@ -6216,7 +6239,7 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Held scopes replay against the live ceiling, so a tightened connector still wins."""
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
     target = vault / rel
@@ -6227,7 +6250,7 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
     raw = target.read_bytes()
 
     with request_scope(_external()):
-        from exomem.governance.principal import effective_principal
+        from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
         denied_all = SimpleNamespace(denied_scopes=lambda who: frozenset().union(*held.scopes))
@@ -6242,7 +6265,7 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
             out = egress.postfilter("list_directory", result, vault)
 
     assert out["entries"] == []
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
         retained.require_complete_projection(out)
@@ -6251,8 +6274,8 @@ def test_a_connector_ceiling_denying_a_held_scope_withholds_the_row(
 def test_a_row_tombstoned_after_the_job_takes_no_fast_path(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from exomem import reclassification_preview
-    from exomem.governance import lifecycle
+    from evermatter import reclassification_preview
+    from evermatter.governance import lifecycle
 
     rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
     target = vault / rel
@@ -6263,7 +6286,7 @@ def test_a_row_tombstoned_after_the_job_takes_no_fast_path(
     raw = target.read_bytes()
 
     with request_scope(_external()):
-        from exomem.governance.principal import effective_principal
+        from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
         monkeypatch.setattr(
@@ -6280,7 +6303,7 @@ def test_a_row_tombstoned_after_the_job_takes_no_fast_path(
             out = egress.postfilter("list_directory", result, vault)
 
     assert out["entries"] == []
-    from exomem.cli_ops import OpError
+    from evermatter.cli_ops import OpError
 
     with pytest.raises(OpError, match="RECLASSIFICATION_PREVIEW_STALE"):
         retained.require_complete_projection(out)
@@ -6288,7 +6311,7 @@ def test_a_row_tombstoned_after_the_job_takes_no_fast_path(
 
 def test_held_evidence_never_applies_on_native_windows(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The stat-witness contract is POSIX; a simulated Windows takes the full path."""
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     rel = "Knowledge Base/Notes/Patterns/held-referrer.md"
     target = vault / rel
@@ -6301,7 +6324,7 @@ def test_held_evidence_never_applies_on_native_windows(vault: Path, monkeypatch:
     reads = _byte_read_spies(monkeypatch, rel)
     monkeypatch.setattr(egress.receipts, "_is_windows", lambda: True)
     with request_scope(_external()):
-        from exomem.governance.principal import effective_principal
+        from evermatter.governance.principal import effective_principal
 
         held = _held_row(vault, rel, raw, effective_principal())
         result = {"entries": [{"path": rel}]}
@@ -6317,8 +6340,8 @@ def test_held_evidence_never_applies_on_native_windows(vault: Path, monkeypatch:
 
 def test_terminal_gate_turns_an_unreadable_governed_referrer_stale(vault: Path) -> None:
     """When the re-read cannot complete, the withheld row fails the whole page."""
-    from exomem import reclassification_preview
-    from exomem.cli_ops import OpError
+    from evermatter import reclassification_preview
+    from evermatter.cli_ops import OpError
 
     rel = "Knowledge Base/Notes/Patterns/unreadable-referrer.md"
     target = vault / rel
@@ -6345,7 +6368,7 @@ def test_a_row_without_held_evidence_takes_the_full_path(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A non-simple row (e.g. a container member) holds no evidence and reads bytes."""
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     rel = "Knowledge Base/Notes/Patterns/member-referrer.md"
     target = vault / rel
@@ -6372,8 +6395,8 @@ def test_held_evidence_scales_a_large_report_without_byte_reads(
     """Ten 2 MiB governed referrers: no reads at release, each page inside the request budget."""
     import time as time_module
 
-    from exomem import reclassification_preview
-    from exomem.governance.principal import effective_principal
+    from evermatter import reclassification_preview
+    from evermatter.governance.principal import effective_principal
 
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_FULL)
@@ -6415,7 +6438,7 @@ def test_held_evidence_scales_a_large_report_without_byte_reads(
 
 def _recorded_row(vault: Path, rel: str, *, require_held: bool = True):
     """The evidence a preview build records for `rel`, through the build's own guarded read."""
-    from exomem import maintenance_jobs, reclassify_source
+    from evermatter import maintenance_jobs, reclassify_source
 
     with reclassify_source.held_evidence_sink() as sink:
         reclassify_source._witnessed_read(reclassify_source.read_guarded_text, sink, vault, vault / rel)
@@ -6426,7 +6449,7 @@ def _recorded_row(vault: Path, rel: str, *, require_held: bool = True):
 
 
 def _release(vault: Path, rel: str, held):
-    from exomem import reclassification_preview
+    from evermatter import reclassification_preview
 
     result = {"entries": [{"path": rel}]}
     retained = reclassification_preview.RetainedReport(
@@ -6470,8 +6493,8 @@ def test_a_dependent_held_row_releases_unread_until_a_dependency_changes(
     import io
     import zipfile
 
-    from exomem import extraction_parts, media_processing, preserve
-    from exomem.cli_ops import OpError
+    from evermatter import extraction_parts, media_processing, preserve
+    from evermatter.cli_ops import OpError
 
     monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 32 * 1024)
     if change.startswith("container"):
@@ -6494,7 +6517,7 @@ def test_a_dependent_held_row_releases_unread_until_a_dependency_changes(
     else:
         from test_scene_frames import _FakeImg, _scene, _video
 
-        from exomem import scene_frames
+        from evermatter import scene_frames
 
         video = _video(vault)
         parent = video.with_suffix(".mp4.md")
@@ -6553,8 +6576,8 @@ def test_held_parts_share_one_parent_read_per_report_request(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two rows share a settled parent's byte proof and still apply its live scopes."""
-    from exomem import extraction_parts, reclassification_preview, reserved_paths
-    from exomem import vault as vault_module
+    from evermatter import extraction_parts, reclassification_preview, reserved_paths
+    from evermatter import vault as vault_module
 
     parent = vault / "Knowledge Base/Sources/Source.md"
     parent.parent.mkdir(parents=True, exist_ok=True)
@@ -6599,8 +6622,8 @@ def test_held_parts_share_one_parent_read_per_report_request(
 @pytest.mark.skipif(os.name == "nt", reason="requires distinct Unicode spellings on disk")
 def test_held_part_inherits_from_same_physical_parent_as_ordinary_membership(vault: Path) -> None:
     """An NFKC twin must not supply a held part's parent scope."""
-    from exomem import extraction_parts, find_corpus
-    from exomem.governance import membership
+    from evermatter import extraction_parts, find_corpus
+    from evermatter.governance import membership
 
     source_folder = vault / "Knowledge Base/Sources"
     source_folder.mkdir(parents=True, exist_ok=True)

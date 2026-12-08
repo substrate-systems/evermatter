@@ -8,13 +8,13 @@ import logging
 import httpx
 import pytest
 
-from exomem.cloud_export_readback import (
+from evermatter.cloud_export_readback import (
     CommittedExport,
     ReadbackRefused,
     ReadbackUnavailable,
     open_readback,
 )
-from exomem.cloud_worker_identity import BoundWorker
+from evermatter.cloud_worker_identity import BoundWorker
 
 
 @pytest.mark.parametrize("problem", [None, "previous", "different-host-header", "different-range", "mutable-version"])

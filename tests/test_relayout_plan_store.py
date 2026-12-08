@@ -27,8 +27,8 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relayout_plan import PART_PAGE
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from exomem import __main__ as cli
-from exomem.vault_store import mode, ownership, read
+from evermatter import __main__ as cli
+from evermatter.vault_store import mode, ownership, read
 
 
 @pytest.fixture(autouse=True)

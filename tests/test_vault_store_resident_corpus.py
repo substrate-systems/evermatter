@@ -29,26 +29,30 @@ from test_vault_store_migration import vault  # noqa: F401  (the fixture that `s
 from test_vault_store_served import worker_writes
 from test_vault_store_write_cost import create, edit, grow
 
-from exomem import (
+from evermatter import (
     commands,
     find,
     foreground_priority,
     freshness,
     page_citations,
+    page_names,
     relation_registry,
     semantic_contract,
     semantic_language_registry,
+    writer_lease,
 )
-from exomem import vault as vault_module
-from exomem.collection_store import connection
-from exomem.governance.principal import owner_principal, request_scope
-from exomem.vault_store import (
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import (
     derivation,
     held,
     importer,
     mode,
     projector,
     read,
+    rederive,
     relationships,
     resident_catalogue,
     write,
@@ -74,7 +78,7 @@ def audit_point(root):
 def full_build(root, monkeypatch):
     """The corpus built from nothing, as an installation with the cache off builds it."""
     with monkeypatch.context() as scoped:
-        scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         return semantic_contract.build_corpus_context(root)
 
 
@@ -293,7 +297,7 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(
     # `as_dict` leaves out the titles that the writer's resolver adds for paths with no page state here, and the
     # context that a reader gets carries none: the resident structural context holds them.
     with monkeypatch.context() as scoped:
-        scoped.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
         cold = semantic_contract._build_corpus_context_with_census(warm)[0]
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
 
@@ -629,6 +633,93 @@ def test_the_writers_resolver_equals_one_built_from_the_store_and_one_from_the_d
     assert kept <= resident.full_paths, kept - resident.full_paths
     assert maps(resident) == maps(from_store)
     assert maps(resident) == maps(drained_disk_resolver(warm, writer))
+
+
+def count_resolver_builds(monkeypatch):
+    """Every ``WikilinkResolver`` built from the vault's pages, as a list that grows with each."""
+    builds = []
+    build = vault_module.WikilinkResolver._build
+
+    def counting(self):
+        builds.append(self.vault_root)
+        build(self)
+
+    monkeypatch.setattr(vault_module.WikilinkResolver, "_build", counting)
+    return builds
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["after-a-commit", "after-a-registry-batch"])
+def test_a_save_that_names_its_page_by_title_reads_no_page_of_the_vault(
+    warm, writer, monkeypatch, batch  # noqa: F811
+):
+    """Defect that this guards: the title lookup of a save used the shared resolver, which is keyed on the store
+    revision that every commit and every registry batch moves, so each title-named save read all the pages of
+    the vault again on the one store thread. The resident corpus that the last
+    commit advanced answers it."""
+    worker_writes(monkeypatch)
+    if batch:
+        # A registry change starts a pass; the next save settles the corpus again, and a batch follows it.
+        write.commit(writer, read_write.put(f"{KB}/_Schema/traversal-profiles.yaml", b"profiles: {}\n"))
+        project_everything(warm, writer)
+    path = create(warm, "Probe page")
+    if batch:
+        before = write_path.revision(warm)
+        assert rederive.settle(warm, writer) == rederive.ADVANCED
+        assert write_path.revision(warm) > before, "no registry batch ran, so this proved nothing"
+    builds = count_resolver_builds(monkeypatch)
+
+    result = commands.op_observe_memory(
+        warm, "Probe page", category="finding", content="The title named the page the save made.",
+        relation_disposition="reviewed_none", relation_review_reason="a page of the write-cost test",
+    )
+
+    assert result["path"] == path
+    assert builds == [], "the save read every page of the vault to find the page its title names"
+
+
+def twin_pages(writer):
+    """Two pages that share one title."""
+    for folder in ("Notes", "Insights"):
+        write.commit(writer, read_write.put(
+            f"{KB}/{folder}/Twin {folder}.md", b"---\ntitle: Twin\n---\n# Twin\n"
+        ))
+
+
+@pytest.mark.parametrize("case", ["created", "moved", "ambiguous", "unknown"])
+def test_a_title_resolves_through_the_resident_corpus_as_through_a_build_from_the_store(
+    warm, writer, monkeypatch, case  # noqa: F811
+):
+    """Defect that this guards: a resident corpus that lags the last commit resolves a title to the wrong page
+    or none, or tells two pages of one title apart as one. Each outcome equals the one a resolver built from the
+    store's pages gives: the page that the last save made, the page that a moved stem leads to (in a read),
+    the refusal that names both twins, and the title that names nothing."""
+    worker_writes(monkeypatch)
+    monkeypatch.setattr(writer_lease, "invocation_reads", lambda: case == "moved")
+    title = {"created": "Probe page", "moved": "Probe page", "ambiguous": "Twin", "unknown": "No such page"}[case]
+    path = create(warm, "Probe page")
+    if case == "moved":
+        path = move(warm, path)
+    if case == "ambiguous":
+        twin_pages(writer)
+    assert semantic_contract.current_store_writer_resolver(warm) is not None, "the corpus was not resident"
+    from_store = vault_module.WikilinkResolver(warm)
+
+    def resolve(resolver_for):
+        try:
+            return page_names.resolve_page(warm, title, resolver_for=resolver_for)
+        except OpError as refusal:
+            return refusal.code, refusal.message, refusal.details
+
+    builds = count_resolver_builds(monkeypatch)
+    resident = resolve(None)
+
+    assert builds == []
+    assert resident == resolve(lambda: from_store)
+    expected = {"created": path, "moved": path, "unknown": title}
+    if case in expected:
+        assert resident == expected[case]
+    else:
+        assert resident[0] == "AMBIGUOUS_REFERENCE"
 
 
 def test_the_catalogue_resolver_a_commit_leaves_equals_one_built_from_the_catalogue_rows(warm, writer):  # noqa: F811

@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from exomem import metrics, mutation_journal, semantic_contract, semantic_writes
-from exomem.cli_ops import OpError
-from exomem.writer_lease import LeaseConfig, LeaseManager
+from evermatter import metrics, mutation_journal, semantic_contract, semantic_writes
+from evermatter.cli_ops import OpError
+from evermatter.writer_lease import LeaseConfig, LeaseManager
 
 
 def _command(*, writes: bool, leaf):  # noqa: ANN001
@@ -28,7 +28,7 @@ def _standalone_manager(tmp_path: Path) -> LeaseManager:
 @pytest.fixture(autouse=True)
 def _journal_log_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     log_dir = tmp_path / "logs"
-    monkeypatch.setenv("EXOMEM_LOG_DIR", str(log_dir))
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(log_dir))
     yield log_dir
 
 
@@ -75,7 +75,7 @@ def test_wide_command_journals_its_own_hold_not_a_later_housekeeping_hold(
     report it, not the short hold that post-terminal housekeeping takes afterwards."""
     import time
 
-    from exomem import writer_lease
+    from evermatter import writer_lease
 
     manager = _standalone_manager(tmp_path / "state")
 
@@ -144,7 +144,7 @@ def test_record_replay_is_journaled_as_replayed(
 def test_hosted_journal_records_target_count_only(
     tmp_path: Path, _journal_log_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EXOMEM_HOSTED_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
     manager = _standalone_manager(tmp_path / "state")
     command = _command(writes=True, leaf=lambda: "ok")
     manager.invoke(command, (), {}, mutation_request_id="req-hosted")
@@ -175,7 +175,7 @@ def test_record_mutation_never_raises_on_write_failure(monkeypatch: pytest.Monke
 
 
 def test_rotates_at_size_cap(tmp_path: Path, _journal_log_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXOMEM_JSONL_MAX_MB", "0.001")
+    monkeypatch.setenv("EVERMATTER_JSONL_MAX_MB", "0.001")
     mutation_journal._size_cache.clear()
     mutation_journal._append_counts.clear()
     for i in range(150):

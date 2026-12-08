@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import find as find_module
-from exomem import freshness, lexstore, vault
+from evermatter import find as find_module
+from evermatter import freshness, lexstore, vault
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5"
@@ -56,7 +56,7 @@ def _fresh_state(monkeypatch: pytest.MonkeyPatch):
     lexstore.reset_memo()
     lexstore.clear_stores()
     find_module.clear_cache()
-    monkeypatch.delenv("EXOMEM_LEXICAL_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_LEXICAL_BACKEND", raising=False)
     yield
     freshness.clear()
     lexstore.reset_memo()

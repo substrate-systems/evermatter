@@ -111,14 +111,14 @@ MEDIA_STORE_OWNED_KEYS = frozenset(
      "max_object_bytes", "root", "growth_threshold"}
 )
 # D12: the hydration capacity the cell reads from the policy, a pair the store protocol fixes. The cell's
-# copy is `_HYDRATION_KEYS` in src/exomem/media_capacity.py; cellctl cannot import the cell, so change both.
+# copy is `_HYDRATION_KEYS` in src/evermatter/media_capacity.py; cellctl cannot import the cell, so change both.
 # tests/test_media_capacity.py fails when they differ.
 MEDIA_HYDRATION_KEYS = ("max_temporary_bytes", "max_hydrations")
 MEDIA_STORE_CONFIG_ENV = "EXOMEM_MEDIA_STORE_CONFIG"
 MEDIA_EDGE_URL_ENV = "EXOMEM_MEDIA_EDGE_URL"
 MEDIA_EDGE_CREDENTIAL_ENV = "EXOMEM_MEDIA_EDGE_CREDENTIAL_FILE"
 # collect-released-media D3: the backup Job's collector credential, a Secret key that only that Job mounts.
-# The environment name is COLLECTOR_CREDENTIAL_FILE_ENV in src/exomem/media_collect.py; cellctl cannot import
+# The environment name is COLLECTOR_CREDENTIAL_FILE_ENV in src/evermatter/media_collect.py; cellctl cannot import
 # the cell, so tests/test_media_collection.py fails when they differ.
 MEDIA_COLLECTOR_CREDENTIAL_KEY = "media-edge-collector-credential"
 MEDIA_COLLECTOR_DIR = "/run/exomem/media-collector"
@@ -142,6 +142,13 @@ CATALOGUE_BUILD_NODE_ANNOTATION = "exomem.io/catalogue-build-node"
 CATALOGUE_BUILD_CANCELLED_ANNOTATION = "exomem.io/catalogue-build-cancelled"
 CATALOGUE_BUILD_OUTCOME_ANNOTATION = "exomem.io/catalogue-build-outcome"
 CATALOGUE_BUILD_JOB_ANNOTATION = "exomem.io/catalogue-build-job"
+# restore-original-from-operator-offer D7: the operator's offer Job, whose Secret-backed request and name are one
+# closed protocol with `exomem cell-original-offer` (src/evermatter/cell_original_offer.py); a test pins the two equal.
+JOB_KIND_ORIGINAL_OFFER = "original-offer"
+ORIGINAL_OFFER_NAME = "original-offer"
+ORIGINAL_OFFER_REQUEST_DIR = "/run/exomem/original-offer"
+ORIGINAL_OFFER_REQUEST_FIELDS = ("snapshot", "path", "kind", "sha256")
+ORIGINAL_OFFER_DEADLINE_SECONDS = 3600
 # automate-cloud-releases D9: the kubelet pulls the image; the pod needs no
 # egress of its own.
 JOB_KIND_PREPARE = "prepare"
@@ -932,7 +939,7 @@ def check_model_env(model_env: object) -> None:
         validated.add(internal)
 
 
-# The longest signed object the cell reads (src/exomem/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
+# The longest signed object the cell reads (src/evermatter/cloud_origin.py MAX_TOKEN_CHARS). cellctl is a separate
 # package and cannot import it; a longer value is no grant the cell would accept.
 MAX_GRANT_CHARS = 8 * 1024
 
@@ -1066,7 +1073,7 @@ def _init_env(spec: CellManifestSpec) -> list[dict]:
 
 def _containment_env(spec: CellManifestSpec) -> list[dict]:
     """The anchors a Job that moves a cell's data checks its grant and presigned URLs against
-    (src/exomem/cloud_grant.py names them). An anchor that is not configured is not rendered."""
+    (src/evermatter/cloud_grant.py names them). An anchor that is not configured is not rendered."""
     anchors = {
         "EXOMEM_CLOUD_OBJECT_STORE_ENDPOINT": spec.object_store_endpoint,
         "EXOMEM_CLOUD_OBJECT_STORE_BUCKET": spec.object_store_bucket,
@@ -1382,7 +1389,12 @@ FACE_INDEX_BACKUP_EXCLUDES = tuple(
     f"/data/host/.local/state/exomem/state/*/faces/index.sqlite{suffix}"
     for suffix in ("", "-wal", "-shm", "-journal")
 )
-STATE_BACKUP_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES)
+# restore-original-from-operator-offer D8: a pending kept copy holds an original's full bytes, which the backup already
+# holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
+ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = ("/data/host/.local/state/exomem/state/*/original-fixity/*.kept",)
+STATE_BACKUP_EXCLUDES = (
+    *CATALOGUE_BACKUP_EXCLUDES, *FACE_INDEX_BACKUP_EXCLUDES, *ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES,
+)
 
 
 # move-cloud-cells-to-local-storage D10: the backed-up filesystem's used and
@@ -1675,6 +1687,15 @@ def _with_media_collector(pod_spec: dict, spec: CellManifestSpec) -> dict:
     return pod_spec
 
 
+def _beside_serving_pod() -> dict:
+    """Place a Job on the node of the serving pod, which holds the cell's one claim. The admission policy admits
+    this exact affinity for the catalogue build."""
+    return {"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+        "labelSelector": {"matchLabels": {"statefulset.kubernetes.io/pod-name": "cell-0"}},
+        "topologyKey": "kubernetes.io/hostname",
+    }]}}
+
+
 def catalogue_build_name(image: str) -> str:
     return CATALOGUE_BUILD_PREFIX + hashlib.sha256(image.encode()).hexdigest()[:16]
 
@@ -1690,10 +1711,7 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
         **_dedicated_placement(spec),
         "restartPolicy": "Never",
         **_pod_security_fields(),
-        "affinity": {"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
-            "labelSelector": {"matchLabels": {"statefulset.kubernetes.io/pod-name": "cell-0"}},
-            "topologyKey": "kubernetes.io/hostname",
-        }]}},
+        "affinity": _beside_serving_pod(),
         "containers": [{
             "name": JOB_KIND_CATALOGUE_BUILD,
             "image": spec.image,
@@ -1719,6 +1737,62 @@ def render_catalogue_build_job(spec: CellManifestSpec, *, deadline_seconds: int,
                      "template": {"metadata": {"labels": labels}, "spec": pod}}}
 
 
+def _with_backup_anchors(pod: dict, spec: CellManifestSpec, backup_endpoint: str, backup_bucket: str) -> None:
+    """The cell id and the independent report-mode anchors that `exomem.cloud_grant.check_repository` reads."""
+    env = pod["containers"][0]["env"]
+    env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
+    if backup_endpoint:
+        env.append({"name": "EXOMEM_CLOUD_BACKUP_ENDPOINT", "value": backup_endpoint})
+    if backup_bucket:
+        env.append({"name": "EXOMEM_CLOUD_BACKUP_BUCKET", "value": backup_bucket})
+
+
+def render_original_offer_job(
+    spec: CellManifestSpec, *, bucket_name: str, endpoint: str, backup_endpoint: str = "", backup_bucket: str = "",
+) -> dict:
+    """The operator's offer Job (restore-original-from-operator-offer D7), applied beside the serving pod.
+
+    It mounts only the volume's host root, so it cannot write the vault, and it reads its request from the Secret that
+    `ORIGINAL_OFFER_NAME` names. Its restic cache and temp are emptyDir volumes, since a host-only mount has no
+    `/data/scratch`. The operator applies it, so the cellctl scope policy, which binds cellctl's account alone, does not
+    gate it; the image qualification policy, the pod security profile and the job-egress policy do.
+    """
+    # `data_read_only` here selects the emptyDir cache and /tmp that the mounts below use, as the restic verify Job does.
+    pod = _job_pod_spec(
+        spec, job_kind=JOB_KIND_ORIGINAL_OFFER, data_read_only=True,
+        repo=_restic_repo(spec.cell_id, bucket_name, endpoint),
+        command=_cell_command(["exomem", "cell-original-offer"], scratch=False),
+    )
+    _with_backup_anchors(pod, spec, backup_endpoint, backup_bucket)
+    pod["affinity"] = _beside_serving_pod()
+    pod["containers"][0]["volumeMounts"] = [
+        {"name": "data", "mountPath": "/data/host", "subPath": "host"},
+        {"name": "cache", "mountPath": "/cache"},
+        {"name": "tmp", "mountPath": "/tmp"},
+        {"name": "request", "mountPath": ORIGINAL_OFFER_REQUEST_DIR, "readOnly": True},
+    ]
+    pod["volumes"] = [
+        {"name": "data", "persistentVolumeClaim": {"claimName": spec.pvc_name, "readOnly": False}},
+        {"name": "cache", "emptyDir": {"sizeLimit": _memory(JOB_MEMORY_LIMIT_MIB)}},
+        {"name": "tmp", "emptyDir": {"sizeLimit": _memory(JOB_MEMORY_LIMIT_MIB)}},
+        {"name": "request", "secret": {"secretName": ORIGINAL_OFFER_NAME, "defaultMode": 0o440}},
+    ]
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": ORIGINAL_OFFER_NAME, "namespace": spec.namespace,
+            "labels": {**_labels(spec), JOB_KIND_LABEL: JOB_KIND_ORIGINAL_OFFER},
+        },
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": ORIGINAL_OFFER_DEADLINE_SECONDS,
+            "template": {"metadata": {"labels": {**_selector_labels(spec), JOB_KIND_LABEL: JOB_KIND_ORIGINAL_OFFER}},
+                         "spec": pod},
+        },
+    }
+
+
 def _render_backup_restore_job(
     spec: CellManifestSpec, *, kind: str, arguments: list[str], legacy_commands: list[str], repo: str,
     backup_endpoint: str, backup_bucket: str, claim_name: str | None = None, snapshot_claim: str | None = None,
@@ -1731,12 +1805,7 @@ def _render_backup_restore_job(
         command=_cell_command(["exomem", base, *arguments], scratch=not backup and snapshot_claim is None,
                               fallback=None if spec.enforce_pod_templates else " && ".join(legacy_commands)),
     )
-    env = pod["containers"][0]["env"]
-    env.append({"name": "EXOMEM_CLOUD_CELL_ID", "value": spec.cell_id})
-    if backup_endpoint:
-        env.append({"name": "EXOMEM_CLOUD_BACKUP_ENDPOINT", "value": backup_endpoint})
-    if backup_bucket:
-        env.append({"name": "EXOMEM_CLOUD_BACKUP_BUCKET", "value": backup_bucket})
+    _with_backup_anchors(pod, spec, backup_endpoint, backup_bucket)
     if backup and spec.media_collector_url:
         _with_media_collector(pod, spec)
     return {

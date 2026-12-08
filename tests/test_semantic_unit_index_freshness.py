@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     call_spans,
     epistemic_graph,
     freshness,
@@ -18,7 +18,7 @@ from exomem import (
     semantic_language_registry,
     semantic_units,
 )
-from exomem import (
+from evermatter import (
     find as find_module,
 )
 
@@ -61,7 +61,7 @@ def _write_language_registry(root: Path, *, alias: str, canonical: str) -> None:
 
 
 def test_parent_validation_accepts_a_symlink_to_the_vault_root(tmp_path: Path) -> None:
-    from exomem import activation_manifest, deferred_write_advisory
+    from evermatter import activation_manifest, deferred_write_advisory
 
     root = tmp_path / "vault"
     path = _write(root, "- [fact] current token ^current\n")
@@ -226,7 +226,7 @@ def test_unit_statistics_after_seeded_parent_edits_equal_a_count_of_the_winning_
     import json
     import random
 
-    from exomem import bm25
+    from evermatter import bm25
 
     words = ["harbor", "tide", "gauge", "chain", "buoy", "reef", "pier", "swell"]
     anchors = ["shared", "common", "spare"]
@@ -344,7 +344,7 @@ def test_warm_restricted_duplicates_keep_baseline_tokens_and_last_eligible_occur
     import json
     import uuid
 
-    from exomem import bm25, working_set_runtime
+    from evermatter import bm25, working_set_runtime
 
     def write(name, content, page_id):
         path = tmp_path / "Knowledge Base/Notes" / f"{name}.md"
@@ -457,7 +457,7 @@ def test_a_ranked_category_query_never_reads_the_text_of_units_outside_its_categ
     import uuid
     from contextlib import closing
 
-    from exomem import bm25, working_set_runtime
+    from evermatter import bm25, working_set_runtime
 
     def write(name: str, content: str) -> str:
         path = tmp_path / "Knowledge Base/Notes" / f"{name}.md"

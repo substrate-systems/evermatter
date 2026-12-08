@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from exomem import graph_sync, mutation_lock
-from exomem.writer_lease import active_manager
+from evermatter import graph_sync, mutation_lock
+from evermatter.writer_lease import active_manager
 
 
 def _coordinator(vault: Path) -> mutation_lock.VaultMutationCoordinator:
@@ -90,7 +90,7 @@ def test_the_cli_drain_refuses_and_names_the_stop_window(
     vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Scenario: the drain exits without taking the claim, naming the remedy."""
-    from exomem import __main__ as main_module
+    from evermatter import __main__ as main_module
 
     monkeypatch.setattr(
         graph_sync,
@@ -120,7 +120,7 @@ def test_the_cli_drain_proceeds_without_a_live_graph_owner(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Counter-scenario: no live graph owner means the drain is not blocked."""
-    from exomem import __main__ as main_module
+    from evermatter import __main__ as main_module
 
     monkeypatch.setattr(graph_sync, "live_graph_owner", lambda _root: None)
 

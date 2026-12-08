@@ -17,11 +17,11 @@ import argparse
 import secrets
 from pathlib import Path
 
-from exomem import env_compat
-from exomem.remote_setup_wizard import parse_env, patch_env
+from evermatter import env_compat
+from evermatter.remote_setup_wizard import parse_env, patch_env
 
 ENV = Path(__file__).resolve().parents[1] / ".env"
-KEY = "EXOMEM_REST_API_KEY"  # the internal name; patch_env writes it as EVERMATTER_REST_API_KEY
+KEY = "EVERMATTER_REST_API_KEY"  # patch_env writes this name and drops the same setting under an earlier prefix
 
 
 def _is_set(text: str) -> bool:

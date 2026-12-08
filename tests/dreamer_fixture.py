@@ -18,9 +18,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from exomem import epistemic_graph, freshness
-from exomem import find as find_module
-from exomem import vault as vault_module
+from evermatter import epistemic_graph, freshness
+from evermatter import find as find_module
+from evermatter import vault as vault_module
 
 KB = "Knowledge Base"
 ENTITY = f"{KB}/Notes/Entities/orbit-pump.md"
@@ -184,7 +184,7 @@ def tree_state(vault: Path) -> dict[str, tuple[int, bytes]]:
 
 def run_to_quiet(vault: Path, *, now: float | None = None, limit: int = 60) -> list:
     """Tick until nothing is left, across budget stops. Returns every result."""
-    from exomem import dreamer
+    from evermatter import dreamer
 
     clock = dreamer.Clock() if now is None else dreamer.Clock(time=lambda: now)
     results = []
@@ -203,7 +203,7 @@ def plant_deliverable(vault: Path, subject: str, contributors: list[str], *, now
     the evidence signatures are the live ones, two contributors carry two
     origins, and the review-state token is current. Returns the candidate id.
     """
-    from exomem import dreamer_delta, dreamer_families, dreamer_store, relation_queue
+    from evermatter import dreamer_delta, dreamer_families, dreamer_store, relation_queue
 
     def entry(path: str, role: str, origin: str) -> dict:
         return {
@@ -306,9 +306,9 @@ def warm_identity(vault: Path, monkeypatch) -> None:
     Id-bearing pages need it for exact relation refs. The suites disable the
     corpus-context cache by default; this turns it on for the calling test.
     """
-    from exomem import semantic_contract
+    from evermatter import semantic_contract
 
-    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     semantic_contract.reset_corpus_context_cache()
     semantic_contract.build_corpus_context(vault)
     assert semantic_contract.current_reference_identity_snapshot(vault) is not None

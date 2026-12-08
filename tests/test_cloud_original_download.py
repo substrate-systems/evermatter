@@ -20,9 +20,9 @@ from test_cloud_upload_bridge import cell as cell
 from test_media_store import _configure, _offload, _preserved
 from test_media_store import selected_store as selected_store
 
-from exomem import cloud_download_client, media_store
-from exomem.cloud_download_client import CloudDownloadError
-from exomem.cloud_import_client import CloudImportClientConfig
+from evermatter import cloud_download_client, media_store
+from evermatter.cloud_download_client import CloudDownloadError
+from evermatter.cloud_import_client import CloudImportClientConfig
 
 CONTENT = "Speaker A: an exact original, long enough to slice. " * 40
 
@@ -49,7 +49,7 @@ def _preserved_original(vault):
 def test_a_wrong_proof_is_refused_before_any_byte_is_read(cell, monkeypatch, fault):
     key, app, vault = cell
     _, path = _preserved_original(vault)
-    from exomem import artifact_recovery
+    from evermatter import artifact_recovery
 
     def read(*args, **kwargs):
         raise AssertionError("a refused request must not resolve or read the path")
@@ -138,7 +138,7 @@ def test_a_range_request_returns_the_slice_with_the_whole_files_identity(cell):
 
 
 def test_a_busy_recovery_slot_answers_retryable_busy_not_not_found(cell):
-    from exomem import artifact_recovery
+    from evermatter import artifact_recovery
 
     key, app, vault = cell
     _, path = _preserved_original(vault)
@@ -265,7 +265,7 @@ def test_the_cli_leaves_no_file_after_a_bad_answer(tmp_path, response, code):
 
 
 def test_the_cli_keeps_an_existing_file_unless_told_to_overwrite(tmp_path, capsys, monkeypatch):
-    from exomem.__main__ import main as exomem_main
+    from evermatter.__main__ import main as exomem_main
 
     real = cloud_download_client.download_original
     monkeypatch.setattr(cloud_download_client, "download_original",
@@ -284,7 +284,7 @@ def test_the_cli_keeps_an_existing_file_unless_told_to_overwrite(tmp_path, capsy
 
 
 def test_the_cli_main_prints_json_and_is_wired_under_cloud(tmp_path, capsys, monkeypatch):
-    from exomem.__main__ import main as exomem_main
+    from evermatter.__main__ import main as exomem_main
 
     real = cloud_download_client.download_original
     monkeypatch.setattr(cloud_download_client, "download_original",

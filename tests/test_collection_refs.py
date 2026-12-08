@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from exomem import collection_refs, page_ids
+from evermatter import collection_refs, page_ids
 
 
 def _rows(*extra: dict) -> dict:

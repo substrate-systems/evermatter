@@ -13,6 +13,7 @@ never prints it.
     in-place               restore a snapshot onto the stopped cell's own volume
     preview                verify the selected backup and read the operator's restore destination
     helper-pod             start a pod on the cell's volume or a scratch volume
+    original-offer-job     offer one original from a snapshot to the serving cell, through a Job that mounts no vault
     idle                   exit 0 only when the cell has no conflicting Job or hold
     running-pods           print the Pods that could still use the cell volume
     outside-backup-window  exit 0 only outside the live cellctl's nightly backup window
@@ -53,14 +54,17 @@ from cellctl.backup_window import (  # noqa: E402
 # pods match what Pod Security and cell admission already admit for its Jobs.
 from cellctl.manifests import (  # noqa: E402
     BACKUP_PATHS,
-    CATALOGUE_BACKUP_EXCLUDES,
     HOLD_ANNOTATION,
     JOB_KIND_LABEL,
+    JOB_KIND_ORIGINAL_OFFER,
     JOB_KIND_RESTIC_VERIFY,
     JOB_KIND_RESTORE,
     OBJECT_STORE_KEY_SECRET,
+    ORIGINAL_OFFER_NAME,
+    ORIGINAL_OFFER_REQUEST_FIELDS,
     RESTIC_VERIFICATION_JOB_NAME_RE,
     SNAPSHOT_ID_RE,
+    STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
     _container_security_context,
     _pod_security_fields,
@@ -69,6 +73,7 @@ from cellctl.manifests import (  # noqa: E402
     is_restic_verification_pod_spec,
     namespace_name,
     render_cell_manifests,
+    render_original_offer_job,
     render_restore_job,
 )
 from cellctl.storage_config import parse_storage_config  # noqa: E402
@@ -94,6 +99,8 @@ FINISHED_PHASES = {"Succeeded", "Failed"}
 WORKLOAD_REQUEST_SECONDS = 10
 WORKLOAD_COMMAND_SECONDS = 12
 SNAPSHOT_CHECK_SECONDS = 30
+# `exomem cell-original-offer` serves the kinds of a stored original that an operator can restore: bytes, not Source text.
+OFFER_KINDS = ("file", "blob")
 
 
 @dataclass(frozen=True)
@@ -106,6 +113,9 @@ class PlatformSettings:
     cell_data_backup_bucket: str
     cell_data_endpoint: str
     job_egress_except: tuple[str, ...]
+    # True when the live cellctl renders closed pod templates. Its Jobs then carry no `sh -c` fallback, and the
+    # restore Jobs must match, because the retention floor admits only the closed commands.
+    enforce_pod_templates: bool = False
 
 
 def _kubectl(
@@ -193,7 +203,7 @@ def scratch_documents(
         volume_passphrase=credential.get("encryption-passphrase", ""),
         b2_key_id=credential.get("b2-key-id", ""), b2_key_secret=credential.get("b2-key-secret", ""),
         hold_kind="restore", hold_started_at=started_at,
-        job_egress_except=settings.job_egress_except,
+        job_egress_except=settings.job_egress_except, enforce_pod_templates=settings.enforce_pod_templates,
     )
     documents = []
     for document in render_cell_manifests(spec):
@@ -237,6 +247,7 @@ def in_place_job(
     spec = CellManifestSpec(
         cell_id=cell_id, image=image, replicas=0, read_only=False, placement=placement,
         hold_kind="restore", hold_started_at=started_at, b2_key_id=stored_key_id,
+        enforce_pod_templates=settings.enforce_pod_templates,
     )
     return render_restore_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)), snapshot_id=snapshot)
 
@@ -326,6 +337,7 @@ def platform_settings(deployment: dict) -> PlatformSettings:
         object_storage_bucket=founder_bucket, object_storage_endpoint=founder_endpoint,
         cell_data_backup_bucket=cell_data_bucket, cell_data_endpoint=cell_data_endpoint,
         job_egress_except=except_cidrs,
+        enforce_pod_templates=env.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
     )
 
 
@@ -487,6 +499,61 @@ def apply_in_place(kubeconfig: str, cell_id: str, snapshot: str, field_manager: 
     print(job["metadata"]["name"])
 
 
+def offer_request_variables() -> dict[str, str]:
+    """The offer's request, from `OFFER_<FIELD>` environment variables, so the path reaches no argument list."""
+    request = {field: os.environ.get(f"OFFER_{field.upper()}", "") for field in ORIGINAL_OFFER_REQUEST_FIELDS}
+    if not SNAPSHOT_ID_RE.fullmatch(request["snapshot"]):
+        raise ValueError("OFFER_SNAPSHOT must be a restic snapshot ID")
+    if request["kind"] not in OFFER_KINDS:
+        raise ValueError("OFFER_KIND must be file or blob; the operator cannot restore a text original")
+    if not SNAPSHOT_ID_RE.fullmatch(request["sha256"]):  # a SHA-256 and a snapshot ID share one 64-hex shape
+        raise ValueError("OFFER_SHA256 must be a lowercase SHA-256")
+    if not request["path"]:
+        raise ValueError("OFFER_PATH must be the original's vault-relative path")
+    return request
+
+
+def original_offer_documents(
+    *, cell_id: str, statefulset: dict, settings: PlatformSettings, request: dict[str, str], stored_key_id: str = "",
+) -> list[dict]:
+    """The request Secret and the offer Job for the cell's own namespace, in apply order. The Job runs beside the
+    serving pod, on the image of its StatefulSet, and mounts the volume's host root alone."""
+
+    image, placement = runtime_of(statefulset)
+    spec = CellManifestSpec(
+        cell_id=cell_id, image=image, replicas=1, read_only=False, placement=placement, b2_key_id=stored_key_id,
+        enforce_pod_templates=settings.enforce_pod_templates,
+    )
+    secret = {
+        "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+        "metadata": {"name": ORIGINAL_OFFER_NAME, "namespace": spec.namespace,
+                     "labels": {JOB_KIND_LABEL: JOB_KIND_ORIGINAL_OFFER}},
+        "stringData": request,
+    }
+    job = render_original_offer_job(spec, **backup_job_store(settings, stored_key=bool(stored_key_id)))
+    return [secret, job]
+
+
+def apply_original_offer(kubeconfig: str, cell_id: str, field_manager: str) -> None:
+    if not CELL_ID_RE.fullmatch(cell_id):
+        raise ValueError("not a cell ID")
+    request = offer_request_variables()
+    source = _check_cell_namespace(kubeconfig, cell_id)
+    # A finished Job that stays would answer the wait below for a request it never served.
+    if _kubectl(kubeconfig, "-n", source, "get", "job", ORIGINAL_OFFER_NAME, "--ignore-not-found", "-o", "name").strip():
+        raise ValueError(f"a previous {ORIGINAL_OFFER_NAME} Job is still in the cell namespace; run the runbook's second block")
+    statefulset = _get(kubeconfig, "statefulset", "cell", source)
+    data = _get(kubeconfig, "secret", "cell-credentials", source)["data"]
+    stored_key_id = base64.b64decode(data["b2-key-id"], validate=True).decode() if "b2-key-id" in data else ""
+    documents = original_offer_documents(
+        cell_id=cell_id, statefulset=statefulset, settings=platform_settings(_cellctl(kubeconfig)), request=request,
+        stored_key_id=stored_key_id,
+    )
+    for document in documents:
+        _apply(kubeconfig, document, field_manager)
+    print(documents[-1]["metadata"]["name"])
+
+
 def apply_helper_pod(kubeconfig: str, cell_id: str, name: str, field_manager: str, scratch: str | None) -> None:
     if not CELL_ID_RE.fullmatch(cell_id):
         raise ValueError("not a cell ID")
@@ -602,7 +669,8 @@ def check_outside_backup_window(kubeconfig: str) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("scratch", "in-place", "helper-pod", "idle", "running-pods", "outside-backup-window"):
+    for name in ("scratch", "in-place", "helper-pod", "original-offer-job", "idle", "running-pods",
+                 "outside-backup-window"):
         command = commands.add_parser(name)
         command.add_argument("--kubeconfig", required=True)
         if name == "outside-backup-window":
@@ -610,7 +678,7 @@ def main(argv: list[str]) -> int:
         command.add_argument("--cell-id", required=True)
         if name in ("scratch", "in-place"):
             command.add_argument("--snapshot", required=True)
-        if name in ("scratch", "in-place", "helper-pod"):
+        if name in ("scratch", "in-place", "helper-pod", "original-offer-job"):
             command.add_argument("--field-manager", required=True)
         if name == "running-pods":
             command.add_argument("--except-pod", default="")
@@ -644,6 +712,8 @@ def main(argv: list[str]) -> int:
                 args.kubeconfig, args.cell_id, args.snapshot, args.backup_endpoint, args.backup_bucket,
                 args.repository_generation,
             )))
+        elif args.command == "original-offer-job":
+            apply_original_offer(args.kubeconfig, args.cell_id, args.field_manager)
         elif args.command == "helper-pod":
             apply_helper_pod(args.kubeconfig, args.cell_id, args.name, args.field_manager, args.scratch)
         elif args.command == "idle":
@@ -655,7 +725,7 @@ def main(argv: list[str]) -> int:
         elif args.command == "restore-job-selector":
             print(f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")
         elif args.command == "exclude-patterns":
-            for pattern in CATALOGUE_BACKUP_EXCLUDES:
+            for pattern in STATE_BACKUP_EXCLUDES:
                 print(pattern)
         else:
             print(" ".join(BACKUP_PATHS))

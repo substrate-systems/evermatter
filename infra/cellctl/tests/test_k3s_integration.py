@@ -87,26 +87,27 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from exomem.cloud_binding_store import StorageBindingJournal
-from exomem.cloud_executor_db import executor_pool
-from exomem.cloud_executor_service import METRICS_PORT
-from exomem.cloud_grant import GRANT_PUBLIC_KEY_ENV
-from exomem.cloud_restore_permission import (
+from evermatter.cloud_binding_store import StorageBindingJournal
+from evermatter.cloud_executor_db import executor_pool
+from evermatter.cloud_executor_service import METRICS_PORT
+from evermatter.cloud_grant import GRANT_PUBLIC_KEY_ENV
+from evermatter.cloud_import_registration import REGISTRATION_PATH, SERVING_SERVICE_ACCOUNT
+from evermatter.cloud_restore_permission import (
     _CREDENTIAL_PATH as RESTORE_CREDENTIAL_DIR,
 )
-from exomem.cloud_restore_permission import (
+from evermatter.cloud_restore_permission import (
     RESTORE_EXECUTOR_URL_ENV,
     RESTORE_PERMISSION_PATH,
     RESTORE_POD_UID_ENV,
 )
-from exomem.cloud_restore_worker import (
+from evermatter.cloud_restore_worker import (
     WORKER_CONTAINER,
     WORKER_MOUNT_PATH,
     WORKER_SERVICE_ACCOUNT,
     worker_pod_name,
 )
-from exomem.cloud_storage_binding import VolumeIdentity
-from exomem.cloud_writer_fence import WriterFence, WriterFenceJournal
+from evermatter.cloud_storage_binding import VolumeIdentity
+from evermatter.cloud_writer_fence import WriterFence, WriterFenceJournal
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 from kubernetes.client.exceptions import ApiException
@@ -1559,13 +1560,18 @@ def test_cellctl_against_a_real_k3s_cluster(
         # Use the same Kyverno installation as the attestations suite. The cell above already serves
         # its current image, as it would when enabling the tier on a cluster with existing cells.
         monkeypatch.syspath_prepend(str(REPO_ROOT / "tests"))
-        from test_hosted_k3s_admission import install_deploy_tier, stop_image_admission
+        from test_hosted_k3s_admission import (
+            _cellctl_applies,
+            install_deploy_tier,
+            stop_image_admission,
+        )
 
         assert HELM and broken_image
         tier = install_deploy_tier(k3s.name, HELM, [{"repository": repository, "builder": "example/standin"}])
         _wait_for_policies_to_type_check(k3s.name, "exomem-cell-job-image")
         probe_spec = CellManifestSpec(cell_id=cell_id, image=broken_image, replicas=0, read_only=False)
-        stop_image_admission(tier, render_prepare_job(probe_spec, node=node_name, image=broken_image))
+        probe_job = render_prepare_job(probe_spec, node=node_name, image=broken_image)
+        stop_image_admission(tier, lambda: _cellctl_applies(tier, probe_job, dry_run=True), "jobs")
 
         observe_cells = cluster.observe_cells
         run_job = cluster.run_job
@@ -4800,8 +4806,6 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "operatorDeploy.minimumRelease=1.2.3",
         "--set", "cellOperations.enforcePodTemplates=true",
         "--set", "cellOperations.allowProtectedImportRegistration=true",
-        # The schema refuses registration until the executor serves its route; this proves the admission rules for then.
-        "--skip-schema-validation",
         # Registration requires the executor's chart; only the namespace and the address are read from it here.
         "--set", "protectedExecutor.enabled=true",
         "--set-string", "protectedExecutor.image=" + STANDIN_REPOSITORY + "@sha256:" + "b" * 64,
@@ -5017,24 +5021,115 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     result = dry_run(statefulset)
     assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
 
+    def named(entries, name):
+        return next(entry for entry in entries if entry["name"] == name)
+
+    def rebind(pod, name, **source):
+        pod["volumes"][pod["volumes"].index(named(pod["volumes"], name))] = {"name": name, **source}
+
+    serving = render_statefulset(spec)
+    import_job = render_import_job(spec, import_item, "import", deadline_seconds=60, url="https://backup.example/import")
+    export_upload = render_export_job(spec, export_item, UPLOAD, deadline_seconds=60,
+                                      size=export_size(ARCHIVE_BOUND), part_urls=urls)
+    # A retained media store gives the pack the Secret volume that one case below rebinds.
+    export_pack = render_export_job(replace(spec, media_store_retained=True), export_item, PACK,
+                                    deadline_seconds=60, size=export_size(ARCHIVE_BOUND), part_urls=urls)
+    result = dry_run(export_pack)
+    assert result.returncode == 0, result.stderr
+    arbitrary_code = {"exec": {"command": ["sh", "-c", "echo arbitrary-code"]}}
+
     # Every change starts from an admitted manifest and alters one independently enforced field.
-    for edit, message in (
-        (lambda pod, c: c.update(workingDir="/tmp"), "may not add process hooks"),
-        (lambda pod, c: c["securityContext"].update(readOnlyRootFilesystem=False), "runtime identity and security contexts"),
-        (lambda pod, c: pod.update(dnsPolicy="Default"), "expected containers, cluster DNS"),
-        (lambda pod, c: c["env"].append({"name": "UNDECLARED_SETTING", "value": "1"}), "declared environment"),
-        (lambda pod, c: next(e for e in c["env"] if e["name"] == "RESTIC_REPOSITORY").update(
-            value=f"s3:https://older-backup.example/older-backups/cells/{cell_id}"),
+    # contain-cloud-controller-compromise D3: the closed template refuses each field that runs code, adds a
+    # certificate authority or a DNS override, or rebinds a trust anchor, a cell identity or a volume source.
+    for described, workload, edit, message in (
+        ("working directory", backup, lambda pod, c: c.update(workingDir="/tmp"), "may not add process hooks"),
+        ("writable root", backup, lambda pod, c: c["securityContext"].update(readOnlyRootFilesystem=False),
+         "runtime identity and security contexts"),
+        ("DNS policy", backup, lambda pod, c: pod.update(dnsPolicy="Default"), "expected containers, cluster DNS"),
+        ("undeclared environment", backup,
+         lambda pod, c: c["env"].append({"name": "UNDECLARED_SETTING", "value": "1"}), "declared environment"),
+        ("repository swap", backup,
+         lambda pod, c: named(c["env"], "RESTIC_REPOSITORY").update(
+             value=f"s3:https://older-backup.example/older-backups/cells/{cell_id}"),
          "corresponding credentials"),
-        (lambda pod, c: next(v for v in pod["volumes"] if v["name"] == "data")["persistentVolumeClaim"].update(
-            claimName="another-claim"), "own cell storage"),
-        (lambda pod, c: c["command"].append("--undeclared-option"), "declared arguments"),
+        ("claim swap", backup,
+         lambda pod, c: named(pod["volumes"], "data")["persistentVolumeClaim"].update(claimName="another-claim"),
+         "own cell storage"),
+        ("argument swap", backup, lambda pod, c: c["command"].append("--undeclared-option"), "declared arguments"),
+        # Code that runs inside the container.
+        ("lifecycle hook", backup, lambda pod, c: c.update(lifecycle={"postStart": arbitrary_code}),
+         "may not add process hooks"),
+        ("exec probe on a Job", backup, lambda pod, c: c.update(livenessProbe=arbitrary_code),
+         "fixed HTTP health probes"),
+        ("exec probe on the serving container", serving, lambda pod, c: c.update(readinessProbe=arbitrary_code),
+         "fixed HTTP health probes"),
+        ("lifecycle hook on the init container", serving,
+         lambda pod, c: pod["initContainers"][0].update(restartPolicy="Always", lifecycle={"preStop": arbitrary_code}),
+         "may not add process hooks"),
+        ("exec probe on the init container", serving,
+         lambda pod, c: pod["initContainers"][0].update(restartPolicy="Always", startupProbe=arbitrary_code),
+         "fixed HTTP health probes"),
+        # Environment and process settings that the pod template adds around the pinned command.
+        ("envFrom", backup, lambda pod, c: c.update(envFrom=[{"secretRef": {"name": "cell-object-store-key"}}]),
+         "may not add process hooks"),
+        ("service links", backup, lambda pod, c: pod.update(enableServiceLinks=True), "no service-link environment"),
+        ("DNS config", backup, lambda pod, c: pod.update(dnsConfig={"nameservers": ["192.0.2.53"]}),
+         "expected containers, cluster DNS"),
+        # Kubernetes refuses this itself, before admission; the SubjectAccessReview below covers the other path.
+        ("ephemeral container in a template", backup,
+         lambda pod, c: pod.update(ephemeralContainers=[{"name": "debug", "image": spec.image, "command": ["sh"]}]),
+         "ephemeral containers not allowed in pod template"),
+        ("termination message path", backup, lambda pod, c: c.update(terminationMessagePath="/tmp/outcome"),
+         "termination file"),
+        ("termination message policy", backup, lambda pod, c: c.update(terminationMessagePolicy="FallbackToLogsOnError"),
+         "termination file"),
+        # A certificate authority comes in through an environment name that the allowlist never names.
+        ("CA bundle on the serving container", serving,
+         lambda pod, c: c["env"].append({"name": "REQUESTS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
+         "serving and init environment"),
+        ("CA bundle on an export", export_upload,
+         lambda pod, c: c["env"].append({"name": "AWS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
+         "declared environment and credential fields"),
+        # Trust anchors and the cell's own identity.
+        ("proof key swap", serving,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_PROOF_PUBLIC_KEY").update(value=_public_key_pem()),
+         "operator-pinned keys"),
+        ("grant key swap", import_job,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_GRANT_PUBLIC_KEY").update(value=_public_key_pem()),
+         "operator-pinned keys"),
+        ("backup anchor swap", backup,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_BACKUP_ENDPOINT").update(value="https://attacker.example"),
+         "locked-store coordinates"),
+        ("cell ID of another namespace", backup,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_CELL_ID").update(value=_cell_id()),
+         "cell ID must match its namespace"),
+        # The command's one free token, then the sources behind each volume name.
+        ("retention token", backup, lambda pod, c: c.update(command=[*c["command"][:7], "weekly", *c["command"][8:]]),
+         "declared arguments"),
+        ("data volume source", backup,
+         lambda pod, c: rebind(pod, "data", emptyDir={}), "own cell storage"),
+        ("serving data claim", serving,
+         lambda pod, c: named(pod["volumes"], "data")["persistentVolumeClaim"].update(claimName="another-claim"),
+         "own data"),
+        ("export staging claim", export_pack,
+         lambda pod, c: named(pod["volumes"], "data")["persistentVolumeClaim"].update(claimName="cell-data"),
+         "own volume or staging claim"),
+        ("export media Secret", export_pack,
+         lambda pod, c: named(pod["volumes"], "media")["secret"].update(secretName=f"export-{'0' * 32}-verify-get"),
+         "own volume or staging claim"),
     ):
-        modified = copy.deepcopy(backup)
+        modified = copy.deepcopy(workload)
         pod = modified["spec"]["template"]["spec"]
         edit(pod, pod["containers"][0])
         result = dry_run(modified)
-        assert result.returncode != 0 and message in result.stderr, result.stderr
+        assert result.returncode != 0 and message in result.stderr, (described, result.stderr)
+
+    # An ephemeral container enters through its pod's subresource, which no template check sees. The controller's
+    # RBAC grants only get and list on pods, so no verb reaches it.
+    for verb in ("update", "patch"):
+        result = _kubectl(k3s.name, ["auth", "can-i", verb, "pods", "--subresource=ephemeralcontainers",
+                                    "--namespace", ordinary_spec.namespace, controller], check=False)
+        assert result.stdout.strip() == "no", (verb, result.stdout, result.stderr)
 
     def update_hold():
         return _kubectl(k3s.name, [
@@ -5156,7 +5251,8 @@ IMPOSTOR_ACCOUNT = "impostor"
 OTHER_CLAIM = "other-data"
 PVC_PROTECTION_FINALIZER = "kubernetes.io/pvc-protection"
 # One provider volume ID per case: a binding is unique to its volume.
-VOLUME_IDS = {"identity": "1001", "journal": "1002", "claim": "1003", "recreated": "1004", "protection": "1005"}
+VOLUME_IDS = {"identity": "1001", "journal": "1002", "claim": "1003", "recreated": "1004", "protection": "1005",
+              "serving": "1006"}
 
 SUBSTRATE_STANDIN = r'''
 import http.server, json, ssl, time
@@ -5214,9 +5310,6 @@ def _tls_answers(address: str, ca_pem: bytes) -> bool:
 
 
 # Rule 11's message in templates/cellctl.yaml: the scenario expects cellctl's PV patch only where this rule renders.
-RETAIN_PATCH_RULE_MESSAGE = "cellctl may only set a cell volume's reclaim policy to Retain, and change nothing else in it."
-
-
 @dataclass
 class ProtectedExecutor:
     """What the scenario reads: the cluster, the stand-ins and the facts read off the chart."""
@@ -5389,10 +5482,11 @@ def protected_executor(
             grant_public_key=grant_public_key, executor_ca=executor_ca,
             executor_url=executor_env["EXOMEM_EXECUTOR_URL"],
             cellctl_namespace=cellctl_namespace, created_namespaces=[], created_volumes=[],
-            # Expected only where admission confines it: a rendered grant without rule 11 is the defect.
+            # Expected only where admission confines it: a rendered grant without rule 11 is the defect. The rule is
+            # found by the API field it constrains, so rewording its message does not break the scenario.
             cellctl_retain_patch=any(
                 doc["kind"] == "ValidatingAdmissionPolicy" and any(
-                    validation.get("message") == RETAIN_PATCH_RULE_MESSAGE
+                    "object.spec.persistentVolumeReclaimPolicy == 'Retain'" in validation.get("expression", "")
                     for validation in doc["spec"].get("validations", []))
                 for doc in cellctl_documents),
         )
@@ -5601,14 +5695,22 @@ def _run_worker(
                         message=terminated.get("message", ""), pod_uid=pod_uid, log=log.stdout + log.stderr)
 
 
-def _permission_outcomes(k3s_name: str) -> dict[str, float]:
-    """The executor's own count of restore permission requests by outcome, read from inside its Pod."""
+def _executor_outcomes(k3s_name: str, counter: str) -> dict[str, float]:
+    """The executor's own count of one kind of request by outcome, read from inside its Pod."""
     source = f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{METRICS_PORT}/metrics', timeout=5).read().decode())"
     text = _kubectl(k3s_name, ["exec", f"--namespace={EXECUTOR_NAMESPACE}", f"deployment/{IMPORT_EXECUTOR_NAME}",
                                "--", "python", "-c", source]).stdout
     return {sample.labels["outcome"]: sample.value
             for family in text_string_to_metric_families(text) for sample in family.samples
-            if sample.name == "exomem_executor_restore_permission_total"}
+            if sample.name == counter}
+
+
+def _permission_outcomes(k3s_name: str) -> dict[str, float]:
+    return _executor_outcomes(k3s_name, "exomem_executor_restore_permission_total")
+
+
+def _registration_outcomes(k3s_name: str) -> dict[str, float]:
+    return _executor_outcomes(k3s_name, "exomem_executor_import_registration_total")
 
 
 def _substrate_requests(env: ProtectedExecutor) -> list[dict[str, Any]]:
@@ -5751,3 +5853,116 @@ def test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm
 
     _assert_the_chain_cannot_be_written(env)
     _assert_a_claim_in_use_outlives_its_deletion(env)
+
+
+def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_registers(
+    protected_executor: ProtectedExecutor,
+) -> None:
+    """A real serving Pod's registration crosses the cluster to the executor and stops at the storage check.
+
+    The Pod runs the source-built Cloud image from the StatefulSet that cellctl renders, with the platform's serving
+    account, namespace label, NetworkPolicy and CA ConfigMap. Its registration client reaches the executor over TLS
+    through the namespace CA and the NetworkPolicy, the executor has the API server review the kubelet-projected
+    token, checks the proof of possession, reads the binding from the database and reads the Pod through its own RBAC.
+    The claim is bound to a hostPath volume, which is no provider volume, so the executor refuses the storage and
+    records no serving Pod. The registration stays outside the Pod's readiness.
+
+    Stand-ins: the hostPath claim (this cluster has no CSI driver, so no claim here can pass the storage check; a
+    successful registration and the rotation cases run on real PostgreSQL in test_executor_import_registration.py)
+    and a Hetzner binding that the journal holds for the claim's own UIDs, as in the restore cases above."""
+    from cellctl.manifests import (
+        CellManifestSpec,
+        render_namespace,
+        render_network_policies,
+        render_secret,
+        render_statefulset,
+    )
+
+    from .test_platform_chart_headers import _public_key_pem
+
+    env = protected_executor
+    k3s = env.k3s
+    before = _registration_outcomes(k3s.name)
+    spec = CellManifestSpec(
+        cell_id=_cell_id(), image=env.storage["image"], replicas=1, read_only=False,
+        bearer_current="k3s-test-serving-bearer-padded-past-the-minimum", backup_password="k3s-test-password", volume_passphrase="k3s-test-passphrase",
+        enforce_pod_templates=True, import_registration_url=env.executor_url + REGISTRATION_PATH,
+        protected_executor_namespace=EXECUTOR_NAMESPACE, model_env={"EXOMEM_DISABLE_CLIP": "1"},
+        # A cell that holds no gateway proof key never starts its registration client; production cells all hold one.
+        proof_public_key=_public_key_pem(),
+    )
+    volume = f"protected-serving-{uuid.uuid4().hex[:8]}"
+    env.created_namespaces.append(spec.namespace)
+    env.created_volumes.append(volume)
+
+    namespace = render_namespace(spec)
+    namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
+    # A pod in a labelled cell namespace is admitted only once the default-deny policy exists.
+    _apply_server_side(k3s.name, [namespace, *render_network_policies(spec)])
+    _apply_server_side(k3s.name, [
+        render_secret(spec),
+        {"apiVersion": "v1", "kind": "ServiceAccount", "automountServiceAccountToken": False,
+         "metadata": {"name": SERVING_SERVICE_ACCOUNT, "namespace": spec.namespace}},
+        {"apiVersion": "v1", "kind": "ConfigMap",
+         "metadata": {"name": IMPORT_EXECUTOR_CA_CONFIGMAP, "namespace": spec.namespace},
+         "data": {"ca.pem": env.executor_ca}},
+    ])
+    _bind_claim(env, spec, spec.pvc_name, volume)
+    # kubelet creates a hostPath directory as root, and it applies no group ownership to one: the cell's user needs it open.
+    _run(["docker", "exec", k3s.name, "sh", "-c", f"mkdir -p /tmp/{volume} && chmod 0777 /tmp/{volume}"])
+    namespace_uid = _uid(k3s.name, "namespace", spec.namespace)
+    claim_uid = _uid(k3s.name, "persistentvolumeclaim", spec.pvc_name, spec.namespace)
+    volume_uid = _uid(k3s.name, "persistentvolume", volume)
+
+    async def enrol(pool):
+        owner = await asyncpg.connect(env.database.dsn(role="substrate_owner"))
+        try:
+            tenant_id = uuid.uuid4()
+            await owner.execute("INSERT INTO exomem_tenants(id) VALUES($1)", tenant_id)
+            await owner.execute("INSERT INTO exomem_cloud_cells(cell_id,tenant_id,desired_state) VALUES($1,$2,'running')",
+                                spec.cell_id, tenant_id)
+        finally:
+            await owner.close()
+        binding_id = uuid.uuid4()
+        identity = VolumeIdentity("hetzner", VOLUME_IDS["serving"], None, (), namespace_uid, claim_uid, volume_uid)
+        assert await StorageBindingJournal(pool).create(spec.cell_id, binding_id, identity) is not None
+        # The executor alone enrols a cell: the permanent legacy fence, its retirement, then the binding.
+        for column, value in (("legacy_imports_fenced_at", "now()"), ("legacy_import_retirement_evidence_id", "gen_random_uuid()")):
+            await pool.execute(f"UPDATE exomem_cloud_cells SET {column} = {value} WHERE cell_id = $1", spec.cell_id)
+        await pool.execute("UPDATE exomem_cloud_cells SET import_storage_binding_id = $2 WHERE cell_id = $1",
+                           spec.cell_id, binding_id)
+
+    _with_journals(env.database.dsn(role="exomem_executor"), enrol)
+
+    _apply_server_side(k3s.name, [render_statefulset(spec)])
+    _wait_for(lambda: _kubectl(k3s.name, ["get", "pod", "cell-0", f"--namespace={spec.namespace}"], check=False).returncode == 0,
+              timeout=60, description="the StatefulSet to create the serving Pod")
+    try:
+        _wait_pods_ready(k3s.name, spec.namespace, "cell-0")
+    except AssertionError:
+        described = _kubectl(k3s.name, ["describe", "pod", "cell-0", f"--namespace={spec.namespace}"], check=False)
+        logs = _kubectl(k3s.name, ["logs", "cell-0", f"--namespace={spec.namespace}", "--all-containers"], check=False)
+        print(f"[serving] the Pod did not become Ready:\n{described.stdout}{described.stderr}\n{logs.stdout}{logs.stderr}")
+        raise
+
+    def refused_storage() -> bool:
+        return _registration_outcomes(k3s.name).get("storage_refused", 0) > before.get("storage_refused", 0)
+
+    # The client waits up to 20 s before its first call and backs off 10 to 30 s after each answer but 200.
+    _wait_for(refused_storage, timeout=180, interval=5, description="the executor to refuse the serving Pod's storage")
+    after = _registration_outcomes(k3s.name)
+    # Only a refusal of the storage is expected: the Pod was authenticated and live, and nothing was installed or
+    # renewed. `storage_refused` rose, so the Pod checks passed and the executor reached the Pod's claim and volume.
+    for outcome in ("refused", "pod_refused", "installed", "renewed", "conflict"):
+        assert after.get(outcome, 0) == before.get(outcome, 0), (outcome, before, after)
+
+    async def serving_pod():
+        owner = await asyncpg.connect(env.database.dsn(role="substrate_owner"))
+        try:
+            return await owner.fetchrow(
+                "SELECT import_serving_pod_uid, import_serving_registration_id FROM exomem_cloud_cells WHERE cell_id = $1",
+                spec.cell_id)
+        finally:
+            await owner.close()
+
+    assert dict(asyncio.run(serving_pod())) == {"import_serving_pod_uid": None, "import_serving_registration_id": None}

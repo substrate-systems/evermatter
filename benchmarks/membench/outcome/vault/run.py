@@ -25,14 +25,15 @@ import json
 import math
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refuse_unsafe_out_dir
 
-from exomem.client_config import place_learning_instruction
-from exomem.prominence import LEARNING_INSTRUCTION
+from evermatter import recall_summary
+from evermatter.client_config import place_learning_instruction
+from evermatter.prominence import LEARNING_INSTRUCTION
 
 from .. import billing, record
 from ..clbench.run import ClaudeSession, LimitRejected, QuestionLog
@@ -77,6 +78,9 @@ SEARCH_WARM_SECONDS = 40 * 60
 SEARCH_POLL_SECONDS = 5
 #: Search replies that mean the server is still settling, from ``capture.decode_hits``; any other kind fails the wait.
 SETTLING = ("warming", "degraded", "notice")
+#: The settle wait's own bound, beside the search wait's: the derivation a store-mode activation leaves
+#: can take as long as a cold search index, and a call that outlasts it plays no case on a partial recall.
+RECALL_SETTLE_SECONDS = 40 * 60
 #: The operational family that would register this suite's scoring for comparative runs. None is registered,
 #: so a run plays one arm: the canonical rule holds comparative execution until a family is released.
 FAMILY: str | None = None
@@ -98,7 +102,7 @@ async def wait_until_search_answers(
     from fastmcp import Client
     from recall_parity import capture, reach
 
-    from exomem.find import RetrievalIndexWarming
+    from evermatter.find import RetrievalIndexWarming
 
     started = time.monotonic()
     while True:
@@ -119,6 +123,62 @@ async def wait_until_search_answers(
         if time.monotonic() - started >= budget:
             raise StillWarming(f"search_memory still answered {said} after {budget:g} s")
         await asyncio.sleep(poll)
+
+
+def settle_block_states(packet: dict) -> dict[str, str | None]:
+    """Every top-level block's structured ``state`` in an expanded ``recall_context`` packet.
+
+    The walk covers whatever mapping blocks the packet carries, so a block the product adds later is
+    gated too. A block's ``state`` falls back to ``reason``, as the projection reads it — never the
+    ``limits`` sentence. ``generation.collection_store`` counts as its own entry: its ``unavailable``
+    means the store's pages were withheld.
+    """
+    states: dict[str, str | None] = {}
+    for name, block in packet.items():
+        if isinstance(block, Mapping):
+            states[name] = block.get("state") or block.get("reason")
+    generation = packet.get("generation")
+    if isinstance(generation, Mapping):
+        states["generation.collection_store"] = generation.get("collection_store")
+    return states
+
+
+async def wait_until_recall_whole(
+    ask: Callable[[], Awaitable[dict]],
+    *,
+    budget: float = RECALL_SETTLE_SECONDS,
+    poll: float = SEARCH_POLL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> dict[str, str | None]:
+    """Ask ``recall_context`` until the expanded packet is whole; return every block's settled state.
+
+    Whole means no block reports ``unavailable`` (``recall_summary``'s closed state value) and the packet
+    does not abstain. Bounded like the search wait: when the bound passes the arm's call stops with
+    ``ServeError`` naming what was still withheld, so no case plays on a recall that is still converging.
+    """
+    started = clock()
+    while True:
+        packet = await ask()
+        states = settle_block_states(packet)
+        unavailable = [
+            name for name, settled in states.items() if settled == recall_summary._UNAVAILABLE
+        ]
+        abstained = bool(packet.get("abstained"))
+        if abstained:
+            # The abstains clause names the abstention's reason; naming the block too says it twice.
+            unavailable = [name for name in unavailable if name != "abstention"]
+        if not unavailable and not abstained:
+            return states
+        if clock() - started >= budget:
+            waiting = []
+            if unavailable:
+                waiting.append(f"answers {', '.join(unavailable)} as unavailable")
+            if abstained:
+                reason = states.get("abstention")
+                waiting.append(f"abstains{f' ({reason})' if reason else ''}")
+            raise ServeError(f"recall still {' and '.join(waiting)} after {budget:g} s")
+        await sleep(poll)
 
 
 async def server_tools(config: dict) -> dict[str, list[str]]:
@@ -213,7 +273,7 @@ def session_env(serving: Serving, work: Path, case_id: str, arm_env: dict) -> di
         **hook_env(work, case_id),
         # The server's native MCP activation mode, as the incident suite's full surface: the hooks route
         # recall through the agent's tools and never call a service of their own.
-        "EXOMEM_RETRIEVE_INJECT": "mcp",
+        "EVERMATTER_RETRIEVE_INJECT": "mcp",
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **arm_env,
     }
@@ -230,8 +290,8 @@ def _mint(work: Path, arm_env: dict):
 def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
     """Run the arm's coordinator and server for one call, settled, and yield what its sessions use.
 
-    ``record_`` receives the start's timings, the server's tools and the files the start changed against
-    the prepared copy.
+    ``record_`` receives the start's timings, the recall states the server settled with, the server's
+    tools and the files the start changed against the prepared copy.
     """
     started = time.monotonic()
     with (
@@ -246,6 +306,9 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
     ):
         record_["warm_seconds"] = asyncio.run(wait_until_warm(ask_over(config)))
         record_["search_warm_seconds"] = asyncio.run(wait_until_search_answers(config))
+        settle = time.monotonic()
+        record_["recall_states"] = asyncio.run(wait_until_recall_whole(ask_over(config)))
+        record_["recall_settle_seconds"] = round(time.monotonic() - settle, 1)
         tools = asyncio.run(server_tools(config))
         if not tools["read"]:
             raise ServeError("the server lists no read-only tool")

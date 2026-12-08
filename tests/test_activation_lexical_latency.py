@@ -21,7 +21,7 @@ harness = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = harness
 SPEC.loader.exec_module(harness)
 
-from exomem import working_set_runtime  # noqa: E402
+from evermatter import working_set_runtime  # noqa: E402
 
 
 def test_percentile_is_nearest_rank() -> None:
@@ -32,7 +32,7 @@ def test_percentile_is_nearest_rank() -> None:
 
 
 def test_the_harness_reports_both_shapes(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR", "EXOMEM_DISABLE_EMBEDDINGS"):
+    for key in ("EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR", "EVERMATTER_DISABLE_EMBEDDINGS"):
         monkeypatch.setenv(key, "")
     report = harness.run(pages=160, turns=3, repeat=1, turn_words=150, seed=4)
 
@@ -69,7 +69,7 @@ def test_the_harness_reports_its_harder_cases(
     both run end to end and the bounded shape keeps the unit budget. How often
     the named page comes first is what the case measures, so only the
     Japanese case, whose names are unique, pins it."""
-    for key in ("EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR", "EXOMEM_DISABLE_EMBEDDINGS"):
+    for key in ("EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR", "EVERMATTER_DISABLE_EMBEDDINGS"):
         monkeypatch.setenv(key, "")
     report = harness.run(
         pages=160, turns=3, repeat=1, turn_words=150, seed=4, script=script, shared=shared
@@ -90,7 +90,7 @@ def test_the_harness_times_a_short_common_turn_warm_and_cold(
     """Twelve head words and no name: the turn the budget keeps whole. Both
     shapes run, nothing is named, and the bounded shape also reports a p95
     with its term-frequency cache emptied before every turn."""
-    for key in ("EXOMEM_STATE_ROOT", "EXOMEM_WRITER_LEASE_STATE_DIR", "EXOMEM_DISABLE_EMBEDDINGS"):
+    for key in ("EVERMATTER_STATE_ROOT", "EVERMATTER_WRITER_LEASE_STATE_DIR", "EVERMATTER_DISABLE_EMBEDDINGS"):
         monkeypatch.setenv(key, "")
     report = harness.run(pages=160, turns=3, repeat=1, turn_words=12, seed=4, common=True)
 

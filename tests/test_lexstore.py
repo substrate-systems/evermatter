@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import (
+from evermatter import (
     bm25,
     duplicates,
     find_corpus,
@@ -29,8 +29,8 @@ from exomem import (
     lifecycle_statuses,
     request_budget,
 )
-from exomem import find as find_module
-from exomem.vault_store import verify
+from evermatter import find as find_module
+from evermatter.vault_store import verify
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="this SQLite build lacks FTS5/trigram"
@@ -75,7 +75,7 @@ def _fresh_lex_state(monkeypatch: pytest.MonkeyPatch):
     lexstore.reset_memo()
     lexstore.clear_stores()
     find_module.clear_cache()
-    monkeypatch.delenv("EXOMEM_LEXICAL_BACKEND", raising=False)
+    monkeypatch.delenv("EVERMATTER_LEXICAL_BACKEND", raising=False)
     yield
     lexstore.reset_memo()
     lexstore.clear_stores()
@@ -151,7 +151,7 @@ def test_title_contact_keeps_an_unspaced_runs_strict_majority(tmp_path):
 
 def test_family_target_proofs_preserve_precedence_and_admitted_physical_ambiguity(tmp_path):
     """Stem precedence, null titles and withheld collisions cannot become a false unique title."""
-    from exomem import vault
+    from evermatter import vault
 
     paths = [
         _write_page(tmp_path, "Knowledge Base/Notes/Alpha.md", "First.", title="Different title"),
@@ -247,13 +247,13 @@ def test_title_projection_custody_and_offline_verification_reject_missing_or_swa
 
 def test_backend_env_reader_defaults(monkeypatch):
     assert lexstore.backend() == "auto"
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     assert lexstore.backend() == "python"
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "fts5")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")
     assert lexstore.backend() == "fts5"
     # A typo must not silently disable the kill switch someone reached for,
     # nor hard-fail search — unrecognized values mean `auto` (vecstore idiom).
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "bogus")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "bogus")
     assert lexstore.backend() == "auto"
 
 
@@ -285,7 +285,7 @@ def test_schema_creation_is_idempotent(tmp_path):
 def test_bm25_corroboration_filters_before_limit_and_counts_distinct_stems(tmp_path, restricted):
     from test_latency_gate import _seed_freshness_live
 
-    from exomem import working_set_runtime
+    from evermatter import working_set_runtime
 
     for number in range(12):
         word = "sled" if number % 2 else "rated"
@@ -382,8 +382,8 @@ def test_out_of_band_content_replacement_with_preserved_mtime_self_heals(tmp_pat
 
 def test_live_witness_does_not_bless_later_preserved_mtime_replacement(tmp_path):
     """A past dual-write is proof for exactly its own corpus triple, not future drift."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -426,8 +426,8 @@ def test_live_witness_does_not_bless_later_preserved_mtime_replacement(tmp_path)
 
 def test_bounded_upsert_witness_does_not_bless_event_during_preparation(tmp_path, monkeypatch):
     """B changing while A is prepared cannot enter A's witness target."""
-    from exomem import freshness, recall_policy
-    from exomem import vault as vault_module
+    from evermatter import freshness, recall_policy
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -477,8 +477,8 @@ def test_bounded_upsert_witness_does_not_bless_event_during_preparation(tmp_path
 
 def test_bounded_delete_witness_does_not_bless_interleaved_live_event(tmp_path, monkeypatch):
     """The delete seam uses the same exact-checkpoint witness rule as upsert."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -522,8 +522,8 @@ def test_bounded_delete_witness_does_not_bless_interleaved_live_event(tmp_path, 
 
 def test_bounded_upsert_witness_rejects_prior_uncovered_live_event(tmp_path):
     """A pending B delta cannot piggyback on A's later upsert witness."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -560,8 +560,8 @@ def test_bounded_upsert_witness_rejects_prior_uncovered_live_event(tmp_path):
 
 def test_bounded_delete_witness_rejects_prior_uncovered_live_event(tmp_path):
     """A pending B delta cannot piggyback on A's later delete witness."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -606,8 +606,8 @@ def test_reconciled_missed_event_persists_catalog_proof_across_restart(
     lexical catalog, a fresh process must be able to trust the persisted
     checkpoint instead of launching a whole-vault rebuild.
     """
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -682,8 +682,8 @@ def test_reconciled_mixed_walk_cannot_bless_stale_catalog(
     tmp_path, monkeypatch
 ):
     """A reconcile delta needs a second source proof before it is authoritative."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -741,8 +741,8 @@ def test_reconciled_mixed_walk_cannot_bless_stale_catalog(
 
 def _seed_live_scopes(vault_root: Path) -> None:
     """Seed both live scopes exactly the way the watcher startup does."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     kb_dir = vault_root / "Knowledge Base"
     freshness.seed(
@@ -765,8 +765,8 @@ def _seed_live_scopes(vault_root: Path) -> None:
 
 def _reconcile_live_scopes(vault_root: Path) -> list:
     """Run the safety-net reconcile over fresh walks for both live scopes."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     kb_dir = vault_root / "Knowledge Base"
     return [
@@ -795,8 +795,8 @@ def test_reconcile_source_proof_walk_never_holds_publication_barrier(
     """The tainted-delta source proof is O(vault) work: it must run before the
     publication barrier is taken, never while it is held, so a watcher batch
     can never turn the barrier hold into a whole-vault scan."""
-    from exomem import freshness
-    from exomem.vault import VaultLockError, vault_creation_lock
+    from evermatter import freshness
+    from evermatter.vault import VaultLockError, vault_creation_lock
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -837,7 +837,7 @@ def test_reconcile_source_proof_walk_never_holds_publication_barrier(
 def test_tainted_scope_refusal_still_blesses_untainted_scope(tmp_path, monkeypatch):
     """Per-scope refusal: one unprovable tainted scope must not drop the other
     scope's exact observed watcher witness."""
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -890,7 +890,7 @@ def test_source_proof_invalidated_by_intervening_event_refuses_then_converges(
     """An event landing between the off-barrier proof and the barrier fails the
     proof closed: rows still apply, no request can sneak the bless in, and the
     next watcher batch converges."""
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -966,7 +966,7 @@ def test_source_proof_walk_failure_applies_rows_and_converges_without_rebuild(
     """A failing proof walk fails closed on the bless ONLY: the batch's rows
     still land durably, nothing schedules an O(vault) rebuild, and the next
     batch converges once the walk works again."""
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -1043,7 +1043,7 @@ def test_walk_refuted_stale_proof_cannot_bless(tmp_path, monkeypatch):
     Act 2 pins the intra-batch leak: a concurrent prepare refutes the target
     while the first batch already holds the barrier with its proof pending.
     """
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -1126,7 +1126,7 @@ def test_tainted_bridge_readiness_never_walks_and_schedules_repair(
 ):
     """Property-7 pin: readiness over a pending tainted bridge stays a
     read-only O(1) proof — stale plus a scheduled repair, never a vault walk."""
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -1164,7 +1164,7 @@ def test_uncovered_tainted_delta_does_not_pay_a_proof_walk(tmp_path, monkeypatch
     """Walk only when a bless could result: a batch that does not cover the
     tainted delta cannot bless it, so it must not pay the O(vault) proof walk
     either (ordinary watcher batches stay O(batch))."""
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -1220,7 +1220,7 @@ def test_uncovered_tainted_delta_does_not_pay_a_proof_walk(tmp_path, monkeypatch
 def test_source_proof_telemetry_is_stable_and_content_free(tmp_path, monkeypatch):
     """Source-proof telemetry is a stable counter set: ints only, no vault
     paths or note content, reset by `clear_stores`."""
-    from exomem import freshness
+    from evermatter import freshness
 
     freshness.clear()
     monkeypatch.setattr(lexstore, "_admit_after_bounded_runtime_repair", lambda *_: None)
@@ -1402,9 +1402,9 @@ def test_heal_reads_registry_map_not_filesystem_walk_when_live(tmp_path):
     corpus — the ~2.7s drift-walk observed on the real D: vault. The registry is
     already current whenever a heal fires (that's why the triple drifted from the
     sidecar), so the filesystem walk is redundant."""
-    from exomem import find as find_module
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import find as find_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -1458,9 +1458,9 @@ def test_mtime_preserving_drift_heals_from_registry_no_walk(tmp_path):
     `_heal_delta`. With the registry live, that path must ALSO read the registry
     instead of re-statting the corpus (this is the real-vault drift shape that
     the earlier `_heal_delta`-only fix missed)."""
-    from exomem import find as find_module
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import find as find_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     freshness.clear()
     try:
@@ -1536,9 +1536,9 @@ def test_writer_hooks_keep_index_in_lockstep(tmp_path):
 
 
 def test_kill_switch_stops_writer_maintenance(tmp_path, monkeypatch):
-    """EXOMEM_LEXICAL_BACKEND=python is full old behavior: hooks never create or
+    """EVERMATTER_LEXICAL_BACKEND=python is full old behavior: hooks never create or
     touch the sidecar (the escape hatch must not depend on lexstore health)."""
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     p = _write_page(tmp_path, "Knowledge Base/a.md", "body")
     lexstore.upsert_after_write(tmp_path, [p])
     lexstore.delete_after_remove(tmp_path, ["Knowledge Base/a.md"])
@@ -1974,7 +1974,7 @@ def _vocabulary_and_stored_tokens(path: Path, table: str) -> tuple[set[str], set
 def test_catalogue_schema_carries_tokenizer_v2():
     """Tokenizer v2 changes the stored tokens, so the catalogue version moves
     and every existing sidecar is rebuilt by the existing drift healer."""
-    from exomem import bm25
+    from evermatter import bm25
 
     assert bm25.TOKENIZER_VERSION == 2
     # Version 11 introduced tokenizer v2; later catalogue versions keep it.
@@ -1985,7 +1985,7 @@ def test_fts5_vocabulary_round_trips_every_tokenizer_token(tmp_path):
     """unicode61 with no diacritic removal and marks as token characters: the
     catalogue never re-folds or re-splits a token the tokenizer emitted, so
     FTS and the in-process scorer still see byte-identical tokens."""
-    from exomem import bm25
+    from evermatter import bm25
 
     _write_page(tmp_path, "Knowledge Base/multi.md", _MULTILINGUAL_BODY, title="Multi")
     unit_page = tmp_path / "Knowledge Base/Sources/units.md"
@@ -2152,7 +2152,7 @@ def test_a_v10_catalogue_is_replaced_whole_by_the_atomic_rebuild(tmp_path):
 
 
 def test_a_not_current_catalogue_falls_back_to_the_in_process_rung(tmp_path):
-    from exomem import bm25
+    from evermatter import bm25
 
     _write_page(tmp_path, "Knowledge Base/tower.md", "東京タワー notes")
     _write_page(tmp_path, "Knowledge Base/other.md", "unrelated notes")
@@ -2167,11 +2167,11 @@ def test_a_not_current_catalogue_falls_back_to_the_in_process_rung(tmp_path):
 
 
 def test_the_in_process_rung_counts_no_query_term_twice(tmp_path, monkeypatch):
-    from exomem import bm25
+    from evermatter import bm25
 
     _write_page(tmp_path, "Knowledge Base/accented.md", "Zölvarn owns the rollout")
     _write_page(tmp_path, "Knowledge Base/plain.md", "Zolvarn owns the rollout")
-    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    monkeypatch.setenv("EVERMATTER_LEXICAL_BACKEND", "python")
     lexstore.reset_memo()
     bm25.clear_cache()
     try:
@@ -2188,8 +2188,8 @@ def test_the_in_process_rung_counts_no_query_term_twice(tmp_path, monkeypatch):
 
 def test_vocabulary_axis_counts_refuse_a_stale_catalog(tmp_path):
     """Counts must not claim the old total after a page changes before catalogue repair."""
-    from exomem import freshness
-    from exomem import vault as vault_module
+    from evermatter import freshness
+    from evermatter import vault as vault_module
 
     page = _write_page(tmp_path, "Knowledge Base/a.md", "catalogue fixture")
     page.write_text(page.read_text().replace("type: insight", "type: source\nsource_type: article"))
@@ -2272,7 +2272,7 @@ def test_restricted_phrase_groups_remain_alternatives_to_the_term_count(tmp_path
 def test_a_changed_catalogue_recomputes_request_admission_before_ranking(tmp_path):
     """A later query in one request sees a newly published permitted page,
     while a new withheld page cannot change its order or scores."""
-    from exomem import lifecycle_statuses
+    from evermatter import lifecycle_statuses
 
     first = "Knowledge Base/Notes/first.md"
     second = "Knowledge Base/Notes/second.md"

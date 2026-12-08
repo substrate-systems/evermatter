@@ -65,7 +65,7 @@ one.
    row's `id` as `plan_item` to `edit_plan_item`. The `id` is a returned identity and version, not a filename or
    a value to invent.
 
-The `area` and `parent` fields take `exomem://plan/<collection-uuid>/<plan-uuid>` references. Query the chosen
+The `area` and `parent` fields take `evermatter://plan/<collection-uuid>/<plan-uuid>` references. Query the chosen
 collection for `collection_id` and `plan_id` before you write those fields. Display titles do not identify
 relationship targets.
 
@@ -108,6 +108,11 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 `query_records()` or `query_plan_items()`, because a title does not identify a collection. `recorded_in` is the only
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
+
+**A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
+tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then the
+calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
+rows.
 
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
@@ -220,7 +225,7 @@ later turn, a date, a measurement), add the field in the same call: `add_record`
 `options={"new_fields": [<the fields of item or changes that the collection does not declare>]}`. Under `silent`,
 the server adds each field, typed from its value, and writes the row, and the reply names the fields it added.
 Never put the fact into another field, such as a status: that mixes who said what. Under `advisory`, or when an
-automatic collection would pass 12 fields, the call is refused with the proposal and the confirmed `revise` that
+automatic collection would pass 12 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
 adds the fields. Propose them, make that call after the user confirms, then write the row or resume its held
 candidate. A write that names an undeclared field without `new_fields` is refused with the same next step.
 
@@ -275,10 +280,10 @@ A collection may also name how to capture into it:
 
 ```yaml
 capture:
-  method: "exomem://memory/<uuid of the page>"
+  method: "evermatter://memory/<uuid of the page>"
 ```
 
-`method` is one vault page of any kind: a procedure, a pattern, a skill. Prefer its `exomem://memory/<uuid>` ref,
+`method` is one vault page of any kind: a procedure, a pattern, a skill. Prefer its `evermatter://memory/<uuid>` ref,
 which survives a rename or a move and needs no link resolver. A quoted wiki link such as
 `"[[Incident capture method]]"` also works, but the vault's link resolver resolves a title, so a turn may not
 serve it until that resolver is warm. A write resolves it as it runs. Routing never depends on it. When a write
