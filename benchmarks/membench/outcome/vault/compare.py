@@ -118,10 +118,7 @@ def compare(a_ids: list[str], b_ids: list[str]) -> str:
     if len(flat_a) < 2:
         raise SystemExit("side A has fewer than 2 scored per-case values")
     sd = statistics.stdev(flat_a)
-    draws = min(
-        min(row["draws"] for row in a.values()),
-        min(row["draws"] for row in b.values()),
-    )
+    draws = min(len(a_ids), len(b_ids))
     detectable = 2.80 * math.sqrt(2) * sd / math.sqrt(max(len(paired_cases), 1) * draws)
     worthwhile = _worthwhile(side_b[0][2], outcome_b)
     lines = [
