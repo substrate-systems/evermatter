@@ -35,8 +35,8 @@ from evermatter import (
     commands,
     embedding_index,
     embeddings,
-    index_paths,
     epistemic_graph,
+    index_paths,
     lexstore,
     maintenance_jobs,
     memory_refs,
@@ -1659,7 +1659,7 @@ def test_a_reconcile_job_encodes_refreshed_unit_embeddings_outside_the_vault_bou
     summary = final["receipt"]["notes"]["summary"]
     assert summary["plan_id"] == preview["plan_id"]
     assert summary["semantic_unit_parents_refreshed"] == len(rels)
-    assert blocked["phase"] == "units"
+    assert blocked["phase"] == "unit_vectors"
     assert blocked["progress"]["total"] == len(rels)
 
 

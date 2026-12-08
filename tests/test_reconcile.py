@@ -1333,12 +1333,18 @@ def test_reconcile_only_clears_semantic_work_after_completed_embedding_refresh(
     target.write_text("# reconcile deferred\n", encoding="utf-8", newline="\n")
     index_sync.upsert_after_write(vault, [target])
     assert index_sync.deferred_work_status(vault)["semantic_upserts"]["count"] == 1
+    if not service:
+        monkeypatch.setenv("EVERMATTER_MODE", "normal")
+
+    from evermatter import embeddings
 
     calls: list[list[Path]] = []
-    monkeypatch.setattr(
-        "evermatter.embeddings.upsert_after_write",
-        lambda root, paths: calls.append(list(paths)),
-    )
+
+    def completed(root, paths):
+        calls.append(list(paths))
+        return embeddings.EmbeddingSyncStatus("completed", "embedding_upsert_completed", len(paths))
+
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write_status", completed)
     monkeypatch.setattr(
         audit_module,
         "_check_embedding_drift",
@@ -1382,8 +1388,14 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# reconcile retry\n", encoding="utf-8", newline="\n")
     index_sync.upsert_after_write(vault, [target])
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
 
-    monkeypatch.setattr("evermatter.embeddings.upsert_after_write", lambda root, paths: False)
+    from evermatter import embeddings
+
+    monkeypatch.setattr(
+        "evermatter.embeddings.upsert_after_write_status",
+        lambda root, paths: embeddings.EmbeddingSyncStatus("degraded", "embedding_encode_failed", len(paths)),
+    )
     monkeypatch.setattr(
         audit_module,
         "_check_embedding_drift",
@@ -1408,9 +1420,9 @@ def test_reconcile_preserves_deferred_work_after_embedding_failure(
     assert index_sync.deferred_work_status(vault)["semantic_upserts"]["count"] == 1
 
 
-def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: Path, monkeypatch) -> None:
-    """A page that fails ends the phase, and the report still counts the pages refreshed before it."""
-    monkeypatch.setenv("EVERMATTER_MODE", "quiet")
+def test_reconcile_counts_published_pages_when_one_embedding_refresh_fails(vault: Path, monkeypatch) -> None:
+    """A page that fails does not end the phase, and the report counts only published pages."""
+    monkeypatch.setenv("EVERMATTER_MODE", "normal")
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     from evermatter import find, lexstore, maintenance_jobs, writer_lease
 
@@ -1426,10 +1438,14 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
     refreshes: list[list[Path]] = []
 
     def refresh(root, paths):
-        refreshes.append(list(paths))
-        return None if len(refreshes) == 1 else False  # the second page fails
+        from evermatter import embeddings
 
-    monkeypatch.setattr("evermatter.embeddings.upsert_after_write", refresh)
+        refreshes.append(list(paths))
+        if len(refreshes) == 2:
+            return embeddings.EmbeddingSyncStatus("degraded", "embedding_encode_failed", len(paths))
+        return embeddings.EmbeddingSyncStatus("completed", "embedding_upsert_completed", len(paths))
+
+    monkeypatch.setattr("evermatter.embeddings.upsert_after_write_status", refresh)
     monkeypatch.setattr(
         audit_module, "_check_embedding_drift", lambda root: [SimpleNamespace(path=rel) for rel in rels]
     )
@@ -1441,6 +1457,6 @@ def test_reconcile_counts_the_pages_a_partial_embedding_refresh_reached(vault: P
 
     rep = reconcile_module.reconcile(vault)
 
-    assert len(refreshes) == 2
+    assert len(refreshes) == len(rels)
     assert rep.embeddings_status == "deferred"
-    assert rep.embeddings_refreshed == len(refreshes[0])
+    assert rep.embeddings_refreshed == len(rels) - 1
