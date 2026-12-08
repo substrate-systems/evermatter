@@ -26,6 +26,8 @@ from evermatter import (
     lexstore,
     read_next_action,
     request_budget,
+    skills_context,
+    stance,
     unit_corrections,
     working_set,
     working_set_runtime,
@@ -380,3 +382,48 @@ def test_the_carry_reports_its_admission_readiness_and_query_as_spans(
 
     names = {span["name"] for span in _rows(activation_log)[-1]["spans"]}
     assert {"working_set.carry", "working_set.carry_admission", "working_set.carry_readiness", "working_set.carry_query"} <= names
+
+
+@pytest.mark.parametrize(
+    ("stage", "owner", "compiler"),
+    [
+        ("working_set.stance", stance, "compile_block"),
+        ("working_set.recurrence", context_views, "_recurrence_block"),
+        ("working_set.skills", skills_context, "compile_block"),
+    ],
+)
+def test_an_optional_block_is_not_started_when_half_a_second_is_left(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, stage: str, owner, compiler: str
+) -> None:
+    """These three blocks must not start on any time left: the stage reserve is one second, so half a second
+    leaves the compile unstarted and the response names the stage."""
+    _seed_structure(vault)
+    _built(vault).close()
+    started: list[str] = []
+    monkeypatch.setattr(owner, compiler, lambda *args, **kwargs: started.append(stage))
+
+    def activation_packet(budget: request_budget.RequestBudget | None) -> None:
+        token = request_budget.set_current(budget)
+        try:
+            with principal.request_scope(OWNER), principal.invocation_scope():
+                context_views.activation_packet(vault, 4000, generation={})
+        finally:
+            request_budget.reset_current(token)
+
+    activation_packet(None)
+    assert started == [stage], "without a budget the block compiles, so the next case proves the gate"
+
+    started.clear()
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=50)
+    usable = context_views._usable
+
+    def half_a_second_left(prepared):
+        clock[0] = budget.deadline - 0.5
+        return usable(prepared)
+
+    monkeypatch.setattr(context_views, "_usable", half_a_second_left)
+    activation_packet(budget)
+
+    assert started == []
+    assert stage in budget.skipped
