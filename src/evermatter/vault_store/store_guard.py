@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import sqlite3
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -64,6 +64,9 @@ _EDGE_TABLES = (
 _NODE_TABLES = ("graph_nodes",)
 _PARENT_TABLES = ("graph_parent_refs",)
 _LINK_TABLES = ("graph_dependencies", "graph_dependency_coverage")
+#: The lexical catalogue's page, name-key and unit tables.
+_LEXICAL_UNIT_TABLES = ("semantic_units", "unit_row_keys", "unit_revisions")
+_LEXICAL_TABLES = ("pages", "wikilink_keys", *_LEXICAL_UNIT_TABLES)
 
 
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
@@ -88,10 +91,13 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
     **_mapped("released_links", *_LINK_TABLES, protected=True),
     **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
-    # Batch 5: the lexical catalogue.
-    **_mapped("named_pages and released_pages", "pages"),
-    **_mapped("released_links", "wikilink_keys"),
-    **_mapped("released_units", "semantic_units", "unit_row_keys", "unit_revisions"),
+    # Batch 5: the lexical catalogue. Every reader reads the trusted source (`lexstore.lexical_source`); a reader that
+    # serves a filtering caller cuts it to the caller's page cut, or to graph_released.Released, before any limit.
+    **_mapped("named_pages and released_pages: find admits from the named_pages cut, and the unit and carry readers "
+              "from the released_pages cut", "pages", protected=True),
+    **_mapped("released_pages: the name-key witness lookup is cut by graph_released.Released", "wikilink_keys",
+              protected=True),
+    **_mapped("released_pages: unit readers take the released_pages cut", *_LEXICAL_UNIT_TABLES, protected=True),
     # Excluded.
     **_excluded("holds a path and its case key and no text; the case check and the live twin count read it on trusted connections",
                 "store_path_keys"),
@@ -124,28 +130,30 @@ REGISTRY: dict[str, Mapped | Excluded] = {
 }
 
 PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(entry, Mapped) and entry.protected)
-#: The protected tables whose reads outside a governed view are refused, not only recorded: the inbound index and the
-#: graph, unit and relationship tables of batch 4, whose readers all read through a governed or a trusted source.
+#: The protected tables whose reads outside a governed view are refused, not only recorded: the inbound index, the
+#: graph, unit and relationship tables of batch 4 and the lexical catalogue of batch 5, whose readers all read through
+#: a governed or a trusted source.
 DENIED = frozenset(
-    _INBOUND_TABLES + _UNIT_TABLES + _EDGE_TABLES + _NODE_TABLES + _PARENT_TABLES + _LINK_TABLES
+    _INBOUND_TABLES + _UNIT_TABLES + _EDGE_TABLES + _NODE_TABLES + _PARENT_TABLES + _LINK_TABLES + _LEXICAL_TABLES
 )
 
 # nosemgrep: ep-word-set -- SQLite's FTS5 documentation fixes these shadow-table suffixes; no vocabulary of ours.
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")
 
 
-def unclassified(conn: sqlite3.Connection) -> list[str]:
+def unclassified(conn: sqlite3.Connection, registry: Mapping[str, object] = REGISTRY) -> list[str]:
     """The tables of the store file's main schema that the registry does not classify, by name.
 
     `PRAGMA table_list` gives the set, and the schema fixes it. A shadow table follows the entry of its virtual table.
+    `registry` names a sidecar file's own registry instead (`sidecar_registry`).
     """
     rows = conn.execute("PRAGMA table_list").fetchall()
     missing = []
     for schema, name, kind, *_ in rows:
-        if schema != "main" or name in REGISTRY:
+        if schema != "main" or name in registry:
             continue
         owners = [name.removesuffix(f"_{suffix}") for suffix in _FTS5_SHADOW_SUFFIXES if name.endswith(f"_{suffix}")]
-        if not (kind == "shadow" and any(owner in REGISTRY for owner in owners)):
+        if not (kind == "shadow" and any(owner in registry for owner in owners)):
             missing.append(name)
     return sorted(missing)
 

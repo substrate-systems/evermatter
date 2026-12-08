@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 log = logging.getLogger(__name__)
 
@@ -33,11 +33,16 @@ AGE_TAG_BYTES = 16
 AGE_HEADER_BYTES = 1024
 # The store policy's default volume fraction (D12, choice 3); cellctl may render another.
 DEFAULT_VOLUME_FRACTION = 0.25
-# An original of at most this many bytes meets the hard floor instead of the upload floor. The owner's policy
-# may set either value with `small_save_bytes` and `small_save_floor_bytes`. Offload writes one temporary file
-# of up to `max_temporary_bytes`, so the unset hard floor is never below that.
+# Every original, whatever its size, meets only the hard floor, which stops the disk filling, on every vault that
+# is metered: a personal install, and any vault with an upload floor. Hydration of an evicted original larger than
+# `small_save_bytes` keeps the upload floor, or the hard floor where the owner set none; a smaller one meets the hard
+# floor. The unset hard floor is 1 % of the volume, never below one GiB or below `max_temporary_bytes` (offload
+# writes one temporary file of up to that size), and never above ten GiB; the owner's policy overrides it with
+# `small_save_floor_bytes`, and `0` there switches the hard floor off.
+HARD_FLOOR_VOLUME_FRACTION = 0.01
+HARD_FLOOR_MINIMUM_BYTES = 1024**3
+HARD_FLOOR_MAXIMUM_BYTES = 10 * 1024**3
 DEFAULT_SMALL_SAVE_BYTES = 1024**2
-DEFAULT_SMALL_SAVE_FLOOR_BYTES = 1024**3
 UPLOAD_SPACE_BUSY = "MEDIA_SPACE_BUSY"
 _COMMIT_CREDIT: ContextVar[str | None] = ContextVar("upload_commit_credit", default=None)
 
@@ -50,24 +55,28 @@ class UploadRoom:
     credits: sqlite3.Connection | None = None
     reserved: int = 0
     store_pages: tuple[Path, int] | None = None
+    hard_floor: int = HARD_FLOOR_MINIMUM_BYTES
+    vault: Path | None = None
     small_save_bytes: int = DEFAULT_SMALL_SAVE_BYTES
-    small_save_floor: int = DEFAULT_SMALL_SAVE_FLOOR_BYTES
 
     def allocated(self, size: int) -> int:
         return -(-size // self.allocation_unit) * self.allocation_unit
 
-    def floor_for(self, size: int) -> int:
-        """The floor for an allocation whose largest original is ``size`` bytes.
+    def floor_for(self, size: int | None, *, hydration: bool = False) -> int:
+        """The floor an allocation meets: the upload floor for the hydration of an original above
+        `small_save_bytes`, the hard floor for every other allocation.
 
-        Media keeps the upload floor; an original of at most ``small_save_bytes`` meets the hard floor,
-        never above the upload floor. The caller passes the largest single original, not the sum.
+        The hard floor never exceeds the upload floor, so an owner's smaller upload floor still holds.
         """
-        return min(self.floor, self.small_save_floor) if size <= self.small_save_bytes else self.floor
+        if hydration and (size is None or size > self.small_save_bytes):
+            return self.floor
+        return min(self.floor, self.hard_floor)
 
-    def require(self, needed: int, *, upload_size: int | None = None, offset: int = 0) -> None:
+    def require(self, needed: int, *, upload_size: int | None = None, offset: int = 0,
+                hydration: bool = False) -> None:
         """Fence the bytes still to allocate on the vault's volume."""
         physical = self.allocated(offset + needed) - self.allocated(offset)
-        self._require_physical(physical, needed if upload_size is None else upload_size)
+        self._require_physical(physical, needed if upload_size is None else upload_size, hydration=hydration)
 
     def reserve_commit(self, length: int, copies: int, *, incoming: int, offset: int,
                        extra_sizes: tuple[int, ...] = ()) -> None:
@@ -112,64 +121,155 @@ class UploadRoom:
                 (str(database), target_bytes),
             )
 
-    def _require_physical(self, physical: int, size: int) -> None:
-        floor = self.floor_for(size)
+    def _require_physical(self, physical: int, size: int | None, *, hydration: bool = False, files: int = 1) -> None:
+        floor = self.floor_for(size, hydration=hydration)
         if physical > 0 and self.free - self.reserved - physical < floor:
-            from .cli_ops import OpError
+            from .disk_report import SpaceRefusal
 
-            held = f" Other uploads have reserved {self.reserved:,} bytes." if self.reserved else ""
-            raise OpError(UPLOAD_SPACE_BUSY,
-                          f"The vault has {self.free:,} free bytes and a {floor:,}-byte floor.{held} "
-                          f"The {size:,}-byte original needs {physical:,} bytes of allocation. Retry after eviction frees space.",
-                          "Retry after eviction frees space.")
+            raise SpaceRefusal(self.vault, free=self.free, floor=floor, size=size, needed=physical,
+                               reserved=self.reserved, hydration=hydration, files=files)
+
+
+def require_room(vault: Path, size: int | None, *, more: tuple[int, ...] = ()) -> None:
+    """Refuse with `MEDIA_SPACE_BUSY` an upload of ``size`` bytes that the hard floor would stop; reserve nothing.
+
+    Without a size, the floor alone decides: refuse when not even one allocation unit is free above it. ``more``
+    holds the sizes of the other files of one batch, which the floor must hold together with the first.
+
+    Before it refuses, it evicts idle cached copies for the shortfall within a short time budget, with no lock
+    held, and checks the room once more. Only a shortfall that eviction cannot cover is refused, and the refusal
+    it raises is explained: it carries the recorded figures and has woken the eviction worker where room may come.
+    """
+    from .disk_report import SpaceRefusal
+
+    def check() -> None:
+        with upload_room(vault) as room:
+            if room is not None:
+                if size is None:
+                    room._require_physical(room.allocation_unit, size)
+                else:
+                    room._require_physical(sum(room.allocated(each) for each in (size, *more)), size + sum(more),
+                                           files=1 + len(more))
+
+    try:
+        check()
+    except SpaceRefusal as refusal:
+        if not (freed := refusal.make_room()):
+            refusal.explain()
+            raise
+        try:
+            check()
+        except SpaceRefusal as short:
+            short.evicted = freed
+            short.explain()
+            raise
 
 
 def upload_floor(vault: Path) -> int | None:
-    """The configured physical vault-volume floor, if the owner set one."""
+    """The configured physical vault-volume upload floor, if the owner set one."""
     policy = _floor_policy(vault)
-    return None if policy is None else policy[0]
+    return None if policy is None else policy.upload
 
 
-def _floor_policy(vault: Path) -> tuple[int, int, int] | None:
-    """The upload floor, the small-save size and the hard floor of the owner's policy, or None without a floor."""
+@dataclass(frozen=True, slots=True)
+class FloorPolicy:
+    """The owner's floors: the upload floor (None: none set), the hard floor they set (None: sized from the
+    volume), the largest temporary file that offload writes, and the size up to which a hydration meets the hard
+    floor."""
+
+    upload: int | None
+    hard: int | None
+    temporary_bytes: int
+    small_save_bytes: int = DEFAULT_SMALL_SAVE_BYTES
+
+    def hard_for(self, total: int) -> int:
+        """The hard floor on a volume of ``total`` bytes: the owner's value, else 1 % of it within its bounds.
+
+        The larger of the lower bound and the lesser of 1 % of the volume and the upper bound, so a lower bound
+        above the upper one wins. A smaller upload floor still holds: callers take the lesser of the two.
+        """
+        if self.hard is not None:
+            return self.hard
+        minimum = max(HARD_FLOOR_MINIMUM_BYTES, self.temporary_bytes)
+        return max(minimum, min(int(total * HARD_FLOOR_VOLUME_FRACTION), HARD_FLOOR_MAXIMUM_BYTES))
+
+
+def _floor_policy(vault: Path) -> FloorPolicy | None:
+    """The owner's floors, or None for a vault that is not metered: a served cell without an upload floor.
+
+    A personal install is always metered: its disk is the owner's own, so the hard floor applies even when the
+    policy sets no upload floor or no media store. A served cell's disk belongs to its platform, which sets
+    `upload_floor_bytes` where it wants a floor.
+    """
     from . import originals
 
-    config = originals.configuration(vault)
+    # The policy entry, not the store's: a personal install with no media store still sets its hard floor.
+    config = originals.policy_entry(vault)
     floor = config.get("upload_floor_bytes") if config is not None else None
     if floor is None:
-        return None
+        return _policy(config or {}, None) if _personal_install() else None
     if type(floor) is not int or floor < 0:
         raise ValueError("upload_floor_bytes must be a nonnegative integer")
+    return _policy(config, floor)
+
+
+def _personal_install() -> bool:
+    from .cloud_cell import store_identity
+
+    return store_identity()["kind"] == "personal"
+
+
+def _policy(config: dict[str, object], upload: int | None) -> FloorPolicy:
     limits = hydration_limits(config)
-    hard_floor = max(DEFAULT_SMALL_SAVE_FLOOR_BYTES, 0 if limits is None else limits.temporary_bytes)
-    return (floor, _small_save_setting(config, "small_save_bytes", DEFAULT_SMALL_SAVE_BYTES),
-            _small_save_setting(config, "small_save_floor_bytes", hard_floor))
+    small = _byte_setting(config, "small_save_bytes", "the default applies")
+    return FloorPolicy(upload, _byte_setting(config, "small_save_floor_bytes", "the hard floor is sized from the volume"),
+                       0 if limits is None else limits.temporary_bytes,
+                       DEFAULT_SMALL_SAVE_BYTES if small is None else small)
 
 
-def _small_save_setting(config: dict[str, object], key: str, default: int) -> int:
-    """A small-save policy value, or its default when the policy sets none or an invalid one.
+def _byte_setting(config: dict[str, object], key: str, fallback: str) -> int | None:
+    """An owner's byte count, or None when the policy sets none or an invalid one.
 
-    An invalid value never stops a save: the floor then stays at its default, and the log names the key once.
+    An invalid value never stops a save: the setting falls back, and the log names the key once.
     """
     value = config.get(key)
     if value is None:
-        return default
+        return None
     if type(value) is not int or value < 0:
-        _warn_once(f"{key}={value!r} is not a nonnegative integer; the media floor uses {default:,}")
-        return default
+        _warn_once(f"{key}={value!r} is not a nonnegative integer; {fallback}")
+        return None
     return value
 
 
-def managed_allocations(vault: Path) -> bool:
-    """Keep allocations in the gate when an owner can set a floor while they run."""
-    from . import originals
+class Floors(NamedTuple):
+    """The floors an original meets on the vault's volume: the owner's upload floor (None when none is set) and the
+    hard floor, which never exceeds the upload floor."""
 
-    return originals.uses_local_configuration() or upload_floor(vault) is not None
+    upload: int | None
+    hard: int
+
+
+def floors(vault: Path) -> Floors | None:
+    """The floors an original meets on the vault's volume, or None when the vault is not metered."""
+    policy = _floor_policy(vault)
+    if policy is None:
+        return None
+    hard = policy.hard_for(shutil.disk_usage(vault).total)
+    return Floors(policy.upload, hard if policy.upload is None else min(policy.upload, hard))
+
+
+def managed_allocations(vault: Path) -> bool:
+    """Whether allocations meet a floor: a personal install always, and any vault whose owner set an upload floor."""
+    return _personal_install() or upload_floor(vault) is not None
 
 
 @contextmanager
 def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False) -> Iterator[UploadRoom | None]:
-    """Serialize managed vault-volume allocations with the current owner policy."""
+    """Serialize managed vault-volume allocations with the current owner policy.
+
+    A refusal for room is raised inside the lock from the room's own figures alone. The code that answers with it
+    explains it once its locks are released (`SpaceRefusal.explain`), which is also what wakes the eviction worker.
+    """
     if device is not None and device != vault.stat().st_dev or not managed_allocations(vault):
         yield None
         return
@@ -178,7 +278,6 @@ def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False
         if policy is None:
             yield None
             return
-        floor, small_save_bytes, small_save_floor = policy
         credits_path = directory / "upload-commit-credit.sqlite"
         store = closing(_open_credits(credits_path, create=reserve)) if reserve or credits_path.exists() else nullcontext()
         with store as credits:
@@ -195,8 +294,10 @@ def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False
                 # over-reserve this sample, but cannot make both its unspent credit and its bytes available.
                 pending = max(0, target - _file_size(database))
                 reserved += -(-pending // allocation_unit) * allocation_unit
-            yield UploadRoom(shutil.disk_usage(vault).free, floor, allocation_unit, credits, reserved, store_pages,
-                             small_save_bytes, small_save_floor)
+            usage = shutil.disk_usage(vault)
+            hard = policy.hard_for(usage.total)
+            yield UploadRoom(usage.free, hard if policy.upload is None else policy.upload, allocation_unit, credits,
+                             reserved, store_pages, hard, vault, policy.small_save_bytes)
 
 
 @contextmanager
@@ -313,13 +414,14 @@ def _allocation_unit(vault: Path) -> int:
     return sectors.value * bytes_per_sector.value
 
 
-def metered_chunks(vault: Path, device: int, chunks: Iterator[bytes], *, upload_size: int | None) -> Iterator[bytes]:
+def metered_chunks(vault: Path, device: int, chunks: Iterator[bytes], *, upload_size: int | None,
+                   hydration: bool = False) -> Iterator[bytes]:
     """Keep the allocation lock through one synchronous write, with no read or network wait under it."""
     offset = 0
     for chunk in chunks:
         with upload_room(vault, device=device) as room:
             if room is not None:
-                room.require(len(chunk), offset=offset, upload_size=upload_size)
+                room.require(len(chunk), offset=offset, upload_size=upload_size, hydration=hydration)
             yield chunk
         offset += len(chunk)
 
@@ -336,17 +438,18 @@ def append_disk_spool(vault: Path, sink: BinaryIO, chunk: bytes, *, device: int,
 
 
 class MeteredSink:
-    def __init__(self, vault: Path, sink: BinaryIO, *, device: int, size: int) -> None:
+    def __init__(self, vault: Path, sink: BinaryIO, *, device: int, size: int, hydration: bool = False) -> None:
         self.vault = vault
         self.sink = sink
         self.device = device
         self.size = size
+        self.hydration = hydration
         self.offset = 0
 
     def write(self, chunk: bytes) -> int:
         with upload_room(self.vault, device=self.device) as room:
             if room is not None:
-                room.require(len(chunk), offset=self.offset, upload_size=self.size)
+                room.require(len(chunk), offset=self.offset, upload_size=self.size, hydration=self.hydration)
             count = self.sink.write(chunk)
             self.sink.flush()
         self.offset += count
