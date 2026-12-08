@@ -184,7 +184,7 @@ A tenant SHALL be able to opt in to a tenant-locked mode, in which the tenant's 
 
 ### Requirement: A tenant-locked cell has at least one unlock method
 
-A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an unlock password. Each method SHALL add one independent AES-256-GCM wrap of the cell root key, with the cell ID, purpose and version as additional data. A tenant MAY hold a passkey wrap and a password wrap together. The platform SHALL refuse to remove the last unlock method. The PRF output, the password and every key that either derives SHALL NOT leave the client.
+A tenant-locked cell SHALL have at least one unlock method: a PRF passkey or an unlock password. Each method SHALL add one independent AES-256-GCM wrap of the cell root key, with the cell ID, purpose and version as additional data. A tenant MAY hold a passkey wrap and a password wrap together. The platform SHALL refuse to remove the last unlock method. The PRF output, the password and every secret key that either derives SHALL NOT leave the client.
 
 #### Scenario: Two unlock methods
 
@@ -261,7 +261,7 @@ Argon2id SHALL take the unlock password with at least m = 64 MiB, t = 3, p = 4 a
 
 ### Requirement: The password wrap is served only after a password check
 
-The client SHALL derive a password check key pair from the Argon2id output, and the platform SHALL store only its public key. The platform SHALL serve the password wrap only after the client signs a one-use challenge with the check key. Failed checks SHALL count against a per-account daily failure budget, a configuration value between 3 and 50. Past the budget, password unlock SHALL pause until the failure window ends, and the owner SHALL get a notice.
+The client SHALL derive a password check key pair from the Argon2id output, and the platform SHALL store only its public key and SHALL NOT send it to a client. The platform SHALL serve the password wrap only after the client signs a one-use challenge with the check key. Failed checks SHALL count against a per-account daily failure budget, a configuration value between 3 and 50. Past the budget, password unlock SHALL pause until the failure window ends, and the owner SHALL get a notice.
 
 #### Scenario: A session holder guesses the password
 
