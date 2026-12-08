@@ -39,7 +39,7 @@ POLICY_FILE_BYTES = 512 * 1024
 SMALL_LANE_BYTES = 25 * 1024 * 1024
 #: The audio route may follow this many redirects; every other route keeps `client_artifacts.MAX_REDIRECTS`.
 AUDIO_REDIRECTS = 6
-#: The largest HTML page trafilatura reads in the serving process; a bigger original is filed with `text: none`.
+#: The largest HTML page trafilatura reads in the serving process; a bigger original keeps the text state its engines give.
 MAX_EXTRACT_HTML_BYTES = 2 * 1024 * 1024
 # nosemgrep: ep-word-set -- the closed states a deployment setting may override a row to; the service implements exactly these.
 _OVERRIDE_STATES = ("off", "link-only")

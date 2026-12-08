@@ -14,7 +14,7 @@
 ## 2. Fetching
 
 - [ ] 2.1 Give `SafeFetchError` the status and documented headers, send the Evermatter `User-Agent`, and allow six redirects for a final audio response.
-- [ ] 2.2 Add the `page-capture` route (raw HTML original, trafilatura main text as supplied text up to 100,000 characters — the raw bytes so it reads the page's own charset, under a fixed HTML byte budget with `text: none` plus diagnostics over it — JSON-LD paywall check), the `direct-http` route (MIME and magic-byte check, document and audio) and the `feed-list` route (`defusedxml`, refusal with five episodes).
+- [ ] 2.2 Add the `page-capture` route (raw HTML original, trafilatura main text as supplied text up to 100,000 characters — the raw bytes so it reads the page's own charset, under a fixed HTML byte budget, the engine-dependent text state plus diagnostics over it — JSON-LD paywall check), the `direct-http` route (MIME and magic-byte check, document and audio) and the `feed-list` route (`defusedxml`, refusal with five episodes).
 - [ ] 2.3 Honour `robots.txt` (protego, RFC 9309 wildcards and anchors, oversized files cut and parsed) and TDMRep on every route, by `location` pattern and by column; map protocol signals and fetcher errors to outcomes.
 - [ ] 2.4 Run the small and large lanes per vault on the personal server; cap open jobs at five; apply the narrow retry rule. On the grant path, take the small lane before the broker call (bounding the vault's in-flight calls) and upgrade to the large lane in place when the broker's response head names a large body, inside the gate before a body byte is staged; the cell reads no final-origin policy files.
 - [ ] 2.5 Run the duplicate check on `holds_content`, join open jobs, return an existing link-only Source — re-asked at filing so a moved or deleted one is not returned — and file every link-only save as `citation-record`. `read_page` follows a queued write to its settled outcome.
@@ -37,3 +37,4 @@
 - [ ] 4.4 Live acceptance after release: a web article, a PDF and a podcast episode saved through a hosted chat app on a personal server, then on a canary cell. Evidence: a private run record, noted in the PR.
 - [ ] 4.5 Before archiving, re-check the three shared link-capture requirements ("Links are fetched on the person's device", "A link that keeps only the link saves a note", "A read-only operation finds a link that is already saved") against any newer change that touches them and reconcile the wording.
 - [ ] 4.6 Deferred follow-up, not built here: apply the hosted rows to `files` handle download URLs on Cloud — that path is not checked against the rows.
+- [ ] 4.7 Deferred follow-up, not built here: a CI job that installs `media-cpu`, so the page-text happy-path tests run in CI.

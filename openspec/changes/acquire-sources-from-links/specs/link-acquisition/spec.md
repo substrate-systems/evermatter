@@ -104,11 +104,15 @@ An acquisition ref SHALL be readable only by the principal that made the call, t
 
 #### Scenario: An expired record
 - **WHEN** an acquisition ref's record has expired
-- **THEN** `read_page` answers as for a ref that does not exist, and the read runs the record sweep
+- **THEN** `read_page` answers as for a ref that does not exist; the read runs no sweep, which stays on the acquirer's schedule
 
 #### Scenario: The owning process is gone
-- **WHEN** an open job's owning process exited
+- **WHEN** an open job's lease is older than a few heartbeats, because its owning process stopped rewriting it
 - **THEN** `read_page` answers `failed` and tells the caller to save the link again
+
+#### Scenario: A live lease
+- **WHEN** an open job's lease is fresh
+- **THEN** the job belongs to a running process: `read_page` answers `still_working`, and no restart adopts it
 
 #### Scenario: A caller whose job cannot be replayed
 - **WHEN** a caller whose sign-in has no replayable scope calls `save_source(title, url)`

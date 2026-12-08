@@ -125,7 +125,7 @@ entries:
       deployments: {personal: "on", hosted: "on", business: link-only}
   terms-forbid-storing:
     label: Subscription publishing platform
-    description: Publication hosts a hosted cell keeps as links. A personal server fetches them for one person.
+    description: Publication hosts the service does not fetch itself. A personal server fetches them for one person.
     attributes:
       hosts: [substack.com]
       route: page-capture
