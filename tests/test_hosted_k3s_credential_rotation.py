@@ -484,6 +484,134 @@ def test_expected_terraform_plan_is_accepted(tmp_path: Path, shm_workdir: Path) 
     assert (shm_workdir / "etcd.plan").exists()
 
 
+def _install_real_plan_harness(repo: Path, tmp_path: Path) -> dict[str, str]:
+    """Install the real plan wrapper and a deterministic Terraform double."""
+
+    scripts = repo / "infra/scripts"
+    for name in ("plan.sh", "inspect_terraform_plan.py", "verify_hcp_backend.py"):
+        shutil.copy2(ROOT / "infra/scripts" / name, scripts / name)
+    terraform_root = repo / "infra/terraform"
+    terraform_root.mkdir(exist_ok=True)
+    shutil.copytree(ROOT / "infra/terraform/durability", terraform_root / "durability")
+    subprocess.run(["git", "add", "infra"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "real plan harness"], cwd=repo, check=True, capture_output=True
+    )
+
+    terraform = tmp_path / "terraform-real-plan-double"
+    _write_executable(
+        terraform,
+        r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if args and args[0].startswith("-chdir="):
+    args = args[1:]
+command = args[0] if args else ""
+if command in {"init", "fmt", "validate"}:
+    raise SystemExit(0)
+if command == "plan":
+    output = next(arg.partition("=")[2] for arg in args if arg.startswith("-out="))
+    Path(output).write_text("saved plan sentinel")
+    raise SystemExit(0)
+if command == "show":
+    if "-json" in args:
+        print(json.dumps({
+            "format_version": "1.0",
+            "resource_changes": [{
+                "address": "b2_application_key.etcd_snapshot_upload",
+                "mode": "managed",
+                "type": "b2_application_key",
+                "name": "etcd_snapshot_upload",
+                "change": {"actions": ["delete", "create"]},
+            }],
+            "output_changes": {},
+        }))
+    else:
+        print(os.environ.get("TEST_PLAN_LINE", "Plan: 1 to add, 0 to change, 1 to destroy."))
+    raise SystemExit(0)
+raise SystemExit(0)
+""",
+    )
+    python_shim = tmp_path / "python-preflight-shim"
+    _write_executable(
+        python_shim,
+        r"""#!/usr/bin/env python3
+import os
+import sys
+
+if len(sys.argv) > 1 and sys.argv[1].endswith("verify_hcp_backend.py"):
+    raise SystemExit(0)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+""",
+    )
+    return {
+        "TERRAFORM_BIN": str(terraform),
+        "PYTHON_BIN": str(python_shim),
+        "TEST_PLAN_LINE": "Plan: 1 to add, 0 to change, 1 to destroy.",
+        "TF_CLOUD_ORGANIZATION": "test-org-sentinel",
+        "TF_TOKEN_app_terraform_io": "test-token-sentinel",
+    }
+
+
+def _run_real_plan(repo: Path, plan: Path, args: list[str], env: dict[str, str]):
+    return subprocess.run(
+        [
+            str(repo / "infra/scripts/plan.sh"),
+            "durability",
+            str(plan),
+            *args,
+            "-replace=b2_application_key.etcd_snapshot_upload",
+            "-target=b2_application_key.etcd_snapshot_upload",
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **env},
+    )
+
+
+def test_step10_real_plan_wrapper_requires_exact_destructive_approval(
+    tmp_path: Path, shm_workdir: Path
+) -> None:
+    repo = _make_repo(tmp_path)
+    node, _fixture = _make_node(tmp_path)
+    env = {**_tool_stubs(tmp_path), **_install_real_plan_harness(repo, tmp_path)}
+
+    result = _invoke(["step", "10-plan-upload-key", *_base_args(repo, shm_workdir, node)], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "step 10-plan-upload-key: done (Plan: 1 to add, 0 to change, 1 to destroy.)"
+        in result.stdout
+    )
+    assert (shm_workdir / "etcd.plan").exists()
+
+    unapproved = _run_real_plan(repo, tmp_path / "unapproved.plan", [], env)
+    assert unapproved.returncode == 2
+    assert "replacement/deletion lacks exact approval" in unapproved.stderr
+
+    wrong = _run_real_plan(
+        repo,
+        tmp_path / "wrong-approved.plan",
+        ["--allow-destructive", "b2_application_key.unrelated"],
+        env,
+    )
+    assert wrong.returncode == 2
+    assert "replacement/deletion lacks exact approval" in wrong.stderr
+
+    approved = _run_real_plan(
+        repo,
+        tmp_path / "approved.plan",
+        ["--allow-destructive", "b2_application_key.etcd_snapshot_upload"],
+        env,
+    )
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+
+
 def test_resume_skips_completed_steps_and_refuses_changed_options(
     tmp_path: Path, shm_workdir: Path
 ) -> None:

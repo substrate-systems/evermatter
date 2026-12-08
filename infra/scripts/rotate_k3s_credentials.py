@@ -625,6 +625,8 @@ def _step10(options: Options, state: State) -> str:
             str(options.repo_root / "infra/scripts/plan.sh"),
             "durability",
             str(plan),
+            "--allow-destructive",
+            "b2_application_key.etcd_snapshot_upload",
             "-replace=b2_application_key.etcd_snapshot_upload",
             "-target=b2_application_key.etcd_snapshot_upload",
         ],
