@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
+from cloud_rehearsal import k3s_link
 from cloud_rehearsal.k3s_link import VXLAN, WIREGUARD, capture_findings, supervisor_script
 
 
@@ -113,8 +115,6 @@ def test_a_vxlan_capture_must_show_the_response_in_clear() -> None:
 def test_server_and_agent_configs_reference_token_files_without_values(tmp_path: Path) -> None:
     # The 4.1 checks prove the pinned K3s accepts these files; this pure test
     # catches the rehearsal writing a value back into either rendered config.
-    import yaml
-
     from cloud_rehearsal.k3s_link import Link, Node, write_agent_config, write_server_config
 
     link = object.__new__(Link)
@@ -177,11 +177,6 @@ def test_node_mounts_bind_each_token_file_at_the_role_path(tmp_path: Path) -> No
 
 
 def test_server_token_guard_carries_the_reset_input(tmp_path: Path, monkeypatch) -> None:
-    import subprocess
-
-    import yaml
-    from cloud_rehearsal import k3s_link
-
     calls = []
 
     def fake_run(command, **kwargs):
@@ -204,3 +199,26 @@ def test_server_token_guard_carries_the_reset_input(tmp_path: Path, monkeypatch)
     assert play["vars"]["k3s_etcd_reset_flag_file"] == str(flag)
     assert play["vars"]["k3s_etcd_restore"] is True
     assert calls and "ansible-playbook" in calls[0]
+
+
+def test_rotation_step_passes_recipients_and_persistent_state_dir(tmp_path: Path, monkeypatch) -> None:
+    link = object.__new__(k3s_link.Link)
+    link.rotation_workdir = tmp_path
+    link.rotation_since = "2026-01-01T00:00:00+00:00"
+    monkeypatch.setattr(k3s_link, "rotation_transport", lambda _link: ["transport"])
+    monkeypatch.setattr(k3s_link, "rotation_escrow", lambda _link: tmp_path / "escrow")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(k3s_link, "run", fake_run)
+    result = k3s_link.run_rotation_step(link, "14-rotate-server-token")
+
+    assert result.returncode == 0
+    command = calls[0]
+    assert "--age-recipient" in command
+    assert command[command.index("--age-recipient") + 1] == k3s_link.REHEARSAL_AGE_RECIPIENT
+    assert command[command.index("--state-dir") + 1] == str(tmp_path / "rotation-state")
+    assert "08-escrow-agent-token" not in command

@@ -74,6 +74,8 @@ SUBNET = "172.29.84.0/24"
 DYNAMIC_RANGE = "172.29.84.128/25"
 SERVER_IP, AGENT_IP = "172.29.84.10", "172.29.84.11"
 SERVER_NAME, AGENT_NAME = "link-server", "link-agent"
+# Format-only public key for the rehearsal; a public recipient is not secret.
+REHEARSAL_AGE_RECIPIENT = "age1" + "q" * 58
 # Design D8: the Hetzner Cloud network carries 1450-byte packets and a vSwitch
 # 1400. The Docker network models the first; the agent's interface the second.
 CLOUD_MTU, VSWITCH_MTU = 1450, 1400
@@ -1561,10 +1563,12 @@ def run_rotation_step(link: Link, step: str) -> subprocess.CompletedProcess[str]
         "step", step,
         "--version", "v2", "--previous-version", "v1", "--server", SERVER_IP,
         "--since", link.rotation_since, "--work-dir", str(workdir),
+        "--state-dir", str(workdir / "rotation-state"),
         "--repo-root", str(images.REPO_ROOT),
         "--node-command", json.dumps(rotation_transport(link)),
         "--escrow-source", f"plain-dir:{rotation_escrow(link)}",
         "--group-vars", str(images.REPO_ROOT / "infra/ansible/group_vars/hosted_nodes.example.yml"),
+        "--age-recipient", REHEARSAL_AGE_RECIPIENT,
     ]
     return run(command, check=False, timeout=600)
 
