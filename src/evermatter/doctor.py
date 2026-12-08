@@ -946,6 +946,7 @@ def _check_store_lexical(vault_root: Path) -> DoctorCheck | None:
     A store-mode vault never reads the file-mode sidecar, which migration left frozen at the page count
     of the day it was migrated.
     """
+    from . import lexstore
     from .collection_store.connection import CollectionStoreError
     from .vault_store import mode, read
 
@@ -966,7 +967,8 @@ def _check_store_lexical(vault_root: Path) -> DoctorCheck | None:
         with read.request_snapshot(vault_root):
             state = read.readiness(vault_root)
             with read.snapshot(vault_root) as view:
-                pages = view.connection.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
+                source = lexstore.lexical_source(view.connection, "pages")
+                pages = view.connection.execute(f"SELECT COUNT(*) FROM {source}").fetchone()[0]
     except (CollectionStoreError, OSError, sqlite3.Error) as error:
         return unreadable_store(getattr(error, "code", type(error).__name__))
     details = {"vault_store_revision": state.revision, "registry": state.registry}

@@ -1038,13 +1038,14 @@ def _best_cosine_per_file(
             admits = _index_admitter(vault_root)
             # A managed service never loads a cold corpus matrix on a save's
             # thread: the sweep skips while the one background load runs.
-            for hits in idx.search_many(
-                vecs, k, admits=admits, encoded_for=encoded_for,
-                defer_cold_load=readiness.runtime_managed(),
-            ):
-                for fp, _cidx, score in hits:
-                    if fp not in best_per_file or score > best_per_file[fp]:
-                        best_per_file[fp] = score
+            with _caller_snapshot(vault_root):
+                for hits in idx.search_many(
+                    vecs, k, admits=admits, encoded_for=encoded_for,
+                    defer_cold_load=readiness.runtime_managed(),
+                ):
+                    for fp, _cidx, score in hits:
+                        if fp not in best_per_file or score > best_per_file[fp]:
+                            best_per_file[fp] = score
             return best_per_file
     except OverlapAdvisorySkipped as error:
         return _skip_overlap(str(error), strict=strict)
@@ -1058,6 +1059,22 @@ def _best_cosine_per_file(
         return _skip_overlap("embedding_unavailable", strict=strict)
     except Exception:  # noqa: BLE001 — best-effort
         return _skip_overlap("advisory_failed", strict=strict)
+
+
+def _caller_snapshot(vault_root: Path) -> contextlib.AbstractContextManager[None]:
+    """A store request snapshot around the sweep's scoring, for a caller that its surface bound.
+
+    The sweep names pages in a write's reply, so the index leaves out what a filtering writer may
+    not see before any page takes a top-n place (the request's page cut, read inside a store
+    request). A write holds no request snapshot of its own, and the encode stays outside this one.
+    Server-owned work binds no caller, so it scores every page as before.
+    """
+    from .governance.principal import current_principal
+    from .vault_store import read as store_read
+
+    if current_principal() is None:
+        return contextlib.nullcontext()
+    return store_read.request_snapshot(vault_root)
 
 
 def _index_admitter(vault_root: Path):
