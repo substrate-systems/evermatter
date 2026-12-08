@@ -1287,6 +1287,7 @@ def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     The commit resolves the collection first, so a call that also names a collection it refuses
     is refused here for its id, and for its collection once the id is right.
     """
+    # A well-formed row id returns no refusal, and the held id below must still be checked.
     if arguments.get("item_id") is not None and (
         refusal := collection_refs.unbindable_row_refusal(arguments["item_id"], profile="records")
     ) is not None:
