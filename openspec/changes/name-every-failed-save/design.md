@@ -44,7 +44,7 @@ A client registration is the audience, the issuer family, the client's issuer an
 
 A named line is stored display text. `write_intake._stored_details_admitted` decides whether the caller may read it, and it includes `connector_boundary.unrestricted`. A caller that fails it, and any other client registration, gets the count line alone. That keeps the earlier count-only rule where it protects something.
 
-A named line is what the agent repeats to the person, so it holds the note, the plain reason and the next step, and no code, reference, tool name or raw refusal text. The `Diagnostics:` line after the names holds each save's reference, code, tool and the refusal's own words (`AGENTS.md`, make correct agent behaviour the default).
+A named line opens with the sentence the agent tells the person. What follows addresses the agent and may name a tool. No error code or raw refusal text appears in the line. When a later save wrote the same target, the line carries the read-and-check step instead of "correct it and send it again". The `Diagnostics:` line after the names holds each save's reference, code, tool and the refusal's own words (`AGENTS.md`, make correct agent behaviour the default).
 
 The notice records no delivery, because a reply that never arrives would otherwise lose the name.
 

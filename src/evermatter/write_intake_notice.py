@@ -119,7 +119,11 @@ def _clip(text: str | None) -> str:
 
 
 def _named_line(save: Named) -> str:
-    """One named save as the agent repeats it to the person: plain words, with no code, reference or tool name."""
+    """One named save's line: the first sentence is for the person; the rest is for the agent.
+
+    The agent-facing part may name a tool. No error code or raw refusal text appears. When a later
+    save wrote the target, the line carries the read-and-check step instead of "correct it and send it again".
+    """
     from .write_intake_settle import DISMISSAL_OFFER, UNCONFIRMED_NEXT_STEP
 
     what = f'"{save.label}"' if save.label else "a save with no title"

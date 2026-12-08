@@ -49,7 +49,7 @@ When the login or the store cannot be verified within one round, the service SHA
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first: which note, why (the public remediation) and what to do, in plain words with no tool name or raw refusal text. It SHALL put each save's reference, code, tool and the refusal's own words in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
+After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first. Each named line SHALL open with the sentence the agent tells the person, naming the save plainly. The rest SHALL address the agent and may name a tool. The public remediation SHALL be quoted as written. No error code or raw refusal text SHALL appear in the line. It SHALL put each save's reference, code, tool and the refusal's own words in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
 
 #### Scenario: A failed save is named until it is cleared
 
@@ -126,7 +126,7 @@ A queued failure SHALL leave the notice only when its own call is sent again and
 
 ### Requirement: A named line says only what the agent can do with that save
 
-A named line SHALL say to correct the cause and send the save again, and that once the corrected save has landed the agent can prepare the failed one's dismissal for the person to confirm. For a not-confirmed save, it SHALL tell the agent to read the target and check whether the save landed before it sends anything. One sentence SHALL say the dismissal, addressed to the agent, in the notice and in the reply's `user_summary`.
+The first sentence of a named line SHALL be what the agent tells the person. What follows SHALL address the agent and may name a tool. No error code or raw refusal text SHALL appear. A failed save's line SHALL tell the agent to correct the cause and send the save again. It SHALL also say that the agent can prepare the failed one's dismissal after the corrected save lands. For a not-confirmed save, it SHALL tell the agent to read the target and check whether the save landed before resending. When a later save wrote the same target, the line SHALL carry the read-and-check step instead of "correct it and send it again". The dismissal sentence SHALL appear in the notice and in the reply's `user_summary`.
 
 #### Scenario: A failed save says to correct it and how it is dismissed
 
@@ -138,6 +138,12 @@ A named line SHALL say to correct the cause and send the save again, and that on
 
 - **WHEN** a queued record add ends failed because a value had the wrong type and the collection kept the row as a held candidate
 - **THEN** its line says to send it again with the held candidate's identifier and the corrected value
+
+#### Scenario: A later save changes the next step
+
+- **WHEN** a later save wrote the same target as a failed save
+- **THEN** its line carries the read-and-check step
+- **AND** it does not say to correct it and send it again
 
 #### Scenario: A not-confirmed save says to check first
 
