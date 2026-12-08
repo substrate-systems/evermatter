@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -175,3 +176,171 @@ def test_k3s_credentials_render_to_root_only_files_not_config(tmp_path: Path) ->
         )
         assert task["no_log"] is True
         assert module["mode"] == "0600"
+
+
+POST_ROTATION_PASSWORD = "post-rotation-sentinel"
+SNAPSHOT_PASSWORD = "snapshot-sentinel"
+POST_ROTATION_TOKEN = "K10sentinelca::server:" + POST_ROTATION_PASSWORD
+SNAPSHOT_TOKEN = "K10sentinelca::server:" + SNAPSHOT_PASSWORD
+GUARD_TASK_NAMES = {
+    "Read the digest of the server token K3s runs on",
+    "Check for a pending cluster-reset restore",
+    "Hash the selected server token",
+    "Refuse a server token change outside a rotation",
+}
+
+
+def _run_restore_guard(
+    tmp_path: Path,
+    *,
+    state_token: str | None,
+    selected_token: str,
+    restore: bool,
+    flag_present: bool,
+) -> subprocess.CompletedProcess[str]:
+    validate = _yaml(K3S_ROLE / "tasks/validate.yml")
+    tasks = [task for task in validate if task.get("name") in GUARD_TASK_NAMES]
+    assert len(tasks) == 4
+    state_file = tmp_path / "server-token-state"
+    if state_token is not None:
+        state_file.write_text(state_token + "\n", encoding="utf-8")
+    elif state_file.exists():
+        state_file.unlink()
+    flag_file = tmp_path / "reset-flag"
+    if flag_present:
+        flag_file.write_text("pending\n", encoding="utf-8")
+    elif flag_file.exists():
+        flag_file.unlink()
+    play = tmp_path / "server-token-guard-restore-order.yml"
+    play.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "gather_facts": False,
+                    "vars": {
+                        "ansible_python_interpreter": "{{ ansible_playbook_python }}",
+                        "k3s_node_role": "server",
+                        "k3s_server_token": selected_token,
+                        "k3s_server_token_state_file": str(state_file),
+                        "k3s_etcd_reset_flag_file": str(flag_file),
+                        "k3s_etcd_restore": restore,
+                    },
+                    "vars_files": [str(K3S_ROLE / "defaults/main.yml")],
+                    "tasks": tasks,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    effective_vars = {
+        "k3s_server_token": selected_token,
+        "k3s_server_token_state_file": str(state_file),
+        "k3s_etcd_reset_flag_file": str(flag_file),
+        "k3s_etcd_restore": restore,
+    }
+    return subprocess.run(
+        [
+            str(ANSIBLE_PLAYBOOK),
+            "-i",
+            "localhost,",
+            "-c",
+            "local",
+            str(play),
+            "-e",
+            json.dumps(effective_vars),
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+    )
+
+
+@pytest.mark.skipif(
+    ANSIBLE_PLAYBOOK is None, reason="set ANSIBLE_PLAYBOOK_BIN for local role execution"
+)
+def test_server_token_guard_follows_the_documented_restore_order(tmp_path: Path) -> None:
+    runs: list[subprocess.CompletedProcess[str]] = []
+
+    def run(**kwargs) -> subprocess.CompletedProcess[str]:
+        result = _run_restore_guard(tmp_path, **kwargs)
+        runs.append(result)
+        return result
+
+    assert (
+        run(
+            state_token=POST_ROTATION_TOKEN,
+            selected_token=POST_ROTATION_TOKEN,
+            restore=False,
+            flag_present=False,
+        ).returncode
+        == 0
+    )
+    assert (
+        run(
+            state_token=None,
+            selected_token=POST_ROTATION_TOKEN,
+            restore=False,
+            flag_present=False,
+        ).returncode
+        == 0
+    )
+    assert (
+        run(
+            state_token=POST_ROTATION_TOKEN,
+            selected_token=SNAPSHOT_TOKEN,
+            restore=False,
+            flag_present=False,
+        ).returncode
+        != 0
+    )
+    assert (
+        run(
+            state_token=POST_ROTATION_TOKEN,
+            selected_token=SNAPSHOT_TOKEN,
+            restore=True,
+            flag_present=False,
+        ).returncode
+        != 0
+    )
+    assert (
+        run(
+            state_token=POST_ROTATION_TOKEN,
+            selected_token=SNAPSHOT_TOKEN,
+            restore=False,
+            flag_present=True,
+        ).returncode
+        != 0
+    )
+    assert (
+        run(
+            state_token=POST_ROTATION_TOKEN,
+            selected_token=SNAPSHOT_TOKEN,
+            restore=True,
+            flag_present=True,
+        ).returncode
+        == 0
+    )
+    assert (
+        run(
+            state_token=POST_ROTATION_TOKEN,
+            selected_token=SNAPSHOT_TOKEN,
+            restore=True,
+            flag_present=False,
+        ).returncode
+        != 0
+    )
+    assert (
+        run(
+            state_token=SNAPSHOT_TOKEN,
+            selected_token=SNAPSHOT_TOKEN,
+            restore=False,
+            flag_present=False,
+        ).returncode
+        == 0
+    )
+
+    output = "".join(result.stdout + result.stderr for result in runs)
+    assert POST_ROTATION_PASSWORD not in output
+    assert SNAPSHOT_PASSWORD not in output
