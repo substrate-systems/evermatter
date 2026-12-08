@@ -212,7 +212,6 @@
       "graph_sources": {"onnx/decoder_model_merged_int8.onnx": "onnx/decoder_model_merged.onnx"},
       "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"]
     },
-    "asset_upload_pending": "whisper-large-v3-turbo-int8-482d6971.onnx.tar is not uploaded to the served-models release yet; upload it, then delete this key",
     "artifact": {
       "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
       "source": [],
