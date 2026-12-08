@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import math
 import statistics
 from pathlib import Path
 
@@ -27,7 +26,7 @@ from .. import billing, gate, workspace
 from ..epistemic.report import AGREEMENT_FLOOR
 from ..judging import JUDGE_FAMILY
 from ..stats import MIN_UNITS, paired_interval
-from . import judge, session_files, suite
+from . import judge, session_files, suite, trace
 
 SEED = judge.SEED
 #: Every actor session runs through the Claude CLI (``run.play``), so the actor is always of Claude's family.
@@ -106,63 +105,6 @@ def paired(rows: list[dict], base: str, other: str, field: str) -> dict:
     return {k: v for k, v in found.items() if k != "verdict"}
 
 
-def minimum_detectable_effect(rows: list[dict], base: str, other: str, selected: int) -> dict:
-    """The independent-arms mean-difference bound one paired case and draw can detect.
-
-    ``n`` is the number of cases scored on both arms; before any case is scored on both it is the
-    number selected, marked as such. ``k`` is the observed number of sessions per case and arm, one
-    in the current runner.
-    """
-    a = {row["case"] for row in rows if row["arm"] == base and row["score"] is not None}
-    b = {row["case"] for row in rows if row["arm"] == other and row["score"] is not None}
-    common = sorted(a & b)
-    counts: dict[tuple[str, str], int] = {}
-    for row in rows:
-        if row["score"] is not None:
-            key = (row["case"], row["arm"])
-            counts[key] = counts.get(key, 0) + 1
-    if common:
-        n = len(common)
-        basis = "scored"
-        draws = min(min(counts[(case, base)], counts[(case, other)]) for case in common)
-    else:
-        n = selected
-        basis = "selected"
-        positive = [count for count in counts.values() if count]
-        draws = min(positive) if positive else 1
-    value = 2.80 * math.sqrt(0.5**2 + 0.5**2) / math.sqrt(n * draws)
-    return {
-        "mde": round(value, 4),
-        "paired_cases": n,
-        "draws_per_case_arm": draws,
-        "cases": basis,
-    }
-
-
-def case_pairs(rows: list[dict], base: str, other: str) -> list[dict]:
-    """The per-case score rows of one arm pair."""
-    a = {row["case"]: row for row in rows if row["arm"] == base}
-    b = {row["case"]: row for row in rows if row["arm"] == other}
-    out = []
-    for case in sorted(set(a) & set(b)):
-        left, right = a[case], b[case]
-        difference = (
-            round(right["score"] - left["score"], 4)
-            if left["score"] is not None and right["score"] is not None
-            else None
-        )
-        out.append(
-            {
-                "case": case,
-                "group": left["group"],
-                "base_score": left["score"],
-                "other_score": right["score"],
-                "difference": difference,
-            }
-        )
-    return out
-
-
 def costs(sessions: list[dict], interrupted: int, cap_usd: float) -> dict:
     """The sessions' totals; ``interrupted`` sessions left no record, so each counts at ``cap_usd`` and the sums are partial."""
     tokens: dict[str, int] = {}
@@ -213,6 +155,38 @@ def pages_build_record(outcome: dict, arm: dict) -> dict | None:
     return json.loads(record_file.read_text())
 
 
+def _ref_forms(ref: str) -> set[str]:
+    """The exact path and stem forms under which a vault reference can be named."""
+    stem = ref.removesuffix(".md")
+    return {ref, stem, Path(stem).name}
+
+
+def _links_decisive(page: dict, decisive_refs: list[str]) -> bool:
+    forms = {form for ref in decisive_refs for form in _ref_forms(ref)}
+    return any(
+        link in forms
+        or link.removesuffix(".md") in forms
+        or Path(link.removesuffix(".md")).name in forms
+        for link in page.get("linked_notes") or []
+    )
+
+
+def _opened_subject_page(run_dir: Path, session: dict, page_paths: set[str]) -> bool:
+    """Whether the case transcript used ``read_page`` on one of the arm's subject pages."""
+    transcript = (
+        run_dir / "arms" / session["arm"] / "sessions" / session["case"] / "transcript.jsonl"
+    )
+    full = trace.extract(transcript, result_chars=None)
+    forms = {form for path in page_paths for form in _ref_forms(path)}
+    for step in full["steps"]:
+        if step.get("kind") != "tool" or not str(step.get("tool") or "").endswith("read_page"):
+            continue
+        arguments = json.dumps(step.get("input"), ensure_ascii=False)
+        if any(form in arguments for form in forms):
+            return True
+    return False
+
+
 def build_rows(run_dir: Path, outcome: dict) -> list[dict]:
     """The one-off subject-page build evidence of each built arm, from the frozen input it used."""
     rows = []
@@ -258,9 +232,20 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
     verdict_of = {(u["case"], u["arm"]): first.get(item) for item, u in unblinding.items()}
     served = {row["id"] for row in outcome["selection"].get("served", [])}
     rows = []
+    build_records = {
+        arm["code"]: pages_build_record(outcome, arm) for arm in outcome["arms"] if arm.get("build")
+    }
     for session in sessions:
         case = cases[session["case"]]
         row = case_row(session, case, verdict_of.get((session["case"], session["arm"])))
+        record = build_records.get(session["arm"])
+        if record is not None:
+            page_rows = record.get("pages") or []
+            page_paths = {page["path"] for page in page_rows}
+            row["pages_link_decisive"] = any(
+                _links_decisive(page, case["decisive_refs"]) for page in page_rows
+            )
+            row["opened_subject_page"] = _opened_subject_page(run_dir, session, page_paths)
         rows.append({**row, "group": group_of(case, served)})
     arm_codes = [arm["code"] for arm in outcome["arms"]]
     ablations = {arm["code"] for arm in outcome["arms"] if arm.get("ablation")}
@@ -296,16 +281,6 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
                     "score": paired(in_group, base, other, "score"),
                     "contradicted_facts": paired(in_group, base, other, "contradicted"),
                 }
-    mde = {}
-    build_case_pairs = {}
-    outcome_arms = {arm["code"]: arm for arm in outcome["arms"]}
-    for base, other in itertools.combinations(arm_codes, 2):
-        if outcome_arms[other].get("build"):
-            key = f"{other}-{base}"
-            mde[key] = minimum_detectable_effect(
-                rows, base, other, len(outcome["selection"]["selected"])
-            )
-            build_case_pairs[key] = case_pairs(rows, base, other)
     agreement = judge.agreement(run_dir)
     failed = judge.failed(run_dir)
     incomplete = []
@@ -334,6 +309,7 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "model": outcome["model"],
         "effort": outcome["effort"],
         "budget_usd_per_session": outcome["budget_usd"],
+        "worthwhile_effect": outcome.get("worthwhile_effect", 0.10),
         "billing_transport": outcome["billing"].get("transport"),
         "billing": billing.line(
             outcome["billing"]["actor"],
@@ -350,8 +326,6 @@ def build(run_dir: Path, cases: dict[str, dict]) -> dict:
         "headline": HEADLINE,
         "arms": per_arm,
         "pairs": pairs,
-        "mde": mde,
-        "build_case_pairs": build_case_pairs,
         "builds": builds,
         "servings": servings(run_dir),
         "cost": {
@@ -447,17 +421,6 @@ def markdown(report: dict) -> str:
         "",
         f"Headline: the {report['headline']} group.",
     ]
-    for name, entry in report.get("mde", {}).items():
-        cases = (
-            f"{entry['paired_cases']} paired cases"
-            if entry["cases"] == "scored"
-            else f"{entry['paired_cases']} paired cases (the number selected; no case is scored on both arms yet)"
-        )
-        lines.append(
-            f"Minimum detectable effect for {name}: {entry['mde']} share of key facts, for {cases} "
-            f"and {entry['draws_per_case_arm']} draws per case and arm (two-sided 5% test, 80% power, "
-            "assuming per-arm score SD at its 0.5 bound and independent arms)."
-        )
     for row in report.get("builds", []):
         lines.append(
             f"Build for arm {row['arm']} ({row['build']}, {row['status']}): "
@@ -508,17 +471,6 @@ def markdown(report: dict) -> str:
             f"contradicted facts {_interval(pair['contradicted_facts'])}"
             f"{effect_say(pair['contradicted_facts'])}."
         )
-    for name, rows in report.get("build_case_pairs", {}).items():
-        base, other = name.rsplit("-", 1)[1], name.rsplit("-", 1)[0]
-        lines += [
-            "",
-            f"| case | group | {base} score | {other} score | {other}-{base} |",
-            "|---|---|---|---|---|",
-        ]
-        for row in rows:
-            lines.append(
-                f"| {row['case']} | {row['group']} | {row['base_score']} | {row['other_score']} | {row['difference']} |"
-            )
     replaced = cost["replaced_attempts"]
     cap = report["budget_usd_per_session"]
     lines += [
@@ -551,17 +503,25 @@ def markdown(report: dict) -> str:
                 + (f"; fault: {call['fault']}" if call["fault"] else "")
                 + "."
             )
+    covered = [row for row in report["cases"] if "pages_link_decisive" in row]
+    if covered:
+        lines.append(
+            "Subject-page coverage: "
+            f"{sum(row['pages_link_decisive'] for row in covered)}/{len(covered)} cases have a page linking a decisive reference; "
+            f"{sum(row['opened_subject_page'] for row in covered)}/{len(covered)} opened a subject page."
+        )
     lines += [
         "",
-        "| case | arm | group | state | facts stated | contradicted | tool calls | cost USD | session s | wall s |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| case | arm | group | state | facts stated | contradicted | tool calls | cost USD | session s | wall s | page links key | opened page |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in report["cases"]:
         stated = "-" if row["stated"] is None else f"{row['stated']}/{row['facts']}"
         contradicted = "-" if row["contradicted"] is None else row["contradicted"]
         lines.append(
             f"| {row['case']} | {row['arm']} | {row['group']} | {row['state']} | {stated} | {contradicted} | "
-            f"{row['tool_calls']} | {row['cost_usd']} | {row['seconds']} | {row['wall_seconds']} |"
+            f"{row['tool_calls']} | {row['cost_usd']} | {row['seconds']} | {row['wall_seconds']} | "
+            f"{row.get('pages_link_decisive', '-')} | {row.get('opened_subject_page', '-')} |"
         )
     selection = report["selection"]
     lines += [

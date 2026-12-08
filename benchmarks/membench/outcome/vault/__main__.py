@@ -15,6 +15,7 @@ from pathlib import Path
 from .. import billing
 from ..isolation import ACTOR_EFFORT, ACTOR_MODEL
 from ..judging import DEFAULT_MODELS, JudgeSpec
+from . import compare as compare_runs
 from . import judge, pages, report, run, seed, suite, trace
 
 
@@ -76,6 +77,16 @@ def cmd_build_pages(args: argparse.Namespace) -> int:
     digest = json.loads((built / "build.json").read_text())["digest"]
     print(f"built subject pages: {built}")
     print(f'next: set "builds": {{"subject-pages": "{digest}"}} in the configuration')
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    print(compare_runs.compare(args.a, args.b))
+    return 0
+
+
+def cmd_mde(args: argparse.Namespace) -> int:
+    print(compare_runs.mde(args.baseline, args.cases, args.draws))
     return 0
 
 
@@ -229,6 +240,17 @@ def add(top: argparse.ArgumentParser) -> None:
     )
     p_build.add_argument("--model", default=ACTOR_MODEL)
     p_build.add_argument("--effort", default=ACTOR_EFFORT)
+    p_compare = sub.add_parser("compare", help="pair finished single-arm runs after the fact")
+    p_compare.add_argument(
+        "--a", nargs="+", required=True, help="run ids on side A; each run is one draw"
+    )
+    p_compare.add_argument(
+        "--b", nargs="+", required=True, help="run ids on side B; each run is one draw"
+    )
+    p_mde = sub.add_parser("mde", help="state the effect a planned paired comparison can detect")
+    p_mde.add_argument("--baseline", nargs="+", required=True, help="baseline run ids with reports")
+    p_mde.add_argument("--cases", type=_positive, required=True)
+    p_mde.add_argument("--draws", type=_positive, required=True)
     p_report = sub.add_parser("report", help="judge the answers and write the report")
     p_report.add_argument("--run-id", required=True)
     p_report.add_argument("--judge", choices=sorted(DEFAULT_MODELS), default="claude")
@@ -265,6 +287,8 @@ COMMANDS = {
     "select": cmd_select,
     "run": cmd_run,
     "build-pages": cmd_build_pages,
+    "compare": cmd_compare,
+    "mde": cmd_mde,
     "report": cmd_report,
     "trace": cmd_trace,
     "seed": cmd_seed,
