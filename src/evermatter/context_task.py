@@ -122,14 +122,18 @@ def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
 LINKS_ADVICE = "Read a link when its reason bears on the answer."
 
 
-def _lead_excerpt(source: SourceProjection | None, item: Mapping[str, Any], query: str) -> str | None:
+def _lead_excerpt(
+    source: SourceProjection | None, item: Mapping[str, Any], query: str
+) -> str | None:
     """The part of the lead's served text that best answers the turn; None when no excerpt may be served."""
     if source is None or not source.whole or item.get("kind") == SKILL_KIND or not query.strip():
         return None
     body = source.public.get("body")
     if not isinstance(body, str):
         return None
-    return find_results.query_excerpt(provenance.withheld_prose(body, owner_path=item["source_ref"]), query)
+    return find_results.query_excerpt(
+        provenance.withheld_prose(body, owner_path=item["source_ref"]), query
+    )
 
 
 def packet_chars(block: Mapping[str, Any]) -> int:

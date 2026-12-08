@@ -473,7 +473,9 @@ def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
         value = block.get(key)
         if not isinstance(value, list):
             continue
-        dropped = [_dropped_item_fields(item, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP)) for item in value]
+        dropped = [
+            _dropped_item_fields(item, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP)) for item in value
+        ]
         if any(dropped):
             items[key] = dropped
     if name == "task_context":

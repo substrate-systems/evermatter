@@ -65,7 +65,11 @@ def _places(lowered: str, form: str, found: dict[int, int]) -> None:
 
 
 def query_excerpt(
-    text: str, query_norm: str, *, limit: int = EXCERPT_MAX_LEN, lowered: str | None = None,
+    text: str,
+    query_norm: str,
+    *,
+    limit: int = EXCERPT_MAX_LEN,
+    lowered: str | None = None,
 ) -> str | None:
     """The part of `text`, about `limit` characters, that holds the most of the query; None when no query word occurs.
 
@@ -113,7 +117,12 @@ def query_excerpt(
     slack = max(0, limit - (last - first))
     line = text.rfind("\n", max(0, first - slack), first)
     begin = line + 1 if line != -1 else max(0, first - min(WINDOW_LEAD, slack))
-    while 0 < begin < first and not text[begin - 1].isspace() and text[begin].isascii() and text[begin].isalnum():
+    while (
+        0 < begin < first
+        and not text[begin - 1].isspace()
+        and text[begin].isascii()
+        and text[begin].isalnum()
+    ):
         # Mid-word only where a word is a space-delimited ASCII run; a script without spaces has no word to cut.
         begin += 1
     finish = min(len(text), begin + limit)
@@ -247,7 +256,9 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str) -> str:
     body = page.body_stripped
     if not body:
         return ""
-    if (window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None))) is not None:
+    if (
+        window := query_excerpt(body, query_norm, lowered=getattr(page, "body_norm", None))
+    ) is not None:
         return window
     anchor_idx = -1
     anchor_len = 0
