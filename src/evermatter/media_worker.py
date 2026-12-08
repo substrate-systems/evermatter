@@ -2045,7 +2045,11 @@ class MediaWorker:
             return self._publication_outcome(committed, FAILED, error)
         minimum = float(report["detection"].get("check_min_seconds") or 0.0)
         heard = other_languages_heard(
-            windows, preserve.asr_language(claimed_content), float(report["detection"].get("switch_probability") or 0.0)
+            windows,
+            preserve.asr_language(claimed_content),
+            float(report["detection"].get("switch_probability") or 0.0),
+            hold_min=float(report["detection"].get("hold_min_probability") or 0.0),
+            last_probability=report["detection"].get("last_window_probability"),
         )
         if any(total >= minimum for total in heard.values()):
             return None

@@ -145,41 +145,75 @@ class AsrFacts:
         return cls(**value)
 
 
-def switch_choice(top: str, probability: float, before: str | None, following: str | None, threshold: float) -> str:
+def switch_choice(
+    top: str,
+    probability: float,
+    before: str | None,
+    following: str | None,
+    threshold: float,
+    *,
+    before_probability: float | None = None,
+    hold_min: float = 0.0,
+    last_probability: float | None = None,
+) -> str:
     """The language a window decodes in under the switch rule.
 
     A window keeps its own top-1 language unless that is a weak change from `before`
     (below `threshold`) and `following`, the next window's top-1, returns to `before`:
-    an isolated flip. With no next window known there is no evidence of a flip, and
-    holding the window would decode a real change in the old language, so it changes.
+    an isolated flip. `following` is None in the recording's last window, where no next
+    window can confirm the change, so only a change at `last_probability` is taken.
     A threshold of 0 disables the rule.
     """
     if before is None or top == before or threshold <= 0.0 or probability >= threshold:
         return top
-    if following is None or following != before:
+    if before_probability is not None and before_probability < hold_min:
         return top
-    return before
+    if following is None:
+        return before if last_probability is not None and probability < last_probability else top
+    return before if following == before else top
 
 
 def choose_window_languages(
-    detected: Sequence[tuple[str | None, float]], threshold: float, before: str | None
+    detected: Sequence[tuple[str | None, float, Mapping[str, float] | None]],
+    threshold: float,
+    before: str | None,
+    *,
+    hold_min: float = 0.0,
+    last_probability: float | None = None,
 ) -> list[str | None]:
     """The language the switch rule picks for each of a recording's windows, in order.
 
-    `detected` holds each window's top-1 language and probability; `before` is the
-    language the first window compares with. Every window looks ahead to the next one.
-    A window with no detection keeps `before`.
+    `detected` holds each window's top-1 language, probability and full probability mapping;
+    `before` is the language the first window compares with. Every window looks ahead to the
+    next one. A window with no detection keeps `before`.
     """
     chosen: list[str | None] = []
-    for position, (top, probability) in enumerate(detected):
+    for position, (top, probability, probabilities) in enumerate(detected):
         following = detected[position + 1][0] if position + 1 < len(detected) else None
-        language = before if top is None else switch_choice(top, probability, before, following, threshold)
+        before_probability = probabilities.get(before, 0.0) if probabilities is not None else None
+        language = before if top is None else switch_choice(
+            top,
+            probability,
+            before,
+            following,
+            threshold,
+            before_probability=before_probability,
+            hold_min=hold_min,
+            last_probability=last_probability,
+        )
         chosen.append(language)
         before = language
     return chosen
 
 
-def other_languages_heard(windows: Sequence[Mapping], recorded: str | None, threshold: float) -> dict[str, float]:
+def other_languages_heard(
+    windows: Sequence[Mapping],
+    recorded: str | None,
+    threshold: float,
+    *,
+    hold_min: float = 0.0,
+    last_probability: float | None = None,
+) -> dict[str, float]:
     """The speech seconds of each language other than the transcript's own, as a language check counts them.
 
     A window holds `language`, `probability`, `speech_seconds` and, for a recording read by track, `track`.
@@ -197,9 +231,14 @@ def other_languages_heard(windows: Sequence[Mapping], recorded: str | None, thre
         # A window the engine detected nothing in decides nothing, so the first detected one is the reference.
         own = recorded or next((window["language"] for window in track_windows if window.get("language")), None)
         chosen = choose_window_languages(
-            [(window.get("language"), float(window.get("probability") or 0.0)) for window in track_windows],
+            [
+                (window.get("language"), float(window.get("probability") or 0.0), window.get("probabilities"))
+                for window in track_windows
+            ],
             threshold,
             own,
+            hold_min=hold_min,
+            last_probability=last_probability,
         )
         for window, language in zip(track_windows, chosen, strict=True):
             if language and language != own:
@@ -209,7 +248,7 @@ def other_languages_heard(windows: Sequence[Mapping], recorded: str | None, thre
 
 #: The detection values that a language check reads. A recorded check holds while these stay as they were,
 #: so an edit to another detection value (span or flag limits, tail settings) reopens no recorded check.
-CHECK_SETTING_KEYS = ("check_min_seconds", "switch_probability")
+CHECK_SETTING_KEYS = ("check_min_seconds", "switch_probability", "hold_min_probability", "last_window_probability")
 
 
 def check_settings(detection: Mapping, **cuts: object) -> dict:
@@ -220,6 +259,12 @@ def check_settings(detection: Mapping, **cuts: object) -> dict:
 def _tag(segment: object, name: str) -> object:
     """A per-segment value the engine attached; None when it says nothing."""
     return getattr(segment, name, None)
+
+
+def _blank_text(segment: object) -> bool:
+    """Whether the segment carries text and it is blank; a missing text attribute says nothing."""
+    text = _tag(segment, "text")
+    return isinstance(text, str) and not text.strip()
 
 
 @dataclass
@@ -299,12 +344,15 @@ def language_flags(
     flags: list[dict] = []
     windows: dict[object, _Window] = {}
     for segment, (start, end, _language) in zip(segments, entries, strict=True):
-        if compression is not None:
+        blank = _blank_text(segment)
+        if _tag(segment, "text_dropped"):
+            flags.append({"reason": FLAG_LANGUAGE_UNCERTAIN, "start": start, "end": end})
+        if compression is not None and not blank:
             ratio = _tag(segment, "compression_ratio")
             if isinstance(ratio, int | float) and ratio > compression:
                 flags.append({"reason": FLAG_REPETITION, "start": start, "end": end})
         window_id = _tag(segment, "window")
-        if window_id is None:
+        if window_id is None or blank:
             continue
         probability = _tag(segment, "language_probability")
         slices = _tag(segment, "window_slices")
@@ -353,14 +401,18 @@ def derive_language_facts(report: AsrFacts, segments: Sequence[object]) -> None:
     `report.language`. No decoded speech records no language.
     """
     policy = report.thresholds or {}
-    entries = [
-        (
-            float(_tag(segment, "start") or 0.0),
-            float(_tag(segment, "end") or 0.0),
-            _tag(segment, "language") or report.language,
+    entries = []
+    for segment in segments:
+        language = _tag(segment, "language") or report.language
+        if _blank_text(segment):
+            language = None
+        entries.append(
+            (
+                float(_tag(segment, "start") or 0.0),
+                float(_tag(segment, "end") or 0.0),
+                language,
+            )
         )
-        for segment in segments
-    ]
     seconds: dict[str, float] = {}
     mass: dict[str, float] = {}
     for segment, (start, end, language) in zip(segments, entries, strict=True):

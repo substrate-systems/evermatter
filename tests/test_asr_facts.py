@@ -10,9 +10,11 @@ import pytest
 from evermatter import preserve
 from evermatter.asr_facts import (
     AsrFacts,
+    check_settings,
     derive_language_facts,
     language_flags,
     language_spans,
+    other_languages_heard,
 )
 
 
@@ -31,6 +33,8 @@ class _Seg:
         window=None,
         window_slices=None,
         window_redecoded=None,
+        text=None,
+        text_dropped=None,
     ):
         self.start = start
         self.end = end
@@ -41,6 +45,10 @@ class _Seg:
         self.window = window
         self.window_slices = window_slices
         self.window_redecoded = window_redecoded
+        if text is not None:
+            self.text = text
+        if text_dropped is not None:
+            self.text_dropped = text_dropped
 
 
 def _report(**thresholds):
@@ -266,6 +274,61 @@ def test_from_payload_still_refuses_corrupt_known_fields() -> None:
     with pytest.raises(ValueError):
         AsrFacts.from_payload("not a mapping")
 
+
+
+def test_a_blank_text_segment_counts_no_language_seconds_spans_or_repetition() -> None:
+    report = _report(compression_ratio_threshold=2.4)
+    segments = [
+        _Seg(0.0, 5.0, language="aa", compression_ratio=9.9, text="   "),
+        _Seg(5.0, 10.0, language="aa", compression_ratio=1.0, text="words"),
+    ]
+
+    derive_language_facts(report, segments)
+
+    assert report.language_seconds == {"aa": 5.0}
+    assert report.language_spans == [{"language": "aa", "start": 5.0, "end": 10.0}]
+    assert report.flags == []
+
+
+def test_a_dropped_tail_region_is_flagged_uncertain_and_counts_no_language_seconds() -> None:
+    report = _report()
+    segments = [_Seg(5.0, 30.0, language="aa", language_probability=0.9, window=0, text="", text_dropped=True)]
+
+    derive_language_facts(report, segments)
+
+    assert report.language is None and report.language_seconds is None and report.language_spans is None
+    assert report.flags == [{"reason": "language_uncertain", "start": 5.0, "end": 30.0}]
+
+
+def test_the_hold_floor_lets_a_weak_change_count_in_other_languages_heard() -> None:
+    windows = [
+        {"language": "de", "probability": 0.95, "probabilities": {"de": 0.95, "en": 0.05}, "speech_seconds": 30.0},
+        {"language": "en", "probability": 0.6, "probabilities": {"en": 0.6, "de": 0.01}, "speech_seconds": 30.0},
+        {"language": "de", "probability": 0.95, "probabilities": {"de": 0.95, "en": 0.05}, "speech_seconds": 30.0},
+    ]
+
+    heard = other_languages_heard(windows, "de", 0.9, hold_min=0.05)
+
+    assert heard == {"en": 30.0}
+
+
+def test_the_language_check_basis_carries_the_hold_and_last_window_settings() -> None:
+    settings = check_settings(
+        {
+            "check_min_seconds": 5.0,
+            "switch_probability": 0.9,
+            "hold_min_probability": 0.05,
+            "last_window_probability": 0.75,
+            "tail_switch_probability": 0.5,
+        }
+    )
+
+    assert settings == {
+        "check_min_seconds": 5.0,
+        "switch_probability": 0.9,
+        "hold_min_probability": 0.05,
+        "last_window_probability": 0.75,
+    }
 
 def test_from_payload_round_trips_the_derived_fields() -> None:
     report = _report()
