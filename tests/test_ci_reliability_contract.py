@@ -974,6 +974,19 @@ def test_change_scope_builds_each_events_test_matrices(
             assert entry["splits"] == sum(other["python-version"] == entry["python-version"] for other in shards)
 
 
+def test_an_unmeasured_changed_module_gets_a_group_of_its_own() -> None:
+    """Catches a new module with no recorded durations counted as free, so a slow one shares one group
+    with every other changed module and overruns the session timeout."""
+    scope = _load_change_scope()
+    durations = {"tests/test_known.py::test_a": 10.0}
+
+    measured = scope.changed_test_groups(["tests/test_known.py"], "3.11", durations, 24)
+    with_new = scope.changed_test_groups(["tests/test_known.py", "tests/test_new.py"], "3.11", durations, 24)
+
+    assert len(measured) == 1
+    assert len(with_new) == 2
+
+
 @pytest.mark.timeout(300)
 def test_changed_tests_selection_keeps_the_tier_and_ignore_rules() -> None:
     """Catches the changed-tests jobs running a module that another tier, the TUI job or a serial job owns."""
